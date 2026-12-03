@@ -23,7 +23,7 @@ func TestGatewayUsesSiteEndpointHeadersAndSampling(t *testing.T) {
 			t.Errorf("configuration not applied: %v %v", body, r.Header)
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte(`{"choices":[],"model":"actual","usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+		w.Write([]byte(`{"choices":[{"message":{"role":"assistant","content":"ok"}}],"model":"actual","usage":{"prompt_tokens":1,"completion_tokens":1}}`))
 	}))
 	defer endpoint.Close()
 	sites, err := e.Store.Sites(context.Background())

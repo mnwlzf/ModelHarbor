@@ -67,7 +67,7 @@ func ptr(v int64) *int64 { return &v }
 func TestDiagnosticIDCannotMatchButClientPrefixedIDCan(t *testing.T) {
 	s, w, _, _ := fixture(t, func(rw http.ResponseWriter, r *http.Request) {
 		rw.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{record(1, "provider-response-id"), record(2, "client:target-id")}, "total": 2, "page": 1, "page_size": 200}})
+		_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{record(2, "client:target-id"), record(1, "provider-response-id")}, "total": 2, "page": 1, "page_size": 20}})
 	})
 	ctx := context.Background()
 	now := time.Date(2026, 12, 3, 9, 31, 0, 0, time.UTC)
@@ -97,16 +97,16 @@ func TestThirteenPageResumeExactMatchPrecisionAndBudget(t *testing.T) {
 			t.Error("wrong credential")
 		}
 		q := r.URL.Query()
-		if q.Get("sort_by") != "id" || q.Get("sort_order") != "asc" || q.Get("start_date") != "2026-12-03" || q.Get("timezone") != "UTC" {
+		if q.Get("sort_by") != "created_at" || q.Get("sort_order") != "desc" || q.Get("start_date") != "2026-12-03" || q.Get("timezone") != "UTC" {
 			t.Error(q)
 		}
 		p, _ := strconv.Atoi(q.Get("page"))
 		size, _ := strconv.Atoi(q.Get("page_size"))
 		calls = append(calls, p)
 		items := []any{}
-		for i := (p-1)*size + 1; i <= min(p*size, 25); i++ {
-			id := fmt.Sprintf("other-%d", i)
-			if i == 25 {
+		for i := 25 - (p-1)*size; i > max(25-p*size, 0); i-- {
+			id := fmt.Sprintf("client:other-%d", i)
+			if i == 1 {
 				id = "client:target-id"
 			}
 			items = append(items, record(i, id))
@@ -122,7 +122,7 @@ func TestThirteenPageResumeExactMatchPrecisionAndBudget(t *testing.T) {
 	if len(calls) != 0 {
 		t.Fatal("initial jitter bypassed")
 	}
-	if _, err := s.DB.Exec("UPDATE billing_tasks SET page_size=2"); err != nil {
+	if _, err := s.DB.Exec("UPDATE billing_tasks SET page_size=2,recent=0"); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 12; i++ {
@@ -171,12 +171,12 @@ func TestThirteenPageResumeExactMatchPrecisionAndBudget(t *testing.T) {
 	if err := w.Tick(ctx, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if len(calls) != 13 {
-		t.Fatal("polled after all IDs matched")
+	if len(calls) != 14 || calls[13] != 1 {
+		t.Fatal("active scope must resume at the head for incremental collection", calls)
 	}
 	var count int
 	_ = s.DB.QueryRow("SELECT COUNT(*) FROM billing_ledger").Scan(&count)
-	if count != 25 {
+	if count != 24 {
 		t.Fatal(count)
 	}
 }
@@ -265,14 +265,24 @@ func TestIdempotentPageAndZeroCost(t *testing.T) {
 	if err := s.ApplyBillingPage(ctx, tasks[0], []domain.Sub2APIUsageRecord{r}, 1, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApplyBillingPage(ctx, tasks[0], []domain.Sub2APIUsageRecord{r}, 1, now); err != nil {
+	if err := s.ApplyBillingPage(ctx, tasks[0], []domain.Sub2APIUsageRecord{r}, 1, now); err == nil {
+		t.Fatal("stale probe checkpoint should be rejected")
+	}
+	var ledger, matches int
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM billing_ledger").Scan(&ledger); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.DB.QueryRow("SELECT COUNT(*) FROM billing_matches").Scan(&matches); err != nil {
+		t.Fatal(err)
+	}
+	if ledger != 0 || matches != 1 {
+		t.Fatal("stale page duplicated bills", ledger, matches)
 	}
 	d, err := s.ProxyRequestDetail(ctx, "local-request")
 	if err != nil || d.Request.Billing.ActualCostUSD == nil || *d.Request.Billing.ActualCostUSD != "0.000000000000000000" {
 		t.Fatal(d, err)
 	}
-	if err := w.Tick(ctx, now.Add(time.Hour)); err != nil {
+	if err := w.Tick(ctx, now.Add(25*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -316,10 +326,10 @@ func TestPageSizeChangeKeepsReadBudgetsAndResetsCursor(t *testing.T) {
 	if ok, err := s.ReserveBillingRead(ctx, task, now, 0); err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if err := s.SetBillingPageSize(ctx, account, 500); err != nil {
+	if err := s.SetBillingPageSize(ctx, account, 50); err != nil {
 		t.Fatal(err)
 	}
-	stale := persistence.BillingTask{AccountID: account, Origin: origin, Model: "actual-model", Day: "2026-12-03", Page: 5, PageSize: 200, Total: 1000}
+	stale := persistence.BillingTask{AccountID: account, Origin: origin, Model: "actual-model", Day: "2026-12-03", Page: 5, PageSize: 20, Total: 1000}
 	cost := "0.01"
 	r := domain.Sub2APIUsageRecord{ID: 999, RequestID: "client:target-id", Model: "actual-model", ActualCostUSD: &cost}
 	if err := s.ApplyBillingPage(ctx, stale, []domain.Sub2APIUsageRecord{r}, 1000, now); err == nil {
@@ -330,7 +340,7 @@ func TestPageSizeChangeKeepsReadBudgetsAndResetsCursor(t *testing.T) {
 		t.Fatal("stale page partially committed", written, err)
 	}
 	var page, size int
-	if err := s.DB.QueryRow("SELECT page,page_size FROM billing_tasks WHERE account_id=?", account).Scan(&page, &size); err != nil || page != 1 || size != 500 {
+	if err := s.DB.QueryRow("SELECT page,page_size FROM billing_tasks WHERE account_id=?", account).Scan(&page, &size); err != nil || page != 1 || size != 50 {
 		t.Fatal(page, size, err)
 	}
 	if ok, err := s.ReserveBillingRead(ctx, task, now.Add(time.Second), 0); err != nil || ok {

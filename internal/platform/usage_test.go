@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -46,11 +47,11 @@ func TestUsagePageValidationAndNoSecrets(t *testing.T) {
 					records = append(records, records[0])
 				}
 				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"page": page, "page_size": 200, "items": records, "total": len(records)}})
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"page": page, "page_size": 20, "items": records, "total": len(records)}})
 			}))
 			defer srv.Close()
 			client := &http.Client{Timeout: time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-			result, err := FetchSub2APIUsage(context.Background(), client, srv.URL, "only-management", "model", "2026-12-03", 1, 200)
+			result, err := FetchSub2APIUsage(context.Background(), client, srv.URL, "only-management", "model", "2026-12-03", 1, 20)
 			if mode == "ok" {
 				if err != nil || len(result.Records) != 1 || result.Records[0].ActualCostUSD == nil || *result.Records[0].ActualCostUSD != "0.000000000000123456" {
 					t.Fatal(result, err)
@@ -69,6 +70,33 @@ func TestUsagePageValidationAndNoSecrets(t *testing.T) {
 			}
 			if mode == "html" && !failure.Pause {
 				t.Fatal("challenge did not pause")
+			}
+		})
+	}
+}
+
+func TestUsageTimeSortAcceptsLowerIDAtLaterTimeAndTiesUseID(t *testing.T) {
+	for _, bad := range []bool{false, true} {
+		t.Run(fmt.Sprint(bad), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Query().Get("sort_by") != "created_at" || r.URL.Query().Get("sort_order") != "desc" {
+					t.Error(r.URL.Query())
+				}
+				items := []any{
+					map[string]any{"id": 2, "request_id": "client:a", "model": "m", "created_at": "2026-12-03T09:00:01Z"},
+					map[string]any{"id": 100, "request_id": "client:b", "model": "m", "created_at": "2026-12-03T09:00:00Z"},
+					map[string]any{"id": 99, "request_id": "client:c", "model": "m", "created_at": "2026-12-03T09:00:00Z"},
+				}
+				if bad {
+					items[1], items[2] = items[2], items[1]
+				}
+				w.Header().Set("Content-Type", "application/json")
+				json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": items, "page": 1, "page_size": 20, "total": 3}})
+			}))
+			defer srv.Close()
+			_, err := FetchSub2APIUsage(context.Background(), srv.Client(), srv.URL, "secret", "m", "2026-12-03", 1, 20, "time_desc")
+			if (err != nil) != bad {
+				t.Fatal(err)
 			}
 		})
 	}

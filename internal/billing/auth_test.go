@@ -24,7 +24,7 @@ func TestBillingProxyHeadersAnd401RefreshDefersBudgetedRead(t *testing.T) {
 				w.WriteHeader(401)
 				return
 			}
-			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{record(1, "client:target-id")}, "total": 1, "page": 1, "page_size": 200}})
+			json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{record(1, "client:target-id")}, "total": 1, "page": 1, "page_size": 20}})
 		case "/api/v1/auth/refresh":
 			refreshCalls++
 			w.Write([]byte(`{"code":0,"data":{"access_token":"fresh-access","refresh_token":"fresh-refresh","expires_in":3600,"token_type":"Bearer"}}`))

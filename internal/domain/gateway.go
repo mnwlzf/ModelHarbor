@@ -166,20 +166,24 @@ type UpstreamBilling struct {
 }
 
 type BillingSyncAccount struct {
-	AccountReads  int    `json:"accountReads"`
-	OriginReads   int    `json:"originReads"`
-	PageSize      int    `json:"pageSize"`
-	SiteID        int64  `json:"siteId"`
-	SiteName      string `json:"siteName"`
-	AccountID     int64  `json:"accountId"`
-	AccountName   string `json:"accountName"`
-	Pending       int    `json:"pending"`
-	Matched       int    `json:"matched"`
-	Paused        int    `json:"paused"`
-	LastPageAt    string `json:"lastPageAt"`
-	NextAllowedAt string `json:"nextAllowedAt"`
-	CooldownUntil string `json:"cooldownUntil"`
-	LastError     string `json:"lastError"`
+	CacheRecords      int    `json:"cacheRecords"`
+	ScanningScopes    int    `json:"scanningScopes"`
+	ApproximateScopes int    `json:"approximateScopes"`
+	CheckpointAt      string `json:"checkpointAt"`
+	AccountReads      int    `json:"accountReads"`
+	OriginReads       int    `json:"originReads"`
+	PageSize          int    `json:"pageSize"`
+	SiteID            int64  `json:"siteId"`
+	SiteName          string `json:"siteName"`
+	AccountID         int64  `json:"accountId"`
+	AccountName       string `json:"accountName"`
+	Pending           int    `json:"pending"`
+	Matched           int    `json:"matched"`
+	Paused            int    `json:"paused"`
+	LastPageAt        string `json:"lastPageAt"`
+	NextAllowedAt     string `json:"nextAllowedAt"`
+	CooldownUntil     string `json:"cooldownUntil"`
+	LastError         string `json:"lastError"`
 }
 
 type Sub2APIUsageRecord struct {

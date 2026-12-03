@@ -1,0 +1,354 @@
+package protocol
+
+import (
+	"encoding/json"
+	"fmt"
+	"modelharbor/internal/jsonsafe"
+	"strings"
+)
+
+// ValidateRequest checks the shared text/function conversation contract without
+// removing valid provider-specific options from same-protocol passthrough.
+func ValidateRequest(p string, payload map[string]json.RawMessage) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	var o Obj
+	if err = jsonsafe.Unmarshal(raw, &o); err != nil {
+		return err
+	}
+	return validateConversation(p, o)
+}
+func nonblank(v any) bool       { s, ok := v.(string); return ok && strings.TrimSpace(s) != "" }
+func obj(v any) (Obj, bool)     { m, ok := v.(map[string]any); return m, ok && m != nil }
+func items(v any) ([]any, bool) { a, ok := v.([]any); return a, ok && len(a) > 0 }
+func text(v any, types ...string) bool {
+	if _, ok := v.(string); ok {
+		return true
+	}
+	a, ok := items(v)
+	if !ok {
+		return false
+	}
+	for _, v := range a {
+		b, ok := obj(v)
+		if !ok {
+			return false
+		}
+		known := false
+		for _, t := range types {
+			if b["type"] == t {
+				known = true
+			}
+		}
+		if !known {
+			return false
+		}
+		if _, ok := b["text"].(string); !ok {
+			return false
+		}
+	}
+	return true
+}
+func arguments(v any) bool {
+	s, ok := v.(string)
+	if !ok {
+		return false
+	}
+	var a Obj
+	return jsonsafe.Unmarshal([]byte(s), &a) == nil && a != nil
+}
+func validateConversation(p string, o Obj) error {
+	bad := func() error { return fmt.Errorf("invalid %s conversation", p) }
+	seen, pending := map[string]bool{}, map[string]bool{}
+	add := func(id any) bool {
+		s, ok := id.(string)
+		if !ok || !nonblank(s) || seen[s] {
+			return false
+		}
+		seen[s] = true
+		pending[s] = true
+		return true
+	}
+	consume := func(id any) bool {
+		s, ok := id.(string)
+		if !ok || !pending[s] {
+			return false
+		}
+		delete(pending, s)
+		return true
+	}
+	switch p {
+	case "chat":
+		messages, ok := items(o["messages"])
+		if !ok {
+			return bad()
+		}
+		for _, v := range messages {
+			m, ok := obj(v)
+			if !ok {
+				return bad()
+			}
+			role := str(m["role"])
+			switch role {
+			case "user", "system", "developer":
+				if !text(m["content"], "text") {
+					return bad()
+				}
+			case "assistant":
+				hasCalls := false
+				if v, exists := m["tool_calls"]; exists && v != nil {
+					calls, ok := items(v)
+					if !ok {
+						return bad()
+					}
+					hasCalls = true
+					for _, v := range calls {
+						c, ok := obj(v)
+						if !ok || c["type"] != "function" || !add(c["id"]) {
+							return bad()
+						}
+						f, ok := obj(c["function"])
+						if !ok || !nonblank(f["name"]) || !arguments(f["arguments"]) {
+							return bad()
+						}
+					}
+				}
+				// Legacy function_call remains valid for direct Chat passthrough.
+				if v, exists := m["function_call"]; exists && v != nil {
+					f, ok := obj(v)
+					if !ok || !nonblank(f["name"]) || !arguments(f["arguments"]) {
+						return bad()
+					}
+					hasCalls = true
+				}
+				if content, exists := m["content"]; exists && content != nil && !text(content, "text") {
+					return bad()
+				}
+				if !text(m["content"], "text") && !hasCalls && !nonblank(m["refusal"]) {
+					return bad()
+				}
+			case "tool":
+				if !consume(m["tool_call_id"]) || !text(m["content"], "text") {
+					return bad()
+				}
+			default:
+				return bad()
+			}
+		}
+	case "messages":
+		messages, ok := items(o["messages"])
+		if !ok {
+			return bad()
+		}
+		if sys, exists := o["system"]; exists && !text(sys, "text") {
+			return bad()
+		}
+		for _, v := range messages {
+			m, ok := obj(v)
+			if !ok || (m["role"] != "user" && m["role"] != "assistant") {
+				return bad()
+			}
+			if _, ok := m["content"].(string); ok {
+				continue
+			}
+			blocks, ok := items(m["content"])
+			if !ok {
+				return bad()
+			}
+			for _, v := range blocks {
+				b, ok := obj(v)
+				if !ok {
+					return bad()
+				}
+				switch b["type"] {
+				case "text":
+					if _, ok := b["text"].(string); !ok {
+						return bad()
+					}
+				case "tool_use":
+					if m["role"] != "assistant" || !add(b["id"]) || !nonblank(b["name"]) {
+						return bad()
+					}
+					if _, ok := obj(b["input"]); !ok {
+						return bad()
+					}
+				case "tool_result":
+					if m["role"] != "user" || !consume(b["tool_use_id"]) {
+						return bad()
+					}
+					if c, exists := b["content"]; exists && !text(c, "text") {
+						return bad()
+					}
+					if val, exists := b["is_error"]; exists {
+						if _, ok := val.(bool); !ok {
+							return bad()
+						}
+					}
+				default:
+					return bad()
+				}
+			}
+		}
+	case "responses":
+		if input, ok := o["input"].(string); ok {
+			if strings.TrimSpace(input) == "" {
+				return bad()
+			}
+			break
+		}
+		input, ok := items(o["input"])
+		if !ok {
+			return bad()
+		}
+		for _, v := range input {
+			m, ok := obj(v)
+			if !ok {
+				return bad()
+			}
+			switch m["type"] {
+			case nil, "", "message":
+				switch m["role"] {
+				case "user", "assistant", "system", "developer":
+				default:
+					return bad()
+				}
+				if !text(m["content"], "input_text", "output_text", "text") {
+					return bad()
+				}
+			case "function_call":
+				if !add(m["call_id"]) || !nonblank(m["name"]) || !arguments(m["arguments"]) {
+					return bad()
+				}
+			case "function_call_output":
+				if !consume(m["call_id"]) {
+					return bad()
+				}
+				if _, ok := m["output"].(string); !ok {
+					return bad()
+				}
+			default:
+				return bad()
+			}
+		}
+	case "gemini":
+		contents, ok := items(o["contents"])
+		if !ok {
+			return bad()
+		}
+		names := map[string]int{}
+		callNames := map[string]string{}
+		for _, v := range contents {
+			m, ok := obj(v)
+			if !ok {
+				return bad()
+			}
+			role := m["role"]
+			if role != nil && role != "user" && role != "model" {
+				return bad()
+			}
+			parts, ok := items(m["parts"])
+			if !ok {
+				return bad()
+			}
+			for _, v := range parts {
+				b, ok := obj(v)
+				if !ok {
+					return bad()
+				}
+				if val, exists := b["text"]; exists {
+					if _, ok := val.(string); !ok {
+						return bad()
+					}
+					continue
+				}
+				if val, exists := b["functionCall"]; exists {
+					f, ok := obj(val)
+					if !ok || role != "model" || !nonblank(f["name"]) {
+						return bad()
+					}
+					if _, ok := obj(f["args"]); !ok {
+						return bad()
+					}
+					name := str(f["name"])
+					names[name]++
+					if id, exists := f["id"]; exists {
+						if !add(id) {
+							return bad()
+						}
+						callNames[str(id)] = name
+					}
+					continue
+				}
+				if val, exists := b["functionResponse"]; exists {
+					f, ok := obj(val)
+					name := str(f["name"])
+					if !ok || role == "model" || !nonblank(name) || names[name] < 1 {
+						return bad()
+					}
+					if _, ok := obj(f["response"]); !ok {
+						return bad()
+					}
+					if id, exists := f["id"]; exists {
+						if callNames[str(id)] != name || !consume(id) {
+							return bad()
+						}
+					}
+					names[name]--
+					continue
+				}
+				return bad()
+			}
+		}
+	default:
+		return bad()
+	}
+	return validateTools(p, o["tools"])
+}
+func validateTools(p string, v any) error {
+	if v == nil {
+		return nil
+	}
+	a, ok := v.([]any)
+	if !ok {
+		return fmt.Errorf("invalid tools")
+	}
+	check := func(f Obj, schema string) bool {
+		if !nonblank(f["name"]) {
+			return false
+		}
+		if v, exists := f[schema]; exists {
+			_, ok := obj(v)
+			return ok
+		}
+		return true
+	}
+	for _, v := range a {
+		t, ok := obj(v)
+		if !ok {
+			return fmt.Errorf("invalid tool")
+		}
+		valid := false
+		switch p {
+		case "chat":
+			f, ok := obj(t["function"])
+			valid = ok && t["type"] == "function" && check(f, "parameters")
+		case "messages":
+			valid = (t["type"] == nil || t["type"] == "custom") && check(t, "input_schema")
+		case "responses":
+			valid = t["type"] == "function" && check(t, "parameters")
+		case "gemini":
+			decl, ok := items(t["functionDeclarations"])
+			valid = ok
+			for _, v := range decl {
+				f, ok := obj(v)
+				valid = valid && ok && check(f, "parameters")
+			}
+		}
+		if !valid {
+			return fmt.Errorf("invalid function tool")
+		}
+	}
+	return nil
+}

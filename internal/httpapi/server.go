@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -18,10 +19,12 @@ import (
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
+	"modelharbor/internal/jsonsafe"
 	"modelharbor/internal/managementauth"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 	"modelharbor/internal/qqbot"
+	"modelharbor/internal/requestauth"
 	"modelharbor/internal/routing"
 	"modelharbor/internal/secure"
 	"modelharbor/web"
@@ -127,9 +130,8 @@ func (s *Server) Handler() http.Handler {
 func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		header := r.Header.Get("Authorization")
-		token := strings.TrimPrefix(header, "Bearer ")
-		if !strings.HasPrefix(header, "Bearer ") || token == "" || subtle.ConstantTimeCompare([]byte(secure.Hash(token)), []byte(s.TokenHash)) != 1 {
+		token, valid := requestauth.Credential(r, false, false)
+		if !valid || subtle.ConstantTimeCompare([]byte(secure.Hash(token)), []byte(s.TokenHash)) != 1 {
 			problem(w, 401, "unauthorized", "管理员令牌无效或已失效")
 			return
 		}
@@ -420,14 +422,7 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		EnableNew bool `json:"enableNew"`
 	}
 	// Empty bodies remain compatible with the original discovery endpoint.
-	r.Body = http.MaxBytesReader(w, r.Body, 1024*1024)
-	d := json.NewDecoder(r.Body)
-	d.DisallowUnknownFields()
-	if err := d.Decode(&in); err != nil && err != io.EOF {
-		problem(w, 400, "invalid_json", "请求内容无效")
-		return
-	} else if err == nil && d.Decode(&struct{}{}) != io.EOF {
-		problem(w, 400, "invalid_json", "请求只能包含一个 JSON 对象")
+	if !decodeOptional(w, r, &in, true) {
 		return
 	}
 	site, account, token, key, e := s.Store.TokenCredential(r.Context(), id)
@@ -658,15 +653,20 @@ func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, target any) bool {
+	return decodeOptional(w, r, target, false)
+}
+func decodeOptional(w http.ResponseWriter, r *http.Request, target any, empty bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 1024*1024)
-	d := json.NewDecoder(r.Body)
-	d.DisallowUnknownFields()
-	if e := d.Decode(target); e != nil {
-		problem(w, 400, "invalid_json", "请求内容无效、字段不支持或超出大小限制")
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		problem(w, 400, "invalid_json", "请求内容无效或超出大小限制")
 		return false
 	}
-	if d.Decode(&struct{}{}) != io.EOF {
-		problem(w, 400, "invalid_json", "请求只能包含一个 JSON 对象")
+	if empty && len(bytes.TrimSpace(raw)) == 0 {
+		return true
+	}
+	if jsonsafe.DecodeStrict(raw, target) != nil {
+		problem(w, 400, "invalid_json", "请求内容无效或字段重复")
 		return false
 	}
 	return true

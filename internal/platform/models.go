@@ -2,10 +2,10 @@ package platform
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"modelharbor/internal/domain"
+	"modelharbor/internal/jsonsafe"
 	"net/http"
 	"net/url"
 	"sort"
@@ -72,7 +72,7 @@ func ModelsForSite(ctx context.Context, site domain.Site, key string) ([]string,
 			ID string `json:"id"`
 		} `json:"data"`
 	}
-	if err = json.Unmarshal(raw, &body); err != nil || body.Data == nil {
+	if err = jsonsafe.Unmarshal(raw, &body); err != nil || body.Data == nil {
 		return nil, fmt.Errorf("上游模型列表格式不兼容，预期 data 数组")
 	}
 	seen := map[string]bool{}

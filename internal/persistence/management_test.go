@@ -44,7 +44,7 @@ func TestDeleteEmptyAccountProtectsKeysAndCascadesOwnedState(t *testing.T) {
 	if err = s.SaveManagementSnapshot(ctx, empty, domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: uid}, Keys: []domain.ManagementKey{}, Groups: []domain.ManagementGroup{}}, "empty-access"); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.SetBillingPageSize(ctx, empty, 500); err != nil {
+	if err = s.SetBillingPageSize(ctx, empty, 50); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.DeleteEmptyAccount(ctx, empty); err != nil {

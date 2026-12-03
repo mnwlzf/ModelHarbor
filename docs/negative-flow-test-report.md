@@ -2,7 +2,7 @@
 
 日期：2026-12-03（北京时间）
 基线：e981d2a。Windows amd64，本机实例 18080，局域网健康检查正常。
-结论：**不满足完整异常流程验收条件**。已有防护和回归多数正常，但新增边界探针发现 5 类、11 个失败用例，应修复后重验。
+初测结论：5类、11个失败用例，未通过异常验收。**修复后：QA-01～QA-05已修复，19项隔离探针及110项实例复测均通过**。真实ds 11次调用和11条账单均已成功，精确ID与费用/四项Token字段逐条完整，实际费用合计0.0002658572 USD。22:25升级增量缓存版本后账单与限流门保持一致，22:26实例110/110复测通过。下文保留初测历史缺陷和复现证据。
 
 ## 结果与证据
 
@@ -91,8 +91,8 @@ P1 为本项目建议的发布阻塞级别，不表示已经确认存在无需�
 ## 复现脚本
 
 1. `scripts/qa/live-negative.ps1`：在仓库根目录执行，针对当前本地 18080 与站点/账号/Key/路由 ID 1/1/2/1,2；读取本地管理员令牌，只创建短期测试 Key，finally 吊销并比较原配置。输出在 .tmp/adversarial。它是受控集成测试，不应作为所有用户环境的通用 CI。
-2. `./scripts/go.ps1 run ./scripts/qa/adversarial`：独立临时数据库和 localhost 模拟上游，不读取真实凭证，不改真实数据；输出 19 项 JSON，当前因 11 项不满足预期而**退出 1**。这表示已知缺陷被成功复现，不应把 exit 1 误报为工具无法执行。
-3. `./scripts/go.ps1 test ./...`：已有回归以及 QA 工具编译；不自动运行上述已知失败的独立探针。
+2. `./scripts/go.ps1 run ./scripts/qa/adversarial`：独立临时数据库和 localhost 模拟上游，不读取真实凭证，不改真实数据；输出 19 项 JSON；初测为 11 项失败/退出 1，修复后 19 项全为 pass/退出 0，已纳入自动回归。
+3. `./scripts/go.ps1 test ./...`：已有回归以及 QA 工具探针均自动运行。
 4. `./scripts/go.ps1 test -json -count=3 ./internal/gateway ./internal/billing ./internal/platform ./internal/managementauth ./internal/logsync ./internal/persistence`：关键链路重复回归。
 
 修复 QA-01～QA-05 后，需重跑 19 项探针和既有回归，再配置合法管理凭证验证新请求的 client: 关联 ID 与真实费用/缓存回填。当前结论保留为未通过完整异常验收。

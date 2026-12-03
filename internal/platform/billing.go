@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"modelharbor/internal/jsonsafe"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -69,7 +70,7 @@ func InspectSub2APIBillingForSite(ctx context.Context, site domain.Site, managem
 		Code *int            `json:"code"`
 		Data json.RawMessage `json:"data"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Code != nil && *envelope.Code != 0 {
+	if jsonsafe.Unmarshal(raw, &envelope) != nil || envelope.Code != nil && *envelope.Code != 0 {
 		return v, fmt.Errorf("billing metadata invalid")
 	}
 	var detail struct {
@@ -82,7 +83,7 @@ func InspectSub2APIBillingForSite(ctx context.Context, site domain.Site, managem
 			Rate             *float64 `json:"rate_multiplier"`
 		} `json:"group"`
 	}
-	if json.Unmarshal(envelope.Data, &detail) != nil || detail.ID != upstreamID || subtle.ConstantTimeCompare([]byte(detail.Key), []byte(key)) != 1 {
+	if jsonsafe.Unmarshal(envelope.Data, &detail) != nil || detail.ID != upstreamID || subtle.ConstantTimeCompare([]byte(detail.Key), []byte(key)) != 1 {
 		return v, fmt.Errorf("upstream key identity not verified")
 	}
 	if detail.Group == nil || detail.GroupID == nil || detail.Group.ID != *detail.GroupID {
@@ -110,7 +111,7 @@ func InspectSub2APIBillingForSite(ctx context.Context, site domain.Site, managem
 			Effective *float64 `json:"effective_rate_multiplier"`
 			Group     *float64 `json:"group_rate_multiplier"`
 		}
-		if json.Unmarshal(raw, &bill) == nil && bill.Object == "sub2api.key_billing" && bill.Version == 1 && bill.Scope == "token" && valid(bill.Effective) {
+		if jsonsafe.Unmarshal(raw, &bill) == nil && bill.Object == "sub2api.key_billing" && bill.Version == 1 && bill.Scope == "token" && valid(bill.Effective) {
 			v.EffectiveRate = bill.Effective
 			if valid(bill.Group) {
 				v.GroupRate = bill.Group

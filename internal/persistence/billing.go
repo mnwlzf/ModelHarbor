@@ -22,8 +22,8 @@ func (s *Store) migrateBillingReconciliation() error {
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS billing_pending(request_id TEXT NOT NULL,sequence INTEGER NOT NULL,account_id INTEGER NOT NULL,site_id INTEGER NOT NULL,origin TEXT NOT NULL,upstream_id TEXT NOT NULL,model TEXT NOT NULL,day TEXT NOT NULL,queued_at INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',billing TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(request_id,sequence),FOREIGN KEY(request_id,sequence) REFERENCES proxy_attempts(request_id,sequence))`,
 		`CREATE INDEX IF NOT EXISTS billing_pending_scope_idx ON billing_pending(account_id,model,day,status)`,
-		`CREATE TABLE IF NOT EXISTS billing_options(account_id INTEGER PRIMARY KEY REFERENCES accounts(id),page_size INTEGER NOT NULL DEFAULT 200)`,
-		`CREATE TABLE IF NOT EXISTS billing_tasks(account_id INTEGER NOT NULL,model TEXT NOT NULL,day TEXT NOT NULL,page INTEGER NOT NULL DEFAULT 1,page_size INTEGER NOT NULL DEFAULT 200,total INTEGER NOT NULL DEFAULT -1,highest_id INTEGER NOT NULL DEFAULT 0,scan_count INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL,last_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',PRIMARY KEY(account_id,model,day))`,
+		`CREATE TABLE IF NOT EXISTS billing_options(account_id INTEGER PRIMARY KEY REFERENCES accounts(id),page_size INTEGER NOT NULL DEFAULT 20)`,
+		`CREATE TABLE IF NOT EXISTS billing_tasks(account_id INTEGER NOT NULL,model TEXT NOT NULL,day TEXT NOT NULL,page INTEGER NOT NULL DEFAULT 1,page_size INTEGER NOT NULL DEFAULT 20,total INTEGER NOT NULL DEFAULT -1,highest_id INTEGER NOT NULL DEFAULT 0,scan_count INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL,last_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',PRIMARY KEY(account_id,model,day))`,
 		`CREATE TABLE IF NOT EXISTS billing_gates(scope TEXT PRIMARY KEY,next_at INTEGER NOT NULL DEFAULT 0,cooldown INTEGER NOT NULL DEFAULT 0,paused INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',failures INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE TABLE IF NOT EXISTS billing_reads(id INTEGER PRIMARY KEY,origin TEXT NOT NULL,account_id INTEGER NOT NULL,at INTEGER NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS billing_reads_time_idx ON billing_reads(at)`,
@@ -112,14 +112,14 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 			return err
 		}
 		if status == "pending" {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO billing_tasks(account_id,model,day,next_at,page_size) VALUES(?,?,?,?,COALESCE((SELECT page_size FROM billing_options WHERE account_id=?),200)) ON CONFLICT DO NOTHING`, v.account, v.a.UpstreamModel, day, now.Add(90*time.Second).Unix(), v.account); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO billing_tasks(account_id,model,day,next_at,page_size,active_until) VALUES(?,?,?,?,COALESCE((SELECT page_size FROM billing_options WHERE account_id=?),20),?) ON CONFLICT(account_id,model,day) DO UPDATE SET active_until=MAX(billing_tasks.active_until,excluded.active_until)`, v.account, v.a.UpstreamModel, day, now.Add(90*time.Second).Unix(), v.account, now.Add(billingCacheTTL).Unix()); err != nil {
 				return err
 			}
 		}
 		if status == "pending" {
 			end, e := time.Parse(time.RFC3339Nano, v.a.FinishedAt)
 			if e == nil && end.UTC().Format("2006-01-02") != day {
-				if _, err = tx.ExecContext(ctx, `INSERT INTO billing_tasks(account_id,model,day,next_at,page_size) VALUES(?,?,?,?,COALESCE((SELECT page_size FROM billing_options WHERE account_id=?),200)) ON CONFLICT DO NOTHING`, v.account, v.a.UpstreamModel, end.UTC().Format("2006-01-02"), now.Add(90*time.Second).Unix(), v.account); err != nil {
+				if _, err = tx.ExecContext(ctx, `INSERT INTO billing_tasks(account_id,model,day,next_at,page_size,active_until) VALUES(?,?,?,?,COALESCE((SELECT page_size FROM billing_options WHERE account_id=?),20),?) ON CONFLICT(account_id,model,day) DO UPDATE SET active_until=MAX(billing_tasks.active_until,excluded.active_until)`, v.account, v.a.UpstreamModel, end.UTC().Format("2006-01-02"), now.Add(90*time.Second).Unix(), v.account, now.Add(billingCacheTTL).Unix()); err != nil {
 					return err
 				}
 			}
@@ -129,19 +129,26 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 }
 
 type BillingTask struct {
-	AccountID, SiteID           int64
-	Origin, BaseURL, Model, Day string
-	Page, PageSize, Total       int
-	HighestID                   int64
-	ScanCount                   int
-	NextAt                      int64
+	CheckpointTime, CheckpointID       int64
+	HeadTime, HeadID, TailTime, TailID int64
+	CursorVersion                      int64
+	Approximate                        bool
+	Lookback                           bool
+	Recent                             bool
+	AccountID, SiteID                  int64
+	Origin, BaseURL, Model, Day        string
+	Page, PageSize, Total              int
+	HighestID                          int64
+	ScanCount                          int
+	NextAt                             int64
 }
 
 func (s *Store) DueBillingTasks(ctx context.Context, now time.Time) ([]BillingTask, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT t.account_id,p.site_id,p.origin,s.base_url,t.model,t.day,t.page,t.page_size,t.total,t.highest_id,t.scan_count,t.next_at
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.account_id,p.site_id,p.origin,s.base_url,t.model,t.day,t.page,t.page_size,t.total,t.highest_id,t.scan_count,t.next_at,t.recent,
+ t.checkpoint_time,t.checkpoint_id,t.head_time,t.head_id,t.tail_time,t.tail_id,t.cursor_version,t.approximate,t.lookback
  FROM billing_tasks t JOIN billing_pending p ON p.account_id=t.account_id AND p.model=t.model AND (p.day=t.day OR p.day=date(t.day,'-1 day'))
  JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id
- WHERE p.status='pending' AND t.next_at<=? AND s.enabled=1 AND a.enabled=1 GROUP BY t.account_id,t.model,t.day ORDER BY t.next_at LIMIT 30`, now.Unix())
+ WHERE (p.status='pending' OR t.active_until>?) AND t.next_at<=? AND s.enabled=1 AND a.enabled=1 GROUP BY t.account_id,t.model,t.day ORDER BY t.next_at,t.account_id,t.model,t.day LIMIT 30`, now.Unix(), now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +156,8 @@ func (s *Store) DueBillingTasks(ctx context.Context, now time.Time) ([]BillingTa
 	items := []BillingTask{}
 	for rows.Next() {
 		var v BillingTask
-		if err = rows.Scan(&v.AccountID, &v.SiteID, &v.Origin, &v.BaseURL, &v.Model, &v.Day, &v.Page, &v.PageSize, &v.Total, &v.HighestID, &v.ScanCount, &v.NextAt); err != nil {
+		if err = rows.Scan(&v.AccountID, &v.SiteID, &v.Origin, &v.BaseURL, &v.Model, &v.Day, &v.Page, &v.PageSize, &v.Total, &v.HighestID, &v.ScanCount, &v.NextAt, &v.Recent,
+			&v.CheckpointTime, &v.CheckpointID, &v.HeadTime, &v.HeadID, &v.TailTime, &v.TailID, &v.CursorVersion, &v.Approximate, &v.Lookback); err != nil {
 			return nil, err
 		}
 		items = append(items, v)
@@ -263,99 +271,7 @@ func (s *Store) BillingReadFailed(ctx context.Context, t BillingTask, now time.T
 // ApplyBillingPage is atomic: store provider rows, exact-ID associations and the
 // next checkpoint together. No local budget/currency is altered by USD bills.
 func (s *Store) ApplyBillingPage(ctx context.Context, t BillingTask, records []domain.Sub2APIUsageRecord, total int, now time.Time) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	highest := t.HighestID
-	for _, r := range records {
-		if r.ID > highest {
-			highest = r.ID
-		}
-		raw, err := json.Marshal(r)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO billing_ledger(account_id,external_id,request_id,model,record) VALUES(?,?,?,?,?) ON CONFLICT(account_id,external_id) DO UPDATE SET record=excluded.record`, t.AccountID, r.ID, r.RequestID, r.Model, string(raw)); err != nil {
-			return err
-		}
-		// A same-ID collision is ambiguous. Never guess by time or model similarity.
-		rows, err := tx.QueryContext(ctx, "SELECT request_id,sequence FROM billing_pending WHERE account_id=? AND upstream_id=? AND model=? AND status='pending'", t.AccountID, r.RequestID, r.Model)
-		if err != nil {
-			return err
-		}
-		type match struct {
-			id  string
-			seq int
-		}
-		matches := []match{}
-		for rows.Next() {
-			var m match
-			if err = rows.Scan(&m.id, &m.seq); err != nil {
-				rows.Close()
-				return err
-			}
-			matches = append(matches, m)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return err
-		}
-		if len(matches) != 1 {
-			continue
-		}
-		m := matches[0]
-		b := domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", RequestID: r.RequestID, MatchedAt: now.UTC().Format(time.RFC3339Nano), Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheCreation: r.CacheCreation, ActualCostUSD: r.ActualCostUSD, ListedCostUSD: r.ListedCostUSD, QuotaUnits: r.QuotaUnits, CostSource: "actual_cost"}
-		if b.ActualCostUSD == nil && r.QuotaUnits != nil {
-			value := new(big.Rat).SetFrac(big.NewInt(*r.QuotaUnits), big.NewInt(500000)).FloatString(12)
-			b.ActualCostUSD = &value
-			b.CostSource = "quota_derived"
-		}
-		result, err := tx.ExecContext(ctx, "INSERT INTO billing_matches(account_id,external_id,request_id,sequence) VALUES(?,?,?,?) ON CONFLICT DO NOTHING", t.AccountID, r.ID, m.id, m.seq)
-		if err != nil {
-			return err
-		}
-		n, _ := result.RowsAffected()
-		if n != 1 {
-			continue
-		}
-		data, _ := json.Marshal(b)
-		if _, err = tx.ExecContext(ctx, "UPDATE billing_pending SET status='matched',billing=? WHERE request_id=? AND sequence=?", string(data), m.id, m.seq); err != nil {
-			return err
-		}
-	}
-	nextPage := t.Page + 1
-	next := now.Add(time.Minute).Unix()
-	scans := t.ScanCount
-	nextTotal := total
-	complete := t.Page*t.PageSize >= total
-	if complete {
-		nextPage = 1
-		scans++
-		next = now.Add(10 * time.Minute).Unix()
-		highest = 0
-		nextTotal = -1
-	}
-	if t.Page > 1 && (total < t.Total || len(records) == 0 || highest <= t.HighestID) {
-		nextPage = 1
-		highest = 0
-		nextTotal = -1
-		next = now.Add(15 * time.Minute).Unix()
-	}
-	checkpoint, err := tx.ExecContext(ctx, `UPDATE billing_tasks SET page=?,total=?,highest_id=?,scan_count=?,next_at=?,last_at=?,last_error='' WHERE account_id=? AND model=? AND day=? AND page=? AND page_size=?`, nextPage, nextTotal, highest, scans, next, now.Unix(), t.AccountID, t.Model, t.Day, t.Page, t.PageSize)
-	if err != nil {
-		return err
-	}
-	if n, _ := checkpoint.RowsAffected(); n != 1 {
-		return fmt.Errorf("billing checkpoint changed while fetching")
-	}
-	_, err = tx.ExecContext(ctx, "UPDATE billing_gates SET failures=0,last_error='' WHERE scope IN (?,?)", "origin:"+t.Origin, fmt.Sprintf("account:%d", t.AccountID))
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.applyIncrementalBillingPage(ctx, t, records, total, now)
 }
 
 func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) error {
@@ -520,6 +436,16 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 	}
 	for i := range items {
 		v := &items[i]
+		if err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM billing_ledger WHERE account_id=? AND expires_at>?`, v.AccountID, time.Now().Unix()).Scan(&v.CacheRecords); err != nil {
+			return nil, err
+		}
+		var boundary int64
+		if err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN page>1 THEN 1 ELSE 0 END),0),COALESCE(SUM(approximate),0),COALESCE(MAX(checkpoint_time),0) FROM billing_tasks WHERE account_id=?`, v.AccountID).Scan(&v.ScanningScopes, &v.ApproximateScopes, &boundary); err != nil {
+			return nil, err
+		}
+		if boundary > 0 {
+			v.CheckpointAt = time.Unix(0, boundary).UTC().Format(time.RFC3339Nano)
+		}
 		cutoff := time.Now().Add(-time.Hour).Unix()
 		if err = s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM billing_reads WHERE account_id=? AND at>?", v.AccountID, cutoff).Scan(&v.AccountReads); err != nil {
 			return nil, err
@@ -527,7 +453,7 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 		if err = s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM billing_reads WHERE origin=? AND at>?", origins[i], cutoff).Scan(&v.OriginReads); err != nil {
 			return nil, err
 		}
-		v.PageSize = 200
+		v.PageSize = 20
 		var size int
 		if err = s.DB.QueryRowContext(ctx, "SELECT page_size FROM billing_options WHERE account_id=?", v.AccountID).Scan(&size); err == nil {
 			v.PageSize = size
@@ -576,7 +502,7 @@ func (s *Store) SetAccountManagementCredential(ctx context.Context, id int64, pl
 }
 
 func (s *Store) SetBillingPageSize(ctx context.Context, id int64, size int) error {
-	if size != 200 && size != 500 && size != 1000 {
+	if size != 20 && size != 50 && size != 100 {
 		return fmt.Errorf("unsupported page size")
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -587,8 +513,8 @@ func (s *Store) SetBillingPageSize(ctx context.Context, id int64, size int) erro
 	if _, err = tx.ExecContext(ctx, `INSERT INTO billing_options(account_id,page_size) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET page_size=excluded.page_size`, id, size); err != nil {
 		return err
 	}
-	// Reset scan position when offset geometry changes; ID dedup makes it safe.
-	if _, err = tx.ExecContext(ctx, "UPDATE billing_tasks SET page=1,page_size=?,total=-1,highest_id=0 WHERE account_id=?", size, id); err != nil {
+	// Restart the in-flight sweep, retaining the committed time/ID boundary.
+	if _, err = tx.ExecContext(ctx, "UPDATE billing_tasks SET page=1,page_size=?,total=-1,highest_id=0,recent=0,head_time=0,head_id=0,tail_time=0,tail_id=0,lookback=0,cursor_version=cursor_version+1 WHERE account_id=? AND page_size<>?", size, id, size); err != nil {
 		return err
 	}
 	return tx.Commit()

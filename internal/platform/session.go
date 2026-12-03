@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"modelharbor/internal/domain"
+	"modelharbor/internal/jsonsafe"
 	"net/http"
 	"strings"
 	"time"
@@ -69,10 +70,10 @@ func sessionRequest(ctx context.Context, site domain.Site, path, token string, b
 		Code *int            `json:"code"`
 		Data json.RawMessage `json:"data"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Code == nil || *envelope.Code != 0 || len(envelope.Data) == 0 || string(envelope.Data) == "null" {
+	if jsonsafe.Unmarshal(raw, &envelope) != nil || envelope.Code == nil || *envelope.Code != 0 || len(envelope.Data) == 0 || string(envelope.Data) == "null" {
 		return errors.New("invalid session response")
 	}
-	if json.Unmarshal(envelope.Data, out) != nil {
+	if jsonsafe.Unmarshal(envelope.Data, out) != nil {
 		return errors.New("invalid session data")
 	}
 	return nil

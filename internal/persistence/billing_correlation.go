@@ -87,14 +87,14 @@ func (s *Store) migrateSub2APICorrelation() error {
 		if b.Status == "pending" {
 			// Re-scan corrected scopes without resetting origin/account protection.
 			if _, err = tx.Exec(`INSERT INTO billing_tasks(account_id,model,day,next_at,page_size)
- SELECT account_id,model,day,?,COALESCE((SELECT page_size FROM billing_options o WHERE o.account_id=p.account_id),200)
+ SELECT account_id,model,day,?,COALESCE((SELECT page_size FROM billing_options o WHERE o.account_id=p.account_id),20)
  FROM billing_pending p WHERE request_id=? AND sequence=?
  ON CONFLICT(account_id,model,day) DO UPDATE SET page=1,total=-1,highest_id=0,next_at=MAX(billing_tasks.next_at,excluded.next_at)`, now.Add(90*time.Second).Unix(), v.id, v.seq); err != nil {
 				return err
 			}
 			if end, e := time.Parse(time.RFC3339Nano, v.a.FinishedAt); e == nil {
 				if _, err = tx.Exec(`INSERT INTO billing_tasks(account_id,model,day,next_at,page_size)
- SELECT account_id,model,?, ?,COALESCE((SELECT page_size FROM billing_options o WHERE o.account_id=p.account_id),200)
+ SELECT account_id,model,?, ?,COALESCE((SELECT page_size FROM billing_options o WHERE o.account_id=p.account_id),20)
  FROM billing_pending p WHERE request_id=? AND sequence=? AND day<>?
  ON CONFLICT(account_id,model,day) DO UPDATE SET page=1,total=-1,highest_id=0,next_at=MAX(billing_tasks.next_at,excluded.next_at)`, end.UTC().Format("2006-01-02"), now.Add(90*time.Second).Unix(), v.id, v.seq, end.UTC().Format("2006-01-02")); err != nil {
 					return err

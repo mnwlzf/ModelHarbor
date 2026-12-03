@@ -48,6 +48,9 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 	if err := w.Store.SeedBillingPending(ctx, now); err != nil {
 		return err
 	}
+	if err := w.Store.MatchCachedBilling(ctx, now); err != nil {
+		return err
+	}
 	tasks, err := w.Store.DueBillingTasks(ctx, now)
 	if err != nil {
 		return err
@@ -86,7 +89,7 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 			client := platform.SiteClient(site, w.Client)
 			defer client.CloseIdleConnections()
 			var fetchErr error
-			page, fetchErr = platform.FetchSub2APIUsage(ctx, client, site.BaseURL, access, t.Model, t.Day, t.Page, t.PageSize)
+			page, fetchErr = platform.FetchSub2APIUsage(ctx, client, site.BaseURL, access, t.Model, t.Day, t.Page, t.PageSize, "time_desc")
 			var usageErr *platform.UsageFetchError
 			if errors.As(fetchErr, &usageErr) && usageErr.Code == "upstream_unauthorized" {
 				return platform.ErrManagementUnauthorized

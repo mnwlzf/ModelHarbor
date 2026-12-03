@@ -3,6 +3,7 @@ package protocol
 import (
 	"encoding/json"
 	"fmt"
+	"modelharbor/internal/jsonsafe"
 	"strings"
 )
 
@@ -205,7 +206,7 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 		return nil, nil
 	}
 	var o Obj
-	if json.Unmarshal([]byte(data), &o) != nil || o == nil {
+	if jsonsafe.Unmarshal([]byte(data), &o) != nil || o == nil {
 		return nil, fmt.Errorf("invalid SSE JSON")
 	}
 	typ := str(o["type"])

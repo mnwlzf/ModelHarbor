@@ -15,7 +15,7 @@ func TestSub2APIBillingUsesExactClientCorrelationHeader(t *testing.T) {
 		w.Header().Set("X-Client-Request-ID", "client-correlation-id")
 		success(w)
 	}, 1)
-	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10}`)
+	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
 	if w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
@@ -54,7 +54,7 @@ func TestMissingOrAmbiguousClientHeaderNeverUsesDiagnosticID(t *testing.T) {
 				}
 				success(w)
 			}, 1)
-			w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10}`)
+			w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
 			if w.Code != 200 {
 				t.Fatal(w.Code)
 			}

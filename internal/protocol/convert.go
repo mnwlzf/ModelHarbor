@@ -610,6 +610,9 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 	return o, nil
 }
 func ConvertRequest(from, to string, payload map[string]json.RawMessage) (map[string]json.RawMessage, error) {
+	if err := ValidateRequest(from, payload); err != nil {
+		return nil, err
+	}
 	if from == to {
 		return payload, nil
 	}

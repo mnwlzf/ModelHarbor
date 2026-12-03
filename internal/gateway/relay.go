@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+	"modelharbor/internal/jsonsafe"
 	protocolpkg "modelharbor/internal/protocol"
 )
 
@@ -166,7 +167,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		return result
 	}
 	var object map[string]json.RawMessage
-	if json.Unmarshal(body, &object) != nil || object == nil {
+	if jsonsafe.Unmarshal(body, &object) != nil || object == nil {
 		result.Code = "upstream_invalid_json"
 		return result
 	}
@@ -174,12 +175,11 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		result.Code = "upstream_error_envelope"
 		return result
 	}
-	result.Usage = ParseUsage(body, target, result.Usage)
 	validEnvelope := false
 	switch target {
 	case "chat":
-		var choices []json.RawMessage
-		validEnvelope = json.Unmarshal(object["choices"], &choices) == nil && choices != nil
+		var chat protocolpkg.Obj
+		validEnvelope = jsonsafe.Unmarshal(body, &chat) == nil && protocolpkg.ValidChatResponse(chat)
 	case "messages":
 		var typ string
 		var content []json.RawMessage
@@ -205,6 +205,8 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 			return result
 		}
 	}
+	// Usage from an invalid envelope is not evidence that a request cost zero.
+	result.Usage = ParseUsage(body, target, result.Usage)
 	if target != protocol {
 		converted, err := protocolpkg.ConvertResponse(target, protocol, publicModel, body)
 		if err != nil {
@@ -213,7 +215,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		}
 		body = converted
 		object = nil
-		_ = json.Unmarshal(body, &object)
+		_ = jsonsafe.Unmarshal(body, &object)
 	}
 	if _, ok := object["model"]; ok {
 		object["model"], _ = json.Marshal(publicModel)
@@ -274,7 +276,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 		data := strings.Join(dataLines, "\n")
 		if len(dataLines) > 0 && data != "[DONE]" {
 			var obj map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(data), &obj); err != nil || obj == nil {
+			if err := jsonsafe.Unmarshal([]byte(data), &obj); err != nil || obj == nil {
 				return errors.New("invalid stream event")
 			}
 			var typ string

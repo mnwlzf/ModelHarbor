@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+	"modelharbor/internal/jsonsafe"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 	protocolpkg "modelharbor/internal/protocol"
+	"modelharbor/internal/requestauth"
 	"modelharbor/internal/secure"
 )
 
@@ -47,33 +49,7 @@ func proxyError(w http.ResponseWriter, protocol string, status int, code string)
 	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "gateway_error", "code": code, "message": code}})
 }
 func downstreamCredential(r *http.Request) (string, bool) {
-	bearer := r.Header.Get("Authorization")
-	key := r.Header.Get("x-api-key")
-	if google := r.Header.Get("x-goog-api-key"); google != "" {
-		if key != "" && key != google {
-			return "", false
-		}
-		key = google
-	}
-	if strings.HasPrefix(r.URL.Path, "/v1beta/") {
-		if query := r.URL.Query().Get("key"); query != "" {
-			if key != "" && key != query {
-				return "", false
-			}
-			key = query
-		}
-	}
-	if bearer != "" {
-		if !strings.HasPrefix(bearer, "Bearer ") {
-			return "", false
-		}
-		bearer = strings.TrimPrefix(bearer, "Bearer ")
-		if key != "" && key != bearer {
-			return "", false
-		}
-		key = bearer
-	}
-	return key, key != "" && len(key) <= 8192 && !strings.ContainsAny(key, "\r\n")
+	return requestauth.Credential(r, true, strings.HasPrefix(r.URL.Path, "/v1beta/"))
 }
 func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	protocol := map[string]string{"/v1/chat/completions": "chat", "/v1/messages": "messages", "/v1/responses": "responses"}[r.URL.Path]
@@ -106,7 +82,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var payload map[string]json.RawMessage
-	if json.Unmarshal(raw, &payload) != nil || payload == nil {
+	if jsonsafe.Unmarshal(raw, &payload) != nil || payload == nil {
 		proxyError(w, protocol, 400, "invalid_json")
 		return
 	}
@@ -197,6 +173,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if !textCostOnly(raw) {
 		proxyError(w, protocol, 400, "non_token_feature_not_supported")
+		return
+	}
+	if err := protocolpkg.ValidateRequest(protocol, payload); err != nil {
+		proxyError(w, protocol, 400, "invalid_conversation")
 		return
 	}
 	routes, err := e.Store.Routes(r.Context())

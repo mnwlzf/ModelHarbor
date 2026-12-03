@@ -124,7 +124,7 @@ func run() bool {
 		{"duplicate model fields rejected", `{"model":"forbidden","model":"public","max_tokens":8,"messages":[{"role":"user","content":"hello"}]}`, "chat", "ok", 400, nil},
 		{"duplicate output cap rejected", `{"model":"public","max_tokens":999999,"max_tokens":8,"messages":[{"role":"user","content":"hello"}]}`, "chat", "ok", 400, nil},
 		{"wrong messages type rejected", `{"model":"public","max_tokens":8,"messages":42}`, "chat", "ok", 400, nil},
-		{"missing messages rejected", `{"model":"public","max_tokens":8,"messages":[{"role":"user","content":"hello"}]}`, "chat", "ok", 400, nil},
+		{"missing messages rejected", `{"model":"public","max_tokens":8}`, "chat", "ok", 400, nil},
 		{"duplicate auth rejected", `{"model":"public","max_tokens":8,"messages":[{"role":"user","content":"hello"}]}`, "chat", "ok", 401, http.Header{"Authorization": {"Bearer " + key, "Bearer invalid"}}},
 	}
 	for _, tc := range cases {
@@ -161,18 +161,18 @@ func run() bool {
 	}
 	// Provider contract tests: synthetic data only, no real credentials.
 	for _, tc := range []struct{ name, payload string }{
-		{"usage missing total", `{"code":0,"data":{"items":[],"page":1,"page_size":200}}`},
-		{"usage total null", `{"code":0,"data":{"items":[],"total":null,"page":1,"page_size":200}}`},
-		{"usage inconsistent pages", `{"code":0,"data":{"items":[],"total":0,"page":1,"page_size":200,"pages":12}}`},
-		{"usage duplicate total", `{"code":0,"data":{"items":[],"total":50,"total":0,"page":1,"page_size":200}}`},
-		{"usage negative tokens", `{"code":0,"data":{"items":[{"id":1,"request_id":"client:id","model":"m","created_at":"2026-12-03T09:00:00Z","input_tokens":-1}],"total":1,"page":1,"page_size":200}}`},
+		{"usage missing total", `{"code":0,"data":{"items":[],"page":1,"page_size":20}}`},
+		{"usage total null", `{"code":0,"data":{"items":[],"total":null,"page":1,"page_size":20}}`},
+		{"usage inconsistent pages", `{"code":0,"data":{"items":[],"total":0,"page":1,"page_size":20,"pages":12}}`},
+		{"usage duplicate total", `{"code":0,"data":{"items":[],"total":50,"total":0,"page":1,"page_size":20}}`},
+		{"usage negative tokens", `{"code":0,"data":{"items":[{"id":1,"request_id":"client:id","model":"m","created_at":"2026-12-03T09:00:00Z","input_tokens":-1}],"total":1,"page":1,"page_size":20}}`},
 	} {
 		raw := tc.payload
 		u := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, raw)
 		}))
-		_, er := platform.FetchSub2APIUsage(ctx, u.Client(), u.URL, "fake-management", "m", "2026-12-03", 1, 200)
+		_, er := platform.FetchSub2APIUsage(ctx, u.Client(), u.URL, "fake-management", "m", "2026-12-03", 1, 20)
 		u.Close()
 		f := finding{Name: tc.name, Expected: "reject ambiguous or incomplete provider contract", Pass: er != nil}
 		if er != nil {

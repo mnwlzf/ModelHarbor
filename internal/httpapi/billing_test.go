@@ -39,7 +39,7 @@ func TestBillingAdminReadsAreLocalAndCredentialDoesNotLeak(t *testing.T) {
 	if err != nil || credential != "account-management-private" {
 		t.Fatal(err)
 	}
-	if w := call(h, "PUT", base+"/accounts/1/billing-options", `{"pageSize":500}`, "test-admin-token"); w.Code != 200 {
+	if w := call(h, "PUT", base+"/accounts/1/billing-options", `{"pageSize":50}`, "test-admin-token"); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if w := call(h, "PUT", base+"/accounts/1/billing-options", `{"pageSize":5000}`, "test-admin-token"); w.Code != 400 {
@@ -51,7 +51,7 @@ func TestBillingAdminReadsAreLocalAndCredentialDoesNotLeak(t *testing.T) {
 	for i := 0; i < 3; i++ {
 		w := call(h, "GET", base+"/billing-sync", "", "test-admin-token")
 		var items []domain.BillingSyncAccount
-		if json.Unmarshal(w.Body.Bytes(), &items) != nil || w.Code != 200 || len(items) != 1 || items[0].PageSize != 500 || strings.Contains(w.Body.String(), "account-management-private") {
+		if json.Unmarshal(w.Body.Bytes(), &items) != nil || w.Code != 200 || len(items) != 1 || items[0].PageSize != 50 || strings.Contains(w.Body.String(), "account-management-private") {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}

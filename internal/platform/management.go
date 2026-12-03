@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"modelharbor/internal/jsonsafe"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -186,10 +187,10 @@ func (c *managementClient) get(ctx context.Context, path string, out any) error 
 		Code *int            `json:"code"`
 		Data json.RawMessage `json:"data"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Code == nil || *envelope.Code != 0 || len(envelope.Data) == 0 {
+	if jsonsafe.Unmarshal(raw, &envelope) != nil || envelope.Code == nil || *envelope.Code != 0 || len(envelope.Data) == 0 {
 		return fmt.Errorf("Sub2API 管理响应格式或状态无效")
 	}
-	if err := json.Unmarshal(envelope.Data, out); err != nil {
+	if err := jsonsafe.Unmarshal(envelope.Data, out); err != nil {
 		return fmt.Errorf("Sub2API 管理数据格式不兼容")
 	}
 	return nil
@@ -212,7 +213,7 @@ func managementList[T any](ctx context.Context, c *managementClient, path string
 		}
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) > 0 && trimmed[0] == '[' && allowArray && page == 1 {
-			if json.Unmarshal(raw, &out) != nil || out == nil || len(out) > 10000 {
+			if jsonsafe.Unmarshal(raw, &out) != nil || out == nil || len(out) > 10000 {
 				return nil, fmt.Errorf("Sub2API 分组列表无效")
 			}
 			return out, nil
@@ -224,7 +225,7 @@ func managementList[T any](ctx context.Context, c *managementClient, path string
 			Size  *int `json:"page_size"`
 			Pages *int `json:"pages"`
 		}
-		if json.Unmarshal(raw, &data) != nil || data.Items == nil || data.Total == nil || data.Page == nil || data.Size == nil || *data.Total < 0 || *data.Total > 10000 || *data.Page != page || *data.Size < 1 || *data.Size > 1000 {
+		if jsonsafe.Unmarshal(raw, &data) != nil || data.Items == nil || data.Total == nil || data.Page == nil || data.Size == nil || *data.Total < 0 || *data.Total > 10000 || *data.Page != page || *data.Size < 1 || *data.Size > 1000 {
 			return nil, fmt.Errorf("Sub2API 分页元数据不完整")
 		}
 		total, size := *data.Total, *data.Size

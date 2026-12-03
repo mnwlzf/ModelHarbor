@@ -37,8 +37,8 @@ func (s *Server) billingOptions(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.PageSize != 200 && in.PageSize != 500 && in.PageSize != 1000 {
-		problem(w, 400, "invalid_page_size", "请选择每页 200、500 或 1000 条")
+	if in.PageSize != 20 && in.PageSize != 50 && in.PageSize != 100 {
+		problem(w, 400, "invalid_page_size", "请选择每页 20、50 或 100 条")
 		return
 	}
 	if err := s.Store.SetBillingPageSize(r.Context(), id, in.PageSize); err != nil {

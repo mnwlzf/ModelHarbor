@@ -72,7 +72,7 @@ try {
  Check '错误 HTTP 方法' GET '/v1/chat/completions' $null @(404) $dh
  foreach($raw in @('','{','null','[]','true','{} {}')) {Check "转发非法 JSON [$raw]" POST '/v1/chat/completions' $raw @(400) $dh}
  foreach($m in @($null,'','bad model',"bad`nmodel",123)) {Check '非法模型名称或类型' POST '/v1/chat/completions' @{model=$m;max_tokens=8} @(400) $dh}
- Check '越权模型路由' POST '/v1/chat/completions' @{model='test-ds-deepseek-v4.1-flash';max_tokens=8} @(403) $dh
+ Check '越权模型路由' POST '/v1/chat/completions' @{model='test-ds-deepseek-v4.1-flash';max_tokens=8;messages=$chat.messages} @(403) $dh
  Check 'SQL 字符串不被当作路由' POST '/v1/chat/completions' @{model="x' OR 1=1 --";max_tokens=8} @(400,403) $dh
  Check 'stream 类型错误' POST '/v1/chat/completions' @{model=$chat.model;max_tokens=8;stream='true'} @(400) $dh
  foreach($n in @(0,-1,1000001,1.5,'eight')) {Check "输出上限非法 $n" POST '/v1/chat/completions' @{model=$chat.model;max_tokens=$n} @(400) $dh}

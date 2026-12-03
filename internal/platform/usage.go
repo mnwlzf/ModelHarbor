@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+	"modelharbor/internal/jsonsafe"
 )
 
 type UsageFetchError struct {
@@ -28,18 +29,30 @@ type Sub2APIUsagePage struct {
 	Total, Page, PageSize int
 }
 
-func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, management, model, day string, page, size int) (Sub2APIUsagePage, error) {
+func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, management, model, day string, page, size int, sorting ...string) (Sub2APIUsagePage, error) {
 	result := Sub2APIUsagePage{}
 	normalized, err := NormalizeURL(base)
 	if err != nil {
 		return result, &UsageFetchError{Code: "invalid_site", Pause: true}
 	}
-	if page < 1 || size < 1 || size > 1000 {
+	if page < 1 || page > 1000000 || size < 1 || size > 100 {
 		return result, fmt.Errorf("invalid pagination")
+	}
+	order := "asc"
+	if len(sorting) > 0 {
+		order = sorting[0]
+	}
+	timeOrder := order == "time_desc"
+	if order != "asc" && order != "desc" && !timeOrder {
+		return result, fmt.Errorf("invalid sorting")
+	}
+	sortBy := "id"
+	if timeOrder {
+		sortBy, order = "created_at", "desc"
 	}
 	u, _ := url.Parse(normalized)
 	u.Path = strings.TrimRight(u.Path, "/") + "/api/v1/usage"
-	q := url.Values{"page": {strconv.Itoa(page)}, "page_size": {strconv.Itoa(size)}, "sort_by": {"id"}, "sort_order": {"asc"}, "model": {model}, "start_date": {day}, "end_date": {day}, "timezone": {"UTC"}}
+	q := url.Values{"page": {strconv.Itoa(page)}, "page_size": {strconv.Itoa(size)}, "sort_by": {sortBy}, "sort_order": {order}, "model": {model}, "start_date": {day}, "end_date": {day}, "timezone": {"UTC"}}
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
@@ -76,28 +89,45 @@ func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, managemen
 		return result, &UsageFetchError{Code: "upstream_defense_or_invalid_response", Pause: true, Retry: time.Hour}
 	}
 	raw, err := io.ReadAll(io.LimitReader(response.Body, 8*1024*1024+1))
-	if err != nil || len(raw) > 8*1024*1024 {
+	if err != nil {
+		return result, &UsageFetchError{Code: "upstream_response_read_failed", Retry: 5 * time.Minute}
+	}
+	if len(raw) > 8*1024*1024 {
 		return result, &UsageFetchError{Code: "upstream_response_too_large", Retry: 15 * time.Minute}
 	}
 	var envelope struct {
 		Code *int `json:"code"`
 		Data struct {
 			Items []json.RawMessage `json:"items"`
-			Total int               `json:"total"`
-			Page  int               `json:"page"`
-			Size  int               `json:"page_size"`
-			Pages int               `json:"pages"`
+			Total *int              `json:"total"`
+			Page  *int              `json:"page"`
+			Size  *int              `json:"page_size"`
+			Pages json.RawMessage   `json:"pages"`
 		} `json:"data"`
 	}
-	if json.Unmarshal(raw, &envelope) != nil || envelope.Code == nil || *envelope.Code != 0 || envelope.Data.Items == nil {
+	if jsonsafe.Unmarshal(raw, &envelope) != nil || envelope.Code == nil || *envelope.Code != 0 || envelope.Data.Items == nil {
 		return result, &UsageFetchError{Code: "upstream_invalid_usage_payload", Pause: true}
 	}
 	d := envelope.Data
-	if d.Page != page || d.Size != size || d.Total < 0 || len(d.Items) > size || len(d.Items) != min(size, max(0, d.Total-(page-1)*size)) {
+	if d.Page == nil || d.Size == nil || d.Total == nil || *d.Page != page || *d.Size != size || *d.Total < 0 || len(d.Items) > size || len(d.Items) != min(size, max(0, *d.Total-(page-1)*size)) {
 		return result, &UsageFetchError{Code: "upstream_invalid_pagination", Retry: 15 * time.Minute}
 	}
-	result = Sub2APIUsagePage{Records: []domain.Sub2APIUsageRecord{}, Total: d.Total, Page: d.Page, PageSize: d.Size}
+	if len(d.Pages) > 0 {
+		var pages *int
+		expected := *d.Total / size
+		if *d.Total%size != 0 {
+			expected++
+		}
+		if expected == 0 {
+			expected = 1
+		}
+		if json.Unmarshal(d.Pages, &pages) != nil || pages == nil || *pages != expected {
+			return result, &UsageFetchError{Code: "upstream_invalid_pagination", Retry: 15 * time.Minute}
+		}
+	}
+	result = Sub2APIUsagePage{Records: []domain.Sub2APIUsageRecord{}, Total: *d.Total, Page: *d.Page, PageSize: *d.Size}
 	last := int64(0)
+	var lastAt time.Time
 	ids := map[int64]bool{}
 	for _, raw := range d.Items {
 		var row map[string]json.RawMessage
@@ -109,15 +139,18 @@ func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, managemen
 		_ = json.Unmarshal(row["request_id"], &r.RequestID)
 		_ = json.Unmarshal(row["model"], &r.Model)
 		_ = json.Unmarshal(row["created_at"], &r.CreatedAt)
-		if r.ID <= 0 || ids[r.ID] || r.ID <= last || r.Model != model || len(r.RequestID) > 512 {
+		if r.ID <= 0 || ids[r.ID] || !timeOrder && last > 0 && (order == "asc" && r.ID <= last || order == "desc" && r.ID >= last) || r.Model != model || len(r.RequestID) > 512 {
 			return result, &UsageFetchError{Code: "upstream_invalid_usage_record", Pause: true}
 		}
-		last = r.ID
 		ids[r.ID] = true
 		at, e := time.Parse(time.RFC3339Nano, r.CreatedAt)
-		if e != nil || at.UTC().Format("2006-01-02") != day {
+		if e != nil || at.Year() < 2000 || at.Year() > 2200 || at.UTC().Format("2006-01-02") != day {
 			return result, &UsageFetchError{Code: "upstream_ignored_date_filter", Pause: true}
 		}
+		if timeOrder && last > 0 && (at.After(lastAt) || at.Equal(lastAt) && r.ID >= last) {
+			return result, &UsageFetchError{Code: "upstream_invalid_usage_record", Pause: true}
+		}
+		last, lastAt = r.ID, at
 		read := func(name string) (*int64, error) {
 			value := row[name]
 			if value == nil || string(value) == "null" {

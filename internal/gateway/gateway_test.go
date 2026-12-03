@@ -186,7 +186,7 @@ func TestRateLimitDoesNotRotateSiblingKeysOfSameAccount(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := invoke(e, key, "/v1/chat/completions", `{"model":"siblings","max_tokens":10}`)
+	w := invoke(e, key, "/v1/chat/completions", `{"model":"siblings","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
 	if w.Code != 200 || calls.Load() != 2 {
 		t.Fatalf("%d %d %s", w.Code, calls.Load(), w.Body.String())
 	}
@@ -245,9 +245,9 @@ func TestNoRetryAfterStreamOutputOrAmbiguousFailure(t *testing.T) {
 					_, _ = io.WriteString(w, "not json")
 				}
 			}, 2)
-			body := `{"model":"public","max_tokens":10}`
+			body := `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`
 			if mode == "stream" {
-				body = `{"model":"public","max_tokens":10,"stream":true}`
+				body = `{"model":"public","max_tokens":10,"stream":true,"messages":[{"role":"user","content":"hello"}]}`
 			}
 			w := invoke(e, key, "/v1/chat/completions", body)
 			if calls.Load() != 1 {
@@ -284,9 +284,9 @@ func TestProtocolsStreamingUsageAndPublicModel(t *testing.T) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = io.WriteString(w, c.wire)
 			}, 1)
-			body := `{"model":"public","max_tokens":30,"stream":true}`
+			body := `{"model":"public","max_tokens":30,"stream":true,"messages":[{"role":"user","content":"hello"}]}`
 			if c.protocol == "responses" {
-				body = `{"model":"public","max_output_tokens":30,"stream":true}`
+				body = `{"model":"public","max_output_tokens":30,"stream":true,"input":"hello"}`
 			}
 			w := invoke(e, key, c.path, body)
 			d := lastDetail(t, e)
@@ -319,13 +319,15 @@ func TestBudgetAtomicReservationAndRestartRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	done := make(chan *httptest.ResponseRecorder, 1)
-	go func() { done <- invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10}`) }()
+	go func() {
+		done <- invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
+	}()
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("did not start")
 	}
-	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10}`)
+	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
 	if w.Code == 200 || calls.Load() != 1 {
 		t.Fatal("budget overspent", w.Code, calls.Load())
 	}
@@ -376,24 +378,27 @@ func TestKeyConcurrencyRPMRevokeAndStatefulRejection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := invoke(e, key, "/v1/responses", `{"model":"public","previous_response_id":"resp_other_account","max_output_tokens":10}`); w.Code != 400 {
+	if w := invoke(e, key, "/v1/responses", `{"model":"public","previous_response_id":"resp_other_account","max_output_tokens":10,"input":"hello"}`); w.Code != 400 {
 		t.Fatal(w.Code)
 	}
 	done := make(chan bool)
-	go func() { invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10}`); close(done) }()
+	go func() {
+		invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
+		close(done)
+	}()
 	<-entered
-	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10}`); w.Code != 429 {
+	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`); w.Code != 429 {
 		t.Fatal(w.Code)
 	}
 	close(release)
 	<-done
-	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10}`); w.Code != 429 {
+	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`); w.Code != 429 {
 		t.Fatal("rpm", w.Code)
 	}
 	if err = e.Store.SetDownstreamState(context.Background(), p.ID, nil, true); err != nil {
 		t.Fatal(err)
 	}
-	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10}`); w.Code != 401 {
+	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`); w.Code != 401 {
 		t.Fatal("revoke", w.Code)
 	}
 }
@@ -437,9 +442,9 @@ func TestNonStreamingMessagesResponsesAndCancellation(t *testing.T) {
 	for _, c := range []struct{ path, body string }{{"/v1/messages", `{"type":"message","model":"actual","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":2,"output_tokens":3}}`}, {"/v1/responses", `{"object":"response","status":"completed","model":"actual","output":[],"usage":{"input_tokens":2,"output_tokens":3}}`}} {
 		t.Run(c.path, func(t *testing.T) {
 			e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, c.body) }, 1)
-			body := `{"model":"public","max_tokens":20}`
+			body := `{"model":"public","max_tokens":20,"messages":[{"role":"user","content":"hello"}]}`
 			if c.path == "/v1/responses" {
-				body = `{"model":"public","max_output_tokens":20}`
+				body = `{"model":"public","max_output_tokens":20,"input":"hello"}`
 			}
 			w := invoke(e, key, c.path, body)
 			if w.Code != 200 || strings.Contains(w.Body.String(), `"actual"`) {
@@ -463,7 +468,7 @@ func TestNonStreamingMessagesResponsesAndCancellation(t *testing.T) {
 			close(stopped)
 		}, 1)
 		ctx, cancel := context.WithCancel(context.Background())
-		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"public","max_tokens":10,"stream":true}`)).WithContext(ctx)
+		req := httptest.NewRequest("POST", "/v1/chat/completions", strings.NewReader(`{"model":"public","max_tokens":10,"stream":true,"messages":[{"role":"user","content":"hello"}]}`)).WithContext(ctx)
 		req.Header.Set("Authorization", "Bearer "+key)
 		done := make(chan bool)
 		go func() { e.ServeHTTP(httptest.NewRecorder(), req); close(done) }()
@@ -519,7 +524,7 @@ func TestAmbiguousFailureCoolsChannelForNextRequestWithoutReplaying(t *testing.T
 		backup.Add(1)
 		success(w)
 	}, 2)
-	body := `{"model":"public","max_tokens":20}`
+	body := `{"model":"public","max_tokens":20,"messages":[{"role":"user","content":"hello"}]}`
 	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != 502 || first.Load() != 1 || backup.Load() != 0 {
 		t.Fatal("ambiguous request replayed", w.Code, first.Load(), backup.Load())
 	}
