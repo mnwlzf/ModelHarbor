@@ -18,6 +18,7 @@ import (
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
+	"modelharbor/internal/qqbot"
 	"modelharbor/internal/routing"
 	"modelharbor/internal/secure"
 	"modelharbor/web"
@@ -27,6 +28,7 @@ type Server struct {
 	Store     *persistence.Store
 	TokenHash string
 	Logger    *slog.Logger
+	QQBot     *qqbot.Client
 }
 
 func (s *Server) Handler() http.Handler {
@@ -40,6 +42,8 @@ func (s *Server) Handler() http.Handler {
 	})
 	admin := http.NewServeMux()
 	admin.HandleFunc("GET /status", s.status)
+	admin.HandleFunc("GET /qqbot", s.qqBotStatus)
+	admin.HandleFunc("POST /qqbot/discover", s.discoverQQBot)
 	admin.HandleFunc("GET /sites", s.sites)
 	admin.HandleFunc("POST /sites", s.createSite)
 	admin.HandleFunc("PATCH /sites/{id}", s.toggleSite)

@@ -10,6 +10,7 @@
 - 对外模型路由明确绑定具体账号 Key，支持多候选配置、顺位与轮询策略保存、逐层启停解释和配置预演。
 - 独立分页采集内核：明确终止条件、循环游标防护、页数保护、事务检查点、跨任务幂等去重、失败续采与完整性状态。
 - React 管理台：登录、总览、站点、路由工作台、日志采集任务列表。
+- 独立 QQ/NapCat 发信渠道：默认关闭，支持账号/好友/群发现与可复用的群聊、私聊纯文本发送接口，不绑定业务通知。见 [NapCat 接入说明](docs/qqbot-napcat.md)。
 
 ## 运行（Windows）
 
@@ -40,6 +41,8 @@ Compose 默认只开放本机端口。运行镜像的用户为非 root；数据�
 | `MODELHARBOR_ADDRESS` | `127.0.0.1:18080` | 监听地址 |
 | `MODELHARBOR_DATA_DIR` | `./data` | 独立数据目录 |
 | `MODELHARBOR_ADMIN_TOKEN` | 首次随机生成并写入 `admin.token` | 管理员令牌，显式设置至少 24 字符 |
+| `MODELHARBOR_NAPCAT_URL` | 空（关闭） | NapCat OneBot v11 正向 HTTP 地址 |
+| `MODELHARBOR_NAPCAT_TOKEN` | 空 | NapCat HTTP 访问令牌，与管理员令牌独立 |
 
 必须同时保留数据库与 `master.key`，丢失主密钥无法恢复上游凭证。当前预览版请停止服务后备份整个数据目录，不能仅在运行时复制主数据库文件而遗漏 WAL。使用独立临时目录进行测试，不连接旧 Metapi 的数据库。
 

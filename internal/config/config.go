@@ -12,10 +12,12 @@ type Config struct {
 	Address    string
 	DataDir    string
 	AdminToken string
+	NapCatURL string
+	NapCatToken string
 }
 
 func Load() (Config, error) {
-	c := Config{Address: value("MODELHARBOR_ADDRESS", "127.0.0.1:18080"), DataDir: value("MODELHARBOR_DATA_DIR", "./data"), AdminToken: os.Getenv("MODELHARBOR_ADMIN_TOKEN")}
+	c := Config{Address: value("MODELHARBOR_ADDRESS", "127.0.0.1:18080"), DataDir: value("MODELHARBOR_DATA_DIR", "./data"), AdminToken: os.Getenv("MODELHARBOR_ADMIN_TOKEN"), NapCatURL: os.Getenv("MODELHARBOR_NAPCAT_URL"), NapCatToken: os.Getenv("MODELHARBOR_NAPCAT_TOKEN")}
 	if _, _, err := net.SplitHostPort(c.Address); err != nil {
 		return c, fmt.Errorf("MODELHARBOR_ADDRESS must be host:port: %w", err)
 	}
