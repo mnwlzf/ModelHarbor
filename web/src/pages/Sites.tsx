@@ -3,6 +3,7 @@ import { App, Alert, Button, Drawer, Empty, Form, Input, Modal, Select, Space, S
 import { ApiOutlined, KeyOutlined, PlusOutlined, ReloadOutlined, TeamOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Site, type Account, type AccountToken } from '../api';
+import ModelPanel from './TokenModels';
 
 export default function Sites() {
   const [open, setOpen] = useState(false);
@@ -39,7 +40,7 @@ export default function Sites() {
           { title: '操作', render: (_, site) => <Button type="link" icon={<TeamOutlined />} onClick={() => setSelected(site)}>管理账号与 Key</Button> },
         ]} />
     </div>
-    <Alert className="section-note" type="info" showIcon title="站点 → 账号 → 上游 Key" description="站点只保存地址和平台。账号管理自己的会话凭证与多个调用 Key；模型读取和路由绑定到具体 Key。停用站点或账号会阻止其所有 Key 参与路由，不会改写 Key 自身的开关。" />
+    <Alert className="section-note" type="info" showIcon title="站点 → 账号 → 上游 Key" description="站点只保存地址和平台，账号管理自己的凭证和 Key。每个 Key 有独立模型目录与禁用名单，可先排除已下架模型再刷新目录，避免后续无效探测；停用上级不会改写下级开关。" />
     <Drawer title="添加上游站点" open={open} onClose={() => setOpen(false)} width={480} destroyOnHidden>
       <Form form={form} layout="vertical" initialValues={{ platform: 'sub2api' }} onFinish={v => create.mutate(v)}>
         <Form.Item name="name" label="站点名称" rules={[{ required: true, message: '请填写站点名称' }, { max: 100 }]}><Input placeholder="例如：主力订阅站" /></Form.Item>
@@ -105,8 +106,7 @@ function AccountPanel({ site }: { site: Site }) {
 
 function KeyPanel({ account, site }: { account: Account; site: Site }) {
   const [open, setOpen] = useState(false);
-  const [testing, setTesting] = useState<number | null>(null);
-  const [models, setModels] = useState<{ name: string; items: string[] } | null>(null);
+  const [selectedKey, setSelectedKey] = useState<AccountToken | null>(null);
   const [form] = Form.useForm();
   const { message } = App.useApp();
   const client = useQueryClient();
@@ -127,12 +127,6 @@ function KeyPanel({ account, site }: { account: Account; site: Site }) {
     mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) => api('/tokens/' + id, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
     onSuccess: refresh, onError: e => message.error(e.message),
   });
-  const discover = async (key: AccountToken) => {
-    setTesting(key.id);
-    try { const result = await api<{ models: string[] }>('/tokens/' + key.id + '/models', { method: 'POST' }); setModels({ name: key.name, items: result.models }); }
-    catch (e) { message.error((e as Error).message); }
-    finally { setTesting(null); }
-  };
   return <>
     <Alert type={site.enabled && account.enabled ? 'info' : 'warning'} showIcon
       title={site.name + ' / ' + account.name}
@@ -145,7 +139,7 @@ function KeyPanel({ account, site }: { account: Account; site: Site }) {
         { title: 'Key 名称', render: (_, key) => <Space>{key.name}{key.isDefault && <Tag>默认</Tag>}</Space> },
         { title: '调用密钥', render: (_, key) => <Tag color={key.hasKey ? 'green' : 'orange'}>{key.hasKey ? '已加密保存' : '需补充'}</Tag> },
         { title: 'Key 状态', render: (_, key) => <Switch checked={key.enabled} loading={toggle.isPending} onChange={enabled => toggle.mutate({ id: key.id, enabled })} /> },
-        { title: '操作', render: (_, key) => <Button type="link" icon={<ApiOutlined />} disabled={!site.enabled || !account.enabled || !key.enabled || !key.hasKey} loading={testing === key.id} onClick={() => discover(key)}>读取模型</Button> },
+        { title: '操作', render: (_, key) => <Button type="link" icon={<ApiOutlined />} onClick={() => setSelectedKey(key)}>管理模型</Button> },
       ]} />
     <Modal title="添加上游 Key" open={open} onCancel={() => setOpen(false)} onOk={() => form.submit()} confirmLoading={create.isPending} okText="保存 Key">
       <Form form={form} layout="vertical" initialValues={{ isDefault: !keys.data?.length }} onFinish={v => create.mutate(v)}>
@@ -155,8 +149,8 @@ function KeyPanel({ account, site }: { account: Account; site: Site }) {
         <Alert type="info" title="保存后不回显完整密钥" description="默认 Key 只是账号内的默认标记。路由仍明确绑定选定的 Key，切换默认不会改写现有路由。" />
       </Form>
     </Modal>
-    <Modal title={(models?.name ?? '') + ' · 模型目录'} open={!!models} onCancel={() => setModels(null)} footer={<Button onClick={() => setModels(null)}>关闭</Button>}>
-      <div className="model-tags">{models?.items.length ? models.items.map(m => <Tag key={m}>{m}</Tag>) : <Empty description="该 Key 未返回可用模型" />}</div>
-    </Modal>
+    <Drawer title={(selectedKey?.name ?? '') + ' · 模型管理'} width={920} open={!!selectedKey} onClose={() => setSelectedKey(null)} destroyOnHidden>
+      {selectedKey && <ModelPanel key={selectedKey.id} token={keys.data?.find(k => k.id === selectedKey.id) ?? selectedKey} active={site.enabled && account.enabled} />}
+    </Drawer>
   </>;
 }

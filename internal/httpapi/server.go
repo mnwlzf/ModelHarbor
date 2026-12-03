@@ -53,7 +53,10 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /accounts/{id}/tokens", s.accountTokens)
 	admin.HandleFunc("POST /accounts/{id}/tokens", s.createAccountToken)
 	admin.HandleFunc("PATCH /tokens/{id}", s.toggleAccountToken)
+	admin.HandleFunc("GET /tokens/{id}/models", s.storedModels)
 	admin.HandleFunc("POST /tokens/{id}/models", s.models)
+	admin.HandleFunc("PATCH /tokens/{id}/models", s.toggleModels)
+	admin.HandleFunc("GET /tokens/{id}/probe-targets", s.probeTargets)
 	admin.HandleFunc("GET /routes", s.routes)
 	admin.HandleFunc("POST /routes", s.createRoute)
 	admin.HandleFunc("POST /routes/{id}/preview", s.preview)
@@ -354,6 +357,20 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var in struct {
+		EnableNew bool `json:"enableNew"`
+	}
+	// Empty bodies remain compatible with the original discovery endpoint.
+	r.Body = http.MaxBytesReader(w, r.Body, 1024*1024)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(&in); err != nil && err != io.EOF {
+		problem(w, 400, "invalid_json", "请求内容无效")
+		return
+	} else if err == nil && d.Decode(&struct{}{}) != io.EOF {
+		problem(w, 400, "invalid_json", "请求只能包含一个 JSON 对象")
+		return
+	}
 	site, account, token, key, e := s.Store.TokenCredential(r.Context(), id)
 	if errors.Is(e, sql.ErrNoRows) {
 		problem(w, 404, "account_token_not_found", "账号 Key 不存在")
@@ -370,6 +387,103 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	items, e := platform.Models(r.Context(), site.BaseURL, key)
 	if e != nil {
 		problem(w, 502, "upstream_models_failed", e.Error())
+		return
+	}
+	entries, e := s.Store.RefreshTokenModels(r.Context(), id, items, in.EnableNew)
+	if e != nil {
+		// Invalid discovery must never partially replace the persisted catalog.
+		if len(items) > domain.MaxTokenModels {
+			problem(w, 502, "upstream_models_failed", "上游模型数量超过限制")
+			return
+		}
+		for _, name := range items {
+			if !domain.ValidModelName(name) {
+				problem(w, 502, "upstream_models_failed", "上游模型名称无效")
+				return
+			}
+		}
+		s.internal(w, e)
+		return
+	}
+	writeModelCatalog(w, entries)
+}
+
+func writeModelCatalog(w http.ResponseWriter, entries []domain.TokenModel) {
+	names := []string{}
+	for _, entry := range entries {
+		if entry.Enabled && entry.Available {
+			names = append(names, entry.Name)
+		}
+	}
+	write(w, 200, map[string]any{"models": names, "entries": entries})
+}
+func (s *Server) modelError(w http.ResponseWriter, err error) {
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "account_token_not_found", "账号 Key 不存在")
+		return
+	}
+	s.internal(w, err)
+}
+func (s *Server) storedModels(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.Store.TokenModels(r.Context(), id)
+	if err != nil {
+		s.modelError(w, err)
+		return
+	}
+	writeModelCatalog(w, items)
+}
+func (s *Server) toggleModels(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Models  []string `json:"models"`
+		Enabled *bool    `json:"enabled"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	seen := map[string]bool{}
+	if in.Enabled == nil || len(in.Models) == 0 || len(in.Models) > domain.MaxTokenModels {
+		problem(w, 400, "invalid_models", "请提供 1–1000 个模型和启停状态")
+		return
+	}
+	for _, name := range in.Models {
+		if !domain.ValidModelName(name) || seen[name] {
+			problem(w, 400, "invalid_models", "模型名称无效或重复")
+			return
+		}
+		seen[name] = true
+	}
+	err := s.Store.SetTokenModelsEnabled(r.Context(), id, in.Models, *in.Enabled)
+	if errors.Is(err, persistence.ErrInvalidModels) {
+		problem(w, 400, "invalid_models", "不能启用尚未记录的模型")
+		return
+	}
+	if err != nil {
+		s.modelError(w, err)
+		return
+	}
+	items, err := s.Store.TokenModels(r.Context(), id)
+	if err != nil {
+		s.modelError(w, err)
+		return
+	}
+	writeModelCatalog(w, items)
+}
+func (s *Server) probeTargets(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.Store.ProbeTargetModels(r.Context(), id)
+	if err != nil {
+		s.modelError(w, err)
 		return
 	}
 	write(w, 200, map[string]any{"models": items})
@@ -417,6 +531,15 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, "invalid_channel", "候选账号 Key、模型或顺位无效，且同一 Key 与模型不能重复")
 			return
 		}
+		setting, settingErr := s.Store.ModelSetting(r.Context(), c.TokenID, c.UpstreamModel)
+		if settingErr != nil && !errors.Is(settingErr, sql.ErrNoRows) {
+			s.internal(w, settingErr)
+			return
+		}
+		if settingErr == nil && !setting.Enabled {
+			problem(w, 400, "model_disabled", "该 Key 的模型已手动禁用")
+			return
+		}
 		seen[key] = true
 		v.Channels = append(v.Channels, domain.Channel{TokenID: c.TokenID, UpstreamModel: c.UpstreamModel, Priority: c.Priority})
 	}
@@ -432,6 +555,10 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id, e := s.Store.CreateRoute(r.Context(), v)
+	if errors.Is(e, persistence.ErrModelDisabled) {
+		problem(w, 400, "model_disabled", "该 Key 的模型已手动禁用")
+		return
+	}
 	if e != nil {
 		s.internal(w, e)
 		return

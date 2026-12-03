@@ -3,12 +3,16 @@ package persistence
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
 	_ "modernc.org/sqlite"
 )
+
+var ErrModelDisabled = errors.New("model manually disabled for this key")
+var ErrInvalidModels = errors.New("invalid model selection")
 
 type Store struct {
 	DB    *sql.DB
@@ -38,7 +42,7 @@ func (s *Store) migrate() error {
 	if err := s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 2 {
+	if version > 3 {
 		return fmt.Errorf("database schema is newer than this application")
 	}
 	if version == 0 {
@@ -52,7 +56,9 @@ func (s *Store) migrate() error {
 			`CREATE TABLE sync_jobs(id TEXT PRIMARY KEY,scope TEXT NOT NULL,cursor TEXT NOT NULL DEFAULT '',status TEXT NOT NULL DEFAULT 'pending',pages INTEGER NOT NULL DEFAULT 0,read_count INTEGER NOT NULL DEFAULT 0,inserted_count INTEGER NOT NULL DEFAULT 0,error_code TEXT NOT NULL DEFAULT '',updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`,
 			`CREATE TABLE upstream_call_logs(scope TEXT NOT NULL,external_id TEXT NOT NULL,occurred_at TEXT NOT NULL,model TEXT NOT NULL,input_tokens INTEGER NOT NULL,output_tokens INTEGER NOT NULL,PRIMARY KEY(scope,external_id))`,
 			`CREATE TABLE sync_seen_cursors(job_id TEXT NOT NULL REFERENCES sync_jobs(id) ON DELETE CASCADE,cursor TEXT NOT NULL,PRIMARY KEY(job_id,cursor))`,
-			`PRAGMA user_version=2`,
+			`CREATE TABLE token_models(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,name TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,available INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(token_id,name))`,
+			`CREATE INDEX token_models_available_idx ON token_models(token_id,available,enabled,name)`,
+			`PRAGMA user_version=3`,
 		}
 		tx, err := s.DB.Begin()
 		if err != nil {
@@ -67,7 +73,27 @@ func (s *Store) migrate() error {
 		return tx.Commit()
 	}
 	if version == 1 {
-		return s.migrateV1()
+		if err := s.migrateV1(); err != nil {
+			return err
+		}
+		version = 2
+	}
+	if version == 2 {
+		tx, err := s.DB.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		for _, stmt := range []string{
+			`CREATE TABLE token_models(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,name TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,available INTEGER NOT NULL DEFAULT 1,PRIMARY KEY(token_id,name))`,
+			`CREATE INDEX token_models_available_idx ON token_models(token_id,available,enabled,name)`,
+			`PRAGMA user_version=3`,
+		} {
+			if _, err = tx.Exec(stmt); err != nil {
+				return err
+			}
+		}
+		return tx.Commit()
 	}
 	return nil
 }
@@ -395,13 +421,13 @@ func (s *Store) Routes(ctx context.Context) ([]domain.Route, error) {
 		return nil, err
 	}
 	for i := range items {
-		r, e := s.DB.QueryContext(ctx, `SELECT rc.id,t.id,a.id,s.id,s.name,a.name,t.name,s.platform,s.enabled,a.enabled,t.enabled,t.credential<>'',rc.upstream_model,rc.priority FROM route_channels rc JOIN account_tokens t ON t.id=rc.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE rc.route_id=? ORDER BY rc.priority,rc.id`, items[i].ID)
+		r, e := s.DB.QueryContext(ctx, `SELECT rc.id,t.id,a.id,s.id,s.name,a.name,t.name,s.platform,s.enabled,a.enabled,t.enabled,t.credential<>'',EXISTS(SELECT 1 FROM token_models tm WHERE tm.token_id=t.id AND tm.name=rc.upstream_model AND tm.enabled=0),rc.upstream_model,rc.priority FROM route_channels rc JOIN account_tokens t ON t.id=rc.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE rc.route_id=? ORDER BY rc.priority,rc.id`, items[i].ID)
 		if e != nil {
 			return nil, e
 		}
 		for r.Next() {
 			var c domain.Channel
-			if e = r.Scan(&c.ID, &c.TokenID, &c.AccountID, &c.SiteID, &c.SiteName, &c.AccountName, &c.TokenName, &c.Platform, &c.SiteEnabled, &c.AccountEnabled, &c.TokenEnabled, &c.HasKey, &c.UpstreamModel, &c.Priority); e != nil {
+			if e = r.Scan(&c.ID, &c.TokenID, &c.AccountID, &c.SiteID, &c.SiteName, &c.AccountName, &c.TokenName, &c.Platform, &c.SiteEnabled, &c.AccountEnabled, &c.TokenEnabled, &c.HasKey, &c.ModelDisabled, &c.UpstreamModel, &c.Priority); e != nil {
 				r.Close()
 				return nil, e
 			}
@@ -431,11 +457,144 @@ func (s *Store) CreateRoute(ctx context.Context, v domain.Route) (int64, error) 
 		return 0, err
 	}
 	for _, c := range v.Channels {
+		var disabled bool
+		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM token_models WHERE token_id=? AND name=? AND enabled=0)`, c.TokenID, c.UpstreamModel).Scan(&disabled); err != nil {
+			return 0, err
+		}
+		if disabled {
+			return 0, ErrModelDisabled
+		}
 		if _, err = tx.ExecContext(ctx, `INSERT INTO route_channels(route_id,token_id,upstream_model,priority) VALUES(?,?,?,?)`, id, c.TokenID, c.UpstreamModel, c.Priority); err != nil {
 			return 0, err
 		}
 	}
 	return id, tx.Commit()
+}
+
+// RefreshTokenModels reconciles upstream discovery atomically while retaining operator enabled state.
+func (s *Store) RefreshTokenModels(ctx context.Context, tokenID int64, names []string, enableNew ...bool) ([]domain.TokenModel, error) {
+	newEnabled := len(enableNew) > 0 && enableNew[0]
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err = tx.QueryRowContext(ctx, `SELECT 1 FROM account_tokens WHERE id=?`, tokenID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	if len(names) > domain.MaxTokenModels {
+		return nil, fmt.Errorf("too many models")
+	}
+	for _, name := range names {
+		if !domain.ValidModelName(name) || seen[name] {
+			return nil, fmt.Errorf("invalid or duplicate model")
+		}
+		seen[name] = true
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE token_models SET available=0 WHERE token_id=?`, tokenID); err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,?,1) ON CONFLICT(token_id,name) DO UPDATE SET available=1`, tokenID, name, newEnabled); err != nil {
+			return nil, err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.TokenModels(ctx, tokenID)
+}
+
+func (s *Store) TokenModels(ctx context.Context, tokenID int64) ([]domain.TokenModel, error) {
+	var exists int
+	if err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM account_tokens WHERE id=?`, tokenID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT name,enabled,available FROM token_models WHERE token_id=? ORDER BY name`, tokenID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []domain.TokenModel{}
+	for rows.Next() {
+		var v domain.TokenModel
+		if err = rows.Scan(&v.Name, &v.Enabled, &v.Available); err != nil {
+			return nil, err
+		}
+		items = append(items, v)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) SetTokenModelsEnabled(ctx context.Context, tokenID int64, names []string, enabled bool) error {
+	if len(names) == 0 || len(names) > domain.MaxTokenModels {
+		return fmt.Errorf("invalid model count")
+	}
+	seen := map[string]bool{}
+	for _, name := range names {
+		if !domain.ValidModelName(name) || seen[name] {
+			return fmt.Errorf("invalid or duplicate model")
+		}
+		seen[name] = true
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err = tx.QueryRowContext(ctx, `SELECT 1 FROM account_tokens WHERE id=?`, tokenID).Scan(&exists); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if enabled {
+			res, e := tx.ExecContext(ctx, `UPDATE token_models SET enabled=1 WHERE token_id=? AND name=?`, tokenID, name)
+			if e != nil {
+				return e
+			}
+			n, _ := res.RowsAffected()
+			if n == 0 {
+				return ErrInvalidModels
+			}
+		} else {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,0,0) ON CONFLICT(token_id,name) DO UPDATE SET enabled=0`, tokenID, name); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ProbeTargetModels(ctx context.Context, tokenID int64) ([]string, error) {
+	var enabled bool
+	if err := s.DB.QueryRowContext(ctx, `SELECT s.enabled AND a.enabled AND t.enabled AND t.credential<>'' FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, tokenID).Scan(&enabled); err != nil {
+		return nil, err
+	}
+	items := []string{}
+	if !enabled {
+		return items, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT name FROM token_models WHERE token_id=? AND enabled=1 AND available=1 ORDER BY name`, tokenID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
+	}
+	return items, rows.Err()
+}
+
+func (s *Store) ModelSetting(ctx context.Context, tokenID int64, name string) (domain.TokenModel, error) {
+	var v domain.TokenModel
+	err := s.DB.QueryRowContext(ctx, `SELECT name,enabled,available FROM token_models WHERE token_id=? AND name=?`, tokenID, name).Scan(&v.Name, &v.Enabled, &v.Available)
+	return v, err
 }
 
 func (s *Store) ValidateCredentials(ctx context.Context) error {

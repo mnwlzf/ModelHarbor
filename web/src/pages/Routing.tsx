@@ -2,9 +2,16 @@ import { useState } from 'react';
 import { App, Alert, Button, Card, Empty, Form, Input, InputNumber, Modal, Select, Tag } from 'antd';
 import { ArrowRightOutlined, BranchesOutlined, CheckCircleFilled, CloseCircleFilled, MinusCircleOutlined, PlusOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type Site, type Account, type AccountToken, type Route, type Decision } from '../api';
+import { api, type Site, type Account, type AccountToken, type Route, type Decision, type TokenModelCatalog } from '../api';
 
 type KeyOption = { site: Site; account: Account; token: AccountToken };
+
+function ModelSelect({ tokenId, value, onChange }: { tokenId?: number; value?: string; onChange?: (value: string) => void }) {
+  const catalog = useQuery({ queryKey: ['token-models', tokenId], queryFn: () => api<TokenModelCatalog>(`/tokens/${tokenId}/models`), enabled: !!tokenId });
+  return <Select showSearch optionFilterProp="label" value={value} onChange={onChange} disabled={!tokenId || !!catalog.error} loading={!!tokenId && catalog.isPending}
+    placeholder={catalog.error ? catalog.error.message : '选择已启用的上游模型'} options={catalog.data?.models.map(name => ({ value: name, label: name }))}
+    notFoundContent={catalog.error ? catalog.error.message : '无已启用模型，请先到 Key 模型管理中刷新并启用'} />;
+}
 
 export default function Routing() {
   const routes = useQuery({ queryKey: ['routes'], queryFn: () => api<Route[]>('/routes') });
@@ -55,7 +62,7 @@ export default function Routing() {
       <aside className="decision-panel"><div className="rail-heading">选路解释</div>{active ? <>
         <div className="decision-summary"><span className="eyebrow">CURRENT STRATEGY</span><h3>{active.strategy === 'priority' ? '顺序优先' : '轮询'}</h3><p>路由绑定具体账号 Key；站点、账号和 Key 的启停状态分别参与候选检查。</p></div>
         <div className="decision-reasons">{decision.data?.candidates.map(c => <div key={c.tokenId + ':' + c.upstreamModel}><span className={c.eligible ? 'reason-ok' : 'reason-off'}>{c.eligible ? <CheckCircleFilled /> : <CloseCircleFilled />}</span><div><strong>{c.siteName} / {c.accountName} / {c.tokenName}</strong><p>{c.reason}</p></div></div>)}</div>
-        <Alert type="info" showIcon title="配置预演" description="当前预演只检查站点、账号和所选 Key；实时健康、模型可用性与故障切换仍待代理模块接入。" />
+        <Alert type="info" showIcon title="配置预演" description="预演检查站点、账号、Key 和模型禁用策略。目录已启用不代表已验证可用；实时健康与故障切换仍待接入。" />
       </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择路由后查看账号 Key 候选" />}</aside>
     </div>
     <Modal title="新建模型路由" width={780} open={open} onCancel={() => setOpen(false)} onOk={() => form.submit()} confirmLoading={create.isPending} okText="创建路由" destroyOnHidden>
@@ -64,10 +71,12 @@ export default function Routing() {
           <Form.Item label="路由策略" name="strategy" rules={[{ required: true }]}><Select options={[{ value: 'priority', label: '顺序优先' }, { value: 'round_robin', label: '轮询' }]} /></Form.Item></div>
         {keyOptions.data?.length === 0 && <Alert type="warning" showIcon title="请先添加账号和调用 Key，再创建路由" />}
         <Form.List name="channels" rules={[{ validator: async (_, v) => { if (!v?.length) throw new Error('请至少配置一个候选'); } }]}>{(fields, { add, remove }, { errors }) => <>
-          <div className="form-section-title">选择具体账号 Key 与对应模型</div>
+          <div className="form-section-title">选择具体账号 Key 与对应模型（先在“站点与账号 → 管理模型”启用目标模型）</div>
           {fields.map(({ key, name, ...rest }) => <div className="channel-form" key={key}>
-            <Form.Item {...rest} name={[name, 'tokenId']} rules={[{ required: true, message: '请选择 Key' }]}><Select showSearch optionFilterProp="label" placeholder="站点 / 账号 / Key" loading={keyOptions.isPending} options={keyOptions.data?.map(({ site, account, token }) => ({ value: token.id, label: site.name + ' / ' + account.name + ' / ' + token.name, disabled: !site.enabled || !account.enabled || !token.enabled || !token.hasKey }))} /></Form.Item>
-            <Form.Item {...rest} name={[name, 'upstreamModel']} rules={[{ required: true, message: '请输入此 Key 可用的上游模型' }]}><Input placeholder="上游模型 ID" /></Form.Item>
+            <Form.Item {...rest} name={[name, 'tokenId']} rules={[{ required: true, message: '请选择 Key' }]}><Select onChange={() => form.setFieldValue(['channels', name, 'upstreamModel'], undefined)} showSearch optionFilterProp="label" placeholder="站点 / 账号 / Key" loading={keyOptions.isPending} options={keyOptions.data?.map(({ site, account, token }) => ({ value: token.id, label: site.name + ' / ' + account.name + ' / ' + token.name, disabled: !site.enabled || !account.enabled || !token.enabled || !token.hasKey }))} /></Form.Item>
+            <Form.Item noStyle shouldUpdate={(prev, next) => prev.channels?.[name]?.tokenId !== next.channels?.[name]?.tokenId}>
+              {({ getFieldValue }) => <Form.Item {...rest} name={[name, 'upstreamModel']} rules={[{ required: true, message: '请选择此 Key 已启用的模型' }]}><ModelSelect tokenId={getFieldValue(['channels', name, 'tokenId'])} /></Form.Item>}
+            </Form.Item>
             <Form.Item {...rest} name={[name, 'priority']} rules={[{ required: true }]}><InputNumber min={0} max={10000} placeholder="顺位" /></Form.Item>
             <Button type="text" aria-label="移除候选" icon={<MinusCircleOutlined />} onClick={() => remove(name)} />
           </div>)}

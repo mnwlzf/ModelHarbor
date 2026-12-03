@@ -23,6 +23,9 @@ func Explain(route domain.Route) domain.Decision {
 		case !c.TokenEnabled:
 			v.Eligible = false
 			v.Reason = "该账号 Key 已停用"
+		case c.ModelDisabled:
+			v.Eligible = false
+			v.Reason = "该 Key 的模型已手动禁用"
 		case !c.HasKey:
 			v.Eligible = false
 			v.Reason = "未配置有效的上游 Key"

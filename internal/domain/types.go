@@ -44,6 +44,7 @@ type Channel struct {
 	AccountEnabled bool   `json:"accountEnabled"`
 	TokenEnabled   bool   `json:"tokenEnabled"`
 	HasKey         bool   `json:"hasKey"`
+	ModelDisabled  bool   `json:"modelDisabled"`
 	UpstreamModel  string `json:"upstreamModel"`
 	Priority       int    `json:"priority"`
 }
@@ -54,6 +55,12 @@ type Route struct {
 	Strategy string    `json:"strategy"`
 	Enabled  bool      `json:"enabled"`
 	Channels []Channel `json:"channels"`
+}
+
+type TokenModel struct {
+	Name      string `json:"name"`
+	Enabled   bool   `json:"enabled"`
+	Available bool   `json:"available"`
 }
 
 type Candidate struct {

@@ -106,7 +106,7 @@ func TestModelsUseTheSelectedAccountKey(t *testing.T) {
 	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"main\",\"apiKey\":\"key-alice\"}")
 	post(h, "/api/v1/admin/accounts/2/tokens", "{\"name\":\"main\",\"apiKey\":\"key-bob\"}")
 	for _, sample := range []struct{ path, model string }{{"/api/v1/admin/tokens/1/models", "alice-model"}, {"/api/v1/admin/tokens/2/models", "bob-model"}} {
-		w := post(h, sample.path, "{}")
+		w := post(h, sample.path, `{"enableNew":true}`)
 		var result struct{ Models []string }
 		if err := json.Unmarshal(w.Body.Bytes(), &result); w.Code != 200 || err != nil || len(result.Models) != 1 || result.Models[0] != sample.model {
 			t.Fatalf("wrong key model: %d %s %v", w.Code, w.Body.String(), err)
