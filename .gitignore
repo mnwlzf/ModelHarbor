@@ -1,0 +1,17 @@
+data/
+bin/
+node_modules/
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+*.log
+*.tsbuildinfo
+*.token
+master.key
+*.db
+*.db-wal
+*.db-shm
+.env
+.DS_Store
+coverage.out
+.tmp/

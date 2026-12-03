@@ -1,0 +1,8 @@
+.git
+data
+bin
+.tmp
+web/node_modules
+web/dist
+*.log
+.env

@@ -1,0 +1,12 @@
+services:
+  modelharbor:
+    build: .
+    ports:
+      - "127.0.0.1:18080:18080"
+    volumes:
+      - modelharbor-data:/data
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  modelharbor-data:

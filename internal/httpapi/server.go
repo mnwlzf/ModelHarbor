@@ -1,0 +1,345 @@
+package httpapi
+
+import (
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"log/slog"
+	"mime"
+	"net/http"
+	"path"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"modelharbor/internal/domain"
+	"modelharbor/internal/persistence"
+	"modelharbor/internal/platform"
+	"modelharbor/internal/routing"
+	"modelharbor/internal/secure"
+	"modelharbor/web"
+)
+
+type Server struct {
+	Store     *persistence.Store
+	TokenHash string
+	Logger    *slog.Logger
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if err := s.Store.DB.PingContext(r.Context()); err != nil {
+			problem(w, 503, "database_unavailable", "数据库暂不可用")
+			return
+		}
+		write(w, 200, map[string]string{"status": "ok"})
+	})
+	admin := http.NewServeMux()
+	admin.HandleFunc("GET /status", s.status)
+	admin.HandleFunc("GET /sites", s.sites)
+	admin.HandleFunc("POST /sites", s.createSite)
+	admin.HandleFunc("PATCH /sites/{id}", s.toggleSite)
+	admin.HandleFunc("POST /sites/{id}/models", s.models)
+	admin.HandleFunc("GET /routes", s.routes)
+	admin.HandleFunc("POST /routes", s.createRoute)
+	admin.HandleFunc("POST /routes/{id}/preview", s.preview)
+	admin.HandleFunc("GET /sync-jobs", s.jobs)
+	mux.Handle("/api/v1/admin/", http.StripPrefix("/api/v1/admin", s.auth(admin)))
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { problem(w, 404, "not_found", "接口不存在") })
+	mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
+		problem(w, 501, "not_implemented", "代理调用将在后续阶段接入")
+	})
+	mux.Handle("/", spa())
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("X-Frame-Options", "DENY")
+		defer func() {
+			if recover() != nil {
+				s.Logger.Error("http request panic")
+				problem(w, 500, "internal_error", "内部请求异常")
+			}
+		}()
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) auth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		header := r.Header.Get("Authorization")
+		token := strings.TrimPrefix(header, "Bearer ")
+		if !strings.HasPrefix(header, "Bearer ") || token == "" || subtle.ConstantTimeCompare([]byte(secure.Hash(token)), []byte(s.TokenHash)) != 1 {
+			problem(w, 401, "unauthorized", "管理员令牌无效或已失效")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
+	write(w, 200, map[string]any{"name": "ModelHarbor", "version": "0.1.0-dev", "database": "ready", "capabilities": platform.Capabilities()})
+}
+func (s *Server) internal(w http.ResponseWriter, err error) {
+	s.Logger.Error("storage operation failed", "error", err)
+	problem(w, 500, "storage_error", "操作未完成，请检查服务日志")
+}
+func (s *Server) sites(w http.ResponseWriter, r *http.Request) {
+	v, e := s.Store.Sites(r.Context())
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 200, v)
+}
+func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name     string `json:"name"`
+		Platform string `json:"platform"`
+		BaseURL  string `json:"baseUrl"`
+		APIKey   string `json:"apiKey"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	in.APIKey = strings.TrimSpace(in.APIKey)
+	if in.Name == "" || len(in.Name) > 300 || in.APIKey == "" || len(in.APIKey) > 8192 || strings.ContainsAny(in.APIKey, "\r\n") {
+		problem(w, 400, "invalid_site", "请填写有效的站点名称与调用凭证")
+		return
+	}
+	if in.Platform != "sub2api" && in.Platform != "new-api" {
+		problem(w, 400, "unsupported_platform", "首阶段只支持 Sub2API 和 New API")
+		return
+	}
+	base, e := platform.NormalizeURL(in.BaseURL)
+	if e != nil {
+		problem(w, 400, "invalid_url", e.Error())
+		return
+	}
+	id, e := s.Store.CreateSite(r.Context(), domain.Site{Name: in.Name, Platform: in.Platform, BaseURL: base, Enabled: true}, in.APIKey)
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 201, map[string]int64{"id": id})
+}
+func parseID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, e := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if e != nil || id <= 0 {
+		problem(w, 400, "invalid_id", "无效的记录编号")
+		return 0, false
+	}
+	return id, true
+}
+func (s *Server) toggleSite(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Enabled == nil {
+		problem(w, 400, "invalid_status", "请提供启停状态")
+		return
+	}
+	e := s.Store.ToggleSite(r.Context(), id, *in.Enabled)
+	if errors.Is(e, sql.ErrNoRows) {
+		problem(w, 404, "site_not_found", "站点不存在")
+		return
+	}
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 200, map[string]bool{"ok": true})
+}
+func (s *Server) models(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	site, key, e := s.Store.SiteCredential(r.Context(), id)
+	if errors.Is(e, sql.ErrNoRows) {
+		problem(w, 404, "site_not_found", "站点不存在")
+		return
+	}
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	items, e := platform.Models(r.Context(), site.BaseURL, key)
+	if e != nil {
+		problem(w, 502, "upstream_models_failed", e.Error())
+		return
+	}
+	write(w, 200, map[string]any{"models": items})
+}
+func (s *Server) routes(w http.ResponseWriter, r *http.Request) {
+	v, e := s.Store.Routes(r.Context())
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 200, v)
+}
+
+var modelName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$`)
+
+func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name     string `json:"name"`
+		Strategy string `json:"strategy"`
+		Channels []struct {
+			SiteID        int64  `json:"siteId"`
+			UpstreamModel string `json:"upstreamModel"`
+			Priority      int    `json:"priority"`
+		} `json:"channels"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if !modelName.MatchString(in.Name) || in.Strategy != "priority" && in.Strategy != "round_robin" || len(in.Channels) == 0 || len(in.Channels) > 100 {
+		problem(w, 400, "invalid_route", "请填写有效的模型名、策略及 1–100 个候选")
+		return
+	}
+	sites, e := s.Store.Sites(r.Context())
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	valid := map[int64]bool{}
+	for _, site := range sites {
+		valid[site.ID] = true
+	}
+	seen := map[string]bool{}
+	v := domain.Route{Name: in.Name, Strategy: in.Strategy, Enabled: true}
+	for _, c := range in.Channels {
+		c.UpstreamModel = strings.TrimSpace(c.UpstreamModel)
+		key := fmtChannel(c.SiteID, c.UpstreamModel)
+		if !valid[c.SiteID] || !modelName.MatchString(c.UpstreamModel) || c.Priority < 0 || c.Priority > 10000 || seen[key] {
+			problem(w, 400, "invalid_channel", "候选站点、模型或顺位无效，且同一候选不能重复")
+			return
+		}
+		seen[key] = true
+		v.Channels = append(v.Channels, domain.Channel{SiteID: c.SiteID, UpstreamModel: c.UpstreamModel, Priority: c.Priority})
+	}
+	existing, e := s.Store.Routes(r.Context())
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	for _, route := range existing {
+		if route.Name == v.Name {
+			problem(w, 409, "duplicate_model", "对外模型名称已存在")
+			return
+		}
+	}
+	id, e := s.Store.CreateRoute(r.Context(), v)
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 201, map[string]int64{"id": id})
+}
+func fmtChannel(id int64, model string) string { return strconv.FormatInt(id, 10) + ":" + model }
+func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	routes, e := s.Store.Routes(r.Context())
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	sites, e := s.Store.Sites(r.Context())
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	for _, route := range routes {
+		if route.ID == id {
+			write(w, 200, routing.Explain(route, sites))
+			return
+		}
+	}
+	problem(w, 404, "route_not_found", "路由不存在")
+}
+func (s *Server) jobs(w http.ResponseWriter, r *http.Request) {
+	items, e := s.Store.SyncJobs(r.Context())
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 200, items)
+}
+
+func decode(w http.ResponseWriter, r *http.Request, target any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1024*1024)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if e := d.Decode(target); e != nil {
+		problem(w, 400, "invalid_json", "请求内容无效、字段不支持或超出大小限制")
+		return false
+	}
+	if d.Decode(&struct{}{}) != io.EOF {
+		problem(w, 400, "invalid_json", "请求只能包含一个 JSON 对象")
+		return false
+	}
+	return true
+}
+func write(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+func problem(w http.ResponseWriter, status int, code, message string) {
+	write(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
+}
+
+func spa() http.Handler {
+	root, _ := fs.Sub(web.Files, "dist")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.NotFound(w, r)
+			return
+		}
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if name == "" || name == "." {
+			name = "index.html"
+		}
+		data, err := fs.ReadFile(root, name)
+		if err != nil {
+			if path.Ext(name) != "" {
+				http.NotFound(w, r)
+				return
+			}
+			name = "index.html"
+			data, err = fs.ReadFile(root, name)
+		}
+		if err != nil {
+			http.Error(w, "Frontend assets not built. Run npm ci && npm run build in web, then rebuild Go.", 503)
+			return
+		}
+		if t := mime.TypeByExtension(path.Ext(name)); t != "" {
+			w.Header().Set("Content-Type", t)
+		}
+		if name == "index.html" {
+			w.Header().Set("Cache-Control", "no-cache")
+		}
+		if r.Method == http.MethodHead {
+			return
+		}
+		_, _ = w.Write(data)
+	})
+}
