@@ -3,7 +3,7 @@ import {Alert,App,Button,Form,Input,Modal,Select,Space,Table,Tag} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,num,type UpstreamBilling,type BillingSyncAccount} from '../api';
 const labels:Record<string,string>={matched:'已按 ID 对账',pending:'待上游入账',paused:'已暂停',expired:'超出回补期限',unmatchable:'缺少关联 ID',not_queued:'等待排队',not_applicable:'无需对账'};
-const errors:Record<string,string>={management_credential_required:'缺少账号管理凭证',upstream_unauthorized:'管理凭证已失效',upstream_forbidden:'上游拒绝访问',upstream_rate_limited:'上游限流，等待冷却',upstream_unavailable:'上游暂不可用',upstream_invalid_pagination:'分页结果不完整，等待重查',upstream_defense_or_invalid_response:'上游防护或响应格式异常',upstream_request_id_missing:'上游未返回请求 ID',reconciliation_window_expired:'已超过 7 天自动回补期'};
+const errors:Record<string,string>={management_credential_required:'缺少账号管理凭证',upstream_unauthorized:'管理凭证已失效',upstream_forbidden:'上游拒绝访问',upstream_rate_limited:'上游限流，等待冷却',upstream_unavailable:'上游暂不可用',upstream_invalid_pagination:'分页结果不完整，等待重查',upstream_defense_or_invalid_response:'上游防护或响应格式异常',upstream_client_request_id_missing:'缺少 X-Client-Request-ID，无法精确对账',upstream_request_id_missing:'上游未返回请求 ID',reconciliation_window_expired:'已超过 7 天自动回补期'};
 const usd=(v:string)=>v.includes('.')?v.replace(/0+$/,'').replace(/\.$/,''):v;
 const at=(v:string)=>v?new Date(v).toLocaleString():'—';
 export function BillAmount({billing}:{billing?:UpstreamBilling}){

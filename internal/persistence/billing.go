@@ -98,11 +98,12 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 			started = now
 		}
 		status := "pending"
-		b := domain.UpstreamBilling{Status: "pending", Source: "sub2api_usage_log", RequestID: v.a.UpstreamRequestID}
-		if v.a.UpstreamRequestID == "" {
+		billingID := domain.Sub2APIBillingRequestID(v.a.UpstreamClientRequestID)
+		b := domain.UpstreamBilling{Status: "pending", Source: "sub2api_usage_log", RequestID: billingID}
+		if billingID == "" {
 			status = "unmatchable"
 			b.Status = status
-			b.ReconcileError = "upstream_request_id_missing"
+			b.ReconcileError = "upstream_client_request_id_missing"
 		} else if now.Sub(started) > 7*24*time.Hour {
 			status = "expired"
 			b.Status = status
@@ -115,7 +116,7 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 		}
 		raw, _ := json.Marshal(b)
 		day := started.UTC().Format("2006-01-02")
-		if _, err = tx.ExecContext(ctx, `INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, v.a.RequestID, v.a.Sequence, v.account, v.site, v.origin, v.a.UpstreamRequestID, v.a.UpstreamModel, day, now.Unix(), status, string(raw)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, v.a.RequestID, v.a.Sequence, v.account, v.site, v.origin, billingID, v.a.UpstreamModel, day, now.Unix(), status, string(raw)); err != nil {
 			return err
 		}
 		if status == "pending" {

@@ -48,7 +48,7 @@ export default function Logs(){
  {key:'target',label:'实际模型',children:a.upstreamModel},{key:'http',label:'HTTP 状态',children:a.httpStatus||'未收到响应'},{key:'reason',label:'结束原因',children:reasonText(a.reason)},
  {key:'duration',label:'耗时',children:a.durationMs+' ms'},{key:'ttft',label:'首响应 / 首数据',children:a.ttftMs==null?'未知':a.ttftMs+' ms'},{key:'bytes',label:'已转发',children:a.responseBytes+' 字节'},
  {key:'path',label:'协议链路',children:a.protocol+' → '+(a.upstreamProtocol||a.protocol),span:3},{key:'bill',label:'上游账单用量',children:<BillUsage billing={a.upstreamBilling}/>,span:3},{key:'amount',label:'实际费用（USD）',children:<BillAmount billing={a.upstreamBilling}/>,span:3},{key:'usage',label:'原响应 Token',children:<UsageView usage={a.usage}/>,span:3},
- {key:'cost',label:'本次费用',children:money(a.costMicro)},{key:'source',label:'费用来源',children:a.costSource},{key:'upstream',label:'上游请求编号',children:a.upstreamRequestId||'未提供'}]}/>
+ {key:'cost',label:'本次费用',children:money(a.costMicro)},{key:'source',label:'费用来源',children:a.costSource},{key:'upstream',label:'上游响应 X-Request-ID',children:a.upstreamRequestId||'未提供'},{key:'clientId',label:'Sub2API X-Client-Request-ID',children:a.upstreamClientRequestId||'历史未采集或上游未提供',span:3},{key:'billingId',label:'账单关联 ID',children:a.upstreamBilling.requestId||'缺少精确关联依据',span:3}]}/>
  <details style={{marginTop:16}}><summary>查看当时的候选与排除原因（{a.decision.candidates.length} 个）</summary><DecisionTable decision={a.decision}/></details>
  </Card>}))}/>
  {detail.data.attempts.length===0&&<Alert type="warning" title="此请求未发起上游尝试" description={reasonText(detail.data.request.errorCode)}/>}

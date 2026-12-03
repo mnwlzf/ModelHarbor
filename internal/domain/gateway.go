@@ -1,5 +1,7 @@
 package domain
 
+import "strings"
+
 // All monetary amounts are integer micro-units in the operator's single configured
 // accounting currency. Price fields are final prices, after group/FX conversion.
 type KeyPolicy struct {
@@ -115,32 +117,33 @@ type ProxyRequest struct {
 }
 
 type ProxyAttempt struct {
-	UpstreamProtocol  string          `json:"upstreamProtocol"`
-	RequestID         string          `json:"requestId"`
-	Sequence          int             `json:"sequence"`
-	SiteID            int64           `json:"siteId"`
-	AccountID         int64           `json:"accountId"`
-	TokenID           int64           `json:"tokenId"`
-	ChannelID         int64           `json:"channelId"`
-	SiteName          string          `json:"siteName"`
-	AccountName       string          `json:"accountName"`
-	TokenName         string          `json:"tokenName"`
-	UpstreamModel     string          `json:"upstreamModel"`
-	Protocol          string          `json:"protocol"`
-	Status            string          `json:"status"`
-	HTTPStatus        int             `json:"httpStatus"`
-	Reason            string          `json:"reason"`
-	StartedAt         string          `json:"startedAt"`
-	FinishedAt        string          `json:"finishedAt"`
-	DurationMs        int64           `json:"durationMs"`
-	TTFTMs            *int64          `json:"ttftMs"`
-	UpstreamRequestID string          `json:"upstreamRequestId"`
-	ResponseBytes     int64           `json:"responseBytes"`
-	Usage             Usage           `json:"usage"`
-	Billing           UpstreamBilling `json:"upstreamBilling"`
-	CostMicro         *int64          `json:"costMicro"`
-	CostSource        string          `json:"costSource"`
-	Decision          GatewayDecision `json:"decision"`
+	UpstreamProtocol        string          `json:"upstreamProtocol"`
+	RequestID               string          `json:"requestId"`
+	Sequence                int             `json:"sequence"`
+	SiteID                  int64           `json:"siteId"`
+	AccountID               int64           `json:"accountId"`
+	TokenID                 int64           `json:"tokenId"`
+	ChannelID               int64           `json:"channelId"`
+	SiteName                string          `json:"siteName"`
+	AccountName             string          `json:"accountName"`
+	TokenName               string          `json:"tokenName"`
+	UpstreamModel           string          `json:"upstreamModel"`
+	Protocol                string          `json:"protocol"`
+	Status                  string          `json:"status"`
+	HTTPStatus              int             `json:"httpStatus"`
+	Reason                  string          `json:"reason"`
+	StartedAt               string          `json:"startedAt"`
+	FinishedAt              string          `json:"finishedAt"`
+	DurationMs              int64           `json:"durationMs"`
+	TTFTMs                  *int64          `json:"ttftMs"`
+	UpstreamRequestID       string          `json:"upstreamRequestId"`
+	UpstreamClientRequestID string          `json:"upstreamClientRequestId"`
+	ResponseBytes           int64           `json:"responseBytes"`
+	Usage                   Usage           `json:"usage"`
+	Billing                 UpstreamBilling `json:"upstreamBilling"`
+	CostMicro               *int64          `json:"costMicro"`
+	CostSource              string          `json:"costSource"`
+	Decision                GatewayDecision `json:"decision"`
 }
 
 // UpstreamBilling is an exact-ID reconciliation result from the provider's
@@ -198,6 +201,26 @@ type RequestDetail struct {
 	Request  ProxyRequest   `json:"request"`
 	Attempts []ProxyAttempt `json:"attempts"`
 }
+
+// Correlation IDs come only from provider response metadata.
+func ValidCorrelationID(id string) bool {
+	if id == "" || len(id) > 200 || strings.TrimSpace(id) != id {
+		return false
+	}
+	for _, r := range id {
+		if r < 33 || r > 126 || r == ',' {
+			return false
+		}
+	}
+	return true
+}
+func Sub2APIBillingRequestID(clientID string) string {
+	if !ValidCorrelationID(clientID) {
+		return ""
+	}
+	return "client:" + clientID
+}
+
 type RequestPage struct {
 	Items    []ProxyRequest `json:"items"`
 	Total    int            `json:"total"`

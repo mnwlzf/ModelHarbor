@@ -18,16 +18,17 @@ import (
 )
 
 type RelayResult struct {
-	Committed  bool
-	Status     string
-	Code       string
-	HTTPStatus int
-	Retry      bool
-	RetryAfter time.Duration
-	Bytes      int64
-	TTFTMs     *int64
-	UpstreamID string
-	Usage      domain.Usage
+	Committed        bool
+	Status           string
+	Code             string
+	HTTPStatus       int
+	Retry            bool
+	RetryAfter       time.Duration
+	Bytes            int64
+	TTFTMs           *int64
+	UpstreamID       string
+	UpstreamClientID string
+	Usage            domain.Usage
 }
 
 // Each read has an idle limit in addition to the full request context deadline.
@@ -114,10 +115,15 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	result.HTTPStatus = response.StatusCode
 	ttft := time.Since(start).Milliseconds()
 	result.TTFTMs = &ttft
-	id := response.Header.Get("x-request-id")
-	if len(id) <= 200 && !strings.ContainsAny(id, "\r\n") {
-		result.UpstreamID = id
+	readID := func(name string) string {
+		values := response.Header.Values(name)
+		if len(values) != 1 || !domain.ValidCorrelationID(values[0]) {
+			return ""
+		}
+		return values[0]
 	}
+	result.UpstreamID = readID("X-Request-ID")
+	result.UpstreamClientID = readID("X-Client-Request-ID")
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64*1024))
 		result.Status = "upstream_error"

@@ -404,6 +404,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		attempt.TTFTMs = result.TTFTMs
 		attempt.ResponseBytes = result.Bytes
 		attempt.UpstreamRequestID = result.UpstreamID
+		attempt.UpstreamClientRequestID = result.UpstreamClientID
 		attempt.Usage = result.Usage
 		attempt.CostMicro = ActualCost(v.Settings, result.Usage)
 		attempt.CostSource = "unknown"

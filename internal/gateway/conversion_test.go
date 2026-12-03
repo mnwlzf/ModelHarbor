@@ -48,6 +48,7 @@ func TestGatewayAllProtocolPairsAndStreams(t *testing.T) {
 						}
 						result := protocolpkg.Response{ID: "up-id", Model: "actual", Text: "OK", Finish: "stop", Input: ptr(10), Output: ptr(2), Read: ptr(0)}
 						w.Header().Set("x-request-id", "billing-id")
+						w.Header().Set("X-Client-Request-ID", "client-correlation-id")
 						if !stream {
 							w.Header().Set("Content-Type", "application/json")
 							o, err := protocolpkg.EncodeResponse(up, result)
@@ -101,6 +102,9 @@ func TestGatewayAllProtocolPairsAndStreams(t *testing.T) {
 					raw, _ := json.Marshal(o)
 					w := invoke(e, key, path, string(raw))
 					d := lastDetail(t, e)
+					if d.Attempts[0].UpstreamRequestID != "billing-id" || d.Attempts[0].UpstreamClientRequestID != "client-correlation-id" {
+						t.Fatalf("correlation lost across protocols: %+v", d.Attempts[0])
+					}
 					if w.Code != 200 || d.Request.Status != "succeeded" || len(d.Attempts) != 1 || d.Attempts[0].UpstreamProtocol != up || d.Attempts[0].Protocol != down || !strings.Contains(w.Body.String(), "OK") {
 						t.Fatalf("%d %s %+v", w.Code, w.Body.String(), d)
 					}

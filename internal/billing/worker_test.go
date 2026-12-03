@@ -49,7 +49,7 @@ func fixture(t *testing.T, handler http.HandlerFunc) (*persistence.Store, *Worke
 	if err := s.BeginProxyRequest(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	a := domain.ProxyAttempt{RequestID: req.ID, Sequence: 1, SiteID: site, AccountID: account, TokenID: token, Protocol: "responses", UpstreamProtocol: "chat", UpstreamRequestID: "target-id", UpstreamModel: "actual-model", Status: "succeeded", StartedAt: now.Format(time.RFC3339), FinishedAt: now.Add(time.Second).Format(time.RFC3339), Usage: domain.Usage{Input: ptr(99), Source: "upstream_reported"}}
+	a := domain.ProxyAttempt{RequestID: req.ID, Sequence: 1, SiteID: site, AccountID: account, TokenID: token, Protocol: "responses", UpstreamProtocol: "chat", UpstreamRequestID: "provider-response-id", UpstreamClientRequestID: "target-id", UpstreamModel: "actual-model", Status: "succeeded", StartedAt: now.Format(time.RFC3339), FinishedAt: now.Add(time.Second).Format(time.RFC3339), Usage: domain.Usage{Input: ptr(99), Source: "upstream_reported"}}
 	if err := s.SaveAttempt(ctx, a); err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +63,30 @@ func fixture(t *testing.T, handler http.HandlerFunc) (*persistence.Store, *Worke
 	return s, w, account, srv.URL
 }
 func ptr(v int64) *int64 { return &v }
+
+func TestDiagnosticIDCannotMatchButClientPrefixedIDCan(t *testing.T) {
+	s, w, _, _ := fixture(t, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{record(1, "provider-response-id"), record(2, "client:target-id")}, "total": 2, "page": 1, "page_size": 200}})
+	})
+	ctx := context.Background()
+	now := time.Date(2026, 12, 3, 9, 31, 0, 0, time.UTC)
+	if err := w.Tick(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Tick(ctx, now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var external int64
+	if err := s.DB.QueryRow("SELECT external_id FROM billing_matches WHERE request_id='local-request' AND sequence=1").Scan(&external); err != nil || external != 2 {
+		t.Fatal("matched wrong response ID", external, err)
+	}
+	b, err := s.AttemptBilling(ctx, "local-request", 1)
+	if err != nil || b.Status != "matched" || b.RequestID != "client:target-id" {
+		t.Fatal(b, err)
+	}
+}
+
 func record(id int, request string) map[string]any {
 	return map[string]any{"id": id, "request_id": request, "model": "actual-model", "created_at": "2026-12-03T09:30:01Z", "input_tokens": 16, "output_tokens": 2, "cache_read_tokens": 12, "cache_creation_tokens": 3, "actual_cost": 0.000000012345, "total_cost": 0.000000154321}
 }
@@ -83,7 +107,7 @@ func TestThirteenPageResumeExactMatchPrecisionAndBudget(t *testing.T) {
 		for i := (p-1)*size + 1; i <= min(p*size, 25); i++ {
 			id := fmt.Sprintf("other-%d", i)
 			if i == 25 {
-				id = "target-id"
+				id = "client:target-id"
 			}
 			items = append(items, record(i, id))
 		}
@@ -237,7 +261,7 @@ func TestIdempotentPageAndZeroCost(t *testing.T) {
 		t.Fatal(tasks, err)
 	}
 	zero := "0.000000000000"
-	r := domain.Sub2APIUsageRecord{ID: 8, RequestID: "target-id", Model: "actual-model", CreatedAt: "2026-12-03T09:30:01Z", Input: ptr(16), Output: ptr(2), CacheRead: ptr(0), CacheCreation: ptr(0), ActualCostUSD: &zero}
+	r := domain.Sub2APIUsageRecord{ID: 8, RequestID: "client:target-id", Model: "actual-model", CreatedAt: "2026-12-03T09:30:01Z", Input: ptr(16), Output: ptr(2), CacheRead: ptr(0), CacheCreation: ptr(0), ActualCostUSD: &zero}
 	if err := s.ApplyBillingPage(ctx, tasks[0], []domain.Sub2APIUsageRecord{r}, 1, now); err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +321,7 @@ func TestPageSizeChangeKeepsReadBudgetsAndResetsCursor(t *testing.T) {
 	}
 	stale := persistence.BillingTask{AccountID: account, Origin: origin, Model: "actual-model", Day: "2026-12-03", Page: 5, PageSize: 200, Total: 1000}
 	cost := "0.01"
-	r := domain.Sub2APIUsageRecord{ID: 999, RequestID: "target-id", Model: "actual-model", ActualCostUSD: &cost}
+	r := domain.Sub2APIUsageRecord{ID: 999, RequestID: "client:target-id", Model: "actual-model", ActualCostUSD: &cost}
 	if err := s.ApplyBillingPage(ctx, stale, []domain.Sub2APIUsageRecord{r}, 1000, now); err == nil {
 		t.Fatal("stale in-flight page overrode new pagination")
 	}
