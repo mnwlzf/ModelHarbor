@@ -24,5 +24,6 @@ func (s *Server) detectSite(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_site_options", err.Error())
 		return
 	}
-	write(w, 200, map[string]string{"platform": platform.DetectSite(r.Context(), domain.Site{BaseURL: base, SiteOptions: options})})
+	result := platform.DetectSite(r.Context(), domain.Site{BaseURL: base, SiteOptions: options})
+	write(w, 200, map[string]string{"platform": result.Platform, "detail": result.Detail})
 }
