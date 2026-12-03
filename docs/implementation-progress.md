@@ -170,3 +170,14 @@ QA-01～QA-05 已在本地源码完成修复并通过隔离验证：
 - Dockerfile使用BUILDPLATFORM构建前后端、TARGETOS/TARGETARCH交叉编译；Compose支持镜像/绑定地址/端口配置，保留原本地build及数据卷，增加20秒优雅停止时间；dockerignore排除令牌/数据库/主密钥。
 - 服务器先下载并验证ARM64镜像，再停止旧服务并备份整个`/data`及旧配置，固定SHA版本至`.env`，备份失败恢复旧容器，失败时输出诊断。保留备份和旧镜像供人工恢复，数据库迁移后回退必须配套数据备份。
 - 验证：Actionlint、5个多行Bash脚本语法检查、Go全量测试及Linux ARM64交叉编译通过，产物ELF machine=183。本机无Docker，GitHub真实镜像构建、容器运行及服务器部署仍待配置后验收，未进行线上SSH操作。
+
+## 2026-12-04：当前交付基线与计划同步
+
+- 盘点基线为`e737415`：逐项核对HTTP管理路由、Sub2API管理/续期/模型目录、四协议转换、账单worker及迁移、Key管理、路由页面与Docker工作流；本轮仅修改计划书、任务清单和本记录，不修改业务代码、不发起真实推理或上游Key写操作。
+- 计划书更新为v1.2，增加当前交付矩阵、范围修订、推荐下一阶段和G0～G4缺口；清单更新过时未勾选项，对原本捆绑多个能力的任务保留未完成并标明已实现部分，拆出模型目录、Key管理、历史快照、日志紧凑列表、容器部署等已交付子项。
+- 明确后续日志口径：按UTC日期/时间+唯一ID低频增量，允许近似覆盖，默认20条、每页预算不绕过；临时账单一天/必要字段/命中清理。任意日期永久归档改列后续LOG-13/24；费用仍按精确ID，正式请求及关联日志未统一清理，不能以缓存TTL冒充总存储上限。
+- 复核GitHub API：`e737415`的[checks](https://github.com/mnwlzf/ModelHarbor/actions/runs/47147373095)中Windows/Linux均success；[Docker流水线](https://github.com/mnwlzf/ModelHarbor/actions/runs/47147373070)源码验证和多架构构建/ARM64容器检查success，自动SSH deploy job为skipped。
+- 服务器实际交付补记：此前按用户授权直接拉取上述GHCR ARM64镜像，于Ubuntu24.04 ARM64在`/app/modelharbor`全新部署，`/app/modelharbor/data`绑定到容器`/data`。部署时站点/账号/Key/路由/请求/账单关联均0；UID10001、健康状态healthy、restart=unless-stopped，容器重启后数据文件仍在，外部首页与health均200。没有迁移Windows数据，也没有做整机重启、旧卷升级或数据恢复演练。
+- 已补录而不夸大：ds11条真实请求及11笔精确费用回填、受限4协议入口转Chat，不能替代最终时间游标持续验收、原生Anthropic/Gemini上游、New API或固定版本客户端全功能。
+- 下一批推荐：New API身份/管理/日志闭环；路由本体编辑/候选维护与版本；固定客户端矩阵；新时间游标持续验收与采集状态语义；USD/本地预占对账及Key统计；安全/备份恢复/负载；Windows桌面与发布。订阅执行、One API在线接入、分布式、多租户和QQ通知不自动新增范围。
+- 验证方式：对照源码和既有测试、核对上述已成功流水线、文档本地链接/任务编号唯一性/差异检查。文档变更不重复启动服务或消耗上游调用；本轮不以已上线宣称G0～G4通过。
