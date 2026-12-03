@@ -16,6 +16,7 @@ import (
 	"modelharbor/internal/config"
 	"modelharbor/internal/httpapi"
 	"modelharbor/internal/persistence"
+	"modelharbor/internal/qqbot"
 	"modelharbor/internal/secure"
 )
 
@@ -29,6 +30,10 @@ func main() {
 
 func run(logger *slog.Logger) error {
 	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	bot, err := qqbot.New(cfg.NapCatURL, cfg.NapCatToken)
 	if err != nil {
 		return err
 	}
@@ -84,7 +89,7 @@ func run(logger *slog.Logger) error {
 		}
 		logger.Info("administrator token stored locally", "path", tokenPath)
 	}
-	api := &httpapi.Server{Store: store, TokenHash: secure.Hash(token), Logger: logger}
+	api := &httpapi.Server{Store: store, TokenHash: secure.Hash(token), Logger: logger, QQBot: bot}
 	server := &http.Server{Addr: cfg.Address, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
 	listener, err := net.Listen("tcp", cfg.Address)
 	if err != nil {
