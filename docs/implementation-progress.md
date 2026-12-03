@@ -1,5 +1,7 @@
 # 实施记录
 
+任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
+
 ## 2026-12-03 · 第一阶段开发预览
 
 当前从空目录建立模块化 Go 服务与 React/Ant Design 工作台，先完成可验证的基础切片。没有修改 `D:\code\metapi` 或 `D:\code\Agent2API` 的代码与运行数据。
