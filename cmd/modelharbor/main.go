@@ -106,9 +106,11 @@ func run(logger *slog.Logger) error {
 		worker.Logger = logger
 		worker.Run(ctx)
 	}()
+	refreshDone := make(chan struct{})
+	go func() { defer close(refreshDone); auth.Run(ctx) }()
 	syncDone := make(chan struct{})
 	go func() { defer close(syncDone); api.RunManagementSync(ctx) }()
-	defer func() { stop(); <-syncDone; <-billingDone }()
+	defer func() { stop(); <-syncDone; <-billingDone; <-refreshDone }()
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)

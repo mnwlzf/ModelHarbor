@@ -55,7 +55,7 @@ func TestSchema3UpgradeKeepsCredentialsModelsAndRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		var version int
-		if err = s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 9 {
+		if err = s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 10 {
 			t.Fatal(version, err)
 		}
 		_, a, k, secret, err := s.TokenCredential(ctx, token)

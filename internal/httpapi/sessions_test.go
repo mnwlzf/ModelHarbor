@@ -53,7 +53,7 @@ func TestSub2APIAccountVerifyConnectAndSkip(t *testing.T) {
 	if w := post(h, base+"/connect", `{"accessToken":"bad-token","skipModelFetch":true}`); w.Code != 400 {
 		t.Fatal("skip bypassed auth", w.Code)
 	}
-	if w := post(h, base+"/connect", `{"accessToken":"session-secret","skipModelFetch":true,"refreshToken":"refresh-secret"}`); w.Code != 201 || !strings.Contains(w.Body.String(), `"initialized":true`) {
+	if w := post(h, base+"/connect", `{"accessToken":"session-secret","skipModelFetch":true,"refreshToken":"refresh-secret","tokenExpiresAt":253402300799000}`); w.Code != 201 || !strings.Contains(w.Body.String(), `"initialized":true`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if models.Load() != 0 {

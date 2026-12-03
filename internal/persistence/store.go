@@ -46,7 +46,7 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 			return nil, err
 		}
 	}
-	if _, err = s.DB.Exec("PRAGMA user_version=9"); err != nil {
+	if _, err = s.DB.Exec("PRAGMA user_version=10"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -58,7 +58,7 @@ func (s *Store) migrate() error {
 	if err := s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 9 {
+	if version > 10 {
 		return fmt.Errorf("database schema is newer than this application")
 	}
 	hasSites, err := s.tableExists("sites")

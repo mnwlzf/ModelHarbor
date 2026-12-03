@@ -1,6 +1,7 @@
 import { Alert, App, Button, Card, Descriptions, Form, Input, InputNumber, Space, Switch, Table, Tag, Typography } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Account, type Site } from '../api';
+import SessionSettings from './SessionSettings';
 
 type Group = { id:number;name:string;platform:string;status:string;subscriptionType:string;rate:number|null;userRate:number|null;peakEnabled:boolean;peakStart:string;peakEnd:string;peakRate:number|null;rpmLimit:number|null };
 type UpstreamKey = {id:number;name:string;groupId:number|null;status:string;quota:number|null;quotaUsed:number|null;expiresAt:string;localTokenId:number;ipWhitelist:string[];ipBlacklist:string[];rateLimit5h:number|null;rateLimit1d:number|null;rateLimit7d:number|null};
@@ -15,12 +16,11 @@ export default function AccountManagement({account,site}:{account:Account;site:S
  const [credentialForm]=Form.useForm();
  const rotate=useMutation({mutationFn:(v:{accessToken:string})=>api(`/accounts/${account.id}`,{method:'PUT',body:JSON.stringify({name:account.name,accessToken:v.accessToken})}),onSuccess:()=>{credentialForm.resetFields();q.refetch();client.invalidateQueries({queryKey:['account-session',account.id]});for(const queryKey of [['accounts']])client.invalidateQueries({queryKey});message.success('管理凭证已更新；旧同步快照已清空，请重新同步');},onError:e=>message.error(e.message)});
  const save=useMutation({mutationFn:(v:Settings)=>api<State>(`/accounts/${account.id}/management`,{method:'PUT',body:JSON.stringify(v)}),onSuccess:data=>{refresh(data);message.success('本地同步设置已保存');},onError:e=>message.error(e.message)});
- const session=useQuery({queryKey:['account-session',account.id],queryFn:()=>api<{hasRefreshToken:boolean;tokenExpiresAt:number|null;upstreamUserId:number|null}>(`/accounts/${account.id}/session`),enabled:site.platform==='sub2api'});
  const s=q.data?.snapshot;
  return <Space orientation="vertical" size={18} style={{width:'100%'}}>
   <Alert type="info" showIcon title="上游数据与本地设置分开管理" description="同步读取用户身份、余额/冻结余额、消费汇总、分组/个人倍率、高峰规则及 Key 限额。不会修改上游权限、覆盖本地模型禁用名单或将分组基础倍率冒充最终有效倍率。自动导入的新 Key 默认停用。"/>
   {site.platform!=='sub2api'&&<Alert type="warning" title="当前自动管理同步仅适配 Sub2API；New API 管理同步尚未实现。"/>}
-  {session.data&&<Alert type="info" title={session.data.hasRefreshToken?'已配置 Refresh Token 托管续期':'未配置 Refresh Token，Access Token 过期后需手动更新'} description={`绑定上游用户：${session.data.upstreamUserId??'未验证'}；Access Token 到期：${session.data.tokenExpiresAt?new Date(session.data.tokenExpiresAt).toLocaleString():'未知'}`}/>}
+  {site.platform==='sub2api'&&<SessionSettings accountId={account.id}/>}
   <Space wrap><Button type="primary" loading={sync.isPending} disabled={site.platform!=='sub2api'||!site.enabled||!account.enabled||!account.hasManagementToken} onClick={()=>sync.mutate()}>立即同步上游数据</Button><span>最后成功：{s?.syncedAt?new Date(s.syncedAt).toLocaleString():'尚未同步'}</span><span>最近尝试：{q.data?.lastAttemptAt?new Date(q.data.lastAttemptAt).toLocaleString():'—'}</span></Space>
   {q.error&&<Alert type="error" title={q.error.message}/>}{q.data?.lastError&&<Alert type="warning" title="最近同步失败，当前展示的是上次成功数据" description={q.data.lastError}/>}
   <Card size="small" title="管理凭证轮换"><Form form={credentialForm} layout="inline" onFinish={v=>rotate.mutate(v)}><Form.Item name="accessToken" rules={[{required:true,message:'请输入新管理凭证'}]}><Input.Password placeholder="新的管理 Access Token" autoComplete="new-password" style={{width:320}}/></Form.Item><Button htmlType="submit" loading={rotate.isPending}>更新凭证</Button></Form><Typography.Text type="secondary">更新后必须重新同步；不会修改调用 Key。</Typography.Text></Card>

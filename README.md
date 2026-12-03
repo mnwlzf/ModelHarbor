@@ -67,7 +67,7 @@ Compose 默认只开放本机端口。运行镜像的用户为非 root；数据�
 
 Sub2API 添加账号使用参照 Metapi 的 Session 窗口，先验证管理 Access Token，可选加密托管 Refresh Token 和毫秒到期时间，随后同步初始化；说明见 [Sub2API 账号接入](docs/sub2api-account-connection.md)。
 
-数据库迁移经 v1–v9 逐步增加 Key 模型策略、网关账单、管理快照、站点高级配置、Session 续期及账单核对表。升级前请停机备份整个数据目录；较新 schema 不兼容旧二进制，回退需使用备份。
+数据库迁移经 v1–v10 逐步增加 Key 模型策略、网关账单、管理快照、站点高级配置、Session 续期及账单核对表。升级前请停机备份整个数据目录；较新 schema 不兼容旧二进制，回退需使用备份。
 
 ### Key 模型目录与提前禁用
 

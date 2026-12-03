@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type AccountSession struct {
@@ -14,6 +16,44 @@ type AccountSession struct {
 	TokenExpiresAt  *int64 `json:"tokenExpiresAt"`
 	UpstreamUserID  *int64 `json:"upstreamUserId"`
 	RefreshToken    string `json:"-"`
+	SessionLifecycle
+	Status        string `json:"status"`
+	StatusMessage string `json:"statusMessage"`
+}
+
+type SessionLifecycle struct {
+	LastRefreshAt        string `json:"lastRefreshAt"`
+	LastRefreshAttemptAt string `json:"lastRefreshAttemptAt"`
+	LastRefreshError     string `json:"lastRefreshError"`
+	RefreshRetryAt       *int64 `json:"refreshRetryAt"`
+	RefreshFailCount     int    `json:"refreshFailCount"`
+	AccessState          string `json:"accessState"`
+}
+
+func (v *AccountSession) Describe(now time.Time) {
+	if v.AccessState == "" {
+		v.AccessState = "unknown"
+	}
+	switch {
+	case v.AccessState == "rejected":
+		v.Status = "reauth_required"
+		v.StatusMessage = "当前管理请求被拒绝，请检查会话或重新验证凭证"
+	case !v.HasRefreshToken:
+		v.Status = "unmanaged"
+		v.StatusMessage = "未托管 Refresh Token；将继续尝试当前 Access Token，过期后需重新认证"
+	case v.UpstreamUserID == nil:
+		v.Status = "unbound"
+		v.StatusMessage = "尚未验证上游用户身份，请先验证管理凭证"
+	case v.RefreshRetryAt != nil && *v.RefreshRetryAt > now.UnixMilli():
+		v.Status = "refresh_backoff"
+		v.StatusMessage = "续期失败，正在退避；仍会尝试使用当前 Access Token"
+	case v.TokenExpiresAt == nil || *v.TokenExpiresAt <= now.Add(120*time.Second).UnixMilli():
+		v.Status = "refresh_due"
+		v.StatusMessage = "会话已到续期窗口，后台将尝试续期"
+	default:
+		v.Status = "ready"
+		v.StatusMessage = "会话托管已就绪"
+	}
 }
 
 func (s *Store) migrateSessions() error {
@@ -25,22 +65,34 @@ func (s *Store) migrateSessions() error {
 	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS account_sessions(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,refresh TEXT NOT NULL DEFAULT '',expires_at INTEGER,upstream_user_id INTEGER)`); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	return s.requireColumns("account_sessions", map[string]string{"metadata": `TEXT NOT NULL DEFAULT '{}'`})
 }
-func (s *Store) AccountSession(ctx context.Context, id int64) (AccountSession, error) {
-	var v AccountSession
-	var cipher string
+func (s *Store) AccountSession(ctx context.Context, id int64) (v AccountSession, resultErr error) {
+	var cipher, metadata string
+	defer func() {
+		if resultErr == nil {
+			v.Describe(time.Now())
+		}
+	}()
 	var expiry, user sql.NullInt64
 	var exists int
 	if err := s.DB.QueryRowContext(ctx, "SELECT 1 FROM accounts WHERE id=?", id).Scan(&exists); err != nil {
 		return v, err
 	}
-	err := s.DB.QueryRowContext(ctx, "SELECT refresh,expires_at,upstream_user_id FROM account_sessions WHERE account_id=?", id).Scan(&cipher, &expiry, &user)
+	err := s.DB.QueryRowContext(ctx, "SELECT refresh,expires_at,upstream_user_id,metadata FROM account_sessions WHERE account_id=?", id).Scan(&cipher, &expiry, &user, &metadata)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, nil
 	}
 	if err != nil {
 		return v, err
+	}
+	if metadata != "" {
+		if err = json.Unmarshal([]byte(metadata), &v.SessionLifecycle); err != nil {
+			return v, err
+		}
 	}
 	if cipher != "" {
 		v.RefreshToken, err = s.Vault.Open(cipher, fmt.Sprintf("account-refresh:%d", id))
@@ -142,7 +194,7 @@ func (s *Store) RefreshSessionCAS(ctx context.Context, id int64, oldAccess, oldR
 	if _, err = tx.ExecContext(ctx, "UPDATE accounts SET credential=? WHERE id=?", a, id); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE account_sessions SET refresh=?,expires_at=? WHERE account_id=?", r, expiry, id); err != nil {
+	if _, err = tx.ExecContext(ctx, "UPDATE account_sessions SET refresh=?,expires_at=?,metadata=? WHERE account_id=?", r, expiry, sessionSuccessMetadata(), id); err != nil {
 		return err
 	}
 	return tx.Commit()

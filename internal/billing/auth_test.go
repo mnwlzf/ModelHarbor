@@ -46,7 +46,7 @@ func TestBillingProxyHeadersAnd401RefreshDefersBudgetedRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.DB.Exec("INSERT INTO account_sessions(account_id,refresh,upstream_user_id) VALUES(?,?,7)", account, refreshCipher); err != nil {
+	if _, err = store.DB.Exec("INSERT INTO account_sessions(account_id,refresh,upstream_user_id,expires_at) VALUES(?,?,7,?)", account, refreshCipher, time.Now().Add(time.Hour).UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 12, 3, 9, 31, 0, 0, time.UTC)

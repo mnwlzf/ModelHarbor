@@ -12,6 +12,8 @@ export default function Sub2APIAccountEditor({site,onClose,onSaved}:{site:Site;o
  const [verifyError,setVerifyError]=useState('');const [verifying,setVerifying]=useState(false);const revision=useRef(0);
  const skip=Form.useWatch('skipModelFetch',form)??false;
  const accessToken=Form.useWatch('accessToken',form)??'';
+ const refreshToken=Form.useWatch('refreshToken',form)??'';
+ const expires=Form.useWatch('tokenExpiresAt',form);
  const valid=!!verified&&verified.token===accessToken.trim();
  const verify=async()=>{
   const accessToken=(form.getFieldValue('accessToken')??'').trim();if(!accessToken)return;
@@ -20,7 +22,7 @@ export default function Sub2APIAccountEditor({site,onClose,onSaved}:{site:Site;o
   catch(e){if(current===revision.current)setVerifyError((e as Error).message);}
   finally{if(current===revision.current)setVerifying(false);}
  };
- const connect=useMutation({mutationFn:(v:Values)=>api<{id:number;initialized:boolean;warning?:string}>(`/sites/${site.id}/accounts/connect`,{method:'POST',body:JSON.stringify({...v,name:v.name?.trim(),accessToken:v.accessToken.trim(),refreshToken:v.refreshToken?.trim()||undefined,tokenExpiresAt:v.tokenExpiresAt??undefined})}),onSuccess:result=>{if(result.warning)message.warning(result.warning,8);else message.success(result.initialized?'账号已添加并完成上游数据初始化':'账号已保存，暂未初始化');onSaved(result.id);},onError:e=>message.error(e.message)});
+ const connect=useMutation({mutationFn:(v:Values)=>api<{id:number;initialized:boolean;warning?:string;sessionStatus?:string;sessionMessage?:string}>(`/sites/${site.id}/accounts/connect`,{method:'POST',body:JSON.stringify({...v,name:v.name?.trim(),accessToken:v.accessToken.trim(),refreshToken:v.refreshToken?.trim()||undefined,tokenExpiresAt:v.tokenExpiresAt??undefined})}),onSuccess:result=>{if(result.warning)message.warning(result.warning,8);else message.success(result.initialized?'账号已添加并完成上游数据初始化':'账号已添加');if(result.sessionMessage)message.info(result.sessionMessage,8);onSaved(result.id);},onError:e=>message.error(e.message)});
  const submit=(v:Values)=>{if(!valid){message.warning('请先验证 Token 成功后再添加账号');return;}connect.mutate(v);};
  return <Modal title="添加 Sub2API 账号 · Session 连接" open width={860} footer={<Button disabled={connect.isPending} onClick={onClose}>取消</Button>} onCancel={()=>{if(!connect.isPending){revision.current++;onClose();}}} destroyOnHidden styles={{body:{maxHeight:'74vh',overflowY:'auto'}}}>
   <Form form={form} layout="vertical" initialValues={{skipModelFetch:false}} disabled={connect.isPending} onFinish={submit} onValuesChange={changed=>{if('accessToken' in changed){revision.current++;setVerified(null);setVerifyError('');setVerifying(false);}}}>
@@ -34,6 +36,7 @@ export default function Sub2APIAccountEditor({site,onClose,onSaved}:{site:Site;o
    {verifyError&&<Alert type="error" showIcon title="Token 验证失败" description={verifyError} style={{marginBottom:16}}/>}
    <Form.Item name="skipModelFetch" valuePropName="checked"><Checkbox disabled={connect.isPending}>跳过模型目录初始化（仍验证 Session，并导入 Key 与余额资料）</Checkbox></Form.Item>
    {skip&&<Alert type="warning" showIcon title="本次仍验证凭证、同步账号/消费/分组并导入 Key" description="只跳过逐 Key 模型目录读取，后续可在 Key 模型管理中刷新；不会跳过认证，也不会发送模型测试请求。" style={{marginBottom:16}}/>}
+   <Alert style={{marginBottom:16}} type={refreshToken.trim()?'info':'warning'} showIcon title={refreshToken.trim()?(expires?'已填写托管续期信息':'未填到期时间：首次自动刷新后补齐'):'首次只填 Access Token：可添加，但尚未托管续期'} description={refreshToken.trim()?'后台每分钟检查，在到期前 2 分钟或请求被拒绝时尝试续期。失败会退避，不会立即停用仍可用的 Access Token。':'Refresh Token 不能由 Access Token 推导。可先添加账号，之后在“同步与设置”补录；Access Token 失效时会提示重新登录更新。'}/>
    <Space><Button loading={verifying} disabled={!accessToken.trim()||connect.isPending} onClick={verify}>验证 Token</Button><Button type="primary" htmlType="submit" loading={connect.isPending} disabled={verifying||!valid}>添加账号并同步初始化</Button></Space>
    <Typography.Paragraph type="secondary" style={{marginTop:16}}>验证只读取用户资料；添加后同步用户、消费、分组及 Key 元数据。不会自动发起真实模型探测，已有 Key 的模型禁用策略保持不变。</Typography.Paragraph>
   </Form>

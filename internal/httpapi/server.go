@@ -65,6 +65,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /sites/{id}/accounts/verify", s.verifySessionAccount)
 	admin.HandleFunc("POST /sites/{id}/accounts/connect", s.connectSessionAccount)
 	admin.HandleFunc("GET /accounts/{id}/session", s.accountSession)
+	admin.HandleFunc("PUT /accounts/{id}/session", s.patchAccountSession)
+	admin.HandleFunc("POST /accounts/{id}/session/refresh", s.refreshAccountSession)
 	admin.HandleFunc("PATCH /accounts/{id}", s.toggleAccount)
 	admin.HandleFunc("PUT /accounts/{id}", s.editAccount)
 	admin.HandleFunc("PUT /sites/{id}", s.editSite)

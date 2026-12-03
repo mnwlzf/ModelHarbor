@@ -72,19 +72,20 @@ func TestSharedManagerSingleRefreshAndBudgetDeferred(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if refreshes.Load() != 1 || calls.Load() != 3 {
+	if refreshes.Load() != 1 || calls.Load() != 2 {
 		t.Fatal("refresh not shared", refreshes.Load(), calls.Load())
 	}
 	// A separate fresh account proves DoOnce does not consume a second read slot.
 	uid2 := int64(8)
-	second, err := store.CreateSessionAccount(ctx, siteID, "second", "second-access", "second-refresh", nil, &uid2)
+	future := time.Now().Add(time.Hour).UnixMilli()
+	second, err := store.CreateSessionAccount(ctx, siteID, "second", "second-access", "second-refresh", &future, &uid2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// The mock identity is 7: refresh must reject identity drift, not overwrite.
 	n := 0
 	err = manager.DoOnce(ctx, second, func(domain.Site, string) error { n++; return platform.ErrManagementUnauthorized })
-	if !errors.Is(err, persistence.ErrManagementIdentity) || n != 1 {
+	if !errors.Is(err, ErrReauthRequired) || n != 1 {
 		t.Fatal("identity mismatch accepted", err, n)
 	}
 	deadline, cancel := context.WithTimeout(ctx, time.Millisecond)

@@ -99,7 +99,7 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 			if errors.Is(err, managementauth.ErrRefreshedDeferred) {
 				failure = &platform.UsageFetchError{Code: "management_refreshed_deferred", Retry: time.Minute}
 			}
-			if errors.Is(err, platform.ErrManagementUnauthorized) {
+			if errors.Is(err, platform.ErrManagementUnauthorized) || errors.Is(err, managementauth.ErrReauthRequired) {
 				failure = &platform.UsageFetchError{Code: "upstream_unauthorized", Retry: 15 * time.Minute, Pause: true}
 			}
 			if err = w.Store.BillingReadFailed(context.WithoutCancel(ctx), t, now, failure.Code, failure.Retry, failure.Pause); err != nil {
