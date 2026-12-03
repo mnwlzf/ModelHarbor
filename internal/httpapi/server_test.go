@@ -40,6 +40,31 @@ func post(h http.Handler, path, body string) *httptest.ResponseRecorder {
 	return request(h, http.MethodPost, path, body, true)
 }
 
+// Keep the original package test helpers available to focused integration tests.
+func handler(t *testing.T) (http.Handler, *persistence.Store) {
+	t.Helper()
+	v, _ := secure.New(bytes.Repeat([]byte{9}, 32))
+	store, err := persistence.Open(filepath.Join(t.TempDir(), "test.db"), v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.DB.Close() })
+	return (&Server{Store: store, TokenHash: secure.Hash("test-admin-token"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).Handler(), store
+}
+
+func call(h http.Handler, method, path, body, token string) *httptest.ResponseRecorder {
+	if token == "test-admin-token" {
+		return request(h, method, path, body, true)
+	}
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	return w
+}
+
 func TestAdminAuthentication(t *testing.T) {
 	h := testHandler(t)
 	if w := request(h, http.MethodGet, "/api/v1/admin/sites", "", false); w.Code != http.StatusUnauthorized {
