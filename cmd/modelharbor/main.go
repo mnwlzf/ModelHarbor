@@ -58,6 +58,9 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	defer store.DB.Close()
+	if err = store.RecoverProxyRequests(context.Background()); err != nil {
+		return err
+	}
 	// Validate both account management credentials and per-account keys at startup.
 	if err = store.ValidateCredentials(context.Background()); err != nil {
 		return err
@@ -84,7 +87,7 @@ func run(logger *slog.Logger) error {
 		logger.Info("administrator token stored locally", "path", tokenPath)
 	}
 	api := &httpapi.Server{Store: store, TokenHash: secure.Hash(token), Logger: logger, QQBot: bot}
-	server := &http.Server{Addr: cfg.Address, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
+	server := &http.Server{Addr: cfg.Address, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
 	listener, err := net.Listen("tcp", cfg.Address)
 	if err != nil {
 		return err

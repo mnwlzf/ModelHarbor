@@ -4,6 +4,7 @@ import { ApiOutlined, KeyOutlined, PlusOutlined, ReloadOutlined, TeamOutlined } 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Site, type Account, type AccountToken } from '../api';
 import ModelPanel from './TokenModels';
+import TokenGateway from './TokenGateway';
 
 export default function Sites() {
   const [open, setOpen] = useState(false);
@@ -43,7 +44,7 @@ export default function Sites() {
     <Alert className="section-note" type="info" showIcon title="站点 → 账号 → 上游 Key" description="站点只保存地址和平台，账号管理自己的凭证和 Key。每个 Key 有独立模型目录与禁用名单，可先排除已下架模型再刷新目录，避免后续无效探测；停用上级不会改写下级开关。" />
     <Drawer title="添加上游站点" open={open} onClose={() => setOpen(false)} width={480} destroyOnHidden>
       <Form form={form} layout="vertical" initialValues={{ platform: 'sub2api' }} onFinish={v => create.mutate(v)}>
-        <Form.Item name="name" label="站点名称" rules={[{ required: true, message: '请填写站点名称' }, { max: 100 }]}><Input placeholder="例如：主力订阅站" /></Form.Item>
+        <Form.Item name="name" label="站点名称" rules={[{ required: true, message: '请填写站点名称' }, { max: 100 }]}><Input placeholder="例如：主力余额站" /></Form.Item>
         <Form.Item name="platform" label="平台类型" rules={[{ required: true }]}><Select options={[{ label: 'Sub2API', value: 'sub2api' }, { label: 'New API', value: 'new-api' }]} /></Form.Item>
         <Form.Item name="baseUrl" label="站点根地址" rules={[{ required: true }, { type: 'url', message: '请输入 HTTP(S) 地址' }]}><Input placeholder="https://api.example.com（不带 /v1）" /></Form.Item>
         <Alert type="info" title="此处不填写 Key" description="保存站点后进入“管理账号与 Key”，为各账号分别添加调用密钥。" />
@@ -107,6 +108,7 @@ function AccountPanel({ site }: { site: Site }) {
 function KeyPanel({ account, site }: { account: Account; site: Site }) {
   const [open, setOpen] = useState(false);
   const [selectedKey, setSelectedKey] = useState<AccountToken | null>(null);
+  const [billingKey, setBillingKey] = useState<AccountToken | null>(null);
   const [form] = Form.useForm();
   const { message } = App.useApp();
   const client = useQueryClient();
@@ -139,16 +141,17 @@ function KeyPanel({ account, site }: { account: Account; site: Site }) {
         { title: 'Key 名称', render: (_, key) => <Space>{key.name}{key.isDefault && <Tag>默认</Tag>}</Space> },
         { title: '调用密钥', render: (_, key) => <Tag color={key.hasKey ? 'green' : 'orange'}>{key.hasKey ? '已加密保存' : '需补充'}</Tag> },
         { title: 'Key 状态', render: (_, key) => <Switch checked={key.enabled} loading={toggle.isPending} onChange={enabled => toggle.mutate({ id: key.id, enabled })} /> },
-        { title: '操作', render: (_, key) => <Button type="link" icon={<ApiOutlined />} onClick={() => setSelectedKey(key)}>管理模型</Button> },
+        { title: '操作', render: (_, key) => <Space><Button type="link" icon={<ApiOutlined />} onClick={() => setSelectedKey(key)}>管理模型</Button><Button type="link" onClick={() => setBillingKey(key)}>计费与并发</Button></Space> },
       ]} />
     <Modal title="添加上游 Key" open={open} onCancel={() => setOpen(false)} onOk={() => form.submit()} confirmLoading={create.isPending} okText="保存 Key">
       <Form form={form} layout="vertical" initialValues={{ isDefault: !keys.data?.length }} onFinish={v => create.mutate(v)}>
-        <Form.Item label="Key 名称" name="name" rules={[{ required: true, message: '请填写 Key 名称' }, { max: 80 }]}><Input placeholder="例如：高倍率组 / 备用 Key" /></Form.Item>
+        <Form.Item label="Key 名称" name="name" rules={[{ required: true, message: '请填写 Key 名称' }, { max: 80 }]}><Input placeholder="例如：余额组 / 备用 Key" /></Form.Item>
         <Form.Item label="调用 API Key" name="apiKey" rules={[{ required: true, message: '请填写密钥' }]}><Input.Password autoComplete="new-password" placeholder="此账号签发的调用密钥" /></Form.Item>
         <Form.Item label="设为默认 Key" name="isDefault" valuePropName="checked"><Switch /></Form.Item>
         <Alert type="info" title="保存后不回显完整密钥" description="默认 Key 只是账号内的默认标记。路由仍明确绑定选定的 Key，切换默认不会改写现有路由。" />
       </Form>
     </Modal>
+    <Drawer title={(billingKey?.name ?? '') + ' · 计费与并发'} width={720} open={!!billingKey} onClose={() => setBillingKey(null)} destroyOnHidden>{billingKey && <TokenGateway key={billingKey.id} token={billingKey}/>}</Drawer>
     <Drawer title={(selectedKey?.name ?? '') + ' · 模型管理'} width={920} open={!!selectedKey} onClose={() => setSelectedKey(null)} destroyOnHidden>
       {selectedKey && <ModelPanel key={selectedKey.id} token={keys.data?.find(k => k.id === selectedKey.id) ?? selectedKey} active={site.enabled && account.enabled} />}
     </Drawer>

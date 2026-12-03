@@ -1,0 +1,416 @@
+package gateway
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"modelharbor/internal/domain"
+)
+
+type RelayResult struct {
+	Committed  bool
+	Status     string
+	Code       string
+	HTTPStatus int
+	Retry      bool
+	RetryAfter time.Duration
+	Bytes      int64
+	TTFTMs     *int64
+	UpstreamID string
+	Usage      domain.Usage
+}
+
+// Each read has an idle limit in addition to the full request context deadline.
+type idleBody struct {
+	io.ReadCloser
+	timeout time.Duration
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	timer := time.AfterFunc(b.timeout, func() { _ = b.ReadCloser.Close() })
+	defer timer.Stop()
+	return b.ReadCloser.Read(p)
+}
+
+func NewHTTPClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 60 * time.Second
+	transport.MaxIdleConns = 100
+	transport.MaxIdleConnsPerHost = 20
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// Relay never copies caller authentication/cookies or raw error bodies upstream/downstream.
+// No retries after headers/content have been committed. Network outcome is unknown
+// unless an explicit HTTP rejection below authorizes another attempt.
+func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base, key, protocol, publicModel string, payload map[string]json.RawMessage, stream bool) RelayResult {
+	result := RelayResult{Status: "outcome_unknown", Code: "upstream_transport_unknown", Usage: domain.Usage{Source: "unknown"}}
+	endpoint := map[string]string{"chat": "/v1/chat/completions", "messages": "/v1/messages", "responses": "/v1/responses"}[protocol]
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		result.Status = "invalid_request"
+		result.Code = "invalid_request"
+		return result
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", base+endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return result
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+	if protocol == "messages" {
+		req.Header.Set("x-api-key", key)
+		req.Header.Set("anthropic-version", "2023-06-01")
+	}
+	if stream {
+		req.Header.Set("Accept", "text/event-stream")
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
+	start := time.Now()
+	response, err := client.Do(req)
+	if err != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			result.Status = "cancelled"
+			result.Code = "request_cancelled"
+		}
+		return result
+	}
+	defer response.Body.Close()
+	response.Body = &idleBody{ReadCloser: response.Body, timeout: 60 * time.Second}
+	result.HTTPStatus = response.StatusCode
+	ttft := time.Since(start).Milliseconds()
+	result.TTFTMs = &ttft
+	id := response.Header.Get("x-request-id")
+	if len(id) <= 200 && !strings.ContainsAny(id, "\r\n") {
+		result.UpstreamID = id
+	}
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64*1024))
+		result.Status = "upstream_error"
+		result.Code = "upstream_http_error"
+		switch response.StatusCode {
+		case 401, 403:
+			result.Code = "upstream_auth_rejected"
+			result.Retry = true
+		case 429:
+			result.Code = "upstream_rate_limited"
+			result.Retry = true
+		case 400, 404, 422:
+			result.Code = "upstream_request_rejected"
+		}
+		if seconds, e := strconv.Atoi(response.Header.Get("Retry-After")); e == nil && seconds >= 0 {
+			if seconds > 3600 {
+				seconds = 3600
+			}
+			result.RetryAfter = time.Duration(seconds) * time.Second
+		} else if t, e := http.ParseTime(response.Header.Get("Retry-After")); e == nil {
+			result.RetryAfter = time.Until(t)
+			if result.RetryAfter < 0 {
+				result.RetryAfter = 0
+			}
+			if result.RetryAfter > time.Hour {
+				result.RetryAfter = time.Hour
+			}
+		}
+		return result
+	}
+	if stream {
+		return relayStream(ctx, w, response, result, protocol, publicModel, start)
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, 32*1024*1024+1))
+	if err != nil || len(body) > 32*1024*1024 {
+		result.Code = "upstream_body_incomplete"
+		return result
+	}
+	var object map[string]json.RawMessage
+	if json.Unmarshal(body, &object) != nil || object == nil {
+		result.Code = "upstream_invalid_json"
+		return result
+	}
+	if _, bad := object["error"]; bad {
+		result.Code = "upstream_error_envelope"
+		return result
+	}
+	result.Usage = ParseUsage(body, protocol, result.Usage)
+	validEnvelope := false
+	switch protocol {
+	case "chat":
+		var choices []json.RawMessage
+		validEnvelope = json.Unmarshal(object["choices"], &choices) == nil && choices != nil
+	case "messages":
+		var typ string
+		var content []json.RawMessage
+		_ = json.Unmarshal(object["type"], &typ)
+		validEnvelope = typ == "message" && json.Unmarshal(object["content"], &content) == nil && content != nil
+	case "responses":
+		var obj string
+		_ = json.Unmarshal(object["object"], &obj)
+		validEnvelope = obj == "response"
+	}
+	if !validEnvelope {
+		result.Code = "upstream_invalid_envelope"
+		return result
+	}
+	if protocol == "responses" {
+		var status string
+		_ = json.Unmarshal(object["status"], &status)
+		if status != "completed" {
+			result.Code = "upstream_response_failed"
+			return result
+		}
+	}
+	result.Usage = ParseUsage(body, protocol, result.Usage)
+	if _, ok := object["model"]; ok {
+		object["model"], _ = json.Marshal(publicModel)
+	}
+	body, _ = json.Marshal(object)
+	w.Header().Set("Content-Type", "application/json")
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
+	w.WriteHeader(response.StatusCode)
+	result.Committed = true
+	n, err := w.Write(body)
+	result.Bytes = int64(n)
+	if err != nil || ctx.Err() != nil {
+		result.Status = "cancelled"
+		result.Code = "downstream_write_failed"
+		return result
+	}
+	result.Status = "succeeded"
+	result.Code = ""
+	return result
+}
+
+func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Response, result RelayResult, protocol, publicModel string, start time.Time) RelayResult {
+	result.Status = "stream_interrupted"
+	result.Code = "upstream_stream_incomplete"
+	result.TTFTMs = nil
+	if !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+		result.Code = "upstream_not_sse"
+		return result
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(response.StatusCode)
+	result.Committed = true
+	controller := http.NewResponseController(w)
+	scanner := bufio.NewScanner(io.LimitReader(response.Body, 128*1024*1024+1))
+	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	terminal, streamError, recognized := false, false, false
+	event := []string{}
+	var received int64
+	sendEvent := func() error {
+		if len(event) == 0 {
+			return nil
+		}
+		dataLines := []string{}
+		eventType := ""
+		for _, line := range event {
+			if strings.HasPrefix(line, "data:") {
+				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			}
+			if strings.HasPrefix(line, "event:") {
+				eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+			}
+		}
+		data := strings.Join(dataLines, "\n")
+		if len(dataLines) > 0 && data != "[DONE]" {
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(data), &obj); err != nil || obj == nil {
+				return errors.New("invalid stream event")
+			}
+			var typ string
+			_ = json.Unmarshal(obj["type"], &typ)
+			if eventType != "" && typ == "" {
+				typ = eventType
+			}
+			if protocol == "chat" && obj["choices"] != nil {
+				recognized = true
+			}
+			if protocol == "messages" && typ == "message_start" {
+				recognized = true
+			}
+			if protocol == "responses" && (typ == "response.created" || typ == "response.completed") {
+				recognized = true
+			}
+			if typ == "error" || typ == "response.failed" || typ == "response.incomplete" || obj["error"] != nil {
+				streamError = true
+			}
+			if protocol == "messages" && typ == "message_stop" || protocol == "responses" && typ == "response.completed" {
+				terminal = true
+			}
+			result.Usage = ParseUsage([]byte(data), protocol, result.Usage)
+			rewrittenModel := false
+			if _, ok := obj["model"]; ok {
+				obj["model"], _ = json.Marshal(publicModel)
+				rewrittenModel = true
+			}
+			for _, name := range []string{"message", "response"} {
+				if obj[name] != nil {
+					var nested map[string]json.RawMessage
+					if json.Unmarshal(obj[name], &nested) == nil && nested["model"] != nil {
+						nested["model"], _ = json.Marshal(publicModel)
+						obj[name], _ = json.Marshal(nested)
+						rewrittenModel = true
+					}
+				}
+			}
+			if rewrittenModel {
+				rewritten, _ := json.Marshal(obj)
+				event = []string{}
+				if eventType != "" {
+					event = append(event, "event: "+eventType)
+				}
+				event = append(event, "data: "+string(rewritten))
+			}
+		}
+		if protocol == "chat" && data == "[DONE]" {
+			terminal = true
+		}
+		if streamError {
+			return errors.New("upstream stream error")
+		}
+		if result.TTFTMs == nil && len(dataLines) > 0 {
+			ms := time.Since(start).Milliseconds()
+			result.TTFTMs = &ms
+		}
+		wire := strings.Join(event, "\n") + "\n\n"
+		_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		n, err := io.WriteString(w, wire)
+		result.Bytes += int64(n)
+		if err == nil {
+			err = controller.Flush()
+		}
+		event = nil
+		return err
+	}
+	for scanner.Scan() {
+		line := scanner.Text()
+		received += int64(len(line) + 1)
+		if received > 128*1024*1024 {
+			break
+		}
+		if line == "" {
+			if err := sendEvent(); err != nil {
+				streamError = true
+				break
+			}
+			if terminal {
+				break
+			}
+		} else {
+			event = append(event, line)
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if len(event) > 0 {
+		if err := sendEvent(); err != nil {
+			streamError = true
+		}
+	}
+	if terminal && recognized && !streamError && scanner.Err() == nil && ctx.Err() == nil && received <= 128*1024*1024 {
+		result.Status = "succeeded"
+		result.Code = ""
+		return result
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		result.Status = "cancelled"
+		result.Code = "request_cancelled"
+	} else {
+		// Emit only a sanitized protocol error; never disclose upstream error text.
+		wire := "data: {\"error\":{\"code\":\"upstream_stream_incomplete\",\"message\":\"Upstream stream ended unexpectedly\"}}\n\n"
+		if protocol == "messages" {
+			wire = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Upstream stream ended unexpectedly\"}}\n\n"
+		}
+		if protocol == "responses" {
+			wire = "event: error\ndata: {\"type\":\"error\",\"code\":\"upstream_stream_incomplete\",\"message\":\"Upstream stream ended unexpectedly\"}\n\n"
+		}
+		_, _ = io.WriteString(w, wire)
+		_ = controller.Flush()
+	}
+	return result
+}
+
+func ParseUsage(raw []byte, protocol string, previous domain.Usage) domain.Usage {
+	var object map[string]json.RawMessage
+	if json.Unmarshal(raw, &object) != nil {
+		return previous
+	}
+	var typ string
+	_ = json.Unmarshal(object["type"], &typ)
+	if protocol == "messages" && object["message"] != nil {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(object["message"], &m) == nil {
+			object = m
+		}
+	}
+	if protocol == "responses" && object["response"] != nil {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(object["response"], &m) == nil {
+			object = m
+		}
+	}
+	var usage map[string]json.RawMessage
+	if json.Unmarshal(object["usage"], &usage) != nil || usage == nil {
+		return previous
+	}
+	read := func(name string) *int64 {
+		raw, ok := usage[name]
+		if !ok {
+			return nil
+		}
+		var value int64
+		if json.Unmarshal(raw, &value) != nil || value < 0 || value > 1000000000 {
+			return nil
+		}
+		return &value
+	}
+	in, out := read("input_tokens"), read("output_tokens")
+	if protocol == "chat" {
+		in, out = read("prompt_tokens"), read("completion_tokens")
+	}
+	if in != nil {
+		previous.Input = in
+	}
+	if out != nil {
+		previous.Output = out
+	}
+	if protocol == "messages" {
+		if v := read("cache_read_input_tokens"); v != nil {
+			previous.CacheRead = v
+		}
+		if v := read("cache_creation_input_tokens"); v != nil {
+			previous.CacheWrite = v
+		}
+	} else {
+		detailsName := "input_tokens_details"
+		if protocol == "chat" {
+			detailsName = "prompt_tokens_details"
+		}
+		var details map[string]json.RawMessage
+		if in != nil && json.Unmarshal(usage[detailsName], &details) == nil {
+			var cached int64
+			if json.Unmarshal(details["cached_tokens"], &cached) == nil && cached >= 0 && previous.Input != nil && cached <= *previous.Input {
+				previous.CacheRead = &cached
+				uncached := *previous.Input - cached
+				previous.Input = &uncached
+			}
+		}
+	}
+	if in != nil || out != nil {
+		previous.Source = "upstream_reported"
+	}
+	_ = typ
+	return previous
+}

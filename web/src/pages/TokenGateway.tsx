@@ -1,0 +1,23 @@
+import {useState} from 'react';
+import {Alert,App,Button,Card,Form,Input,InputNumber,Select,Space,Typography} from 'antd';
+import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
+import {api,type AccountToken,type TokenGatewaySettings} from '../api';
+export default function TokenGateway({token}:{token:AccountToken}){
+ const[form]=Form.useForm();const[upstreamId,setUpstreamId]=useState<number|null>(null);const{message}=App.useApp();const client=useQueryClient();
+ const q=useQuery({queryKey:['token-gateway',token.id],queryFn:()=>api<TokenGatewaySettings>('/tokens/'+token.id+'/gateway')});
+ const refresh=(v:TokenGatewaySettings)=>{client.setQueryData(['token-gateway',token.id],v);form.setFieldsValue(v);message.success('计费信息已保存');};
+ const save=useMutation({mutationFn:(v:TokenGatewaySettings)=>api<TokenGatewaySettings>('/tokens/'+token.id+'/gateway',{method:'PUT',body:JSON.stringify({...v,billingSource:'manual'})}),onSuccess:refresh,onError:e=>message.error(e.message)});
+ const inspect=useMutation({mutationFn:()=>api<TokenGatewaySettings>('/tokens/'+token.id+'/inspect-billing',{method:'POST',body:JSON.stringify({upstreamId})}),onSuccess:refresh,onError:e=>message.error(e.message)});
+ return <Space orientation="vertical" size={20} style={{width:'100%'}}><Alert type="info" showIcon title="计费按此 Key 的分组判断" description="余额 Key 才能参与首版调度。订阅或未知会被排除；同一账号的其他余额 Key 可继续使用。实际倍率用于筛选，费用使用路由中配置的最终单价，避免重复乘倍率。"/>
+ <Card title="Sub2API 自动核验"><Typography.Paragraph type="secondary">填写站点中的 Key 编号，使用本账号管理凭证核对完整 Key 身份和分组；身份无法验证时不更新。New API 暂用下方人工确认。</Typography.Paragraph><Space><InputNumber min={1} precision={0} value={upstreamId} onChange={setUpstreamId} placeholder="上游 Key 编号"/><Button loading={inspect.isPending} disabled={!upstreamId} onClick={()=>inspect.mutate()}>核验此 Key</Button></Space></Card>
+ {q.error&&<Alert type="error" title={q.error.message}/>}
+ {q.data&&<Form form={form} key={token.id} layout="vertical" initialValues={q.data} onFinish={v=>save.mutate(v)}>
+ <Typography.Paragraph>当前来源：<strong>{q.data.billingSource}</strong>；有效期：{q.data.validUntil||'尚未确认'}</Typography.Paragraph>
+ <Form.Item name="billingMode" label="计费类型" rules={[{required:true}]}><Select options={[{value:'unknown',label:'未知（不参与）'},{value:'balance',label:'余额消耗'},{value:'subscription',label:'订阅（仅预留，不参与）'}]}/></Form.Item>
+ <Form.Item name="groupId" label="上游分组编号"><Input/></Form.Item>
+ <div className="form-two"><Form.Item name="groupRate" label="分组基础倍率"><InputNumber min={0} max={100000}/></Form.Item><Form.Item name="effectiveRate" label="实际有效倍率（含个人/时段修正）"><InputNumber min={0} max={100000}/></Form.Item></div>
+ <Form.Item name="validUntil" label="核验有效期（未来 30 天内，含时区）" rules={[{required:true}]}><Input placeholder={new Date(Date.now()+86400000).toISOString()}/></Form.Item>
+ <div className="form-two"><Form.Item name="maxAccountInflight" label="整个账号并发上限" rules={[{required:true}]}><InputNumber min={1} max={1000}/></Form.Item><Form.Item name="maxKeyInflight" label="此 Key 并发上限" rules={[{required:true}]}><InputNumber min={1} max={1000}/></Form.Item></div>
+ <Alert type="warning" title="人工确认会标记为 manual" description="同账号各 Key 声明的账号并发上限取最小值；高峰倍率可能变化，短有效期更适合动态分组。"/>
+ <Button type="primary" htmlType="submit" loading={save.isPending} style={{marginTop:16}}>保存人工确认</Button></Form>}</Space>;
+}

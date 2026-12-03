@@ -1,0 +1,416 @@
+package httpapi
+
+import (
+	"database/sql"
+	"errors"
+	"math"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"modelharbor/internal/domain"
+	"modelharbor/internal/gateway"
+	"modelharbor/internal/persistence"
+	"modelharbor/internal/platform"
+)
+
+func validUntil(s string) bool {
+	t, e := time.Parse(time.RFC3339, s)
+	return e == nil && t.After(time.Now()) && t.Before(time.Now().Add(31*24*time.Hour))
+}
+func nonnegative(v *int64) bool { return v == nil || *v >= 0 && *v <= 1000000000000000 }
+func validRate(v *float64) bool {
+	return v == nil || !math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0 && *v <= 100000
+}
+func (s *Server) downstreamKeys(w http.ResponseWriter, r *http.Request) {
+	items, err := s.Store.DownstreamKeys(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, items)
+}
+func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
+	var v domain.KeyPolicy
+	if !decode(w, r, &v) {
+		return
+	}
+	v.Name = strings.TrimSpace(v.Name)
+	if v.ID != 0 || v.Prefix != "" || v.Revoked || v.CreatedAt != "" || v.Name == "" || len(v.Name) > 200 || len(v.RouteIDs) == 0 || len(v.RouteIDs) > 1000 || v.MaxRpm < 1 || v.MaxRpm > 100000 || v.MaxInflight < 1 || v.MaxInflight > 1000 || !validRate(v.MinRate) || !validRate(v.MaxRate) || v.MinRate != nil && v.MaxRate != nil && *v.MinRate > *v.MaxRate || !nonnegative(v.BudgetMicro) || !nonnegative(v.MaxRequestMicro) || v.Strategy != "" && !gateway.StrategyValid(v.Strategy) {
+		problem(w, 400, "invalid_key_policy", "请配置名称、至少一条模型路由、正数限流和有效的权限/金额范围")
+		return
+	}
+	if v.ExpiresAt != "" {
+		until, e := time.Parse(time.RFC3339, v.ExpiresAt)
+		if e != nil || !until.After(time.Now()) {
+			problem(w, 400, "invalid_expiry", "到期时间无效")
+			return
+		}
+	}
+	routes, err := s.Store.Routes(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	routeIDs := map[int64]bool{}
+	for _, route := range routes {
+		routeIDs[route.ID] = true
+	}
+	sites, err := s.Store.Sites(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	siteIDs, accountIDs, tokenIDs := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
+	for _, site := range sites {
+		siteIDs[site.ID] = true
+		accounts, err := s.Store.Accounts(r.Context(), site.ID)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		for _, account := range accounts {
+			accountIDs[account.ID] = true
+			tokens, err := s.Store.AccountTokens(r.Context(), account.ID)
+			if err != nil {
+				s.internal(w, err)
+				return
+			}
+			for _, token := range tokens {
+				tokenIDs[token.ID] = true
+			}
+		}
+	}
+	for _, check := range []struct {
+		ids   []int64
+		valid map[int64]bool
+	}{{v.RouteIDs, routeIDs}, {v.SiteIDs, siteIDs}, {v.AccountIDs, accountIDs}, {v.TokenIDs, tokenIDs}} {
+		seen := map[int64]bool{}
+		if len(check.ids) > 1000 {
+			problem(w, 400, "invalid_scope", "权限范围过大")
+			return
+		}
+		for _, id := range check.ids {
+			if !check.valid[id] || seen[id] {
+				problem(w, 400, "invalid_scope", "权限范围包含不存在或重复的记录")
+				return
+			}
+			seen[id] = true
+		}
+	}
+	created, plain, err := s.Store.CreateDownstreamKey(r.Context(), v)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	write(w, 201, map[string]any{"key": created, "secret": plain})
+}
+func (s *Server) downstreamState(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+		Revoke  bool  `json:"revoke"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Enabled == nil && !in.Revoke {
+		problem(w, 400, "invalid_state", "请提供启停或吊销操作")
+		return
+	}
+	if err := s.Store.SetDownstreamState(r.Context(), id, in.Enabled, in.Revoke); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			problem(w, 404, "key_not_found", "分发 Key 不存在")
+		} else {
+			problem(w, 409, "key_state_conflict", "已吊销的 Key 无法恢复")
+		}
+		return
+	}
+	write(w, 200, map[string]bool{"ok": true})
+}
+func (s *Server) tokenGateway(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	_, _, _, _, err := s.Store.TokenCredential(r.Context(), id)
+	if err != nil {
+		problem(w, 404, "key_not_found", "上游 Key 不存在")
+		return
+	}
+	if r.Method == "GET" {
+		v, err := s.Store.TokenGatewaySettings(r.Context(), id)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		write(w, 200, v)
+		return
+	}
+	var v domain.TokenGatewaySettings
+	if !decode(w, r, &v) {
+		return
+	}
+	if v.BillingMode != "balance" && v.BillingMode != "subscription" && v.BillingMode != "unknown" || !validRate(v.GroupRate) || !validRate(v.EffectiveRate) || v.MaxAccountInflight < 1 || v.MaxAccountInflight > 1000 || v.MaxKeyInflight < 1 || v.MaxKeyInflight > 1000 || !validUntil(v.ValidUntil) || len(v.GroupID) > 200 || v.BillingMode == "balance" && v.EffectiveRate == nil {
+		problem(w, 400, "invalid_billing_settings", "请设置有效计费类型、倍率、并发限制及未来 30 天内的有效期")
+		return
+	}
+	// An operator assertion remains visibly manual, never represented as discovery.
+	v.BillingSource = "manual"
+	if err = s.Store.SetTokenGatewaySettings(r.Context(), id, v); err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, v)
+}
+func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	routes, err := s.Store.Routes(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	var route domain.Route
+	for _, v := range routes {
+		if v.ID == id {
+			route = v
+			break
+		}
+	}
+	if route.ID == 0 {
+		problem(w, 404, "route_not_found", "路由不存在")
+		return
+	}
+	if r.Method == "GET" {
+		v, err := s.Store.RouteGatewaySettings(r.Context(), route)
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		for i := range v.Channels {
+			if len(v.Channels[i].Protocols) == 0 && v.Channels[i].Protocol != "" {
+				v.Channels[i].Protocols = []string{v.Channels[i].Protocol}
+			}
+		}
+		write(w, 200, v)
+		return
+	}
+	var v domain.RouteGatewaySettings
+	if !decode(w, r, &v) {
+		return
+	}
+	if !gateway.StrategyValid(v.Strategy) || v.MaxAttempts < 1 || v.MaxAttempts > 10 || v.TimeoutSeconds < 10 || v.TimeoutSeconds > 1800 || len(v.Channels) != len(route.Channels) {
+		problem(w, 400, "invalid_gateway_settings", "请配置策略、1–10 次尝试、10–1800 秒超时及全部候选")
+		return
+	}
+	known := map[int64]bool{}
+	for _, c := range route.Channels {
+		known[c.ID] = true
+	}
+	seen := map[int64]bool{}
+	for i := range v.Channels {
+		c := &v.Channels[i]
+		protocolsValid := len(c.Protocols) <= 3
+		if len(c.Protocols) == 0 {
+			c.Protocols = []string{c.Protocol}
+		}
+		ps := map[string]bool{}
+		for _, p := range c.Protocols {
+			if ps[p] || p != "chat" && p != "messages" && p != "responses" {
+				protocolsValid = false
+			}
+			ps[p] = true
+		}
+		if !known[c.ChannelID] || seen[c.ChannelID] || !protocolsValid || math.IsNaN(c.Weight) || math.IsInf(c.Weight, 0) || c.Weight <= 0 || c.Weight > 100 || !nonnegative(c.InputPriceMicro) || !nonnegative(c.OutputPriceMicro) || !nonnegative(c.CacheReadPriceMicro) || !nonnegative(c.CacheWritePriceMicro) || c.PriceValidUntil != "" && !validUntil(c.PriceValidUntil) {
+			problem(w, 400, "invalid_channel_settings", "候选协议、权重、最终价格或有效期无效")
+			return
+		}
+		seen[c.ChannelID] = true
+		c.Protocol = c.Protocols[0]
+		c.PriceSource = "manual_final"
+	}
+	if err = s.Store.SetRouteGatewaySettings(r.Context(), id, v); err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, v)
+}
+func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
+	page, size := 1, 20
+	if q := r.URL.Query().Get("page"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 || n > 1000000 {
+			problem(w, 400, "invalid_page", "页码无效")
+			return
+		}
+		page = n
+	}
+	if q := r.URL.Query().Get("pageSize"); q != "" {
+		n, err := strconv.Atoi(q)
+		if err != nil || n < 1 || n > 100 {
+			problem(w, 400, "invalid_page_size", "每页条数应为 1–100")
+			return
+		}
+		size = n
+	}
+	keyID := int64(0)
+	if q := r.URL.Query().Get("keyId"); q != "" {
+		n, err := strconv.ParseInt(q, 10, 64)
+		if err != nil || n < 1 {
+			problem(w, 400, "invalid_key_id", "Key 编号无效")
+			return
+		}
+		keyID = n
+	}
+	status := r.URL.Query().Get("status")
+	validStatuses := map[string]bool{"running": true, "succeeded": true, "upstream_error": true, "outcome_unknown": true, "stream_interrupted": true, "cancelled": true, "no_candidate": true, "rejected": true, "interrupted": true}
+	if status != "" && !validStatuses[status] {
+		problem(w, 400, "invalid_status", "状态无效")
+		return
+	}
+	filter := persistence.RequestFilter{Model: r.URL.Query().Get("model"), Switched: r.URL.Query().Get("switched") == "true"}
+	if filter.Model != "" && !domain.ValidModelName(filter.Model) {
+		problem(w, 400, "invalid_model", "模型名称无效")
+		return
+	}
+	for _, name := range []string{"from", "to"} {
+		if value := r.URL.Query().Get(name); value != "" {
+			t, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				problem(w, 400, "invalid_time_range", "时间范围无效")
+				return
+			}
+			stamp := t.UTC().Format("2006-01-02T15:04:05.000000000Z")
+			if name == "from" {
+				filter.From = stamp
+			} else {
+				filter.To = stamp
+			}
+		}
+	}
+	if filter.From != "" && filter.To != "" && filter.From >= filter.To {
+		problem(w, 400, "invalid_time_range", "开始时间必须早于结束时间")
+		return
+	}
+	v, err := s.Store.ProxyRequestPage(r.Context(), page, size, keyID, status, filter)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, v)
+}
+func (s *Server) proxyDetail(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if len(id) > 100 {
+		problem(w, 400, "invalid_request_id", "请求编号无效")
+		return
+	}
+	v, err := s.Store.ProxyRequestDetail(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "request_not_found", "请求不存在")
+		return
+	}
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, v)
+}
+func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		KeyID    int64  `json:"keyId"`
+		Protocol string `json:"protocol"`
+		Input    int64  `json:"input"`
+		Output   int64  `json:"output"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Protocol != "chat" && in.Protocol != "messages" && in.Protocol != "responses" || in.Input < 0 || in.Input > 20000000 || in.Output < 1 || in.Output > 1000000 {
+		problem(w, 400, "invalid_preview", "请选择协议及有效输入/输出 Token 上限")
+		return
+	}
+	p, err := s.Store.DownstreamKey(r.Context(), in.KeyID)
+	if err != nil {
+		problem(w, 404, "key_not_found", "分发 Key 不存在")
+		return
+	}
+	routes, err := s.Store.Routes(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	for _, route := range routes {
+		if route.ID == id {
+			cfg, err := s.Store.RouteGatewaySettings(r.Context(), route)
+			if err != nil {
+				s.internal(w, err)
+				return
+			}
+			decision, err := s.Gateway.Plan(r.Context(), p, route, cfg, in.Protocol, in.Input, in.Output, nil)
+			if err != nil {
+				s.internal(w, err)
+				return
+			}
+			write(w, 200, map[string]any{"decision": decision, "selected": s.Gateway.Select(decision, false)})
+			return
+		}
+	}
+	problem(w, 404, "route_not_found", "路由不存在")
+}
+
+func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		UpstreamID int64 `json:"upstreamId"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	site, account, _, key, err := s.Store.TokenCredential(r.Context(), id)
+	if err != nil {
+		problem(w, 404, "key_not_found", "上游 Key 不存在")
+		return
+	}
+	if site.Platform != "sub2api" {
+		problem(w, 400, "unsupported_billing_inspection", "当前自动核验仅支持 Sub2API；New API 请手动确认")
+		return
+	}
+	management, err := s.Store.AccountManagementCredential(r.Context(), account.ID)
+	if err != nil {
+		problem(w, 409, "management_credential_required", "请先为此账号配置管理凭证")
+		return
+	}
+	v, err := platform.InspectSub2APIBilling(r.Context(), site.BaseURL, management, key, in.UpstreamID)
+	if err != nil {
+		problem(w, 502, "billing_inspection_failed", err.Error())
+		return
+	}
+	old, err := s.Store.TokenGatewaySettings(r.Context(), id)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	v.MaxAccountInflight = old.MaxAccountInflight
+	v.MaxKeyInflight = old.MaxKeyInflight
+	if err = s.Store.SetTokenGatewaySettings(r.Context(), id, v); err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, v)
+}

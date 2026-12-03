@@ -1,0 +1,652 @@
+package persistence
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"modelharbor/internal/domain"
+	"modelharbor/internal/secure"
+)
+
+var ErrBudget = errors.New("budget exceeded or unknown consumption remains reserved")
+var ErrKeyDisabled = errors.New("downstream key disabled")
+
+func canonicalRequestTime(raw string) (string, error) {
+	t, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return "", err
+	}
+	return t.UTC().Format("2006-01-02T15:04:05.000000000Z"), nil
+}
+
+func (s *Store) migrateGateway() error {
+	var version int
+	if err := s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version == 4 {
+		return nil
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`CREATE TABLE downstream_keys(id INTEGER PRIMARY KEY,key_hash TEXT NOT NULL UNIQUE,policy TEXT NOT NULL)`,
+		`CREATE TABLE token_gateway_settings(token_id INTEGER PRIMARY KEY REFERENCES account_tokens(id) ON DELETE CASCADE,settings TEXT NOT NULL)`,
+		`CREATE TABLE route_gateway_settings(route_id INTEGER PRIMARY KEY REFERENCES routes(id) ON DELETE CASCADE,settings TEXT NOT NULL)`,
+		`CREATE TABLE proxy_requests(id TEXT PRIMARY KEY,key_id INTEGER NOT NULL REFERENCES downstream_keys(id),route_id INTEGER NOT NULL,started_at TEXT NOT NULL,status TEXT NOT NULL,reserved_micro INTEGER NOT NULL DEFAULT 0,settled_micro INTEGER NOT NULL DEFAULT 0,data TEXT NOT NULL)`,
+		`CREATE INDEX proxy_requests_time_idx ON proxy_requests(started_at DESC,id DESC)`,
+		`CREATE INDEX proxy_requests_key_time_idx ON proxy_requests(key_id,started_at)`,
+		`CREATE TABLE proxy_attempts(request_id TEXT NOT NULL REFERENCES proxy_requests(id),sequence INTEGER NOT NULL,token_id INTEGER NOT NULL,channel_id INTEGER NOT NULL,status TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(request_id,sequence))`,
+		`CREATE INDEX proxy_attempts_channel_idx ON proxy_attempts(channel_id)`,
+		`CREATE TABLE gateway_cooldowns(scope TEXT PRIMARY KEY,until_at TEXT NOT NULL,reason TEXT NOT NULL)`,
+		`PRAGMA user_version=4`,
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) CreateDownstreamKey(ctx context.Context, p domain.KeyPolicy) (domain.KeyPolicy, string, error) {
+	plain, err := secure.Token("mh_sk_")
+	if err != nil {
+		return p, "", err
+	}
+	p.Prefix = plain[:14]
+	p.Enabled = true
+	p.Revoked = false
+	p.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return p, "", err
+	}
+	defer tx.Rollback()
+	raw, _ := json.Marshal(p)
+	r, err := tx.ExecContext(ctx, "INSERT INTO downstream_keys(key_hash,policy) VALUES(?,?)", secure.Hash(plain), string(raw))
+	if err != nil {
+		return p, "", err
+	}
+	p.ID, err = r.LastInsertId()
+	if err != nil {
+		return p, "", err
+	}
+	raw, _ = json.Marshal(p)
+	if _, err = tx.ExecContext(ctx, "UPDATE downstream_keys SET policy=? WHERE id=?", string(raw), p.ID); err != nil {
+		return p, "", err
+	}
+	return p, plain, tx.Commit()
+}
+func (s *Store) DownstreamKeys(ctx context.Context) ([]domain.KeyPolicy, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT policy FROM downstream_keys ORDER BY id DESC")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []domain.KeyPolicy{}
+	for rows.Next() {
+		var raw string
+		var p domain.KeyPolicy
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(raw), &p); err != nil {
+			return nil, err
+		}
+		items = append(items, p)
+	}
+	return items, rows.Err()
+}
+func (s *Store) DownstreamKey(ctx context.Context, id int64) (domain.KeyPolicy, error) {
+	var p domain.KeyPolicy
+	var raw string
+	err := s.DB.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE id=?", id).Scan(&raw)
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &p)
+	}
+	return p, err
+}
+func (s *Store) AuthenticateDownstream(ctx context.Context, key string) (domain.KeyPolicy, error) {
+	var raw string
+	var p domain.KeyPolicy
+	err := s.DB.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE key_hash=?", secure.Hash(key)).Scan(&raw)
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &p)
+	}
+	if err == nil {
+		err = checkPolicy(p)
+	}
+	return p, err
+}
+func checkPolicy(p domain.KeyPolicy) error {
+	if !p.Enabled || p.Revoked {
+		return ErrKeyDisabled
+	}
+	if p.ExpiresAt != "" {
+		t, e := time.Parse(time.RFC3339, p.ExpiresAt)
+		if e != nil || !time.Now().Before(t) {
+			return ErrKeyDisabled
+		}
+	}
+	return nil
+}
+func (s *Store) SetDownstreamState(ctx context.Context, id int64, enabled *bool, revoke bool) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var raw string
+	var p domain.KeyPolicy
+	if err = tx.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE id=?", id).Scan(&raw); err != nil {
+		return err
+	}
+	if err = json.Unmarshal([]byte(raw), &p); err != nil {
+		return err
+	}
+	if revoke {
+		p.Revoked = true
+		p.Enabled = false
+	} else if enabled != nil {
+		if p.Revoked && *enabled {
+			return ErrKeyDisabled
+		}
+		p.Enabled = *enabled
+	}
+	rawBytes, _ := json.Marshal(p)
+	if _, err = tx.ExecContext(ctx, "UPDATE downstream_keys SET policy=? WHERE id=?", string(rawBytes), id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (s *Store) TokenGatewaySettings(ctx context.Context, id int64) (domain.TokenGatewaySettings, error) {
+	var v domain.TokenGatewaySettings
+	var raw string
+	err := s.DB.QueryRowContext(ctx, "SELECT settings FROM token_gateway_settings WHERE token_id=?", id).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "unverified", MaxAccountInflight: 2, MaxKeyInflight: 2}, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &v)
+	}
+	return v, err
+}
+func (s *Store) SetTokenGatewaySettings(ctx context.Context, id int64, v domain.TokenGatewaySettings) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, "INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings", id, string(raw))
+	return err
+}
+func (s *Store) RouteGatewaySettings(ctx context.Context, r domain.Route) (domain.RouteGatewaySettings, error) {
+	var v domain.RouteGatewaySettings
+	var raw string
+	err := s.DB.QueryRowContext(ctx, "SELECT settings FROM route_gateway_settings WHERE route_id=?", r.ID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		v = domain.RouteGatewaySettings{Strategy: r.Strategy, MaxAttempts: 3, TimeoutSeconds: 180, Channels: []domain.ChannelGatewaySettings{}}
+		for _, c := range r.Channels {
+			v.Channels = append(v.Channels, domain.ChannelGatewaySettings{ChannelID: c.ID, Protocol: "chat", Weight: 1})
+		}
+		return v, nil
+	}
+	if err == nil {
+		err = json.Unmarshal([]byte(raw), &v)
+	}
+	return v, err
+}
+func (s *Store) SetRouteGatewaySettings(ctx context.Context, id int64, v domain.RouteGatewaySettings) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, "INSERT INTO route_gateway_settings(route_id,settings) VALUES(?,?) ON CONFLICT(route_id) DO UPDATE SET settings=excluded.settings", id, string(raw))
+	return err
+}
+
+func (s *Store) BeginProxyRequest(ctx context.Context, v domain.ProxyRequest) error {
+	var stampErr error
+	v.StartedAt, stampErr = canonicalRequestTime(v.StartedAt)
+	if stampErr != nil {
+		return stampErr
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var p domain.KeyPolicy
+	var raw string
+	if err = tx.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE id=?", v.KeyID).Scan(&raw); err != nil {
+		return err
+	}
+	if err = json.Unmarshal([]byte(raw), &p); err != nil {
+		return err
+	}
+	if err = checkPolicy(p); err != nil {
+		return err
+	}
+	if p.BudgetMicro != nil {
+		var used int64
+		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", v.KeyID).Scan(&used); err != nil {
+			return err
+		}
+		if used > *p.BudgetMicro || v.ReservedMicro > *p.BudgetMicro-used {
+			return ErrBudget
+		}
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO proxy_requests(id,key_id,route_id,started_at,status,reserved_micro,data) VALUES(?,?,?,?,?,?,?)", v.ID, v.KeyID, v.RouteID, v.StartedAt, v.Status, v.ReservedMicro, string(data))
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ReserveAttempt checks the full request reservation on every upstream attempt.
+// Unknown earlier costs remain reserved; retries cannot reuse possibly spent funds.
+func (s *Store) ReserveAttempt(ctx context.Context, requestID string, amount int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var keyID, old int64
+	var status string
+	if err = tx.QueryRowContext(ctx, "SELECT key_id,reserved_micro,status FROM proxy_requests WHERE id=?", requestID).Scan(&keyID, &old, &status); err != nil {
+		return err
+	}
+	if status != "running" {
+		return fmt.Errorf("request not running")
+	}
+	var raw string
+	var p domain.KeyPolicy
+	if err = tx.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE id=?", keyID).Scan(&raw); err != nil {
+		return err
+	}
+	if err = json.Unmarshal([]byte(raw), &p); err != nil {
+		return err
+	}
+	if err = checkPolicy(p); err != nil {
+		return err
+	}
+	if amount > old {
+		if p.BudgetMicro != nil {
+			var used int64
+			if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", keyID).Scan(&used); err != nil {
+				return err
+			}
+			if used > *p.BudgetMicro || amount-old > *p.BudgetMicro-used {
+				return ErrBudget
+			}
+		}
+		if _, err = tx.ExecContext(ctx, "UPDATE proxy_requests SET reserved_micro=? WHERE id=?", amount, requestID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// RecordAttemptStart atomically persists the budget reservation, request
+// progress, and attempt snapshot before the first byte can reach upstream.
+func (s *Store) RecordAttemptStart(ctx context.Context, request domain.ProxyRequest, attempt domain.ProxyAttempt, amount int64) error {
+	if amount < 0 || attempt.RequestID != request.ID || attempt.Sequence != request.AttemptCount {
+		return fmt.Errorf("invalid attempt identity")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var keyID, old int64
+	var status string
+	if err = tx.QueryRowContext(ctx, "SELECT key_id,reserved_micro,status FROM proxy_requests WHERE id=?", request.ID).Scan(&keyID, &old, &status); err != nil {
+		return err
+	}
+	if status != "running" || keyID != request.KeyID {
+		return fmt.Errorf("request not running")
+	}
+	var rawPolicy string
+	var p domain.KeyPolicy
+	if err = tx.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE id=?", keyID).Scan(&rawPolicy); err != nil {
+		return err
+	}
+	if err = json.Unmarshal([]byte(rawPolicy), &p); err != nil {
+		return err
+	}
+	if err = checkPolicy(p); err != nil {
+		return err
+	}
+	if amount < old {
+		return fmt.Errorf("reservation cannot decrease during execution")
+	}
+	if amount > old && p.BudgetMicro != nil {
+		var used int64
+		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", keyID).Scan(&used); err != nil {
+			return err
+		}
+		if used > *p.BudgetMicro || amount-old > *p.BudgetMicro-used {
+			return ErrBudget
+		}
+	}
+	request.ReservedMicro = amount
+	request.Status = "running"
+	attempt.Status = "running"
+	requestJSON, err := json.Marshal(request)
+	if err != nil {
+		return err
+	}
+	attemptJSON, err := json.Marshal(attempt)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE proxy_requests SET reserved_micro=?,data=? WHERE id=? AND status='running'", amount, string(requestJSON), request.ID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO proxy_attempts(request_id,sequence,token_id,channel_id,status,data) VALUES(?,?,?,?,?,?)`, attempt.RequestID, attempt.Sequence, attempt.TokenID, attempt.ChannelID, attempt.Status, string(attemptJSON)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (s *Store) SaveAttempt(ctx context.Context, v domain.ProxyAttempt) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO proxy_attempts(request_id,sequence,token_id,channel_id,status,data) VALUES(?,?,?,?,?,?) ON CONFLICT(request_id,sequence) DO UPDATE SET status=excluded.status,data=excluded.data`, v.RequestID, v.Sequence, v.TokenID, v.ChannelID, v.Status, string(raw))
+	return err
+}
+func (s *Store) FinishProxyRequest(ctx context.Context, v domain.ProxyRequest, reserveRemaining, settled int64) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	res, err := s.DB.ExecContext(ctx, "UPDATE proxy_requests SET status=?,reserved_micro=?,settled_micro=?,data=? WHERE id=? AND status='running'", v.Status, reserveRemaining, settled, string(raw), v.ID)
+	if err != nil {
+		return err
+	}
+	n, _ := res.RowsAffected()
+	if n != 1 {
+		return fmt.Errorf("request already finalized or missing")
+	}
+	return nil
+}
+
+func (s *Store) UpdateProxyProgress(ctx context.Context, v domain.ProxyRequest) error {
+	v.Status = "running"
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, "UPDATE proxy_requests SET data=? WHERE id=? AND status='running'", string(raw), v.ID)
+	return err
+}
+func (s *Store) RecoverProxyRequests(ctx context.Context) error {
+	// A previous process may have sent the upstream request. Never replay it or
+	// release its money merely because the process restarted.
+	rows, err := s.DB.QueryContext(ctx, "SELECT data,reserved_micro FROM proxy_requests WHERE status='running'")
+	if err != nil {
+		return err
+	}
+	items := []domain.ProxyRequest{}
+	for rows.Next() {
+		var raw string
+		var v domain.ProxyRequest
+		var reserved int64
+		if err = rows.Scan(&raw, &reserved); err != nil {
+			rows.Close()
+			return err
+		}
+		if err = json.Unmarshal([]byte(raw), &v); err != nil {
+			rows.Close()
+			return err
+		}
+		v.ReservedMicro = reserved
+		items = append(items, v)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, v := range items {
+		v.Status = "interrupted"
+		v.CostMicro = nil
+		v.CostSource = "unknown"
+		v.ErrorCode = "process_restarted_outcome_unknown"
+		v.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
+		if started, err := time.Parse(time.RFC3339Nano, v.StartedAt); err == nil {
+			v.DurationMs = time.Since(started).Milliseconds()
+		}
+		raw, _ := json.Marshal(v)
+		if _, err = s.DB.ExecContext(ctx, "UPDATE proxy_requests SET status='interrupted',data=? WHERE id=? AND status='running'", string(raw), v.ID); err != nil {
+			return err
+		}
+		detail, err := s.ProxyRequestDetail(ctx, v.ID)
+		if err != nil {
+			return err
+		}
+		for _, a := range detail.Attempts {
+			if a.Status == "running" {
+				a.Status = "interrupted"
+				a.Reason = "process_restarted_outcome_unknown"
+				a.FinishedAt = v.FinishedAt
+				if started, err := time.Parse(time.RFC3339Nano, a.StartedAt); err == nil {
+					a.DurationMs = time.Since(started).Milliseconds()
+				}
+				if err = s.SaveAttempt(ctx, a); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+func (s *Store) RecentAccepted(ctx context.Context, keyID int64, since string) ([]time.Time, error) {
+	canonical, err := canonicalRequestTime(since)
+	if err != nil {
+		return nil, err
+	}
+	since = canonical
+	rows, err := s.DB.QueryContext(ctx, "SELECT started_at FROM proxy_requests WHERE key_id=? AND started_at>=? ORDER BY started_at", keyID, since)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []time.Time{}
+	for rows.Next() {
+		var raw string
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		v, e := time.Parse(time.RFC3339Nano, raw)
+		if e != nil {
+			return nil, e
+		}
+		items = append(items, v)
+	}
+	return items, rows.Err()
+}
+
+type RequestFilter struct {
+	Model, From, To string
+	Switched        bool
+}
+
+func (s *Store) ProxyRequestPage(ctx context.Context, page, size int, keyID int64, status string, filters ...RequestFilter) (domain.RequestPage, error) {
+	if page < 1 || page > 1000000 || size < 1 || size > 100 {
+		return domain.RequestPage{}, fmt.Errorf("invalid pagination")
+	}
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return domain.RequestPage{}, err
+	}
+	defer tx.Rollback()
+	result := domain.RequestPage{Items: []domain.ProxyRequest{}, Page: page, PageSize: size}
+	where := "WHERE 1=1"
+	args := []any{}
+	if keyID > 0 {
+		where += " AND key_id=?"
+		args = append(args, keyID)
+	}
+	if status != "" {
+		where += " AND status=?"
+		args = append(args, status)
+	}
+	if len(filters) > 0 {
+		f := filters[0]
+		if f.Model != "" {
+			where += " AND json_extract(data,'$.model')=?"
+			args = append(args, f.Model)
+		}
+		if f.From != "" {
+			where += " AND started_at>=?"
+			args = append(args, f.From)
+		}
+		if f.To != "" {
+			where += " AND started_at<?"
+			args = append(args, f.To)
+		}
+		if f.Switched {
+			where += " AND json_extract(data,'$.attemptCount')>1"
+		}
+	}
+	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM proxy_requests "+where, args...).Scan(&result.Total); err != nil {
+		return result, err
+	}
+	args = append(args, size, (page-1)*size)
+	rows, err := tx.QueryContext(ctx, "SELECT data FROM proxy_requests "+where+" ORDER BY started_at DESC,id DESC LIMIT ? OFFSET ?", args...)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		var v domain.ProxyRequest
+		if err = rows.Scan(&raw); err != nil {
+			return result, err
+		}
+		if err = json.Unmarshal([]byte(raw), &v); err != nil {
+			return result, err
+		}
+		result.Items = append(result.Items, v)
+	}
+	if err = rows.Err(); err != nil {
+		return result, err
+	}
+	rows.Close()
+	return result, tx.Commit()
+}
+func (s *Store) ProxyRequestDetail(ctx context.Context, id string) (domain.RequestDetail, error) {
+	v := domain.RequestDetail{Attempts: []domain.ProxyAttempt{}}
+	var raw string
+	if err := s.DB.QueryRowContext(ctx, "SELECT data FROM proxy_requests WHERE id=?", id).Scan(&raw); err != nil {
+		return v, err
+	}
+	if err := json.Unmarshal([]byte(raw), &v.Request); err != nil {
+		return v, err
+	}
+	rows, err := s.DB.QueryContext(ctx, "SELECT data FROM proxy_attempts WHERE request_id=? ORDER BY sequence", id)
+	if err != nil {
+		return v, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var a domain.ProxyAttempt
+		if err = rows.Scan(&raw); err != nil {
+			return v, err
+		}
+		if err = json.Unmarshal([]byte(raw), &a); err != nil {
+			return v, err
+		}
+		v.Attempts = append(v.Attempts, a)
+	}
+	return v, rows.Err()
+}
+func (s *Store) ChannelHistory(ctx context.Context, id int64) ([]domain.ProxyAttempt, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT data FROM proxy_attempts WHERE channel_id=? AND status<>'running' ORDER BY rowid DESC LIMIT 100", id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []domain.ProxyAttempt{}
+	for rows.Next() {
+		var raw string
+		var a domain.ProxyAttempt
+		if err = rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(raw), &a); err != nil {
+			return nil, err
+		}
+		items = append(items, a)
+	}
+	return items, rows.Err()
+}
+func (s *Store) Cooldown(ctx context.Context, scope string) (string, string, error) {
+	var until, reason string
+	err := s.DB.QueryRowContext(ctx, "SELECT until_at,reason FROM gateway_cooldowns WHERE scope=?", scope).Scan(&until, &reason)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return until, reason, err
+}
+func (s *Store) SetCooldown(ctx context.Context, scope, reason string, until time.Time) error {
+	_, err := s.DB.ExecContext(ctx, "INSERT INTO gateway_cooldowns(scope,until_at,reason) VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET until_at=excluded.until_at,reason=excluded.reason", scope, until.UTC().Format(time.RFC3339Nano), reason)
+	return err
+}
+
+func (s *Store) AccountManagementCredential(ctx context.Context, id int64) (string, error) {
+	var raw string
+	if err := s.DB.QueryRowContext(ctx, "SELECT credential FROM accounts WHERE id=?", id).Scan(&raw); err != nil {
+		return "", err
+	}
+	if raw == "" {
+		return "", fmt.Errorf("management credential missing")
+	}
+	return s.Vault.Open(raw, fmt.Sprintf("account:%d", id))
+}
+
+// AccountConcurrencyLimit applies to every route referencing this account.
+// The most restrictive sibling-key declaration wins; unconfigured keys use 2.
+func (s *Store) AccountConcurrencyLimit(ctx context.Context, id int64) (int, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT COALESCE(g.settings,'') FROM account_tokens t LEFT JOIN token_gateway_settings g ON g.token_id=t.id WHERE t.account_id=?`, id)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	limit := 0
+	for rows.Next() {
+		var raw string
+		if err = rows.Scan(&raw); err != nil {
+			return 0, err
+		}
+		n := 2
+		if raw != "" {
+			var v domain.TokenGatewaySettings
+			if err = json.Unmarshal([]byte(raw), &v); err != nil {
+				return 0, err
+			}
+			if v.MaxAccountInflight > 0 {
+				n = v.MaxAccountInflight
+			}
+		}
+		if limit == 0 || n < limit {
+			limit = n
+		}
+	}
+	if limit == 0 {
+		limit = 2
+	}
+	return limit, rows.Err()
+}

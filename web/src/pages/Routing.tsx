@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { App, Alert, Button, Card, Empty, Form, Input, InputNumber, Modal, Select, Tag } from 'antd';
+import { App, Alert, Button, Card, Empty, Form, Input, InputNumber, Modal, Drawer, Select, Tag } from 'antd';
 import { ArrowRightOutlined, BranchesOutlined, CheckCircleFilled, CloseCircleFilled, MinusCircleOutlined, PlusOutlined, PlayCircleOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Site, type Account, type AccountToken, type Route, type Decision, type TokenModelCatalog } from '../api';
+
+import RouteGateway from './RouteGateway';
 
 type KeyOption = { site: Site; account: Account; token: AccountToken };
 
@@ -15,6 +17,7 @@ function ModelSelect({ tokenId, value, onChange }: { tokenId?: number; value?: s
 
 export default function Routing() {
   const routes = useQuery({ queryKey: ['routes'], queryFn: () => api<Route[]>('/routes') });
+  const [gatewayOpen, setGatewayOpen] = useState(false);
   const [selected, setSelected] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
   const [form] = Form.useForm();
@@ -51,7 +54,7 @@ export default function Routing() {
         {routes.isPending ? <Card loading /> : routes.data?.length ? routes.data.map(route => <button className={'route-select ' + (route.id === active?.id ? 'active' : '')} key={route.id} onClick={() => setSelected(route.id)}><BranchesOutlined /><div><strong>{route.name}</strong><span>{route.channels.length} 个 Key 候选 · {route.strategy === 'priority' ? '顺序优先' : '轮询'}</span></div><span className={'status-dot ' + (route.enabled ? '' : 'off')} /></button>) : <div className="rail-empty">尚未配置路由<br />先创建一个模型入口</div>}
       </aside>
       <section className="route-canvas">{active ? <>
-        <div className="route-canvas-head"><div><Tag color="green">对外模型入口</Tag><h2>{active.name}</h2><p>候选身份显示到具体账号和 Key，停用状态按层级解释。</p></div><Button icon={<PlayCircleOutlined />} loading={decision.isFetching} onClick={() => decision.refetch()}>重新预演</Button></div>
+        <div className="route-canvas-head"><div><Tag color="green">对外模型入口</Tag><h2>{active.name}</h2><p>候选身份显示到具体账号和 Key，停用状态按层级解释。</p></div><div><Button onClick={() => setGatewayOpen(true)}>调度、协议与价格</Button><Button icon={<PlayCircleOutlined />} loading={decision.isFetching} onClick={() => decision.refetch()}>重新预演</Button></div></div>
         <div className="entry-node"><span className="entry-icon"><BranchesOutlined /></span><div><strong>{active.name}</strong><span>{active.strategy === 'priority' ? '按顺位选择可用 Key' : '在配置的 Key 候选间轮询'}</span></div><Tag>{active.enabled ? '启用' : '停用'}</Tag></div>
         <div className="connector"><span /></div><div className="candidate-heading"><span>账号 Key 候选</span><span>按优先级升序排列</span></div>
         <div className="candidate-list">{decision.data?.candidates.map((candidate, i) => <div key={candidate.tokenId + ':' + candidate.upstreamModel} className={'candidate-node ' + (candidate.eligible ? '' : 'disabled')}>
@@ -62,9 +65,10 @@ export default function Routing() {
       <aside className="decision-panel"><div className="rail-heading">选路解释</div>{active ? <>
         <div className="decision-summary"><span className="eyebrow">CURRENT STRATEGY</span><h3>{active.strategy === 'priority' ? '顺序优先' : '轮询'}</h3><p>路由绑定具体账号 Key；站点、账号和 Key 的启停状态分别参与候选检查。</p></div>
         <div className="decision-reasons">{decision.data?.candidates.map(c => <div key={c.tokenId + ':' + c.upstreamModel}><span className={c.eligible ? 'reason-ok' : 'reason-off'}>{c.eligible ? <CheckCircleFilled /> : <CloseCircleFilled />}</span><div><strong>{c.siteName} / {c.accountName} / {c.tokenName}</strong><p>{c.reason}</p></div></div>)}</div>
-        <Alert type="info" showIcon title="配置预演" description="预演检查站点、账号、Key 和模型禁用策略。目录已启用不代表已验证可用；实时健康与故障切换仍待接入。" />
+        <Alert type="info" showIcon title="配置预演" description="预演检查站点、账号、Key 和模型禁用策略。实际调用还会检查计费类型、协议、授权、倍率、额度与冷却。请打开“调度、协议与价格”按下游 Key 预演。" />
       </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择路由后查看账号 Key 候选" />}</aside>
     </div>
+    <Drawer title={(active?.name || '') + ' · 运行时调度'} width={1100} open={gatewayOpen} onClose={() => setGatewayOpen(false)} destroyOnHidden>{active && <RouteGateway key={active.id} route={active}/>}</Drawer>
     <Modal title="新建模型路由" width={780} open={open} onCancel={() => setOpen(false)} onOk={() => form.submit()} confirmLoading={create.isPending} okText="创建路由" destroyOnHidden>
       <Form form={form} layout="vertical" initialValues={{ strategy: 'priority', channels: [{ priority: 10 }] }} onFinish={v => create.mutate(v)}>
         <div className="form-two"><Form.Item label="对外模型名称" name="name" rules={[{ required: true, message: '请填写模型名称' }, { pattern: /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$/, message: '模型名称格式无效' }]}><Input placeholder="例如 claude-sonnet" /></Form.Item>

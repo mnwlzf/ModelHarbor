@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"modelharbor/internal/domain"
+	"modelharbor/internal/gateway"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 	"modelharbor/internal/qqbot"
@@ -25,6 +26,7 @@ import (
 )
 
 type Server struct {
+	Gateway   *gateway.Engine
 	Store     *persistence.Store
 	TokenHash string
 	Logger    *slog.Logger
@@ -32,6 +34,9 @@ type Server struct {
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.Gateway == nil {
+		s.Gateway = gateway.New(s.Store)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.DB.PingContext(r.Context()); err != nil {
@@ -61,11 +66,20 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /routes", s.createRoute)
 	admin.HandleFunc("POST /routes/{id}/preview", s.preview)
 	admin.HandleFunc("GET /sync-jobs", s.jobs)
+	admin.HandleFunc("GET /downstream-keys", s.downstreamKeys)
+	admin.HandleFunc("POST /downstream-keys", s.createDownstreamKey)
+	admin.HandleFunc("PATCH /downstream-keys/{id}", s.downstreamState)
+	admin.HandleFunc("GET /tokens/{id}/gateway", s.tokenGateway)
+	admin.HandleFunc("PUT /tokens/{id}/gateway", s.tokenGateway)
+	admin.HandleFunc("POST /tokens/{id}/inspect-billing", s.inspectBilling)
+	admin.HandleFunc("GET /routes/{id}/gateway", s.routeGateway)
+	admin.HandleFunc("PUT /routes/{id}/gateway", s.routeGateway)
+	admin.HandleFunc("POST /routes/{id}/gateway-preview", s.gatewayPreview)
+	admin.HandleFunc("GET /requests", s.proxyRequests)
+	admin.HandleFunc("GET /requests/{id}", s.proxyDetail)
 	mux.Handle("/api/v1/admin/", http.StripPrefix("/api/v1/admin", s.auth(admin)))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { problem(w, 404, "not_found", "接口不存在") })
-	mux.HandleFunc("/v1/", func(w http.ResponseWriter, r *http.Request) {
-		problem(w, 501, "not_implemented", "代理调用将在后续阶段接入")
-	})
+	mux.Handle("/v1/", s.Gateway)
 	mux.Handle("/", spa())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
