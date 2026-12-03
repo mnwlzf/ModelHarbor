@@ -507,3 +507,23 @@ func TestModelsDoNotExposeUnauthorizedRouteAndExpiry(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
+
+func TestAmbiguousFailureCoolsChannelForNextRequestWithoutReplaying(t *testing.T) {
+	var first, backup atomic.Int32
+	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer upstream-secret-1" {
+			first.Add(1)
+			w.WriteHeader(503)
+			return
+		}
+		backup.Add(1)
+		success(w)
+	}, 2)
+	body := `{"model":"public","max_tokens":20}`
+	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != 502 || first.Load() != 1 || backup.Load() != 0 {
+		t.Fatal("ambiguous request replayed", w.Code, first.Load(), backup.Load())
+	}
+	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != 200 || first.Load() != 1 || backup.Load() != 1 {
+		t.Fatal("next request did not avoid cooled channel", w.Code, first.Load(), backup.Load())
+	}
+}

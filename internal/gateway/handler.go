@@ -369,6 +369,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err := e.Store.SetCooldown(logctx, scope, result.Code, until); err != nil {
 				saveErr = err
 			}
+		} else if result.Status != "cancelled" && (result.Status == "outcome_unknown" || result.Status == "stream_interrupted" || result.HTTPStatus >= 500) {
+			// Affect later logical requests, never replay this ambiguous attempt.
+			if err := e.Store.SetCooldown(logctx, fmt.Sprintf("channel:%d", v.Channel.ID), "upstream_temporary_failure", time.Now().Add(15*time.Second)); err != nil {
+				saveErr = err
+			}
 		}
 		logcancel()
 		request.Status = result.Status
@@ -467,7 +472,7 @@ func (e *Engine) models(w http.ResponseWriter, r *http.Request, p domain.KeyPoli
 				continue
 			}
 			for _, v := range d.Candidates {
-				if v.Eligible || v.Reason == "upstream_auth_rejected" || v.Reason == "upstream_rate_limited" || v.Reason == "upstream_concurrency_full" {
+				if v.Eligible || v.Reason == "upstream_auth_rejected" || v.Reason == "upstream_rate_limited" || v.Reason == "upstream_concurrency_full" || v.Reason == "upstream_temporary_failure" {
 					seen = true
 				}
 			}

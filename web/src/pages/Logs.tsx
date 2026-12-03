@@ -45,7 +45,7 @@ export default function Logs(){
  <Timeline items={detail.data.attempts.map((a,i)=>({color:a.status==='succeeded'?'green':a.status==='running'?'blue':'red',content:<Card title={<Space wrap><Tag>尝试 {a.sequence}</Tag><strong>{a.siteName} / {a.accountName} / {a.tokenName}</strong>{statusTag(a.status)}{i>0&&<Tag color="orange">由上一候选切换</Tag>}</Space>}>
  <Descriptions size="small" column={3} items={[
  {key:'target',label:'实际模型',children:a.upstreamModel},{key:'http',label:'HTTP 状态',children:a.httpStatus||'未收到响应'},{key:'reason',label:'结束原因',children:reasonText(a.reason)},
- {key:'duration',label:'耗时',children:a.durationMs+' ms'},{key:'ttft',label:'首数据时间',children:a.ttftMs==null?'未知':a.ttftMs+' ms'},{key:'bytes',label:'已转发',children:a.responseBytes+' 字节'},
+ {key:'duration',label:'耗时',children:a.durationMs+' ms'},{key:'ttft',label:'首响应 / 首数据',children:a.ttftMs==null?'未知':a.ttftMs+' ms'},{key:'bytes',label:'已转发',children:a.responseBytes+' 字节'},
  {key:'usage',label:'用量',children:<UsageView usage={a.usage}/>,span:3},
  {key:'cost',label:'本次费用',children:money(a.costMicro)},{key:'source',label:'费用来源',children:a.costSource},{key:'upstream',label:'上游请求编号',children:a.upstreamRequestId||'未提供'}]}/>
  <details style={{marginTop:16}}><summary>查看当时的候选与排除原因（{a.decision.candidates.length} 个）</summary><DecisionTable decision={a.decision}/></details>

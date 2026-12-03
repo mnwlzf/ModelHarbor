@@ -204,6 +204,9 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			if a.Protocol != protocol || a.UpstreamModel != c.UpstreamModel {
 				continue
 			}
+			if a.Status == "upstream_error" && (a.HTTPStatus == 400 || a.HTTPStatus == 404 || a.HTTPStatus == 422) {
+				continue
+			}
 			if a.Status == "succeeded" {
 				success++
 				total++
