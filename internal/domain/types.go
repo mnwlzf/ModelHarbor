@@ -1,6 +1,7 @@
 package domain
 
 type Site struct {
+	SiteOptions
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	Platform     string `json:"platform"`

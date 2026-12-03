@@ -9,11 +9,14 @@ import (
 // Schema 6 discards v5's incorrect use of X-Request-ID as a Sub2API bill ID.
 // Ledger evidence, budget reservations and collection gates are preserved.
 func (s *Store) migrateSub2APICorrelation() error {
-	var version int
-	if err := s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
+	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations(name TEXT PRIMARY KEY)`); err != nil {
 		return err
 	}
-	if version >= 6 {
+	var applied int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name='sub2api_client_correlation_v1'`).Scan(&applied); err != nil {
+		return err
+	}
+	if applied != 0 {
 		return nil
 	}
 	tx, err := s.DB.Begin()
@@ -99,7 +102,7 @@ func (s *Store) migrateSub2APICorrelation() error {
 			}
 		}
 	}
-	if _, err = tx.Exec("PRAGMA user_version=6"); err != nil {
+	if _, err = tx.Exec(`INSERT INTO schema_migrations(name) VALUES('sub2api_client_correlation_v1')`); err != nil {
 		return err
 	}
 	return tx.Commit()

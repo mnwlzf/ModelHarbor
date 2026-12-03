@@ -1,0 +1,190 @@
+package platform
+
+import (
+	"encoding/json"
+	"errors"
+	"math"
+	"modelharbor/internal/domain"
+	"net/http"
+	"net/textproto"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+var endpointRotation sync.Map
+
+// ValidateSiteOptions restricts customization to transport and safe sampling options.
+// Security/routing/billing fields are not accepted as arbitrary request overrides.
+func ValidateSiteOptions(o domain.SiteOptions) (domain.SiteOptions, error) {
+	if o.GlobalWeight == 0 {
+		o.GlobalWeight = 1
+	}
+	if math.IsNaN(o.GlobalWeight) || math.IsInf(o.GlobalWeight, 0) || o.GlobalWeight < 0.01 || o.GlobalWeight > 100 {
+		return o, errors.New("站点权重应为 0.01–100")
+	}
+	if len(o.APIEndpoints) > 20 || len(o.CustomHeaders) > 32 {
+		return o, errors.New("端点或自定义请求头数量过多")
+	}
+	if o.ProxyURL != "" {
+		u, e := url.Parse(o.ProxyURL)
+		if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
+			return o, errors.New("代理地址须为 HTTP(S) 或 SOCKS5 地址")
+		}
+	}
+	seen := map[string]bool{}
+	for i, ep := range o.APIEndpoints {
+		n, e := NormalizeURL(ep.URL)
+		if e != nil || seen[n] {
+			return o, errors.New("API 端点无效或重复")
+		}
+		seen[n] = true
+		o.APIEndpoints[i].URL = n
+	}
+	seen = map[string]bool{}
+	for i, h := range o.CustomHeaders {
+		key := textproto.CanonicalMIMEHeaderKey(h.Key)
+		if key == "" || key != strings.TrimSpace(key) || len(key) > 100 || len(h.Value) > 4096 || strings.ContainsAny(h.Value, "\r\n\x00") || seen[strings.ToLower(key)] {
+			return o, errors.New("请求头名称、值或重复配置无效")
+		}
+		for _, c := range key {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("!#$%&'*+-.^_`|~", c)) {
+				return o, errors.New("请求头名称无效")
+			}
+		}
+		lower := strings.ToLower(key)
+		switch lower {
+		case "authorization", "proxy-authorization", "x-api-key", "api-key", "host", "cookie", "set-cookie", "connection", "keep-alive", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "content-type", "accept", "anthropic-version", "expect":
+			return o, errors.New("禁止覆盖鉴权、协议或逐跳请求头")
+		}
+		if strings.HasPrefix(lower, "x-forwarded-") || lower == "forwarded" {
+			return o, errors.New("禁止伪造转发来源")
+		}
+		seen[lower] = true
+		o.CustomHeaders[i].Key = key
+	}
+	if len(o.ParamOverride) > 8 {
+		return o, errors.New("参数覆盖数量过多")
+	}
+	for key, v := range o.ParamOverride {
+		raw, e := json.Marshal(v)
+		if e != nil || len(raw) > 4096 {
+			return o, errors.New("参数覆盖值无效")
+		}
+		var n float64
+		if string(raw) == "null" || json.Unmarshal(raw, &n) != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+			return o, errors.New("参数覆盖仅支持数值采样参数")
+		}
+		switch key {
+		case "temperature":
+			if n < 0 || n > 2 {
+				return o, errors.New("temperature 应为 0–2")
+			}
+		case "top_p":
+			if n < 0 || n > 1 {
+				return o, errors.New("top_p 应为 0–1")
+			}
+		case "frequency_penalty", "presence_penalty":
+			if n < -2 || n > 2 {
+				return o, errors.New("penalty 应为 -2–2")
+			}
+		case "top_k":
+			if n < 1 || n > 1000 || math.Trunc(n) != n {
+				return o, errors.New("top_k 应为 1–1000 整数")
+			}
+		default:
+			return o, errors.New("只允许 temperature/top_p/top_k/frequency_penalty/presence_penalty；禁止改变模型、输出上限、工具、状态、流式及账务边界")
+		}
+	}
+	if o.APIEndpoints == nil {
+		o.APIEndpoints = []domain.APIEndpoint{}
+	}
+	if o.CustomHeaders == nil {
+		o.CustomHeaders = []domain.CustomHeader{}
+	}
+	return o, nil
+}
+
+func InferenceBase(site domain.Site) (string, error) {
+	if len(site.APIEndpoints) == 0 {
+		return site.BaseURL, nil
+	}
+	enabled := []string{}
+	for _, ep := range site.APIEndpoints {
+		if ep.Enabled {
+			enabled = append(enabled, ep.URL)
+		}
+	}
+	if len(enabled) == 0 {
+		return "", errors.New("站点所有 API 端点已禁用")
+	}
+	key := site.BaseURL
+	v, _ := endpointRotation.LoadOrStore(key, &rotation{})
+	r := v.(*rotation)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	base := enabled[r.next%len(enabled)]
+	r.next++
+	return base, nil
+}
+
+type rotation struct {
+	mu   sync.Mutex
+	next int
+}
+
+// SiteClient never uses the process/system proxy configuration. Authenticated
+// callers keep their protocol headers; only validated non-security headers vary.
+func SiteClient(site domain.Site, original *http.Client) *http.Client {
+	c := http.Client{}
+	if original != nil {
+		c = *original
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	if original != nil {
+		if t, ok := original.Transport.(*http.Transport); ok {
+			transport = t.Clone()
+			transport.Proxy = nil
+		}
+	}
+	if site.ProxyURL != "" {
+		u, _ := url.Parse(site.ProxyURL)
+		transport.Proxy = http.ProxyURL(u)
+	}
+	c.Transport = &siteTransport{base: transport, options: site.SiteOptions}
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &c
+}
+
+type siteTransport struct {
+	base    *http.Transport
+	options domain.SiteOptions
+}
+
+func (t *siteTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
+
+func (t *siteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	copy := req.Clone(req.Context())
+	copy.Header = req.Header.Clone()
+	for _, h := range t.options.CustomHeaders {
+		if t.options.CustomHeadersOverrideRequestHeaders || copy.Header.Get(h.Key) == "" {
+			copy.Header.Set(h.Key, h.Value)
+		}
+	}
+	return t.base.RoundTrip(copy)
+}
+func ApplyParamOverride(payload map[string]json.RawMessage, options domain.SiteOptions) map[string]json.RawMessage {
+	out := make(map[string]json.RawMessage, len(payload)+len(options.ParamOverride))
+	for k, v := range payload {
+		out[k] = v
+	}
+	for k, v := range options.ParamOverride {
+		out[k], _ = json.Marshal(v)
+	}
+	return out
+}
+func ManagementClient(site domain.Site) *http.Client {
+	return SiteClient(site, &http.Client{Timeout: 15 * time.Second})
+}

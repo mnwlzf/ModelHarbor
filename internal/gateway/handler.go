@@ -13,6 +13,7 @@ import (
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
+	"modelharbor/internal/platform"
 	protocolpkg "modelharbor/internal/protocol"
 	"modelharbor/internal/secure"
 )
@@ -350,6 +351,12 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			e.Release(v)
 			continue
 		}
+		base, endpointErr := platform.InferenceBase(site)
+		if endpointErr != nil {
+			e.Release(v)
+			continue
+		}
+		attemptPayload := platform.ApplyParamOverride(converted, site.SiteOptions)
 		reserve := int64(0)
 		if v.ReserveMicro != nil {
 			reserve = *v.ReserveMicro
@@ -381,9 +388,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		totalReserve = nextReserve
-		converted["model"], _ = json.Marshal(v.Channel.UpstreamModel)
+		attemptPayload["model"], _ = json.Marshal(v.Channel.UpstreamModel)
 		if v.UpstreamProtocol == "chat" && stream {
-			converted["stream_options"] = json.RawMessage("{\"include_usage\":true}")
+			attemptPayload["stream_options"] = json.RawMessage("{\"include_usage\":true}")
 		}
 		attemptStart := time.Now()
 		priorUnknown := unknown
@@ -393,7 +400,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		request.ErrorCode = "upstream_execution_interrupted"
 		result := func() RelayResult {
 			defer e.Release(v)
-			return Relay(ctx, client, w, strings.TrimRight(site.BaseURL, "/"), secret, protocol, model, converted, stream, v.UpstreamProtocol)
+			siteClient := platform.SiteClient(site, client)
+			defer siteClient.CloseIdleConnections()
+			return Relay(ctx, siteClient, w, strings.TrimRight(base, "/"), secret, protocol, model, attemptPayload, stream, v.UpstreamProtocol)
 		}()
 		committed = result.Committed
 		attempt.Status = result.Status

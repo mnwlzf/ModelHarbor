@@ -391,12 +391,12 @@ func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "unsupported_billing_inspection", "当前自动核验仅支持 Sub2API；New API 请手动确认")
 		return
 	}
-	management, err := s.Store.AccountManagementCredential(r.Context(), account.ID)
-	if err != nil {
-		problem(w, 409, "management_credential_required", "请先为此账号配置管理凭证")
-		return
-	}
-	v, err := platform.InspectSub2APIBilling(r.Context(), site.BaseURL, management, key, in.UpstreamID)
+	var v domain.TokenGatewaySettings
+	err = s.Auth.Do(r.Context(), account.ID, func(managementSite domain.Site, credential string) error {
+		var inspectErr error
+		v, inspectErr = platform.InspectSub2APIBillingForSite(r.Context(), managementSite, credential, key, in.UpstreamID)
+		return inspectErr
+	})
 	if err != nil {
 		problem(w, 502, "billing_inspection_failed", err.Error())
 		return

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"modelharbor/internal/domain"
 	"net/http"
 	"net/url"
 	"sort"
@@ -36,6 +37,13 @@ func NormalizeURL(raw string) (string, error) {
 }
 
 func Models(ctx context.Context, base, key string) ([]string, error) {
+	return ModelsForSite(ctx, domain.Site{BaseURL: base}, key)
+}
+func ModelsForSite(ctx context.Context, site domain.Site, key string) ([]string, error) {
+	base, err := InferenceBase(site)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/models", nil)
@@ -45,7 +53,8 @@ func Models(ctx context.Context, base, key string) ([]string, error) {
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Accept", "application/json")
 	// Never forward bearer credentials across redirects, including same-host hops.
-	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := SiteClient(site, &http.Client{Timeout: 20 * time.Second})
+	defer client.CloseIdleConnections()
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("无法连接上游，请检查地址、网络与证书")

@@ -14,9 +14,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
+	"modelharbor/internal/managementauth"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 	"modelharbor/internal/qqbot"
@@ -26,14 +28,19 @@ import (
 )
 
 type Server struct {
+	Auth      *managementauth.Manager
 	Gateway   *gateway.Engine
 	Store     *persistence.Store
 	TokenHash string
 	Logger    *slog.Logger
 	QQBot     *qqbot.Client
+	syncing   sync.Map
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.Auth == nil {
+		s.Auth = managementauth.New(s.Store)
+	}
 	if s.Gateway == nil {
 		s.Gateway = gateway.New(s.Store)
 	}
@@ -51,10 +58,19 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /qqbot/discover", s.discoverQQBot)
 	admin.HandleFunc("GET /sites", s.sites)
 	admin.HandleFunc("POST /sites", s.createSite)
+	admin.HandleFunc("POST /sites/detect", s.detectSite)
 	admin.HandleFunc("PATCH /sites/{id}", s.toggleSite)
 	admin.HandleFunc("GET /sites/{id}/accounts", s.accounts)
 	admin.HandleFunc("POST /sites/{id}/accounts", s.createAccount)
+	admin.HandleFunc("POST /sites/{id}/accounts/verify", s.verifySessionAccount)
+	admin.HandleFunc("POST /sites/{id}/accounts/connect", s.connectSessionAccount)
+	admin.HandleFunc("GET /accounts/{id}/session", s.accountSession)
 	admin.HandleFunc("PATCH /accounts/{id}", s.toggleAccount)
+	admin.HandleFunc("PUT /accounts/{id}", s.editAccount)
+	admin.HandleFunc("PUT /sites/{id}", s.editSite)
+	admin.HandleFunc("GET /accounts/{id}/management", s.managementState)
+	admin.HandleFunc("PUT /accounts/{id}/management", s.managementState)
+	admin.HandleFunc("POST /accounts/{id}/sync", s.syncManagement)
 	admin.HandleFunc("GET /accounts/{id}/tokens", s.accountTokens)
 	admin.HandleFunc("POST /accounts/{id}/tokens", s.createAccountToken)
 	admin.HandleFunc("PATCH /tokens/{id}", s.toggleAccountToken)
@@ -135,6 +151,7 @@ func (s *Server) sites(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 	var in struct {
+		domain.SiteOptions
 		Name     string `json:"name"`
 		Platform string `json:"platform"`
 		BaseURL  string `json:"baseUrl"`
@@ -156,7 +173,12 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_url", e.Error())
 		return
 	}
-	id, e := s.Store.CreateSite(r.Context(), domain.Site{Name: in.Name, Platform: in.Platform, BaseURL: base, Enabled: true})
+	options, e := platform.ValidateSiteOptions(in.SiteOptions)
+	if e != nil {
+		problem(w, 400, "invalid_site_options", e.Error())
+		return
+	}
+	id, e := s.Store.CreateSite(r.Context(), domain.Site{SiteOptions: options, Name: in.Name, Platform: in.Platform, BaseURL: base, Enabled: true})
 	if e != nil {
 		s.internal(w, e)
 		return
@@ -403,7 +425,12 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		problem(w, 409, "account_token_disabled", "站点、账号或 Key 已停用或未配置密钥")
 		return
 	}
-	items, e := platform.Models(r.Context(), site.BaseURL, key)
+	site.SiteOptions, e = s.Store.SiteOptions(r.Context(), site.ID)
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	items, e := platform.ModelsForSite(r.Context(), site, key)
 	if e != nil {
 		problem(w, 502, "upstream_models_failed", e.Error())
 		return

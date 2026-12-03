@@ -281,6 +281,11 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			latency = 1 / (1 + v.AverageTTFTMs/1000)
 		}
 		v.Score = .5*math.Pow(v.SuccessRate, 3) + .25*costScore + .10*latency + .15*math.Max(0, 1-load)
+		siteOptions, optionsErr := e.Store.SiteOptions(ctx, c.SiteID)
+		if optionsErr != nil {
+			return d, optionsErr
+		}
+		v.Settings.Weight *= siteOptions.GlobalWeight
 		v.Eligible = v.Reason == "eligible"
 		d.Candidates = append(d.Candidates, v)
 	}

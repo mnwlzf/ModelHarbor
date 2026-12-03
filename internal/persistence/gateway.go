@@ -24,29 +24,21 @@ func canonicalRequestTime(raw string) (string, error) {
 }
 
 func (s *Store) migrateGateway() error {
-	var version int
-	if err := s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return err
-	}
-	if version >= 4 {
-		return nil
-	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	for _, q := range []string{
-		`CREATE TABLE downstream_keys(id INTEGER PRIMARY KEY,key_hash TEXT NOT NULL UNIQUE,policy TEXT NOT NULL)`,
-		`CREATE TABLE token_gateway_settings(token_id INTEGER PRIMARY KEY REFERENCES account_tokens(id) ON DELETE CASCADE,settings TEXT NOT NULL)`,
-		`CREATE TABLE route_gateway_settings(route_id INTEGER PRIMARY KEY REFERENCES routes(id) ON DELETE CASCADE,settings TEXT NOT NULL)`,
-		`CREATE TABLE proxy_requests(id TEXT PRIMARY KEY,key_id INTEGER NOT NULL REFERENCES downstream_keys(id),route_id INTEGER NOT NULL,started_at TEXT NOT NULL,status TEXT NOT NULL,reserved_micro INTEGER NOT NULL DEFAULT 0,settled_micro INTEGER NOT NULL DEFAULT 0,data TEXT NOT NULL)`,
-		`CREATE INDEX proxy_requests_time_idx ON proxy_requests(started_at DESC,id DESC)`,
-		`CREATE INDEX proxy_requests_key_time_idx ON proxy_requests(key_id,started_at)`,
-		`CREATE TABLE proxy_attempts(request_id TEXT NOT NULL REFERENCES proxy_requests(id),sequence INTEGER NOT NULL,token_id INTEGER NOT NULL,channel_id INTEGER NOT NULL,status TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(request_id,sequence))`,
-		`CREATE INDEX proxy_attempts_channel_idx ON proxy_attempts(channel_id)`,
-		`CREATE TABLE gateway_cooldowns(scope TEXT PRIMARY KEY,until_at TEXT NOT NULL,reason TEXT NOT NULL)`,
-		`PRAGMA user_version=4`,
+		`CREATE TABLE IF NOT EXISTS downstream_keys(id INTEGER PRIMARY KEY,key_hash TEXT NOT NULL UNIQUE,policy TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS token_gateway_settings(token_id INTEGER PRIMARY KEY REFERENCES account_tokens(id) ON DELETE CASCADE,settings TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS route_gateway_settings(route_id INTEGER PRIMARY KEY REFERENCES routes(id) ON DELETE CASCADE,settings TEXT NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS proxy_requests(id TEXT PRIMARY KEY,key_id INTEGER NOT NULL REFERENCES downstream_keys(id),route_id INTEGER NOT NULL,started_at TEXT NOT NULL,status TEXT NOT NULL,reserved_micro INTEGER NOT NULL DEFAULT 0,settled_micro INTEGER NOT NULL DEFAULT 0,data TEXT NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS proxy_requests_time_idx ON proxy_requests(started_at DESC,id DESC)`,
+		`CREATE INDEX IF NOT EXISTS proxy_requests_key_time_idx ON proxy_requests(key_id,started_at)`,
+		`CREATE TABLE IF NOT EXISTS proxy_attempts(request_id TEXT NOT NULL REFERENCES proxy_requests(id),sequence INTEGER NOT NULL,token_id INTEGER NOT NULL,channel_id INTEGER NOT NULL,status TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(request_id,sequence))`,
+		`CREATE INDEX IF NOT EXISTS proxy_attempts_channel_idx ON proxy_attempts(channel_id)`,
+		`CREATE TABLE IF NOT EXISTS gateway_cooldowns(scope TEXT PRIMARY KEY,until_at TEXT NOT NULL,reason TEXT NOT NULL)`,
 	} {
 		if _, err = tx.Exec(q); err != nil {
 			return err

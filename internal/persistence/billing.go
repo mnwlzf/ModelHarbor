@@ -14,29 +14,21 @@ import (
 )
 
 func (s *Store) migrateBillingReconciliation() error {
-	var version int
-	if err := s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
-		return err
-	}
-	if version >= 5 {
-		return nil
-	}
 	tx, err := s.DB.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	for _, q := range []string{
-		`CREATE TABLE billing_pending(request_id TEXT NOT NULL,sequence INTEGER NOT NULL,account_id INTEGER NOT NULL,site_id INTEGER NOT NULL,origin TEXT NOT NULL,upstream_id TEXT NOT NULL,model TEXT NOT NULL,day TEXT NOT NULL,queued_at INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',billing TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(request_id,sequence),FOREIGN KEY(request_id,sequence) REFERENCES proxy_attempts(request_id,sequence))`,
-		`CREATE INDEX billing_pending_scope_idx ON billing_pending(account_id,model,day,status)`,
-		`CREATE TABLE billing_options(account_id INTEGER PRIMARY KEY REFERENCES accounts(id),page_size INTEGER NOT NULL DEFAULT 200)`,
-		`CREATE TABLE billing_tasks(account_id INTEGER NOT NULL,model TEXT NOT NULL,day TEXT NOT NULL,page INTEGER NOT NULL DEFAULT 1,page_size INTEGER NOT NULL DEFAULT 200,total INTEGER NOT NULL DEFAULT -1,highest_id INTEGER NOT NULL DEFAULT 0,scan_count INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL,last_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',PRIMARY KEY(account_id,model,day))`,
-		`CREATE TABLE billing_gates(scope TEXT PRIMARY KEY,next_at INTEGER NOT NULL DEFAULT 0,cooldown INTEGER NOT NULL DEFAULT 0,paused INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',failures INTEGER NOT NULL DEFAULT 0)`,
-		`CREATE TABLE billing_reads(id INTEGER PRIMARY KEY,origin TEXT NOT NULL,account_id INTEGER NOT NULL,at INTEGER NOT NULL)`,
-		`CREATE INDEX billing_reads_time_idx ON billing_reads(at)`,
-		`CREATE TABLE billing_ledger(account_id INTEGER NOT NULL,external_id INTEGER NOT NULL,request_id TEXT NOT NULL,model TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(account_id,external_id))`,
-		`CREATE TABLE billing_matches(account_id INTEGER NOT NULL,external_id INTEGER NOT NULL,request_id TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(account_id,external_id),UNIQUE(request_id,sequence))`,
-		`PRAGMA user_version=5`,
+		`CREATE TABLE IF NOT EXISTS billing_pending(request_id TEXT NOT NULL,sequence INTEGER NOT NULL,account_id INTEGER NOT NULL,site_id INTEGER NOT NULL,origin TEXT NOT NULL,upstream_id TEXT NOT NULL,model TEXT NOT NULL,day TEXT NOT NULL,queued_at INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',billing TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(request_id,sequence),FOREIGN KEY(request_id,sequence) REFERENCES proxy_attempts(request_id,sequence))`,
+		`CREATE INDEX IF NOT EXISTS billing_pending_scope_idx ON billing_pending(account_id,model,day,status)`,
+		`CREATE TABLE IF NOT EXISTS billing_options(account_id INTEGER PRIMARY KEY REFERENCES accounts(id),page_size INTEGER NOT NULL DEFAULT 200)`,
+		`CREATE TABLE IF NOT EXISTS billing_tasks(account_id INTEGER NOT NULL,model TEXT NOT NULL,day TEXT NOT NULL,page INTEGER NOT NULL DEFAULT 1,page_size INTEGER NOT NULL DEFAULT 200,total INTEGER NOT NULL DEFAULT -1,highest_id INTEGER NOT NULL DEFAULT 0,scan_count INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL,last_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',PRIMARY KEY(account_id,model,day))`,
+		`CREATE TABLE IF NOT EXISTS billing_gates(scope TEXT PRIMARY KEY,next_at INTEGER NOT NULL DEFAULT 0,cooldown INTEGER NOT NULL DEFAULT 0,paused INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',failures INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE IF NOT EXISTS billing_reads(id INTEGER PRIMARY KEY,origin TEXT NOT NULL,account_id INTEGER NOT NULL,at INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS billing_reads_time_idx ON billing_reads(at)`,
+		`CREATE TABLE IF NOT EXISTS billing_ledger(account_id INTEGER NOT NULL,external_id INTEGER NOT NULL,request_id TEXT NOT NULL,model TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(account_id,external_id))`,
+		`CREATE TABLE IF NOT EXISTS billing_matches(account_id INTEGER NOT NULL,external_id INTEGER NOT NULL,request_id TEXT NOT NULL,sequence INTEGER NOT NULL,PRIMARY KEY(account_id,external_id),UNIQUE(request_id,sequence))`,
 	} {
 		if _, err = tx.Exec(q); err != nil {
 			return err
@@ -455,6 +447,30 @@ func (s *Store) AttemptBilling(ctx context.Context, id string, seq int) (domain.
 	return b, nil
 }
 
+// ResumeBillingAuthentication only releases authentication pauses after safe token refresh.
+// Origin-wide gates and permission/rate cooldowns remain untouched.
+func (s *Store) ResumeBillingAuthentication(ctx context.Context, id int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE billing_gates SET paused=0,last_error='' WHERE scope=? AND last_error IN ('upstream_unauthorized','management_credential_required')`, fmt.Sprintf("account:%d", id))
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		if _, err = tx.ExecContext(ctx, `UPDATE billing_tasks SET next_at=MAX(next_at,?),last_error=CASE WHEN last_error IN ('upstream_unauthorized','management_credential_required') THEN '' ELSE last_error END WHERE account_id=?`, time.Now().Unix(), id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 func (s *Store) ResumeBillingAccount(ctx context.Context, id int64) error {
 	// Explicit operator resume only; retain hourly reads, spacing and cooldown.
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -552,19 +568,11 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 }
 
 func (s *Store) SetAccountManagementCredential(ctx context.Context, id int64, plain string) error {
-	sealed, err := s.Vault.Seal(plain, fmt.Sprintf("account:%d", id))
-	if err != nil {
+	var name string
+	if err := s.DB.QueryRowContext(ctx, "SELECT name FROM accounts WHERE id=?", id).Scan(&name); err != nil {
 		return err
 	}
-	r, err := s.DB.ExecContext(ctx, "UPDATE accounts SET credential=? WHERE id=?", sealed, id)
-	if err != nil {
-		return err
-	}
-	n, _ := r.RowsAffected()
-	if n != 1 {
-		return sql.ErrNoRows
-	}
-	return nil
+	return s.UpdateAccountDetails(ctx, id, name, &plain)
 }
 
 func (s *Store) SetBillingPageSize(ctx context.Context, id int64, size int) error {

@@ -1,0 +1,287 @@
+package persistence
+
+import (
+	"context"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"modelharbor/internal/domain"
+)
+
+var ErrManagementChanged = errors.New("management credential changed during synchronization")
+var ErrManagementIdentity = errors.New("management identity differs from the bound account")
+var ErrSiteAddressBound = errors.New("cannot change site address while accounts are bound")
+
+func (s *Store) migrateManagement() error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS account_management(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,settings TEXT NOT NULL DEFAULT '{"autoSync":false,"intervalMinutes":30,"notes":""}',snapshot TEXT NOT NULL DEFAULT '',last_attempt_at TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT '')`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) AccountConnection(ctx context.Context, id int64) (domain.Site, domain.Account, string, error) {
+	var site domain.Site
+	var account domain.Account
+	var credential string
+	err := s.DB.QueryRowContext(ctx, `SELECT s.id,s.name,s.platform,s.base_url,s.enabled,s.created_at,a.id,a.site_id,a.name,a.enabled,a.credential<>'',a.created_at,a.credential FROM accounts a JOIN sites s ON s.id=a.site_id WHERE a.id=?`, id).Scan(&site.ID, &site.Name, &site.Platform, &site.BaseURL, &site.Enabled, &site.CreatedAt, &account.ID, &account.SiteID, &account.Name, &account.Enabled, &account.HasManagementToken, &account.CreatedAt, &credential)
+	if err != nil {
+		return site, account, "", err
+	}
+	if credential == "" {
+		return site, account, "", nil
+	}
+	plain, err := s.Vault.Open(credential, fmt.Sprintf("account:%d", id))
+	return site, account, plain, err
+}
+
+func (s *Store) ManagementState(ctx context.Context, id int64) (domain.ManagementState, error) {
+	state := domain.ManagementState{Settings: domain.ManagementSettings{IntervalMinutes: 30}}
+	var exists int
+	if err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM accounts WHERE id=?`, id).Scan(&exists); err != nil {
+		return state, err
+	}
+	var settings, snapshot string
+	err := s.DB.QueryRowContext(ctx, `SELECT settings,snapshot,last_attempt_at,last_error FROM account_management WHERE account_id=?`, id).Scan(&settings, &snapshot, &state.LastAttemptAt, &state.LastError)
+	if errors.Is(err, sql.ErrNoRows) {
+		return state, nil
+	}
+	if err != nil {
+		return state, err
+	}
+	if err = json.Unmarshal([]byte(settings), &state.Settings); err != nil {
+		return state, err
+	}
+	if snapshot != "" {
+		state.Snapshot = &domain.ManagementSnapshot{}
+		if err = json.Unmarshal([]byte(snapshot), state.Snapshot); err != nil {
+			return state, err
+		}
+	}
+	return state, nil
+}
+
+func (s *Store) SetManagementSettings(ctx context.Context, id int64, settings domain.ManagementSettings) error {
+	if settings.IntervalMinutes < 1 || settings.IntervalMinutes > 10080 || len(settings.Notes) > 10000 {
+		return errors.New("invalid management settings")
+	}
+	raw, err := json.Marshal(settings)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,settings) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`, id, string(raw))
+	return err
+}
+
+func (s *Store) UpdateSiteDetails(ctx context.Context, id int64, name, base string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var current string
+	var hasAccounts bool
+	if err = tx.QueryRowContext(ctx, `SELECT base_url,EXISTS(SELECT 1 FROM accounts WHERE site_id=sites.id) FROM sites WHERE id=?`, id).Scan(&current, &hasAccounts); err != nil {
+		return err
+	}
+	if current != base && hasAccounts {
+		return ErrSiteAddressBound
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE sites SET name=?,base_url=? WHERE id=?`, name, base, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) UpdateAccountDetails(ctx context.Context, id int64, name string, management *string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var encrypted string
+	if err = tx.QueryRowContext(ctx, `SELECT credential FROM accounts WHERE id=?`, id).Scan(&encrypted); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE accounts SET name=? WHERE id=?`, name, id); err != nil {
+		return err
+	}
+	if management != nil && *management != "" {
+		plain := ""
+		if encrypted != "" {
+			plain, err = s.Vault.Open(encrypted, fmt.Sprintf("account:%d", id))
+			if err != nil {
+				return err
+			}
+		}
+		if subtle.ConstantTimeCompare([]byte(plain), []byte(*management)) != 1 {
+			encrypted, err = s.Vault.Seal(*management, fmt.Sprintf("account:%d", id))
+			if err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE accounts SET credential=? WHERE id=?`, encrypted, id); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE account_management SET snapshot='',last_attempt_at='',last_error='' WHERE account_id=?`, id); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `DELETE FROM account_sessions WHERE account_id=?`, id); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+// SaveManagementSnapshot imports only secret-bearing keys into the token vault.
+// The calling sync must pass the exact management credential used for its fetch.
+func (s *Store) SaveManagementSnapshot(ctx context.Context, id int64, snapshot domain.ManagementSnapshot, management string) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var encrypted string
+	if err = tx.QueryRowContext(ctx, `SELECT credential FROM accounts WHERE id=?`, id).Scan(&encrypted); err != nil {
+		return err
+	}
+	plain := ""
+	if encrypted != "" {
+		plain, err = s.Vault.Open(encrypted, fmt.Sprintf("account:%d", id))
+		if err != nil {
+			return err
+		}
+	}
+	if plain == "" || subtle.ConstantTimeCompare([]byte(plain), []byte(management)) != 1 {
+		return ErrManagementChanged
+	}
+	var oldRaw string
+	err = tx.QueryRowContext(ctx, `SELECT snapshot FROM account_management WHERE account_id=?`, id).Scan(&oldRaw)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if snapshot.Profile.ID <= 0 {
+		return ErrManagementIdentity
+	}
+	if oldRaw != "" {
+		var old domain.ManagementSnapshot
+		if err = json.Unmarshal([]byte(oldRaw), &old); err != nil {
+			return err
+		}
+		if old.Profile.ID != snapshot.Profile.ID {
+			return ErrManagementIdentity
+		}
+	}
+	type localKey struct {
+		id           int64
+		name, secret string
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,credential FROM account_tokens WHERE account_id=? ORDER BY id`, id)
+	if err != nil {
+		return err
+	}
+	locals := []localKey{}
+	names := map[string]bool{}
+	for rows.Next() {
+		var key localKey
+		var cipher string
+		if err = rows.Scan(&key.id, &key.name, &cipher); err != nil {
+			rows.Close()
+			return err
+		}
+		names[key.name] = true
+		if cipher != "" {
+			key.secret, err = s.Vault.Open(cipher, fmt.Sprintf("token:%d", key.id))
+			if err != nil {
+				rows.Close()
+				return err
+			}
+		}
+		locals = append(locals, key)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	// Copy the slice: assigning LocalTokenID must not mutate caller-owned secret data.
+	snapshot.Keys = append([]domain.ManagementKey(nil), snapshot.Keys...)
+	for i := range snapshot.Keys {
+		key := &snapshot.Keys[i]
+		key.LocalTokenID = 0
+		if key.Secret == "" {
+			continue
+		}
+		if len(key.Secret) > 8192 || strings.ContainsAny(key.Secret, "\r\n") {
+			return errors.New("invalid synchronized key")
+		}
+		for _, local := range locals {
+			if subtle.ConstantTimeCompare([]byte(local.secret), []byte(key.Secret)) == 1 {
+				key.LocalTokenID = local.id
+				break
+			}
+		}
+		if key.LocalTokenID == 0 {
+			name := strings.TrimSpace(key.Name)
+			if name == "" {
+				name = fmt.Sprintf("同步 Key %d", key.ID)
+			}
+			if len(name) > 180 {
+				name = fmt.Sprintf("同步 Key %d", key.ID)
+			}
+			base := name
+			for suffix := 1; names[name]; suffix++ {
+				name = fmt.Sprintf("%s (同步 %d)", base, suffix)
+			}
+			res, e := tx.ExecContext(ctx, `INSERT INTO account_tokens(account_id,name,credential,enabled,is_default) VALUES(?,?,'',0,0)`, id, name)
+			if e != nil {
+				return e
+			}
+			tokenID, e := res.LastInsertId()
+			if e != nil {
+				return e
+			}
+			cipher, e := s.Vault.Seal(key.Secret, fmt.Sprintf("token:%d", tokenID))
+			if e != nil {
+				return e
+			}
+			if _, e = tx.ExecContext(ctx, `UPDATE account_tokens SET credential=? WHERE id=?`, cipher, tokenID); e != nil {
+				return e
+			}
+			key.LocalTokenID = tokenID
+			names[name] = true
+			locals = append(locals, localKey{tokenID, name, key.Secret})
+		}
+		key.Secret = ""
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	snapshot.SyncedAt = now
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO account_management(account_id,snapshot,last_attempt_at,last_error) VALUES(?,?,?,'') ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot,last_attempt_at=excluded.last_attempt_at,last_error=''`, id, string(raw), now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) RecordManagementFailure(ctx context.Context, id int64, code string) error {
+	// Do not persist arbitrary upstream errors, URLs, response bodies or secrets.
+	switch code {
+	case "unsupported_platform", "management_unconfigured", "management_unauthorized", "management_unavailable", "management_invalid_response", "management_changed", "management_identity", "sync_failed", "sync_timeout", "upstream_error", "unauthorized", "unsupported":
+	default:
+		code = "sync_failed"
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,last_attempt_at,last_error) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,last_error=excluded.last_error`, id, time.Now().UTC().Format(time.RFC3339Nano), code)
+	return err
+}

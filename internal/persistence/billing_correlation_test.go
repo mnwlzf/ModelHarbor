@@ -19,6 +19,7 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 		{"wrong_matched", "", "matched", "unmatchable", true},
 		{"correct_header_requeues", "saved-client-id", "matched", "pending", true},
 		{"missing_task_recreated", "saved-client-id", "pending", "pending", false},
+		{"correct_matched_preserved", "saved-client-id", "matched", "matched", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "v5.db")
@@ -61,7 +62,11 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 			if err = s.FinishProxyRequest(ctx, req, 123, 0); err != nil {
 				t.Fatal(err)
 			}
-			old := domain.UpstreamBilling{Status: tc.status, Source: "sub2api_usage_log", RequestID: "wrong-diagnostic-id"}
+			oldID := "wrong-diagnostic-id"
+			if tc.want == "matched" {
+				oldID = domain.Sub2APIBillingRequestID(tc.client)
+			}
+			old := domain.UpstreamBilling{Status: tc.status, Source: "sub2api_usage_log", RequestID: oldID}
 			raw, err := json.Marshal(old)
 			if err != nil {
 				t.Fatal(err)
@@ -81,6 +86,10 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 			exec("INSERT INTO billing_matches(account_id,external_id,request_id,sequence) VALUES(?,1,'r',1)", account)
 			exec("INSERT INTO billing_gates(scope,next_at,cooldown,paused,failures) VALUES('origin:https://example.test',111,222,1,3)")
 			exec("INSERT INTO billing_reads(origin,account_id,at) VALUES('https://example.test',?,?)", account, now.Unix())
+			if tc.want == "matched" {
+				exec("UPDATE billing_pending SET upstream_id=?", oldID)
+			}
+			exec("DELETE FROM schema_migrations WHERE name='sub2api_client_correlation_v1'")
 			exec("PRAGMA user_version=5")
 			if err = s.DB.Close(); err != nil {
 				t.Fatal(err)
@@ -91,6 +100,7 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				t.Cleanup(func() { _ = s.DB.Close() })
 				var status, upstream string
 				if err = s.DB.QueryRow("SELECT status,upstream_id FROM billing_pending WHERE request_id='r'").Scan(&status, &upstream); err != nil {
 					t.Fatal(err)
@@ -98,9 +108,13 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 				if status != tc.want || upstream != domain.Sub2APIBillingRequestID(tc.client) {
 					t.Fatal(status, upstream)
 				}
+				matchCount := 0
+				if tc.want == "matched" {
+					matchCount = 1
+				}
 				for q, want := range map[string]int{
-					"PRAGMA user_version":                                    6,
-					"SELECT COUNT(*) FROM billing_matches":                   0,
+					"PRAGMA user_version":                                    9,
+					"SELECT COUNT(*) FROM billing_matches":                   matchCount,
 					"SELECT COUNT(*) FROM billing_ledger":                    1,
 					"SELECT COUNT(*) FROM billing_reads":                     1,
 					"SELECT reserved_micro FROM proxy_requests WHERE id='r'": 123,
@@ -115,7 +129,11 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc.want == "pending" {
+				if tc.want == "matched" {
+					if len(tasks) != 0 {
+						t.Fatal("matched task must not be due", tasks)
+					}
+				} else if tc.want == "pending" {
 					if len(tasks) != 1 || tasks[0].Page != 1 || tasks[0].HighestID != 0 {
 						t.Fatal("corrected scope must restart scanning", tasks)
 					}

@@ -3,10 +3,12 @@ package persistence
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
 	"modelharbor/internal/domain"
+	"modelharbor/internal/platform"
 	"modelharbor/internal/secure"
 	_ "modernc.org/sqlite"
 )
@@ -38,11 +40,13 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	if err = s.migrateBillingReconciliation(); err != nil {
-		db.Close()
-		return nil, err
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions} {
+		if err = migrate(); err != nil {
+			db.Close()
+			return nil, err
+		}
 	}
-	if err = s.migrateSub2APICorrelation(); err != nil {
+	if _, err = s.DB.Exec("PRAGMA user_version=9"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -54,10 +58,14 @@ func (s *Store) migrate() error {
 	if err := s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 6 {
+	if version > 9 {
 		return fmt.Errorf("database schema is newer than this application")
 	}
-	if version == 0 {
+	hasSites, err := s.tableExists("sites")
+	if err != nil {
+		return err
+	}
+	if !hasSites {
 		statements := []string{
 			`CREATE TABLE sites(id INTEGER PRIMARY KEY,name TEXT NOT NULL,platform TEXT NOT NULL CHECK(platform IN ('sub2api','new-api')),base_url TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))`,
 			`CREATE TABLE accounts(id INTEGER PRIMARY KEY,site_id INTEGER NOT NULL REFERENCES sites(id) ON DELETE CASCADE,name TEXT NOT NULL,credential TEXT NOT NULL DEFAULT '',enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),UNIQUE(site_id,name))`,
@@ -84,13 +92,20 @@ func (s *Store) migrate() error {
 		}
 		return tx.Commit()
 	}
-	if version == 1 {
+	legacy, err := s.columnExists("sites", "credential")
+	if err != nil {
+		return err
+	}
+	if legacy {
 		if err := s.migrateV1(); err != nil {
 			return err
 		}
-		version = 2
 	}
-	if version == 2 {
+	hasModels, err := s.tableExists("token_models")
+	if err != nil {
+		return err
+	}
+	if !hasModels {
 		tx, err := s.DB.Begin()
 		if err != nil {
 			return err
@@ -242,7 +257,7 @@ func (s *Store) migrateV1() error {
 }
 
 func (s *Store) Sites(ctx context.Context) ([]domain.Site, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,s.name,s.platform,s.base_url,s.enabled,s.created_at,(SELECT COUNT(*) FROM accounts a WHERE a.site_id=s.id),(SELECT COUNT(*) FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=s.id) FROM sites s ORDER BY s.id DESC`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT s.id,s.name,s.platform,s.base_url,s.enabled,s.created_at,s.options,(SELECT COUNT(*) FROM accounts a WHERE a.site_id=s.id),(SELECT COUNT(*) FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=s.id) FROM sites s ORDER BY s.id DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -250,7 +265,11 @@ func (s *Store) Sites(ctx context.Context) ([]domain.Site, error) {
 	items := []domain.Site{}
 	for rows.Next() {
 		var v domain.Site
-		if err = rows.Scan(&v.ID, &v.Name, &v.Platform, &v.BaseURL, &v.Enabled, &v.CreatedAt, &v.AccountCount, &v.KeyCount); err != nil {
+		var options string
+		if err = rows.Scan(&v.ID, &v.Name, &v.Platform, &v.BaseURL, &v.Enabled, &v.CreatedAt, &options, &v.AccountCount, &v.KeyCount); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(options), &v.SiteOptions); err != nil {
 			return nil, err
 		}
 		items = append(items, v)
@@ -259,7 +278,16 @@ func (s *Store) Sites(ctx context.Context) ([]domain.Site, error) {
 }
 
 func (s *Store) CreateSite(ctx context.Context, v domain.Site) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO sites(name,platform,base_url,enabled) VALUES(?,?,?,?)`, v.Name, v.Platform, v.BaseURL, v.Enabled)
+	var err error
+	v.SiteOptions, err = platform.ValidateSiteOptions(v.SiteOptions)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := json.Marshal(v.SiteOptions)
+	if err != nil {
+		return 0, err
+	}
+	res, err := s.DB.ExecContext(ctx, `INSERT INTO sites(name,platform,base_url,enabled,options) VALUES(?,?,?,?,?)`, v.Name, v.Platform, v.BaseURL, v.Enabled, string(raw))
 	if err != nil {
 		return 0, err
 	}
@@ -405,6 +433,10 @@ func (s *Store) TokenCredential(ctx context.Context, id int64) (domain.Site, dom
 	var token domain.AccountToken
 	var enc string
 	err := s.DB.QueryRowContext(ctx, `SELECT s.id,s.name,s.platform,s.base_url,s.enabled,s.created_at,a.id,a.site_id,a.name,a.enabled,a.credential<>'',a.created_at,t.id,t.account_id,t.name,t.enabled,t.is_default,t.credential<>'',t.credential,t.created_at FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, id).Scan(&site.ID, &site.Name, &site.Platform, &site.BaseURL, &site.Enabled, &site.CreatedAt, &account.ID, &account.SiteID, &account.Name, &account.Enabled, &account.HasManagementToken, &account.CreatedAt, &token.ID, &token.AccountID, &token.Name, &token.Enabled, &token.IsDefault, &token.HasKey, &enc, &token.CreatedAt)
+	if err != nil {
+		return site, account, token, "", err
+	}
+	site.SiteOptions, err = s.SiteOptions(ctx, site.ID)
 	if err != nil {
 		return site, account, token, "", err
 	}

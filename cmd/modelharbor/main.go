@@ -16,6 +16,7 @@ import (
 	"modelharbor/internal/billing"
 	"modelharbor/internal/config"
 	"modelharbor/internal/httpapi"
+	"modelharbor/internal/managementauth"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/qqbot"
 	"modelharbor/internal/secure"
@@ -87,7 +88,8 @@ func run(logger *slog.Logger) error {
 		}
 		logger.Info("administrator token stored locally", "path", tokenPath)
 	}
-	api := &httpapi.Server{Store: store, TokenHash: secure.Hash(token), Logger: logger, QQBot: bot}
+	auth := managementauth.New(store)
+	api := &httpapi.Server{Store: store, TokenHash: secure.Hash(token), Logger: logger, QQBot: bot, Auth: auth}
 	server := &http.Server{Addr: cfg.Address, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
 	listener, err := net.Listen("tcp", cfg.Address)
 	if err != nil {
@@ -100,10 +102,13 @@ func run(logger *slog.Logger) error {
 	go func() {
 		defer close(billingDone)
 		worker := billing.New(store)
+		worker.Auth = auth
 		worker.Logger = logger
 		worker.Run(ctx)
 	}()
-	defer func() { stop(); <-billingDone }()
+	syncDone := make(chan struct{})
+	go func() { defer close(syncDone); api.RunManagementSync(ctx) }()
+	defer func() { stop(); <-syncDone; <-billingDone }()
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)

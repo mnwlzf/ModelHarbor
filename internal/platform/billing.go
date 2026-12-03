@@ -20,6 +20,10 @@ import (
 // InspectSub2APIBilling only accepts a management detail proven to belong to
 // this exact invocation Key. Key quota presence/absence never determines mode.
 func InspectSub2APIBilling(ctx context.Context, base, management, key string, upstreamID int64) (domain.TokenGatewaySettings, error) {
+	return InspectSub2APIBillingForSite(ctx, domain.Site{BaseURL: base}, management, key, upstreamID)
+}
+func InspectSub2APIBillingForSite(ctx context.Context, site domain.Site, management, key string, upstreamID int64) (domain.TokenGatewaySettings, error) {
+	base := site.BaseURL
 	v := domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "sub2api_key_group", MaxAccountInflight: 2, MaxKeyInflight: 2, ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
 	if upstreamID <= 0 {
 		return v, fmt.Errorf("invalid upstream key id")
@@ -28,7 +32,8 @@ func InspectSub2APIBilling(ctx context.Context, base, management, key string, up
 	if err != nil {
 		return v, fmt.Errorf("invalid site URL")
 	}
-	client := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := ManagementClient(site)
+	defer client.CloseIdleConnections()
 	fetch := func(path, credential string) ([]byte, error) {
 		parsed, _ := url.Parse(normalized)
 		parsed.Path = strings.TrimRight(parsed.Path, "/") + path
@@ -42,6 +47,9 @@ func InspectSub2APIBilling(ctx context.Context, base, management, key string, up
 			return nil, fmt.Errorf("billing request unavailable")
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized && strings.HasPrefix(path, "/api/v1/") {
+			return nil, ErrManagementUnauthorized
+		}
 		if resp.StatusCode != 200 {
 			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16*1024))
 			return nil, fmt.Errorf("billing metadata unavailable (HTTP %d)", resp.StatusCode)

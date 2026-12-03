@@ -7,6 +7,8 @@ import (
 	"errors"
 	"log/slog"
 	"math/big"
+	"modelharbor/internal/domain"
+	"modelharbor/internal/managementauth"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 	"net/http"
@@ -15,6 +17,7 @@ import (
 )
 
 type Worker struct {
+	Auth   *managementauth.Manager
 	Logger *slog.Logger
 	Jitter func() time.Duration
 	Store  *persistence.Store
@@ -23,7 +26,7 @@ type Worker struct {
 }
 
 func New(s *persistence.Store) *Worker {
-	return &Worker{Store: s, Client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &Worker{Store: s, Auth: managementauth.New(s), Client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 func (w *Worker) Run(ctx context.Context) {
 	ticker := time.NewTicker(10 * time.Second)
@@ -74,10 +77,31 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 		if !accepted {
 			continue
 		}
-		page, err := platform.FetchSub2APIUsage(ctx, w.Client, t.BaseURL, credential, t.Model, t.Day, t.Page, t.PageSize)
+		_ = credential // Manager reloads it under the shared account lock after reservation.
+		if w.Auth == nil {
+			w.Auth = managementauth.New(w.Store)
+		}
+		var page platform.Sub2APIUsagePage
+		err = w.Auth.DoOnce(ctx, t.AccountID, func(site domain.Site, access string) error {
+			client := platform.SiteClient(site, w.Client)
+			defer client.CloseIdleConnections()
+			var fetchErr error
+			page, fetchErr = platform.FetchSub2APIUsage(ctx, client, site.BaseURL, access, t.Model, t.Day, t.Page, t.PageSize)
+			var usageErr *platform.UsageFetchError
+			if errors.As(fetchErr, &usageErr) && usageErr.Code == "upstream_unauthorized" {
+				return platform.ErrManagementUnauthorized
+			}
+			return fetchErr
+		})
 		if err != nil {
 			failure := &platform.UsageFetchError{Code: "upstream_unavailable", Retry: 5 * time.Minute}
 			_ = errors.As(err, &failure)
+			if errors.Is(err, managementauth.ErrRefreshedDeferred) {
+				failure = &platform.UsageFetchError{Code: "management_refreshed_deferred", Retry: time.Minute}
+			}
+			if errors.Is(err, platform.ErrManagementUnauthorized) {
+				failure = &platform.UsageFetchError{Code: "upstream_unauthorized", Retry: 15 * time.Minute, Pause: true}
+			}
 			if err = w.Store.BillingReadFailed(context.WithoutCancel(ctx), t, now, failure.Code, failure.Retry, failure.Pause); err != nil {
 				return err
 			}

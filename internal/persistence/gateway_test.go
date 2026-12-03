@@ -36,11 +36,14 @@ func TestSchema3UpgradeKeepsCredentialsModelsAndRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Remove only the newly introduced v4 empty tables in this isolated fixture.
-	for _, table := range []string{"billing_options", "billing_matches", "billing_ledger", "billing_pending", "billing_tasks", "billing_reads", "billing_gates", "proxy_attempts", "proxy_requests", "downstream_keys", "token_gateway_settings", "route_gateway_settings", "gateway_cooldowns"} {
+	// Remove all post-v3 tables in this isolated fixture.
+	for _, table := range []string{"schema_migrations", "account_sessions", "account_management", "billing_options", "billing_matches", "billing_ledger", "billing_pending", "billing_tasks", "billing_reads", "billing_gates", "proxy_attempts", "proxy_requests", "downstream_keys", "token_gateway_settings", "route_gateway_settings", "gateway_cooldowns"} {
 		if _, err = s.DB.Exec("DROP TABLE " + table); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if _, err = s.DB.Exec("ALTER TABLE sites DROP COLUMN options"); err != nil {
+		t.Fatal(err)
 	}
 	if _, err = s.DB.Exec("PRAGMA user_version=3"); err != nil {
 		t.Fatal(err)
@@ -52,7 +55,7 @@ func TestSchema3UpgradeKeepsCredentialsModelsAndRoutes(t *testing.T) {
 			t.Fatal(err)
 		}
 		var version int
-		if err = s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 6 {
+		if err = s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 9 {
 			t.Fatal(version, err)
 		}
 		_, a, k, secret, err := s.TokenCredential(ctx, token)

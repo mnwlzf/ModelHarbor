@@ -1,0 +1,251 @@
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"modelharbor/internal/domain"
+	"modelharbor/internal/managementauth"
+	"modelharbor/internal/persistence"
+	"modelharbor/internal/platform"
+)
+
+var errSyncBusy = errors.New("account sync already running")
+var errSyncDisabled = managementauth.ErrDisabled
+var errSyncUnsupported = managementauth.ErrUnsupported
+
+// SyncManagement performs read-only upstream collection and atomically commits a
+// sanitized snapshot. Per-account exclusion also covers manual/automatic overlap.
+func (s *Server) SyncManagement(ctx context.Context, id int64) error {
+	if _, loaded := s.syncing.LoadOrStore(id, true); loaded {
+		return errSyncBusy
+	}
+	defer s.syncing.Delete(id)
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	if s.Auth == nil {
+		return errors.New("management authentication service unavailable")
+	}
+	err := s.Auth.Do(ctx, id, func(site domain.Site, credential string) error {
+		snapshot, err := platform.SyncSub2APIForSite(ctx, site, credential)
+		if err != nil {
+			return err
+		}
+		if err = s.Store.BindSessionIdentity(ctx, id, snapshot.Profile.ID); err != nil {
+			return err
+		}
+		return s.Store.SaveManagementSnapshot(ctx, id, snapshot, credential)
+	})
+	if err != nil {
+		failureCtx, failureCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer failureCancel()
+		_ = s.Store.RecordManagementFailure(failureCtx, id, "sync_failed")
+	}
+	return err
+}
+
+// RunManagementSync starts no hidden goroutines. Call it once from the process
+// lifecycle; cancellation stops the timer and cancels an in-flight request.
+func (s *Server) RunManagementSync(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			sites, err := s.Store.Sites(ctx)
+			if err != nil {
+				continue
+			}
+			for _, site := range sites {
+				if !site.Enabled || site.Platform != "sub2api" {
+					continue
+				}
+				accounts, err := s.Store.Accounts(ctx, site.ID)
+				if err != nil {
+					continue
+				}
+				for _, account := range accounts {
+					if ctx.Err() != nil {
+						return
+					}
+					if !account.Enabled || !account.HasManagementToken {
+						continue
+					}
+					state, err := s.Store.ManagementState(ctx, account.ID)
+					if err != nil || !state.Settings.AutoSync {
+						continue
+					}
+					last, _ := time.Parse(time.RFC3339Nano, state.LastAttemptAt)
+					if !last.IsZero() && time.Since(last) < time.Duration(state.Settings.IntervalMinutes)*time.Minute {
+						continue
+					}
+					_ = s.SyncManagement(ctx, account.ID)
+				}
+			}
+		}
+	}
+}
+
+func (s *Server) managementState(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	if r.Method == http.MethodPut {
+		var settings domain.ManagementSettings
+		if !decode(w, r, &settings) {
+			return
+		}
+		if settings.IntervalMinutes < 5 || settings.IntervalMinutes > 1440 || len(settings.Notes) > 2000 {
+			problem(w, 400, "invalid_sync_settings", "同步间隔应为 5–1440 分钟，备注不超过 2000 字节")
+			return
+		}
+		site, _, _, err := s.Store.AccountConnection(r.Context(), id)
+		if err != nil {
+			s.managementError(w, err)
+			return
+		}
+		if settings.AutoSync && site.Platform != "sub2api" {
+			s.managementError(w, errSyncUnsupported)
+			return
+		}
+		if err = s.Store.SetManagementSettings(r.Context(), id, settings); err != nil {
+			s.managementError(w, err)
+			return
+		}
+	}
+	state, err := s.Store.ManagementState(r.Context(), id)
+	if err != nil {
+		s.managementError(w, err)
+		return
+	}
+	write(w, 200, state)
+}
+func (s *Server) syncManagement(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.SyncManagement(r.Context(), id); err != nil {
+		s.managementError(w, err)
+		return
+	}
+	state, err := s.Store.ManagementState(r.Context(), id)
+	if err != nil {
+		s.managementError(w, err)
+		return
+	}
+	write(w, 200, state)
+}
+func (s *Server) managementError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		problem(w, 404, "account_not_found", "账号不存在")
+	case errors.Is(err, errSyncBusy):
+		problem(w, 409, "sync_busy", "此账号正在同步，请稍后刷新")
+	case errors.Is(err, errSyncDisabled):
+		problem(w, 409, "sync_disabled", "请启用站点和账号并填写管理 Access Token")
+	case errors.Is(err, errSyncUnsupported):
+		problem(w, 400, "sync_unsupported", "当前管理同步仅适配 Sub2API，New API 尚未接入")
+	case errors.Is(err, persistence.ErrSiteAddressBound):
+		problem(w, 409, "site_address_bound", "站点已有账号，不能直接修改根地址；请先迁移账号或仅修改名称")
+	case errors.Is(err, persistence.ErrManagementChanged), errors.Is(err, persistence.ErrManagementIdentity):
+		problem(w, 409, "sync_identity_changed", "同步期间凭证或上游账号身份发生变化，请检查管理凭证后重试")
+	default:
+		problem(w, 502, "management_sync_failed", "同步未完成，已保留上次有效数据。请检查管理凭证、接口版本和权限")
+	}
+}
+func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name        string  `json:"name"`
+		AccessToken *string `json:"accessToken"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" || len(in.Name) > 200 || in.AccessToken != nil && (len(*in.AccessToken) > 8192 || strings.ContainsAny(*in.AccessToken, "\r\n")) {
+		problem(w, 400, "invalid_account", "名称或管理凭证无效")
+		return
+	}
+	if err := s.Store.UpdateAccountDetails(r.Context(), id, in.Name, in.AccessToken); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			s.managementError(w, err)
+		} else {
+			s.internal(w, err)
+		}
+		return
+	}
+	write(w, 200, map[string]bool{"ok": true})
+}
+func (s *Server) editSite(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name     string `json:"name"`
+		BaseURL  string `json:"baseUrl"`
+		Platform string `json:"platform"`
+		*domain.SiteOptions
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	base, err := platform.NormalizeURL(in.BaseURL)
+	if err != nil || in.Name == "" || len(in.Name) > 300 {
+		problem(w, 400, "invalid_site", "站点名称或根地址无效")
+		return
+	}
+	var supplied domain.SiteOptions
+	if in.SiteOptions == nil {
+		var loadErr error
+		supplied, loadErr = s.Store.SiteOptions(r.Context(), id)
+		if loadErr != nil {
+			s.managementError(w, loadErr)
+			return
+		}
+	} else {
+		supplied = *in.SiteOptions
+	}
+	options, optionsErr := platform.ValidateSiteOptions(supplied)
+	if optionsErr != nil {
+		problem(w, 400, "invalid_site_options", optionsErr.Error())
+		return
+	}
+	if in.Platform != "" {
+		sites, e := s.Store.Sites(r.Context())
+		if e != nil {
+			s.internal(w, e)
+			return
+		}
+		for _, site := range sites {
+			if site.ID == id && site.Platform != in.Platform {
+				problem(w, 400, "platform_immutable", "已有站点的平台不能修改")
+				return
+			}
+		}
+	}
+	if err = s.Store.UpdateSiteConfiguration(r.Context(), id, in.Name, base, options); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			problem(w, 404, "site_not_found", "站点不存在")
+		} else if errors.Is(err, persistence.ErrSiteAddressBound) {
+			s.managementError(w, err)
+		} else {
+			s.internal(w, err)
+		}
+		return
+	}
+	write(w, 200, map[string]bool{"ok": true})
+}
