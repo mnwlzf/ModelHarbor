@@ -16,6 +16,45 @@ import (
 var ErrManagementChanged = errors.New("management credential changed during synchronization")
 var ErrManagementIdentity = errors.New("management identity differs from the bound account")
 var ErrSiteAddressBound = errors.New("cannot change site address while accounts are bound")
+var ErrAccountHasKeys = errors.New("account has upstream keys")
+
+// DeleteEmptyAccount removes a local account only when it has no upstream Key.
+// Existing session and management rows are cleared by their ON DELETE CASCADE;
+// no upstream API is called and no route or sibling account is modified.
+func (s *Store) DeleteEmptyAccount(ctx context.Context, id int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err = tx.QueryRowContext(ctx, "SELECT 1 FROM accounts WHERE id=?", id).Scan(&exists); err != nil {
+		return err
+	}
+	var count int
+	if err = tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM account_tokens WHERE account_id=?", id).Scan(&count); err != nil {
+		return err
+	}
+	if count > 0 {
+		return ErrAccountHasKeys
+	}
+	// billing_options references accounts without ON DELETE CASCADE.
+	if _, err = tx.ExecContext(ctx, "DELETE FROM billing_options WHERE account_id=?", id); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, "DELETE FROM accounts WHERE id=?", id)
+	if err != nil {
+		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected != 1 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
+}
 
 func (s *Store) migrateManagement() error {
 	tx, err := s.DB.Begin()
@@ -242,7 +281,7 @@ func (s *Store) SaveManagementSnapshot(ctx context.Context, id int64, snapshot d
 			for suffix := 1; names[name]; suffix++ {
 				name = fmt.Sprintf("%s (同步 %d)", base, suffix)
 			}
-			res, e := tx.ExecContext(ctx, `INSERT INTO account_tokens(account_id,name,credential,enabled,is_default) VALUES(?,?,'',0,0)`, id, name)
+			res, e := tx.ExecContext(ctx, `INSERT INTO account_tokens(account_id,name,credential,enabled,is_default,upstream_id) VALUES(?,?,'',0,0,?)`, id, name, key.ID)
 			if e != nil {
 				return e
 			}
@@ -260,6 +299,8 @@ func (s *Store) SaveManagementSnapshot(ctx context.Context, id int64, snapshot d
 			key.LocalTokenID = tokenID
 			names[name] = true
 			locals = append(locals, localKey{tokenID, name, key.Secret})
+		} else if _, e := tx.ExecContext(ctx, `UPDATE account_tokens SET upstream_id=? WHERE id=? AND upstream_id<>?`, key.ID, key.LocalTokenID, key.ID); e != nil {
+			return e
 		}
 		key.Secret = ""
 	}

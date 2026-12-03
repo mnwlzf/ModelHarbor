@@ -161,6 +161,33 @@ func (s *Server) managementError(w http.ResponseWriter, err error) {
 		problem(w, 502, "management_sync_failed", "同步未完成，已保留上次有效数据。请检查管理凭证、接口版本和权限")
 	}
 }
+
+// deleteAccount reserves the same guard as manual/scheduled management sync,
+// preventing either operation from starting while the other owns the account.
+func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	if _, loaded := s.syncing.LoadOrStore(id, true); loaded {
+		problem(w, http.StatusConflict, "busy", "此账号正在同步或处理中，请稍后重试")
+		return
+	}
+	defer s.syncing.Delete(id)
+	if err := s.Store.DeleteEmptyAccount(r.Context(), id); err != nil {
+		switch {
+		case errors.Is(err, persistence.ErrAccountHasKeys):
+			problem(w, http.StatusConflict, "account_has_keys", "账号下仍有调用 Key，请先处理调用 Key 及其路由引用后再删除账号")
+		case errors.Is(err, sql.ErrNoRows):
+			problem(w, http.StatusNotFound, "account_not_found", "账号不存在")
+		default:
+			s.internal(w, err)
+		}
+		return
+	}
+	write(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
 func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {

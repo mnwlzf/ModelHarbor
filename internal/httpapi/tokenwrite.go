@@ -1,0 +1,199 @@
+package httpapi
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"modelharbor/internal/domain"
+	"modelharbor/internal/managementauth"
+	"modelharbor/internal/persistence"
+	"modelharbor/internal/platform"
+)
+
+// pushTokenChange mirrors an explicit operator action onto the upstream key.
+// It reports false when the key has no writable upstream counterpart, so the
+// caller can still apply the change locally and say so.
+func (s *Server) pushTokenChange(ctx context.Context, tokenID int64, patch platform.KeyPatch) (bool, error) {
+	site, account, err := s.Store.TokenOwner(ctx, tokenID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if err != nil {
+		return false, err
+	}
+	if site.Platform != "sub2api" || !account.HasManagementToken {
+		return false, nil
+	}
+	upstreamID, err := s.Store.TokenUpstreamID(ctx, tokenID)
+	if err != nil {
+		return false, err
+	}
+	if upstreamID <= 0 {
+		return false, nil
+	}
+	if s.Auth == nil {
+		s.Auth = managementauth.New(s.Store)
+	}
+	err = s.Auth.Do(ctx, account.ID, func(managementSite domain.Site, access string) error {
+		return platform.UpdateSub2APIKey(ctx, managementSite, access, upstreamID, patch)
+	})
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Server) pushTokenDelete(ctx context.Context, tokenID int64) (bool, error) {
+	site, account, err := s.Store.TokenOwner(ctx, tokenID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, err
+	}
+	if err != nil {
+		return false, err
+	}
+	if site.Platform != "sub2api" || !account.HasManagementToken {
+		return false, nil
+	}
+	upstreamID, err := s.Store.TokenUpstreamID(ctx, tokenID)
+	if err != nil || upstreamID <= 0 {
+		return false, err
+	}
+	if s.Auth == nil {
+		s.Auth = managementauth.New(s.Store)
+	}
+	err = s.Auth.Do(ctx, account.ID, func(managementSite domain.Site, access string) error {
+		return platform.DeleteSub2APIKey(ctx, managementSite, access, upstreamID)
+	})
+	if err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// refreshSnapshotAsync keeps the displayed group/quota metadata close to the
+// upstream after a write. It never blocks the operator request.
+func (s *Server) refreshSnapshotAsync(ctx context.Context, tokenID int64) {
+	_, account, err := s.Store.TokenOwner(ctx, tokenID)
+	if err != nil {
+		return
+	}
+	s.refreshAccountAsync(ctx, account.ID)
+}
+
+func (s *Server) refreshAccountAsync(ctx context.Context, accountID int64) {
+	base := context.WithoutCancel(ctx)
+	go func() {
+		syncCtx, cancel := context.WithTimeout(base, 60*time.Second)
+		defer cancel()
+		_ = s.SyncManagement(syncCtx, accountID)
+	}()
+}
+
+func tokenWriteResult(upstreamSynced bool) map[string]any {
+	out := map[string]any{"ok": true, "upstreamSynced": upstreamSynced}
+	if upstreamSynced {
+		out["message"] = "上游与本地均已更新"
+	} else {
+		out["message"] = "仅更新本地；该 Key 未绑定上游或未配置管理凭证"
+	}
+	return out
+}
+
+func (s *Server) tokenWriteError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		problem(w, 404, "account_token_not_found", "账号 Key 不存在")
+	case errors.Is(err, managementauth.ErrReauthRequired), errors.Is(err, managementauth.ErrDisabled):
+		problem(w, 409, "management_session_required", "上游会话不可用，请先在账号中续期或更新管理凭证")
+	case errors.Is(err, platform.ErrManagementUnauthorized):
+		problem(w, 409, "management_session_required", "上游拒绝管理凭证，请更新认证后重试")
+	case errors.Is(err, managementauth.ErrRefreshBackoff):
+		problem(w, 409, "management_backoff", "上游会话续期正在退避，请稍后重试")
+	case errors.Is(err, managementauth.ErrUnsupported):
+		problem(w, 400, "unsupported_platform", "当前平台不支持上游写操作")
+	case errors.Is(err, persistence.ErrTokenRouted):
+		problem(w, 409, "token_in_use", "该 Key 仍被路由引用，请先移除相关路由候选")
+	default:
+		problem(w, 502, "upstream_write_failed", "上游操作未完成，本地未变更；请检查凭证与上游权限")
+	}
+}
+
+func (s *Server) editAccountToken(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name      *string  `json:"name"`
+		Quota     *float64 `json:"quota"`
+		ExpiresAt *string  `json:"expiresAt"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	patch := platform.KeyPatch{Quota: in.Quota, ExpiresAt: in.ExpiresAt}
+	if in.Name != nil {
+		name := strings.TrimSpace(*in.Name)
+		if name == "" || len(name) > 200 {
+			problem(w, 400, "invalid_token_name", "Key 名称应为 1–200 个字符")
+			return
+		}
+		patch.Name = &name
+	}
+	if in.ExpiresAt != nil && *in.ExpiresAt != "" {
+		// Accept only absolute RFC3339; an empty value clears the upstream expiry.
+		if _, err := time.Parse(time.RFC3339, *in.ExpiresAt); err != nil {
+			problem(w, 400, "invalid_expiry", "到期时间需为 RFC3339，留空表示不限")
+			return
+		}
+	}
+	synced, err := s.pushTokenChange(r.Context(), id, patch)
+	if err != nil {
+		s.tokenWriteError(w, err)
+		return
+	}
+	if patch.Name != nil {
+		if err = s.Store.UpdateAccountTokenName(r.Context(), id, *patch.Name); err != nil {
+			s.tokenWriteError(w, err)
+			return
+		}
+	}
+	s.refreshSnapshotAsync(r.Context(), id)
+	write(w, 200, tokenWriteResult(synced))
+}
+
+func (s *Server) deleteAccountToken(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	routed, err := s.Store.TokenRouted(r.Context(), id)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if routed {
+		s.tokenWriteError(w, persistence.ErrTokenRouted)
+		return
+	}
+	_, account, err := s.Store.TokenOwner(r.Context(), id)
+	if err != nil {
+		s.tokenWriteError(w, err)
+		return
+	}
+	synced, err := s.pushTokenDelete(r.Context(), id)
+	if err != nil {
+		s.tokenWriteError(w, err)
+		return
+	}
+	if err = s.Store.DeleteAccountToken(r.Context(), id); err != nil {
+		s.tokenWriteError(w, err)
+		return
+	}
+	s.refreshAccountAsync(r.Context(), account.ID)
+	write(w, 200, tokenWriteResult(synced))
+}

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { App, Alert, Button, Empty, Form, Input, Modal, Select, Space, Switch, Table, Tabs, Tag } from 'antd';
-import { ArrowLeftOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { App, Alert, Button, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
+import { ArrowLeftOutlined, CopyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Site, type Account, type AccountToken } from '../api';
 import ModelPanel from './TokenModels';
@@ -10,9 +10,28 @@ import AccountManagement from './AccountManagement';
 import EditConnection from './EditConnection';
 import SiteEditor from './SiteEditor';
 import Sub2APIAccountEditor from './Sub2APIAccountEditor';
+import KeyEditor from './KeyEditor';
+import KeyGroupCreator from './KeyGroupCreator';
 
 type CreateKind = 'site' | 'account' | 'key';
 type KeyRow = AccountToken & { account: Account };
+
+// Clipboard API needs a secure context; the textarea path keeps older browsers working.
+async function writeClipboard(text: string) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const area = document.createElement('textarea');
+  area.value = text;
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  document.body.appendChild(area);
+  area.select();
+  const ok = document.execCommand('copy');
+  document.body.removeChild(area);
+  if (!ok) throw new Error('浏览器未授予剪贴板权限');
+}
 
 export default function Sites() {
   const [params, setParams] = useSearchParams();
@@ -25,6 +44,9 @@ export default function Sites() {
   const [modelKey, setModelKey] = useState<KeyRow | null>(null);
   const [managementAccount, setManagementAccount] = useState<Account | null>(null);
   const [editing, setEditing] = useState<Site | Account | null>(null);
+  const [copying, setCopying] = useState<number | null>(null);
+  const [keyEditing, setKeyEditing] = useState<KeyRow | null>(null);
+  const [groupCreatorFor, setGroupCreatorFor] = useState<Account | null>(null);
   const [form] = Form.useForm();
   const client = useQueryClient();
   const { message } = App.useApp();
@@ -53,9 +75,32 @@ export default function Sites() {
     },
     onError: e => message.error(e.message),
   });
+  const removeAccount = useMutation({
+    mutationFn: (id:number) => api(`/accounts/${id}`, {method:'DELETE'}),
+    onSuccess: () => { invalidate(); setManagementAccount(null); setEditing(null); message.success('本地账号已删除，上游账号未受影响'); },
+    onError: e => message.error(e.message),
+  });
+  const copySecret = async (key: KeyRow) => {
+    setCopying(key.id);
+    try {
+      const { secret } = await api<{ secret: string }>(`/tokens/${key.id}/secret`);
+      await writeClipboard(secret);
+      message.success(`已复制「${key.name}」的调用密钥`);
+    } catch (e) {
+      message.error('复制失败：' + (e as Error).message);
+    } finally {
+      setCopying(null);
+    }
+  };
   const toggle = useMutation({
-    mutationFn: ({ path, enabled }: { path: string; enabled: boolean }) => api(path, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
-    onSuccess: invalidate, onError: e => message.error(e.message),
+    mutationFn: ({ path, enabled }: { path: string; enabled: boolean }) => api<{ upstreamSynced?: boolean; message?: string }>(path, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+    onSuccess: data => { invalidate(); if (data?.message) message.info(data.message); },
+    onError: e => message.error(e.message),
+  });
+  const removeKey = useMutation({
+    mutationFn: (id: number) => api<{ upstreamSynced: boolean; message: string }>(`/tokens/${id}`, { method: 'DELETE' }),
+    onSuccess: data => { invalidate(); message.success(data.message); },
+    onError: e => message.error(e.message),
   });
   const openCreate = (kind: CreateKind) => {
     form.resetFields();
@@ -68,7 +113,7 @@ export default function Sites() {
   return <>
     <div className="page-heading">
       <div><div className="eyebrow">UPSTREAM CONNECTIONS</div><Space>{siteId > 0 && <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(new URLSearchParams())}>返回站点</Button>}<h1>{site ? site.name : siteId ? '站点详情' : '站点管理'}</h1>{site && <Tag>{site.platform === 'sub2api' ? 'Sub2API' : 'New API'}</Tag>}</Space><p>{site ? site.baseUrl : '集中浏览站点，进入详情后分类管理账号与调用 Key。'}</p></div>
-      <Space><Button icon={<ReloadOutlined />} onClick={invalidate}>刷新列表</Button><Button type="primary" icon={<PlusOutlined />} disabled={!!siteId && !site} onClick={() => openCreate(site ? segment === 'accounts' ? 'account' : 'key' : 'site')}>{site ? segment === 'accounts' ? '添加账号' : '添加 Key' : '添加站点'}</Button></Space>
+      <Space><Button icon={<ReloadOutlined />} onClick={invalidate}>刷新列表</Button>{site && segment === 'keys' && site.platform === 'sub2api' && <Button disabled={!accounts.data?.length} onClick={() => setGroupCreatorFor(accounts.data?.find(a => a.id === accountFilter) ?? accounts.data?.[0] ?? null)}>按分组创建</Button>}<Button type="primary" icon={<PlusOutlined />} disabled={!!siteId && !site} onClick={() => openCreate(site ? segment === 'accounts' ? 'account' : 'key' : 'site')}>{site ? segment === 'accounts' ? '添加账号' : '添加 Key' : '添加站点'}</Button></Space>
     </div>
     {error && <Alert type="error" showIcon title={error.message} />}
     {siteId > 0 && !site && !sites.isPending ? <Empty description="站点不存在或已移除" /> : <>
@@ -80,17 +125,24 @@ export default function Sites() {
         {!site ? <Table<Site> rowKey="id" loading={sites.isPending} dataSource={sites.data?.filter(s => matches(s.name + ' ' + s.baseUrl, s.enabled))} scroll={{ x: 760 }} pagination={{ pageSize: 15 }} columns={[
           { title: '站点', render: (_, s) => <div className="site-cell"><span className={'platform-avatar ' + (s.platform === 'sub2api' ? 'purple' : '')}>{s.platform === 'sub2api' ? 'S' : 'N'}</span><div><Button type="link" onClick={() => navigate(new URLSearchParams({ siteId: String(s.id) }))}>{s.name}</Button><div className="muted">{s.baseUrl}</div></div></div> },
           { title: '平台', render: (_, s) => <Tag>{s.platform}</Tag> }, { title: '账号', dataIndex: 'accountCount' }, { title: 'Key', dataIndex: 'keyCount' },
+          { title: '今日消耗', width: 130, render: (_, s) => s.todayCost == null ? <span className="muted">—</span> : <Tooltip title={s.todayCostPartial ? '部分账号尚未同步，合计不含未同步账号' : '本站点所有账号今日消耗合计'}><span className="cost-red">${s.todayCost.toFixed(2)}</span>{s.todayCostPartial && <span className="cost-partial">*</span>}</Tooltip> },
           { title: '状态', render: (_, s) => <Switch checked={s.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={toggle.isPending} onChange={enabled => toggle.mutate({ path: `/sites/${s.id}`, enabled })} /> },
-          { title: '操作', render: (_, s) => <Space><Button type="link" onClick={() => navigate(new URLSearchParams({ siteId: String(s.id), segment: 'accounts' }))}>管理</Button><Button type="link" onClick={() => setEditing(s)}>编辑</Button></Space> },
-        ]} /> : segment === 'accounts' ? <Table<Account> rowKey="id" loading={accounts.isPending} dataSource={accounts.data?.filter(a => matches(a.name, a.enabled))} scroll={{ x: 650 }} columns={[
-          { title: '账号', dataIndex: 'name' }, { title: '管理凭证', render: (_, a) => <Tag color={a.hasManagementToken ? 'green' : 'default'}>{a.hasManagementToken ? '已加密保存' : '未配置'}</Tag> }, { title: 'Key 数量', dataIndex: 'keyCount' },
-          { title: '状态', render: (_, a) => <Switch checked={a.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={toggle.isPending} onChange={enabled => toggle.mutate({ path: `/accounts/${a.id}`, enabled })} /> },
-          { title: '操作', render: (_, a) => <Space><Button type="link" onClick={() => { navigate(new URLSearchParams({ siteId: String(siteId), segment: 'keys' })); setAccountFilter(a.id); }}>查看 Key</Button><Button type="link" onClick={() => setManagementAccount(a)}>同步与设置</Button><Button type="link" onClick={() => setEditing(a)}>编辑</Button></Space> },
-        ]} /> : <Table<KeyRow> rowKey="id" loading={keys.isPending} dataSource={keys.data?.filter(k => (!accountFilter || k.account.id === accountFilter) && matches(k.name + ' ' + k.account.name, k.enabled))} scroll={{ x: 700 }} columns={[
-          { title: 'Key 名称', render: (_, k) => <Space>{k.name}{k.isDefault && <Tag>默认</Tag>}</Space> }, { title: '所属账号', render: (_, k) => k.account.name },
-          { title: '调用密钥', render: (_, k) => <Tag color={k.hasKey ? 'green' : 'orange'}>{k.hasKey ? '已加密保存' : '未配置'}</Tag> },
-          { title: '状态', render: (_, k) => <Switch checked={k.enabled} loading={toggle.isPending} checkedChildren="启用" unCheckedChildren="停用" onChange={enabled => toggle.mutate({ path: `/tokens/${k.id}`, enabled })} /> },
-          { title: '操作', render: (_, k) => <Button type="link" onClick={() => setModelKey(k)}>模型管理</Button> },
+          { title: '操作', key: 'ops', fixed: 'right', width: 116, className: 'table-action-cell', render: (_, s) => <Space size={10} wrap={false}><Button type="link" onClick={() => navigate(new URLSearchParams({ siteId: String(s.id), segment: 'accounts' }))}>管理</Button><Button type="link" onClick={() => setEditing(s)}>编辑</Button></Space> },
+        ]} /> : segment === 'accounts' ? <Table<Account> rowKey="id" loading={accounts.isPending} dataSource={accounts.data?.filter(a => matches(a.name, a.enabled))} scroll={{ x: 820 }} columns={[
+          { title: '账号', dataIndex: 'name' }, { title: '管理凭证', render: (_, a) => <Tag color={a.hasManagementToken ? 'green' : 'default'}>{a.hasManagementToken ? '已加密保存' : '未配置'}</Tag> },
+          { title: '余额 / 今日消耗', width: 190, render: (_, a) => <div className="balance-cost"><span>{a.balance == null ? '—' : `$${a.balance.toFixed(2)}`}</span><Tooltip title={a.todayCost == null ? '该账号尚未同步消耗' : '今日消耗（最近一次上游同步）'}><span className="cost-red">{a.todayCost == null ? '—' : `-$${a.todayCost.toFixed(2)}`}</span></Tooltip></div> },
+          { title: 'Key 数量', dataIndex: 'keyCount' },
+          { title: '状态', render: (_, a) => <Switch checked={a.enabled} checkedChildren="启用" unCheckedChildren="禁用" loading={toggle.isPending} onChange={enabled => toggle.mutate({ path: `/accounts/${a.id}`, enabled })} /> },
+          { title: '操作', key: 'ops', fixed: 'right', width: 296, className: 'table-action-cell', render: (_, a) => <Space size={10} wrap={false}><Button type="link" onClick={() => { navigate(new URLSearchParams({ siteId: String(siteId), segment: 'keys' })); setAccountFilter(a.id); }}>查看 Key</Button><Button type="link" onClick={() => setManagementAccount(a)}>同步与设置</Button><Button type="link" onClick={() => setEditing(a)}>编辑</Button><Button type="link" danger={a.enabled} disabled={toggle.isPending} onClick={()=>toggle.mutate({path:`/accounts/${a.id}`,enabled:!a.enabled})}>{a.enabled?'禁用':'启用'}</Button><Tooltip title={a.keyCount>0?'账号下仍有调用 Key，不能直接删除':'仅删除本地账号，不影响上游'}><span><Popconfirm title="删除此账号？" description="只删除 ModelHarbor 本地账号记录和管理凭证，不会删除上游账号。账号下必须没有调用 Key。" okText="删除账号" cancelText="取消" onConfirm={()=>removeAccount.mutate(a.id)}><Button type="link" danger disabled={a.keyCount>0||removeAccount.isPending}>删除</Button></Popconfirm></span></Tooltip></Space> },
+        ]} /> : <Table<KeyRow> rowKey="id" loading={keys.isPending} dataSource={keys.data?.filter(k => (!accountFilter || k.account.id === accountFilter) && matches(k.name + ' ' + k.account.name, k.enabled))} scroll={{ x: 1368 }} columns={[
+          { title: '令牌名称', width: 190, render: (_, k) => k.name },
+          { title: '令牌值', width: 200, render: (_, k) => <Space size={6}><span className="token-secret-hint">{k.secretHint || '未配置'}</span>{k.hasKey && <Tooltip title="复制完整调用密钥"><Button type="link" size="small" icon={<CopyOutlined />} aria-label={`复制 ${k.name} 的调用密钥`} disabled={copying === k.id} onClick={() => copySecret(k)} /></Tooltip>}</Space> },
+          { title: '来源站点', dataIndex: 'siteName', width: 120, ellipsis: true },
+          { title: '账号', width: 130, render: (_, k) => k.account.name },
+          { title: '分组', width: 260, render: (_, k) => k.groupName ? <Space size={6} wrap={false}><span className="token-group-name">{k.groupName}</span>{k.groupPlatform && <Tag>{k.groupPlatform}</Tag>}{k.groupRate !== null && <Tag color="blue">×{k.groupRate}</Tag>}</Space> : <span className="muted">未同步</span> },
+          { title: '状态', width: 96, render: (_, k) => <Switch checked={k.enabled} loading={toggle.isPending} checkedChildren="启用" unCheckedChildren="禁用" onChange={enabled => toggle.mutate({ path: `/tokens/${k.id}`, enabled })} /> },
+          { title: '更新时间', width: 172, render: (_, k) => <span className="muted">{k.updatedAt ? new Date(k.updatedAt).toLocaleString() : '—'}</span> },
+          { title: '操作', key: 'ops', fixed: 'right', width: 200, className: 'table-action-cell', render: (_, k) => <Space size={10} wrap={false}><Button type="link" onClick={() => setModelKey(k)}>模型管理</Button><Button type="link" onClick={() => setKeyEditing(k)}>编辑</Button><Popconfirm title="删除此调用 Key？" description="会先删除上游 Sub2API 中的该 Key，再删除本地记录；仍被路由引用时不允许删除。" okText="删除" cancelText="取消" onConfirm={() => removeKey.mutate(k.id)}><Button type="link" danger disabled={removeKey.isPending}>删除</Button></Popconfirm></Space> },
         ]} />}
       </div>
       {site && <Alert className="section-note" type={site.enabled ? 'info' : 'warning'} showIcon title={site.enabled ? '账号和调用 Key 分开管理' : '站点已停用'} description="管理凭证不作为调用 Key 使用。模型禁用名单独立保存在每个 Key 下，停用上级不会改写下级开关。" />}
@@ -103,6 +155,8 @@ export default function Sites() {
     <Modal title={`${currentModel?.account.name ?? ''} / ${currentModel?.name ?? ''} · 模型管理`} open={!!modelKey && !!site} onCancel={() => setModelKey(null)} width={1000} footer={null} destroyOnHidden>
       {currentModel && site && <Tabs key={currentModel.id} items={[{ key: 'models', label: '模型目录', children: <ModelPanel token={currentModel} active={site.enabled && currentModel.account.enabled} /> }, { key: 'billing', label: '计费与并发', children: <TokenGateway token={currentModel} /> }]} />}
     </Modal>
+    {groupCreatorFor && <KeyGroupCreator accountId={groupCreatorFor.id} accountName={groupCreatorFor.name} onClose={()=>setGroupCreatorFor(null)} onSaved={invalidate} />}
+    {keyEditing && <KeyEditor token={keyEditing} onClose={()=>setKeyEditing(null)} onSaved={()=>{invalidate();setKeyEditing(null);}} />}
     {createKind === 'account' && site?.platform === 'sub2api' && <Sub2APIAccountEditor site={site} onClose={()=>setCreateKind(null)} onSaved={()=>{invalidate();setCreateKind(null);}} />}
     <Modal title={createKind === 'site' ? '添加上游站点' : createKind === 'account' ? '添加账号' : '添加调用 Key'} open={!!createKind && createKind !== 'site' && !(createKind === 'account' && site?.platform === 'sub2api')} onCancel={() => { if (!create.isPending) setCreateKind(null); }} onOk={() => form.submit()} confirmLoading={create.isPending} okText="保存" destroyOnHidden>
       <Form form={form} preserve={false} layout="vertical" onFinish={values => { if (createKind) create.mutate({ kind: createKind, values }); }}>

@@ -2,34 +2,48 @@ package domain
 
 type Site struct {
 	SiteOptions
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Platform     string `json:"platform"`
-	BaseURL      string `json:"baseUrl"`
-	Enabled      bool   `json:"enabled"`
-	AccountCount int    `json:"accountCount"`
-	KeyCount     int    `json:"keyCount"`
-	CreatedAt    string `json:"createdAt"`
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	Platform        string   `json:"platform"`
+	BaseURL         string   `json:"baseUrl"`
+	Enabled         bool     `json:"enabled"`
+	AccountCount    int      `json:"accountCount"`
+	KeyCount        int      `json:"keyCount"`
+	Balance         *float64 `json:"balance"`
+	TodayCost       *float64 `json:"todayCost"`
+	TodayCostPartly bool     `json:"todayCostPartial"`
+	CreatedAt       string   `json:"createdAt"`
 }
 
 type Account struct {
-	ID                 int64  `json:"id"`
-	SiteID             int64  `json:"siteId"`
-	Name               string `json:"name"`
-	Enabled            bool   `json:"enabled"`
-	HasManagementToken bool   `json:"hasManagementToken"`
-	KeyCount           int    `json:"keyCount"`
-	CreatedAt          string `json:"createdAt"`
+	ID                 int64    `json:"id"`
+	SiteID             int64    `json:"siteId"`
+	Name               string   `json:"name"`
+	Enabled            bool     `json:"enabled"`
+	HasManagementToken bool     `json:"hasManagementToken"`
+	KeyCount           int      `json:"keyCount"`
+	Balance            *float64 `json:"balance"`
+	TodayCost          *float64 `json:"todayCost"`
+	CostSyncedAt       string   `json:"costSyncedAt"`
+	CreatedAt          string   `json:"createdAt"`
 }
 
 type AccountToken struct {
-	ID        int64  `json:"id"`
-	AccountID int64  `json:"accountId"`
-	Name      string `json:"name"`
-	Enabled   bool   `json:"enabled"`
-	IsDefault bool   `json:"isDefault"`
-	HasKey    bool   `json:"hasKey"`
-	CreatedAt string `json:"createdAt"`
+	ID            int64    `json:"id"`
+	AccountID     int64    `json:"accountId"`
+	Name          string   `json:"name"`
+	Enabled       bool     `json:"enabled"`
+	IsDefault     bool     `json:"isDefault"`
+	HasKey        bool     `json:"hasKey"`
+	SecretHint    string   `json:"secretHint"`
+	SiteName      string   `json:"siteName"`
+	GroupID       *int64   `json:"groupId"`
+	GroupName     string   `json:"groupName"`
+	GroupPlatform string   `json:"groupPlatform"`
+	GroupRate     *float64 `json:"groupRate"`
+	UpstreamID    int64    `json:"upstreamId"`
+	UpdatedAt     string   `json:"updatedAt"`
+	CreatedAt     string   `json:"createdAt"`
 }
 
 type Channel struct {

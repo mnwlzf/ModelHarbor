@@ -15,6 +15,19 @@ import (
 
 var ErrModelDisabled = errors.New("model manually disabled for this key")
 var ErrInvalidModels = errors.New("invalid model selection")
+var ErrTokenSecretEmpty = errors.New("invocation key has no stored secret")
+
+// TokenSecret decrypts exactly one key for an explicit operator reveal request.
+func (s *Store) TokenSecret(ctx context.Context, id int64) (string, error) {
+	var enc string
+	if err := s.DB.QueryRowContext(ctx, `SELECT credential FROM account_tokens WHERE id=?`, id).Scan(&enc); err != nil {
+		return "", err
+	}
+	if enc == "" {
+		return "", ErrTokenSecretEmpty
+	}
+	return s.Vault.Open(enc, fmt.Sprintf("token:%d", id))
+}
 
 type Store struct {
 	DB    *sql.DB
@@ -40,7 +53,7 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions} {
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps} {
 		if err = migrate(); err != nil {
 			db.Close()
 			return nil, err
@@ -274,7 +287,81 @@ func (s *Store) Sites(ctx context.Context) ([]domain.Site, error) {
 		}
 		items = append(items, v)
 	}
-	return items, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	costs, err := s.accountCosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		var balance, today float64
+		foundBalance, foundToday, partial := false, false, false
+		for _, cost := range costs {
+			if cost.siteID != items[i].ID {
+				continue
+			}
+			if cost.balance != nil {
+				balance += *cost.balance
+				foundBalance = true
+			}
+			if cost.today != nil {
+				today += *cost.today
+				foundToday = true
+			} else {
+				partial = true
+			}
+		}
+		if foundBalance {
+			items[i].Balance = &balance
+		}
+		if foundToday {
+			items[i].TodayCost = &today
+		}
+		items[i].TodayCostPartly = partial
+	}
+	return items, nil
+}
+
+// accountCosts reads the last successful management snapshot per account. A
+// missing snapshot means "unknown", never zero.
+type accountCost struct {
+	siteID         int64
+	balance, today *float64
+}
+
+func (s *Store) accountCosts(ctx context.Context) (map[int64]accountCost, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT a.id,a.site_id,am.snapshot FROM accounts a LEFT JOIN account_management am ON am.account_id=a.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]accountCost{}
+	for rows.Next() {
+		var id, siteID int64
+		var raw sql.NullString
+		if err = rows.Scan(&id, &siteID, &raw); err != nil {
+			return nil, err
+		}
+		cost := accountCost{siteID: siteID}
+		if raw.Valid && raw.String != "" {
+			var snap struct {
+				Profile struct {
+					Balance *float64 `json:"balance"`
+				} `json:"profile"`
+				Usage struct {
+					TodayActualCost *float64 `json:"todayActualCost"`
+				} `json:"usage"`
+			}
+			if json.Unmarshal([]byte(raw.String), &snap) == nil {
+				cost.balance = snap.Profile.Balance
+				cost.today = snap.Usage.TodayActualCost
+			}
+		}
+		out[id] = cost
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) CreateSite(ctx context.Context, v domain.Site) (int64, error) {
@@ -320,7 +407,21 @@ func (s *Store) Accounts(ctx context.Context, siteID int64) ([]domain.Account, e
 		}
 		items = append(items, v)
 	}
-	return items, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	costs, err := s.accountCosts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for i := range items {
+		if cost, ok := costs[items[i].ID]; ok {
+			items[i].Balance = cost.balance
+			items[i].TodayCost = cost.today
+		}
+	}
+	return items, nil
 }
 
 func (s *Store) CreateAccount(ctx context.Context, v domain.Account, accessToken string) (int64, error) {
@@ -366,7 +467,7 @@ func (s *Store) AccountTokens(ctx context.Context, accountID int64) ([]domain.Ac
 	if err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM accounts WHERE id=?`, accountID).Scan(&exists); err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,account_id,name,enabled,is_default,credential<>'',created_at FROM account_tokens WHERE account_id=? ORDER BY is_default DESC,id`, accountID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.id,t.account_id,t.name,t.enabled,t.is_default,t.credential<>'',s.name,COALESCE(NULLIF(t.updated_at,''),t.created_at),t.created_at,t.upstream_id FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.account_id=? ORDER BY t.is_default DESC,t.id`, accountID)
 	if err != nil {
 		return nil, err
 	}
@@ -374,7 +475,7 @@ func (s *Store) AccountTokens(ctx context.Context, accountID int64) ([]domain.Ac
 	items := []domain.AccountToken{}
 	for rows.Next() {
 		var v domain.AccountToken
-		if err = rows.Scan(&v.ID, &v.AccountID, &v.Name, &v.Enabled, &v.IsDefault, &v.HasKey, &v.CreatedAt); err != nil {
+		if err = rows.Scan(&v.ID, &v.AccountID, &v.Name, &v.Enabled, &v.IsDefault, &v.HasKey, &v.SiteName, &v.UpdatedAt, &v.CreatedAt, &v.UpstreamID); err != nil {
 			return nil, err
 		}
 		items = append(items, v)
@@ -409,14 +510,14 @@ func (s *Store) CreateAccountToken(ctx context.Context, accountID int64, name, k
 	if err != nil {
 		return 0, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE account_tokens SET credential=? WHERE id=?`, enc, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE account_tokens SET credential=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, enc, id); err != nil {
 		return 0, err
 	}
 	return id, tx.Commit()
 }
 
 func (s *Store) ToggleAccountToken(ctx context.Context, id int64, enabled bool) error {
-	res, err := s.DB.ExecContext(ctx, `UPDATE account_tokens SET enabled=? WHERE id=?`, enabled, id)
+	res, err := s.DB.ExecContext(ctx, `UPDATE account_tokens SET enabled=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, enabled, id)
 	if err != nil {
 		return err
 	}
@@ -425,6 +526,129 @@ func (s *Store) ToggleAccountToken(ctx context.Context, id int64, enabled bool) 
 		return sql.ErrNoRows
 	}
 	return nil
+}
+
+// migrateTokenTimestamps records the last local change of each invocation key
+// and the upstream identifier needed for direct upstream operations.
+// Column presence, not user_version, decides whether work is needed.
+func (s *Store) migrateTokenTimestamps() error {
+	if err := s.requireColumns("account_tokens", map[string]string{
+		"updated_at":  "TEXT NOT NULL DEFAULT ''",
+		"upstream_id": "INTEGER NOT NULL DEFAULT 0",
+	}); err != nil {
+		return err
+	}
+	_, err := s.DB.Exec(`UPDATE account_tokens SET updated_at=created_at WHERE updated_at=''`)
+	return err
+}
+
+// TokenUpstreamID resolves the Sub2API key id, falling back to the last
+// management snapshot for keys imported before the column existed.
+func (s *Store) TokenUpstreamID(ctx context.Context, tokenID int64) (int64, error) {
+	var upstream, accountID int64
+	if err := s.DB.QueryRowContext(ctx, `SELECT upstream_id,account_id FROM account_tokens WHERE id=?`, tokenID).Scan(&upstream, &accountID); err != nil {
+		return 0, err
+	}
+	if upstream > 0 {
+		return upstream, nil
+	}
+	state, err := s.ManagementState(ctx, accountID)
+	if err != nil {
+		return 0, err
+	}
+	if state.Snapshot != nil {
+		for _, key := range state.Snapshot.Keys {
+			if key.LocalTokenID == tokenID {
+				return key.ID, nil
+			}
+		}
+	}
+	return 0, nil
+}
+
+// UpdateAccountTokenName renames a key locally; the caller updates upstream first.
+func (s *Store) UpdateAccountTokenName(ctx context.Context, id int64, name string) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE account_tokens SET name=?,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?`, name, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
+// TokenOwnerByAccount returns the site owning an account without decrypting it.
+func (s *Store) TokenOwnerByAccount(ctx context.Context, accountID int64) (domain.Site, domain.Account, error) {
+	var site domain.Site
+	var account domain.Account
+	err := s.DB.QueryRowContext(ctx, `SELECT s.id,s.name,s.platform,s.base_url,s.enabled,s.created_at,a.id,a.site_id,a.name,a.enabled,a.credential<>'',a.created_at FROM accounts a JOIN sites s ON s.id=a.site_id WHERE a.id=?`, accountID).Scan(&site.ID, &site.Name, &site.Platform, &site.BaseURL, &site.Enabled, &site.CreatedAt, &account.ID, &account.SiteID, &account.Name, &account.Enabled, &account.HasManagementToken, &account.CreatedAt)
+	return site, account, err
+}
+
+// EnableTokensByUpstream enables freshly created keys after an explicit
+// operator request; other imported keys keep their disabled default.
+func (s *Store) EnableTokensByUpstream(ctx context.Context, accountID int64, upstreamIDs []int64) (int, error) {
+	if len(upstreamIDs) == 0 {
+		return 0, nil
+	}
+	enabled := 0
+	for _, upstreamID := range upstreamIDs {
+		if upstreamID <= 0 {
+			continue
+		}
+		res, err := s.DB.ExecContext(ctx, `UPDATE account_tokens SET enabled=1,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE account_id=? AND upstream_id=? AND enabled=0`, accountID, upstreamID)
+		if err != nil {
+			return enabled, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			enabled += int(n)
+		}
+	}
+	return enabled, nil
+}
+
+var ErrTokenRouted = errors.New("invocation key is still referenced by a route")
+
+// TokenOwner returns the site and account owning a key without decrypting it.
+func (s *Store) TokenOwner(ctx context.Context, id int64) (domain.Site, domain.Account, error) {
+	var site domain.Site
+	var account domain.Account
+	err := s.DB.QueryRowContext(ctx, `SELECT s.id,s.name,s.platform,s.base_url,s.enabled,s.created_at,a.id,a.site_id,a.name,a.enabled,a.credential<>'',a.created_at FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, id).Scan(&site.ID, &site.Name, &site.Platform, &site.BaseURL, &site.Enabled, &site.CreatedAt, &account.ID, &account.SiteID, &account.Name, &account.Enabled, &account.HasManagementToken, &account.CreatedAt)
+	return site, account, err
+}
+
+// TokenRouted reports whether any route channel depends on this key.
+func (s *Store) TokenRouted(ctx context.Context, id int64) (bool, error) {
+	var n int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels WHERE token_id=?`, id).Scan(&n); err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
+// DeleteAccountToken removes a local key only when no route depends on it.
+func (s *Store) DeleteAccountToken(ctx context.Context, id int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var routed int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels WHERE token_id=?`, id).Scan(&routed); err != nil {
+		return err
+	}
+	if routed > 0 {
+		return ErrTokenRouted
+	}
+	res, err := tx.ExecContext(ctx, `DELETE FROM account_tokens WHERE id=?`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return sql.ErrNoRows
+	}
+	return tx.Commit()
 }
 
 func (s *Store) TokenCredential(ctx context.Context, id int64) (domain.Site, domain.Account, domain.AccountToken, string, error) {

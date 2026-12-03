@@ -15,6 +15,60 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+func TestDeleteEmptyAccountProtectsKeysAndCascadesOwnedState(t *testing.T) {
+	s, keyed, credential, token := managementStore(t)
+	ctx := context.Background()
+	if err := s.SetManagementSettings(ctx, keyed, domain.ManagementSettings{IntervalMinutes: 30, Notes: "keep"}); err != nil {
+		t.Fatal(err)
+	}
+	routeID, err := s.CreateRoute(ctx, domain.Route{Name: "keep-route", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: "model"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteEmptyAccount(ctx, keyed); !errors.Is(err, ErrAccountHasKeys) {
+		t.Fatalf("keyed account deletion: %v", err)
+	}
+	_, _, current, err := s.AccountConnection(ctx, keyed)
+	if err != nil || current != credential {
+		t.Fatal("refused delete changed credential", err)
+	}
+	routes, err := s.Routes(ctx)
+	if err != nil || len(routes) != 1 || routes[0].ID != routeID {
+		t.Fatal("refused delete changed route", err)
+	}
+	uid := int64(99)
+	empty, err := s.CreateSessionAccount(ctx, 1, "empty", "empty-access", "empty-refresh", nil, &uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveManagementSnapshot(ctx, empty, domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: uid}, Keys: []domain.ManagementKey{}, Groups: []domain.ManagementGroup{}}, "empty-access"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetBillingPageSize(ctx, empty, 500); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DeleteEmptyAccount(ctx, empty); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"accounts", "account_sessions", "account_management", "billing_options"} {
+		column := "account_id"
+		if table == "accounts" {
+			column = "id"
+		}
+		var count int
+		if err = s.DB.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE "+column+"=?", empty).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s orphan count=%d err=%v", table, count, err)
+		}
+	}
+	accounts, err := s.Accounts(ctx, 1)
+	if err != nil || len(accounts) != 1 || accounts[0].ID != keyed {
+		t.Fatal("other account affected", accounts, err)
+	}
+	if err = s.DeleteEmptyAccount(ctx, empty); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("missing account: %v", err)
+	}
+}
+
 func TestManagementMigrationFromV4(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v4.db")
 	v, _ := secure.New(make([]byte, 32))

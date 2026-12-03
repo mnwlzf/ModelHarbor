@@ -67,6 +67,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /accounts/{id}/session", s.accountSession)
 	admin.HandleFunc("PUT /accounts/{id}/session", s.patchAccountSession)
 	admin.HandleFunc("POST /accounts/{id}/session/refresh", s.refreshAccountSession)
+	admin.HandleFunc("DELETE /accounts/{id}", s.deleteAccount)
 	admin.HandleFunc("PATCH /accounts/{id}", s.toggleAccount)
 	admin.HandleFunc("PUT /accounts/{id}", s.editAccount)
 	admin.HandleFunc("PUT /sites/{id}", s.editSite)
@@ -75,7 +76,12 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /accounts/{id}/sync", s.syncManagement)
 	admin.HandleFunc("GET /accounts/{id}/tokens", s.accountTokens)
 	admin.HandleFunc("POST /accounts/{id}/tokens", s.createAccountToken)
+	admin.HandleFunc("GET /accounts/{id}/key-groups", s.accountKeyGroups)
+	admin.HandleFunc("POST /accounts/{id}/keys/bulk", s.createAccountKeysByGroup)
 	admin.HandleFunc("PATCH /tokens/{id}", s.toggleAccountToken)
+	admin.HandleFunc("PUT /tokens/{id}", s.editAccountToken)
+	admin.HandleFunc("DELETE /tokens/{id}", s.deleteAccountToken)
+	admin.HandleFunc("GET /tokens/{id}/secret", s.accountTokenSecret)
 	admin.HandleFunc("GET /tokens/{id}/models", s.storedModels)
 	admin.HandleFunc("POST /tokens/{id}/models", s.models)
 	admin.HandleFunc("PATCH /tokens/{id}/models", s.toggleModels)
@@ -334,6 +340,7 @@ func (s *Server) accountTokens(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
+	s.enrichAccountTokens(r.Context(), id, items)
 	write(w, 200, items)
 }
 
@@ -383,16 +390,25 @@ func (s *Server) toggleAccountToken(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_status", "请提供启停状态")
 		return
 	}
-	e := s.Store.ToggleAccountToken(r.Context(), id, *in.Enabled)
-	if errors.Is(e, sql.ErrNoRows) {
-		problem(w, 404, "account_token_not_found", "账号 Key 不存在")
+	status := "inactive"
+	if *in.Enabled {
+		status = "active"
+	}
+	synced, e := s.pushTokenChange(r.Context(), id, platform.KeyPatch{Status: &status})
+	if e != nil {
+		s.tokenWriteError(w, e)
 		return
 	}
-	if e != nil {
+	if e = s.Store.ToggleAccountToken(r.Context(), id, *in.Enabled); e != nil {
+		if errors.Is(e, sql.ErrNoRows) {
+			problem(w, 404, "account_token_not_found", "账号 Key 不存在")
+			return
+		}
 		s.internal(w, e)
 		return
 	}
-	write(w, 200, map[string]bool{"ok": true})
+	s.refreshSnapshotAsync(r.Context(), id)
+	write(w, 200, tokenWriteResult(synced))
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {

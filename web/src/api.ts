@@ -20,9 +20,9 @@ export const reasonLabels:Record<string,string>={protocol_conversion_unsupported
 export const reasonText=(v:string)=>reasonLabels[v]||v||'—';
 
 export type SiteOptions = {proxyUrl:string;apiEndpoints:{url:string;enabled:boolean}[];customHeaders:{key:string;value:string}[];customHeadersOverrideRequestHeaders:boolean;paramOverride:Record<string,unknown>|null;globalWeight:number};
-export type Site = SiteOptions & { id:number;name:string;platform:string;baseUrl:string;enabled:boolean;accountCount:number;keyCount:number;createdAt:string };
-export type Account = {id:number;siteId:number;name:string;enabled:boolean;hasManagementToken:boolean;keyCount:number;createdAt:string};
-export type AccountToken = {id:number;accountId:number;name:string;enabled:boolean;isDefault:boolean;hasKey:boolean;createdAt:string};
+export type Site = SiteOptions & { id:number;name:string;platform:string;baseUrl:string;enabled:boolean;accountCount:number;keyCount:number;balance:number|null;todayCost:number|null;todayCostPartial:boolean;createdAt:string };
+export type Account = {id:number;siteId:number;name:string;enabled:boolean;hasManagementToken:boolean;keyCount:number;balance:number|null;todayCost:number|null;costSyncedAt:string;createdAt:string};
+export type AccountToken = {id:number;accountId:number;name:string;enabled:boolean;isDefault:boolean;hasKey:boolean;secretHint:string;siteName:string;groupId:number|null;groupName:string;groupPlatform:string;groupRate:number|null;updatedAt:string;createdAt:string};
 export type TokenModel = {name:string;enabled:boolean;available:boolean};
 export type TokenModelCatalog = {models:string[];entries:TokenModel[]};
 export type Channel = {id?:number;tokenId:number;siteId:number;accountId:number;siteName:string;accountName:string;tokenName:string;upstreamModel:string;priority:number};
