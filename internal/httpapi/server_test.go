@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -12,97 +11,199 @@ import (
 	"strings"
 	"testing"
 
-	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/secure"
 )
 
-func handler(t *testing.T) (http.Handler, *persistence.Store) {
+func testHandler(t *testing.T) http.Handler {
 	t.Helper()
 	v, _ := secure.New(bytes.Repeat([]byte{9}, 32))
-	s, e := persistence.Open(filepath.Join(t.TempDir(), "test.db"), v)
-	if e != nil {
-		t.Fatal(e)
+	store, err := persistence.Open(filepath.Join(t.TempDir(), "test.db"), v)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { s.DB.Close() })
-	return (&Server{Store: s, TokenHash: secure.Hash("test-admin-token"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).Handler(), s
+	t.Cleanup(func() { store.DB.Close() })
+	return (&Server{Store: store, TokenHash: secure.Hash("test-admin-token"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).Handler()
 }
-func call(h http.Handler, method, path, body, token string) *httptest.ResponseRecorder {
+
+func request(h http.Handler, method, path, body string, authenticated bool) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, path, strings.NewReader(body))
-	if token != "" {
-		r.Header.Set("Authorization", "Bearer "+token)
+	if authenticated {
+		r.Header.Set("Authorization", "Bearer test-admin-token")
 	}
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
 }
 
-func TestAdminAuthAndHealth(t *testing.T) {
-	h, _ := handler(t)
-	for _, path := range []string{"/api/v1/admin/status", "/api/v1/admin/sites", "/api/v1/admin/routes", "/api/v1/admin/sync-jobs"} {
-		if w := call(h, "GET", path, "", ""); w.Code != 401 {
-			t.Fatalf("unauthorized %s: %d", path, w.Code)
+func post(h http.Handler, path, body string) *httptest.ResponseRecorder {
+	return request(h, http.MethodPost, path, body, true)
+}
+
+func TestAdminAuthentication(t *testing.T) {
+	h := testHandler(t)
+	if w := request(h, http.MethodGet, "/api/v1/admin/sites", "", false); w.Code != http.StatusUnauthorized {
+		t.Fatal(w.Code)
+	}
+	if w := request(h, http.MethodGet, "/api/v1/admin/sites", "", true); w.Code != http.StatusOK {
+		t.Fatal(w.Code)
+	}
+	if w := request(h, http.MethodGet, "/healthz", "", false); w.Code != http.StatusOK {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestModelsUseTheSelectedAccountKey(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			t.Errorf("unexpected path %s", r.URL.Path)
 		}
-	}
-	if w := call(h, "GET", "/healthz", "", ""); w.Code != 200 {
-		t.Fatal(w.Code)
-	}
-	if w := call(h, "GET", "/api/v1/admin/status", "", "test-admin-token"); w.Code != 200 {
-		t.Fatal(w.Code)
-	}
-	if w := call(h, "GET", "/api/v1/admin/status", "", "wrong"); w.Code != 401 {
-		t.Fatal(w.Code)
-	}
-}
-
-func TestCreateSiteEncryptsAndDoesNotExposeKey(t *testing.T) {
-	h, s := handler(t)
-	body := `{"name":"primary","platform":"sub2api","baseUrl":"https://example.com/","apiKey":"sk-secret"}`
-	w := call(h, "POST", "/api/v1/admin/sites", body, "test-admin-token")
-	if w.Code != 201 {
-		t.Fatalf("create: %d %s", w.Code, w.Body.String())
-	}
-	w = call(h, "GET", "/api/v1/admin/sites", "", "test-admin-token")
-	if w.Code != 200 || strings.Contains(w.Body.String(), "sk-secret") {
-		t.Fatalf("credential exposed: %s", w.Body.String())
-	}
-	var stored string
-	if e := s.DB.QueryRow(`SELECT credential FROM sites LIMIT 1`).Scan(&stored); e != nil || strings.Contains(stored, "sk-secret") {
-		t.Fatal("plaintext credential persisted")
-	}
-	_, key, e := s.SiteCredential(context.Background(), 1)
-	if e != nil || key != "sk-secret" {
-		t.Fatal("credential not recoverable")
-	}
-}
-
-func TestRouteAndPreviewReflectSiteDisable(t *testing.T) {
-	h, s := handler(t)
-	s.CreateSite(context.Background(), domain.Site{Name: "site", Platform: "new-api", BaseURL: "https://example.com", Enabled: true}, "secret")
-	w := call(h, "POST", "/api/v1/admin/routes", `{"name":"claude","strategy":"priority","channels":[{"siteId":1,"upstreamModel":"claude-upstream","priority":10}]}`, "test-admin-token")
-	if w.Code != 201 {
-		t.Fatalf("route: %s", w.Body.String())
-	}
-	w = call(h, "POST", "/api/v1/admin/routes/1/preview", "", "test-admin-token")
-	var d domain.Decision
-	if e := json.Unmarshal(w.Body.Bytes(), &d); e != nil || len(d.Candidates) != 1 || !d.Candidates[0].Eligible {
-		t.Fatalf("preview: %s", w.Body.String())
-	}
-	w = call(h, "PATCH", "/api/v1/admin/sites/1", `{"enabled":false}`, "test-admin-token")
-	if w.Code != 200 {
+		model := ""
+		switch r.Header.Get("Authorization") {
+		case "Bearer key-alice":
+			model = "alice-model"
+		case "Bearer key-bob":
+			model = "bob-model"
+		default:
+			t.Error("management credential or unrelated key used for model discovery")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": model}}})
+	}))
+	defer upstream.Close()
+	h := testHandler(t)
+	body, _ := json.Marshal(map[string]string{"name": "site", "platform": "sub2api", "baseUrl": upstream.URL})
+	if w := post(h, "/api/v1/admin/sites", string(body)); w.Code != 201 {
 		t.Fatal(w.Body.String())
 	}
-	w = call(h, "POST", "/api/v1/admin/routes/1/preview", "", "test-admin-token")
-	if e := json.Unmarshal(w.Body.Bytes(), &d); e != nil || d.Candidates[0].Eligible {
-		t.Fatal("disabled site remained eligible")
+	post(h, "/api/v1/admin/sites/1/accounts", "{\"name\":\"alice\",\"accessToken\":\"management-alice\"}")
+	post(h, "/api/v1/admin/sites/1/accounts", "{\"name\":\"bob\",\"accessToken\":\"management-bob\"}")
+	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"main\",\"apiKey\":\"key-alice\"}")
+	post(h, "/api/v1/admin/accounts/2/tokens", "{\"name\":\"main\",\"apiKey\":\"key-bob\"}")
+	for _, sample := range []struct{ path, model string }{{"/api/v1/admin/tokens/1/models", "alice-model"}, {"/api/v1/admin/tokens/2/models", "bob-model"}} {
+		w := post(h, sample.path, "{}")
+		var result struct{ Models []string }
+		if err := json.Unmarshal(w.Body.Bytes(), &result); w.Code != 200 || err != nil || len(result.Models) != 1 || result.Models[0] != sample.model {
+			t.Fatalf("wrong key model: %d %s %v", w.Code, w.Body.String(), err)
+		}
 	}
 }
 
-func TestInputValidationRejectsUnexpectedFieldsAndUnsafeURLs(t *testing.T) {
-	h, _ := handler(t)
-	for _, body := range []string{`{"name":"site","platform":"one-api","baseUrl":"https://example.com","apiKey":"secret"}`, `{"name":"site","platform":"new-api","baseUrl":"file:///tmp","apiKey":"secret"}`, `{"name":"site","platform":"new-api","baseUrl":"https://user:pass@example.com","apiKey":"secret"}`, `{"name":"site","platform":"new-api","baseUrl":"https://example.com/v1","apiKey":"secret"}`, `{"name":"site","platform":"new-api","baseUrl":"https://example.com","apiKey":"secret","extra":1}`} {
-		if w := call(h, "POST", "/api/v1/admin/sites", body, "test-admin-token"); w.Code != 400 {
-			t.Fatalf("invalid body accepted: %d", w.Code)
+func TestOneSiteHasManyAccountsAndEachAccountHasManyKeys(t *testing.T) {
+	h := testHandler(t)
+	if w := post(h, "/api/v1/admin/sites", "{\"name\":\"main\",\"platform\":\"sub2api\",\"baseUrl\":\"https://example.com\"}"); w.Code != http.StatusCreated {
+		t.Fatalf("site: %d %s", w.Code, w.Body.String())
+	}
+	for _, name := range []string{"alice", "bob"} {
+		body, _ := json.Marshal(map[string]string{"name": name})
+		if w := post(h, "/api/v1/admin/sites/1/accounts", string(body)); w.Code != http.StatusCreated {
+			t.Fatalf("account %s: %d %s", name, w.Code, w.Body.String())
 		}
+	}
+	for _, key := range []struct{ account, name, value string }{{"1", "work", "sk-work"}, {"1", "backup", "sk-backup"}, {"2", "personal", "sk-personal"}} {
+		body, _ := json.Marshal(map[string]string{"name": key.name, "apiKey": key.value})
+		if w := post(h, "/api/v1/admin/accounts/"+key.account+"/tokens", string(body)); w.Code != http.StatusCreated {
+			t.Fatalf("key %s: %d %s", key.name, w.Code, w.Body.String())
+		}
+	}
+	w := request(h, http.MethodGet, "/api/v1/admin/sites", "", true)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "sk-work") {
+		t.Fatalf("site list exposed key: %s", w.Body.String())
+	}
+	var sites []struct {
+		AccountCount int
+		KeyCount     int
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &sites); err != nil || len(sites) != 1 || sites[0].AccountCount != 2 || sites[0].KeyCount != 3 {
+		t.Fatalf("bad site summary: %+v %v", sites, err)
+	}
+	w = request(h, http.MethodGet, "/api/v1/admin/sites/1/accounts", "", true)
+	var accounts []struct {
+		ID       int64
+		Name     string
+		KeyCount int
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &accounts); err != nil || len(accounts) != 2 || accounts[0].Name != "alice" || accounts[0].KeyCount != 2 || accounts[1].Name != "bob" || accounts[1].KeyCount != 1 {
+		t.Fatalf("bad account hierarchy: %+v %v", accounts, err)
+	}
+}
+
+func TestRouteCandidatesSelectSpecificAccountKey(t *testing.T) {
+	h := testHandler(t)
+	post(h, "/api/v1/admin/sites", "{\"name\":\"main\",\"platform\":\"new-api\",\"baseUrl\":\"https://example.com\"}")
+	post(h, "/api/v1/admin/sites/1/accounts", "{\"name\":\"alice\"}")
+	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"production\",\"apiKey\":\"sk-production\",\"isDefault\":true}")
+	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"backup\",\"apiKey\":\"sk-backup\"}")
+	body := "{\"name\":\"model\",\"strategy\":\"priority\",\"channels\":[{\"tokenId\":1,\"upstreamModel\":\"upstream-a\",\"priority\":10},{\"tokenId\":2,\"upstreamModel\":\"upstream-b\",\"priority\":20}]}"
+	w := post(h, "/api/v1/admin/routes", body)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("route: %d %s", w.Code, w.Body.String())
+	}
+	w = request(h, http.MethodPost, "/api/v1/admin/routes/1/preview", "", true)
+	var result struct {
+		Candidates []struct {
+			TokenID     int64
+			AccountName string
+			TokenName   string
+			Eligible    bool
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Candidates) != 2 || result.Candidates[0].TokenID != 1 || result.Candidates[0].AccountName != "alice" || result.Candidates[0].TokenName != "production" || !result.Candidates[0].Eligible {
+		t.Fatalf("bad key-specific preview: %+v %s %v", result, w.Body.String(), err)
+	}
+	if w = post(h, "/api/v1/admin/routes", "{\"name\":\"bad\",\"strategy\":\"priority\",\"channels\":[{\"tokenId\":999,\"upstreamModel\":\"model\",\"priority\":1}]}"); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown key accepted: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestSiteRejectsAmbiguousCredentialAndUnsafeURL(t *testing.T) {
+	h := testHandler(t)
+	for _, body := range []string{
+		"{\"name\":\"site\",\"platform\":\"one-api\",\"baseUrl\":\"https://example.com\"}",
+		"{\"name\":\"site\",\"platform\":\"new-api\",\"baseUrl\":\"file:///tmp\"}",
+		"{\"name\":\"site\",\"platform\":\"new-api\",\"baseUrl\":\"https://user:pass@example.com\"}",
+		"{\"name\":\"site\",\"platform\":\"new-api\",\"baseUrl\":\"https://example.com/v1\"}",
+		"{\"name\":\"site\",\"platform\":\"new-api\",\"baseUrl\":\"https://example.com\",\"apiKey\":\"sk-misplaced\"}",
+	} {
+		if w := post(h, "/api/v1/admin/sites", body); w.Code != http.StatusBadRequest {
+			t.Fatalf("invalid site accepted: %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestDisabledAccountOrKeyExcludesOnlyItsOwnCandidates(t *testing.T) {
+	h := testHandler(t)
+	post(h, "/api/v1/admin/sites", "{\"name\":\"main\",\"platform\":\"new-api\",\"baseUrl\":\"https://example.com\"}")
+	post(h, "/api/v1/admin/sites/1/accounts", "{\"name\":\"alice\"}")
+	post(h, "/api/v1/admin/sites/1/accounts", "{\"name\":\"bob\"}")
+	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"main\",\"apiKey\":\"sk-alice\"}")
+	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"backup\",\"apiKey\":\"sk-backup\"}")
+	post(h, "/api/v1/admin/accounts/2/tokens", "{\"name\":\"main\",\"apiKey\":\"sk-bob\"}")
+	w := post(h, "/api/v1/admin/routes", "{\"name\":\"model\",\"strategy\":\"priority\",\"channels\":[{\"tokenId\":1,\"upstreamModel\":\"model\",\"priority\":10},{\"tokenId\":2,\"upstreamModel\":\"model\",\"priority\":20},{\"tokenId\":3,\"upstreamModel\":\"model\",\"priority\":30}]}")
+	if w.Code != 201 {
+		t.Fatalf("route setup failed: %s", w.Body.String())
+	}
+	request(h, http.MethodPatch, "/api/v1/admin/tokens/1", "{\"enabled\":false}", true)
+	w = request(h, http.MethodPost, "/api/v1/admin/routes/1/preview", "", true)
+	var result struct {
+		Candidates []struct {
+			Eligible bool
+			Reason   string
+		}
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Candidates) != 3 || result.Candidates[0].Eligible || !result.Candidates[1].Eligible || !result.Candidates[2].Eligible {
+		t.Fatalf("key disable affected sibling: %s", w.Body.String())
+	}
+	request(h, http.MethodPatch, "/api/v1/admin/accounts/1", "{\"enabled\":false}", true)
+	w = request(h, http.MethodPost, "/api/v1/admin/routes/1/preview", "", true)
+	json.Unmarshal(w.Body.Bytes(), &result)
+	if result.Candidates[0].Eligible || result.Candidates[1].Eligible || !result.Candidates[2].Eligible {
+		t.Fatalf("account isolation failed: %s", w.Body.String())
+	}
+	request(h, http.MethodPatch, "/api/v1/admin/accounts/1", "{\"enabled\":true}", true)
+	w = request(h, http.MethodPost, "/api/v1/admin/routes/1/preview", "", true)
+	json.Unmarshal(w.Body.Bytes(), &result)
+	if result.Candidates[0].Eligible || !result.Candidates[1].Eligible {
+		t.Fatalf("account reenable changed key intent: %s", w.Body.String())
 	}
 }

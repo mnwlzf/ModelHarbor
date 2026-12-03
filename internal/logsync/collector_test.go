@@ -61,6 +61,26 @@ func TestMoreThanTenPagesAndIdempotentRecollection(t *testing.T) {
 	}
 }
 
+func TestSameUpstreamRecordIDIsIsolatedBetweenAccounts(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	source := sourceFunc(func(context.Context, string) (logsync.Page, error) {
+		return logsync.Page{Records: []logsync.Record{record("shared-id")}, Complete: true}, nil
+	})
+	for _, job := range []struct{ id, scope string }{{"alice", "site:1/account:1"}, {"bob", "site:1/account:2"}, {"alice-replay", "site:1/account:1"}} {
+		if err := s.CreateSyncJob(ctx, job.id, job.scope); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := (logsync.Collector{Repository: s}).Run(ctx, job.id, source); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var count, total int
+	if err := s.DB.QueryRow(`SELECT COUNT(*),SUM(input_tokens) FROM upstream_call_logs`).Scan(&count, &total); err != nil || count != 2 || total != 20 {
+		t.Fatalf("account scopes collided or replay double counted: %d %d %v", count, total, err)
+	}
+}
+
 func TestResumeAfterFailureAndDatabaseReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "test.db")
 	s, e := persistence.Open(path, nil)

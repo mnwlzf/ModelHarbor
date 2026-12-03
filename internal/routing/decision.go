@@ -5,29 +5,27 @@ import (
 	"sort"
 )
 
-// Explain is the shared pure eligibility and ordering function for routing.
-func Explain(route domain.Route, sites []domain.Site) domain.Decision {
+// Explain is the same candidate eligibility view used by the route preview.
+func Explain(route domain.Route) domain.Decision {
 	d := domain.Decision{RouteID: route.ID, Model: route.Name, Strategy: route.Strategy, Candidates: []domain.Candidate{}}
-	byID := make(map[int64]domain.Site, len(sites))
-	for _, s := range sites {
-		byID[s.ID] = s
-	}
 	for _, c := range route.Channels {
-		s, exists := byID[c.SiteID]
-		v := domain.Candidate{SiteID: c.SiteID, SiteName: s.Name, Platform: s.Platform, UpstreamModel: c.UpstreamModel, Priority: c.Priority, Eligible: true, Reason: "可参与路由"}
+		v := domain.Candidate{TokenID: c.TokenID, AccountID: c.AccountID, SiteID: c.SiteID, SiteName: c.SiteName, AccountName: c.AccountName, TokenName: c.TokenName, Platform: c.Platform, UpstreamModel: c.UpstreamModel, Priority: c.Priority, Eligible: true, Reason: "账号和 Key 均已启用"}
 		switch {
 		case !route.Enabled:
 			v.Eligible = false
 			v.Reason = "路由已停用"
-		case !exists:
-			v.Eligible = false
-			v.Reason = "站点不存在"
-		case !s.Enabled:
+		case !c.SiteEnabled:
 			v.Eligible = false
 			v.Reason = "站点已停用"
-		case !s.HasCredential:
+		case !c.AccountEnabled:
 			v.Eligible = false
-			v.Reason = "未配置调用凭证"
+			v.Reason = "账号已停用"
+		case !c.TokenEnabled:
+			v.Eligible = false
+			v.Reason = "该账号 Key 已停用"
+		case !c.HasKey:
+			v.Eligible = false
+			v.Reason = "未配置有效的上游 Key"
 		case c.UpstreamModel == "":
 			v.Eligible = false
 			v.Reason = "未配置上游模型"

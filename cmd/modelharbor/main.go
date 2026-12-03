@@ -53,15 +53,9 @@ func run(logger *slog.Logger) error {
 		return err
 	}
 	defer store.DB.Close()
-	// Validate the master key against stored credentials before serving requests.
-	sites, err := store.Sites(context.Background())
-	if err != nil {
+	// Validate both account management credentials and per-account keys at startup.
+	if err = store.ValidateCredentials(context.Background()); err != nil {
 		return err
-	}
-	for _, site := range sites {
-		if _, _, err = store.SiteCredential(context.Background(), site.ID); err != nil {
-			return err
-		}
 	}
 	token := cfg.AdminToken
 	if token == "" {

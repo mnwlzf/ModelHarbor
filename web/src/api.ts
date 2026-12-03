@@ -1,7 +1,9 @@
-export type Site = { id:number;name:string;platform:string;baseUrl:string;enabled:boolean;hasCredential:boolean;createdAt:string };
-export type Channel = {id?:number;siteId:number;upstreamModel:string;priority:number};
+export type Site = { id:number;name:string;platform:string;baseUrl:string;enabled:boolean;accountCount:number;keyCount:number;createdAt:string };
+export type Account = {id:number;siteId:number;name:string;enabled:boolean;hasManagementToken:boolean;keyCount:number;createdAt:string};
+export type AccountToken = {id:number;accountId:number;name:string;enabled:boolean;isDefault:boolean;hasKey:boolean;createdAt:string};
+export type Channel = {id?:number;tokenId:number;siteId:number;accountId:number;siteName:string;accountName:string;tokenName:string;upstreamModel:string;priority:number};
 export type Route = {id:number;name:string;strategy:'priority'|'round_robin';enabled:boolean;channels:Channel[]};
-export type Candidate = {siteId:number;siteName:string;platform:string;upstreamModel:string;priority:number;eligible:boolean;reason:string};
+export type Candidate = {tokenId:number;accountId:number;accountName:string;tokenName:string;siteId:number;siteName:string;platform:string;upstreamModel:string;priority:number;eligible:boolean;reason:string};
 export type Decision = {routeId:number;model:string;strategy:string;candidates:Candidate[]};
 export type SyncJob = {id:string;scope:string;status:string;pages:number;read:number;inserted:number;errorCode:string};
 export type Status = {name:string;version:string;database:string;capabilities:{platform:string;models:boolean;logCollection:boolean;reserved?:boolean}[]};

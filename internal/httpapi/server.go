@@ -43,7 +43,13 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /sites", s.sites)
 	admin.HandleFunc("POST /sites", s.createSite)
 	admin.HandleFunc("PATCH /sites/{id}", s.toggleSite)
-	admin.HandleFunc("POST /sites/{id}/models", s.models)
+	admin.HandleFunc("GET /sites/{id}/accounts", s.accounts)
+	admin.HandleFunc("POST /sites/{id}/accounts", s.createAccount)
+	admin.HandleFunc("PATCH /accounts/{id}", s.toggleAccount)
+	admin.HandleFunc("GET /accounts/{id}/tokens", s.accountTokens)
+	admin.HandleFunc("POST /accounts/{id}/tokens", s.createAccountToken)
+	admin.HandleFunc("PATCH /tokens/{id}", s.toggleAccountToken)
+	admin.HandleFunc("POST /tokens/{id}/models", s.models)
 	admin.HandleFunc("GET /routes", s.routes)
 	admin.HandleFunc("POST /routes", s.createRoute)
 	admin.HandleFunc("POST /routes/{id}/preview", s.preview)
@@ -85,6 +91,11 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]any{"name": "ModelHarbor", "version": "0.1.0-dev", "database": "ready", "capabilities": platform.Capabilities()})
 }
 func (s *Server) internal(w http.ResponseWriter, err error) {
+	var sqliteError interface{ Code() int }
+	if errors.As(err, &sqliteError) && (sqliteError.Code() == 2067 || sqliteError.Code() == 1555) {
+		problem(w, 409, "duplicate_record", "同一归属下名称已存在，请使用其他名称")
+		return
+	}
 	s.Logger.Error("storage operation failed", "error", err)
 	problem(w, 500, "storage_error", "操作未完成，请检查服务日志")
 }
@@ -101,15 +112,13 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 		Name     string `json:"name"`
 		Platform string `json:"platform"`
 		BaseURL  string `json:"baseUrl"`
-		APIKey   string `json:"apiKey"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
-	in.APIKey = strings.TrimSpace(in.APIKey)
-	if in.Name == "" || len(in.Name) > 300 || in.APIKey == "" || len(in.APIKey) > 8192 || strings.ContainsAny(in.APIKey, "\r\n") {
-		problem(w, 400, "invalid_site", "请填写有效的站点名称与调用凭证")
+	if in.Name == "" || len(in.Name) > 300 {
+		problem(w, 400, "invalid_site", "请填写有效的站点名称")
 		return
 	}
 	if in.Platform != "sub2api" && in.Platform != "new-api" {
@@ -121,7 +130,7 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_url", e.Error())
 		return
 	}
-	id, e := s.Store.CreateSite(r.Context(), domain.Site{Name: in.Name, Platform: in.Platform, BaseURL: base, Enabled: true}, in.APIKey)
+	id, e := s.Store.CreateSite(r.Context(), domain.Site{Name: in.Name, Platform: in.Platform, BaseURL: base, Enabled: true})
 	if e != nil {
 		s.internal(w, e)
 		return
@@ -162,18 +171,196 @@ func (s *Server) toggleSite(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, 200, map[string]bool{"ok": true})
 }
+
+func (s *Server) accounts(w http.ResponseWriter, r *http.Request) {
+	siteID, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	sites, err := s.Store.Sites(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	found := false
+	for _, site := range sites {
+		if site.ID == siteID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		problem(w, 404, "site_not_found", "站点不存在")
+		return
+	}
+	items, err := s.Store.Accounts(r.Context(), siteID)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, items)
+}
+
+func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
+	siteID, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name        string `json:"name"`
+		AccessToken string `json:"accessToken"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	in.AccessToken = strings.TrimSpace(in.AccessToken)
+	if in.Name == "" || len(in.Name) > 200 || len(in.AccessToken) > 8192 || strings.ContainsAny(in.AccessToken, "\r\n") {
+		problem(w, 400, "invalid_account", "请填写有效的账号名称和管理凭证")
+		return
+	}
+	sites, e := s.Store.Sites(r.Context())
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	found := false
+	for _, site := range sites {
+		if site.ID == siteID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		problem(w, 404, "site_not_found", "站点不存在")
+		return
+	}
+	id, e := s.Store.CreateAccount(r.Context(), domain.Account{SiteID: siteID, Name: in.Name, Enabled: true}, in.AccessToken)
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 201, map[string]int64{"id": id})
+}
+
+func (s *Server) toggleAccount(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Enabled == nil {
+		problem(w, 400, "invalid_status", "请提供启停状态")
+		return
+	}
+	e := s.Store.ToggleAccount(r.Context(), id, *in.Enabled)
+	if errors.Is(e, sql.ErrNoRows) {
+		problem(w, 404, "account_not_found", "账号不存在")
+		return
+	}
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) accountTokens(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	items, e := s.Store.AccountTokens(r.Context(), id)
+	if errors.Is(e, sql.ErrNoRows) {
+		problem(w, 404, "account_not_found", "账号不存在")
+		return
+	}
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 200, items)
+}
+
+func (s *Server) createAccountToken(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name      string `json:"name"`
+		APIKey    string `json:"apiKey"`
+		IsDefault bool   `json:"isDefault"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	in.APIKey = strings.TrimSpace(in.APIKey)
+	if in.Name == "" || len(in.Name) > 200 || in.APIKey == "" || len(in.APIKey) > 8192 || strings.ContainsAny(in.APIKey, "\r\n") {
+		problem(w, 400, "invalid_account_token", "请填写 Key 名称和有效调用密钥")
+		return
+	}
+	id, e := s.Store.CreateAccountToken(r.Context(), accountID, in.Name, in.APIKey, in.IsDefault)
+	if errors.Is(e, sql.ErrNoRows) {
+		problem(w, 404, "account_not_found", "账号不存在")
+		return
+	}
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 201, map[string]int64{"id": id})
+}
+
+func (s *Server) toggleAccountToken(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.Enabled == nil {
+		problem(w, 400, "invalid_status", "请提供启停状态")
+		return
+	}
+	e := s.Store.ToggleAccountToken(r.Context(), id, *in.Enabled)
+	if errors.Is(e, sql.ErrNoRows) {
+		problem(w, 404, "account_token_not_found", "账号 Key 不存在")
+		return
+	}
+	if e != nil {
+		s.internal(w, e)
+		return
+	}
+	write(w, 200, map[string]bool{"ok": true})
+}
+
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {
 		return
 	}
-	site, key, e := s.Store.SiteCredential(r.Context(), id)
+	site, account, token, key, e := s.Store.TokenCredential(r.Context(), id)
 	if errors.Is(e, sql.ErrNoRows) {
-		problem(w, 404, "site_not_found", "站点不存在")
+		problem(w, 404, "account_token_not_found", "账号 Key 不存在")
 		return
 	}
 	if e != nil {
 		s.internal(w, e)
+		return
+	}
+	if !site.Enabled || !account.Enabled || !token.Enabled || key == "" {
+		problem(w, 409, "account_token_disabled", "站点、账号或 Key 已停用或未配置密钥")
 		return
 	}
 	items, e := platform.Models(r.Context(), site.BaseURL, key)
@@ -199,7 +386,7 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 		Name     string `json:"name"`
 		Strategy string `json:"strategy"`
 		Channels []struct {
-			SiteID        int64  `json:"siteId"`
+			TokenID       int64  `json:"tokenId"`
 			UpstreamModel string `json:"upstreamModel"`
 			Priority      int    `json:"priority"`
 		} `json:"channels"`
@@ -212,26 +399,22 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_route", "请填写有效的模型名、策略及 1–100 个候选")
 		return
 	}
-	sites, e := s.Store.Sites(r.Context())
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	valid := map[int64]bool{}
-	for _, site := range sites {
-		valid[site.ID] = true
-	}
 	seen := map[string]bool{}
 	v := domain.Route{Name: in.Name, Strategy: in.Strategy, Enabled: true}
 	for _, c := range in.Channels {
 		c.UpstreamModel = strings.TrimSpace(c.UpstreamModel)
-		key := fmtChannel(c.SiteID, c.UpstreamModel)
-		if !valid[c.SiteID] || !modelName.MatchString(c.UpstreamModel) || c.Priority < 0 || c.Priority > 10000 || seen[key] {
-			problem(w, 400, "invalid_channel", "候选站点、模型或顺位无效，且同一候选不能重复")
+		_, _, _, credential, credentialErr := s.Store.TokenCredential(r.Context(), c.TokenID)
+		if credentialErr != nil || credential == "" {
+			problem(w, 400, "invalid_channel", "请选择已存在且已配置调用密钥的账号 Key")
+			return
+		}
+		key := fmtChannel(c.TokenID, c.UpstreamModel)
+		if !modelName.MatchString(c.UpstreamModel) || c.Priority < 0 || c.Priority > 10000 || seen[key] {
+			problem(w, 400, "invalid_channel", "候选账号 Key、模型或顺位无效，且同一 Key 与模型不能重复")
 			return
 		}
 		seen[key] = true
-		v.Channels = append(v.Channels, domain.Channel{SiteID: c.SiteID, UpstreamModel: c.UpstreamModel, Priority: c.Priority})
+		v.Channels = append(v.Channels, domain.Channel{TokenID: c.TokenID, UpstreamModel: c.UpstreamModel, Priority: c.Priority})
 	}
 	existing, e := s.Store.Routes(r.Context())
 	if e != nil {
@@ -262,14 +445,9 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
-	sites, e := s.Store.Sites(r.Context())
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
 	for _, route := range routes {
 		if route.ID == id {
-			write(w, 200, routing.Explain(route, sites))
+			write(w, 200, routing.Explain(route))
 			return
 		}
 	}
