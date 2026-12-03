@@ -1,0 +1,235 @@
+name: Build and deploy Docker image
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: modelharbor-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+      - name: Run Go tests
+        run: go test ./...
+      - name: Run Go vet
+        run: go vet ./...
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web interface
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+  image:
+    name: Build and publish multi-architecture image
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image-name.outputs.image }}
+      tag: ${{ steps.image-name.outputs.tag }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Normalize image name
+        id: image-name
+        shell: bash
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/modelharbor" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Create image tags and labels
+        id: tags
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.image-name.outputs.image }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,format=long
+            type=ref,event=tag
+      - name: Enable QEMU
+        uses: docker/setup-qemu-action@v3
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build ARM64 smoke-test image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          load: true
+          tags: modelharbor:arm64-test
+          cache-from: type=gha
+      - name: Verify ARM64 startup and persisted credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          volume="modelharbor-test-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          cleanup() {
+            docker rm -f modelharbor-arm64-test >/dev/null 2>&1 || true
+            docker volume rm "$volume" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          docker volume create "$volume" >/dev/null
+          docker run -d --name modelharbor-arm64-test --platform linux/arm64 \
+            -v "$volume:/data" -p 127.0.0.1:18080:18080 modelharbor:arm64-test
+          wait_healthy() {
+            for attempt in $(seq 1 60); do
+              if curl -fsS http://127.0.0.1:18080/healthz >/dev/null; then return 0; fi
+              sleep 2
+            done
+            docker logs modelharbor-arm64-test
+            return 1
+          }
+          wait_healthy
+          curl -fsS http://127.0.0.1:18080/ | grep -q '<div id="root"'
+          [[ "$(docker exec modelharbor-arm64-test id -u)" == 10001 ]]
+          before="$(docker exec modelharbor-arm64-test sha256sum /data/master.key /data/admin.token)"
+          docker restart modelharbor-arm64-test >/dev/null
+          wait_healthy
+          after="$(docker exec modelharbor-arm64-test sha256sum /data/master.key /data/admin.token)"
+          [[ "$before" == "$after" ]]
+      - name: Sign in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: ${{ steps.tags.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy-arm64:
+    name: Deploy to Ubuntu 24.04 ARM64
+    needs: image
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: production-arm64
+    steps:
+      - name: Check out deployment files
+        uses: actions/checkout@v4
+      - name: Install SSH credentials
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/modelharbor_deploy"
+          chmod 600 "$HOME/.ssh/modelharbor_deploy"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+      - name: Deploy image
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          IMAGE: ${{ needs.image.outputs.image }}:${{ needs.image.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_HOST:?Set repository secret DEPLOY_HOST}"
+          : "${DEPLOY_USER:?Set repository secret DEPLOY_USER}"
+          : "${DEPLOY_DIR:?Set repository variable DEPLOY_DIR}"
+          [[ "$DEPLOY_DIR" == /* && "$DEPLOY_DIR" != *..* && "$DEPLOY_DIR" != / ]]
+          deploy_dir_b64="$(printf '%s' "$DEPLOY_DIR" | base64 -w0)"
+          compose_b64="$(base64 -w0 compose.yaml)"
+          ssh -i "$HOME/.ssh/modelharbor_deploy" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            "$DEPLOY_USER@$DEPLOY_HOST" bash -s -- \
+            "$deploy_dir_b64" "$compose_b64" "$IMAGE" <<'REMOTE'
+          set -euo pipefail
+          deploy_dir="$(printf '%s' "$1" | base64 -d)"
+          compose_b64="$2"
+          image="$3"
+          [[ "$deploy_dir" == /* && "$deploy_dir" != *..* && "$deploy_dir" != / ]] || exit 1
+          [[ "$image" =~ ^ghcr\.io/[a-z0-9_.-]+/modelharbor:[a-zA-Z0-9_.-]+$ ]] || exit 1
+          arch="$(uname -m)"
+          [[ "$arch" == "aarch64" || "$arch" == "arm64" ]] || { echo "Expected ARM64, got $arch" >&2; exit 1; }
+          . /etc/os-release
+          [[ "${ID:-}" == ubuntu && "${VERSION_ID:-}" == "24.04" ]] || { echo "Expected Ubuntu 24.04" >&2; exit 1; }
+          docker info >/dev/null
+          docker compose version >/dev/null
+          umask 077
+          mkdir -p "$deploy_dir"
+          cd "$deploy_dir"
+          # Download/validate before stopping the running instance.
+          docker pull "$image"
+          image_arch="$(docker image inspect --format '{{.Architecture}}' "$image")"
+          [[ "$image_arch" == "arm64" ]] || { echo "Expected arm64 image, got $image_arch" >&2; exit 1; }
+          printf '%s' "$compose_b64" | base64 -d > "$deploy_dir/compose.yaml.tmp"
+          MODELHARBOR_IMAGE="$image" docker compose -f compose.yaml.tmp config -q
+          if [ -f compose.yaml ]; then
+            container="$(docker compose ps -aq modelharbor)"
+            if [ -n "$container" ]; then
+              backup="backups/$(date -u +%Y%m%dT%H%M%SZ)-${image##*:}"
+              mkdir -p "$backup/data"
+              cp compose.yaml "$backup/compose.yaml"
+              if [ -f .env ]; then cp .env "$backup/.env"; fi
+              docker inspect --format '{{.Config.Image}}' "$container" > "$backup/image.txt"
+              docker compose stop modelharbor
+              # A failed backup must not leave the old service stopped.
+              if ! docker cp "$container:/data/." "$backup/data/"; then
+                docker start "$container" >/dev/null
+                exit 1
+              fi
+            fi
+          fi
+          mv "$deploy_dir/compose.yaml.tmp" "$deploy_dir/compose.yaml"
+          # Persist the SHA pin so subsequent manual compose operations use it.
+          touch .env
+          sed -i '/^MODELHARBOR_IMAGE=/d' .env
+          printf '\nMODELHARBOR_IMAGE=%s\n' "$image" >> .env
+          MODELHARBOR_IMAGE="$image" docker compose pull
+          MODELHARBOR_IMAGE="$image" docker compose up -d --no-build --remove-orphans
+          for attempt in $(seq 1 30); do
+            container="$(docker compose ps -aq modelharbor)"
+            health="$(docker inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null || true)"
+            if [ "$health" = healthy ]; then
+              echo "ModelHarbor deployed and healthy ($image)"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker compose ps
+          docker compose logs --tail=100 modelharbor
+          exit 1
+          REMOTE
+      - name: Remove temporary SSH credentials
+        if: always()
+        run: rm -f "$HOME/.ssh/modelharbor_deploy" "$HOME/.ssh/known_hosts"

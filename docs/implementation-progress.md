@@ -163,3 +163,10 @@ QA-01～QA-05 已在本地源码完成修复并通过隔离验证：
 - `store.go` 的初始化冲突同时保留 Key 时间戳/上游ID迁移和账单三项迁移；自动合并的管理路由、鉴权/JSON解码及前端API字段经核对，两侧功能均保留。
 - 远端新增账号删除测试的准备数据由已停用的500条分页调整为合法50条，保留拒删有Key账号、路由不变、删除空账号及清理附属记录等断言。
 - 合并后 Go 全量测试、vet、TypeScript/Vite生产构建和Windows二进制构建通过。源码与任务清单一并提交；本次合并未重启实例，当前运行版本仍为上一节部署版本。
+
+### GitHub Actions 与 Ubuntu 24.04 ARM64 Docker（2026-12-03）
+
+- 新增`.github/workflows/docker-arm64.yml`：PR校验、双架构镜像构建、QEMU ARM64容器首页/health/non-root/重启凭证持久化检查，发布GHCR，main可选SSH部署。部署默认关闭，需仓库变量和服务器Secrets。
+- Dockerfile使用BUILDPLATFORM构建前后端、TARGETOS/TARGETARCH交叉编译；Compose支持镜像/绑定地址/端口配置，保留原本地build及数据卷，增加20秒优雅停止时间；dockerignore排除令牌/数据库/主密钥。
+- 服务器先下载并验证ARM64镜像，再停止旧服务并备份整个`/data`及旧配置，固定SHA版本至`.env`，备份失败恢复旧容器，失败时输出诊断。保留备份和旧镜像供人工恢复，数据库迁移后回退必须配套数据备份。
+- 验证：Actionlint、5个多行Bash脚本语法检查、Go全量测试及Linux ARM64交叉编译通过，产物ELF machine=183。本机无Docker，GitHub真实镜像构建、容器运行及服务器部署仍待配置后验收，未进行线上SSH操作。

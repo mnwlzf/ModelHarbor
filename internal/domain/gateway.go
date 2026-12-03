@@ -92,28 +92,43 @@ type Usage struct {
 }
 
 type ProxyRequest struct {
-	Decision      GatewayDecision      `json:"decision"`
-	ID            string               `json:"id"`
-	KeyID         int64                `json:"keyId"`
-	KeyName       string               `json:"keyName"`
-	RouteID       int64                `json:"routeId"`
-	Model         string               `json:"model"`
-	Protocol      string               `json:"protocol"`
-	Stream        bool                 `json:"stream"`
-	Status        string               `json:"status"`
-	HTTPStatus    int                  `json:"httpStatus"`
-	ErrorCode     string               `json:"errorCode"`
-	StartedAt     string               `json:"startedAt"`
-	FinishedAt    string               `json:"finishedAt"`
-	DurationMs    int64                `json:"durationMs"`
-	AttemptCount  int                  `json:"attemptCount"`
-	Usage         Usage                `json:"usage"`
-	Billing       UpstreamBilling      `json:"upstreamBilling"`
-	CostMicro     *int64               `json:"costMicro"`
-	CostSource    string               `json:"costSource"`
-	ReservedMicro int64                `json:"reservedMicro"`
-	KeySnapshot   KeyPolicy            `json:"keySnapshot"`
-	RouteSnapshot RouteGatewaySettings `json:"routeSnapshot"`
+	LastAttempt   *RequestAttemptSummary `json:"lastAttempt,omitempty"`
+	Decision      GatewayDecision        `json:"decision"`
+	ID            string                 `json:"id"`
+	KeyID         int64                  `json:"keyId"`
+	KeyName       string                 `json:"keyName"`
+	RouteID       int64                  `json:"routeId"`
+	Model         string                 `json:"model"`
+	Protocol      string                 `json:"protocol"`
+	Stream        bool                   `json:"stream"`
+	Status        string                 `json:"status"`
+	HTTPStatus    int                    `json:"httpStatus"`
+	ErrorCode     string                 `json:"errorCode"`
+	StartedAt     string                 `json:"startedAt"`
+	FinishedAt    string                 `json:"finishedAt"`
+	DurationMs    int64                  `json:"durationMs"`
+	AttemptCount  int                    `json:"attemptCount"`
+	Usage         Usage                  `json:"usage"`
+	Billing       UpstreamBilling        `json:"upstreamBilling"`
+	CostMicro     *int64                 `json:"costMicro"`
+	CostSource    string                 `json:"costSource"`
+	ReservedMicro int64                  `json:"reservedMicro"`
+	KeySnapshot   KeyPolicy              `json:"keySnapshot"`
+	RouteSnapshot RouteGatewaySettings   `json:"routeSnapshot"`
+}
+
+// RequestAttemptSummary is computed for list responses from the persisted last
+// attempt. It adds no duplicate stored logs or candidate/credential snapshots.
+type RequestAttemptSummary struct {
+	SiteName         string          `json:"siteName"`
+	AccountName      string          `json:"accountName"`
+	TokenName        string          `json:"tokenName"`
+	UpstreamModel    string          `json:"upstreamModel"`
+	UpstreamProtocol string          `json:"upstreamProtocol"`
+	DurationMs       int64           `json:"durationMs"`
+	TTFTMs           *int64          `json:"ttftMs"`
+	Usage            Usage           `json:"usage"`
+	Billing          UpstreamBilling `json:"upstreamBilling"`
 }
 
 type ProxyAttempt struct {

@@ -228,6 +228,13 @@
 
 ## 下一次更新模板
 
+### Ubuntu 24.04 ARM64 Docker 部署
+
+- [x] DEPLOY-ARM-01 GitHub Actions 验证源码并发布 AMD64/ARM64 GHCR 镜像；Docker Buildx 原生构建阶段交叉编译，SHA 标签固定版本。
+- [x] DEPLOY-ARM-02 可选 SSH 部署作业，检查 Ubuntu 24.04/ARM64、预核验主机密钥、先拉取后停机备份完整数据、保留命名卷及 `.env` 配置、启动健康检查。
+- [x] DEPLOY-ARM-03 Actionlint 和 Bash 语法检查通过，Go全量测试及Linux ARM64交叉编译通过；新增CI ARM64容器启动/非root/重启持久化检查步骤。
+- [ ] DEPLOY-ARM-ACCEPT-01 首次在GitHub Actions执行真实Docker构建和ARM64容器检查；配置服务器Secrets/Variables后完成Ubuntu 24.04 ARM64部署验收。本机未安装Docker，不能记为已部署。
+
 每次完成任务后更新对应复选框，并在 [实施记录](implementation-progress.md) 追加：
 
 ```text

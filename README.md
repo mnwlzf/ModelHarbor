@@ -31,11 +31,32 @@
 ## Docker
 
 ```sh
+# 本机开发时可从源码构建
 docker compose up -d --build
+# 服务器部署已发布镜像时
+docker compose pull
+docker compose up -d
 docker compose exec modelharbor cat /data/admin.token
 ```
 
-Compose 默认只开放本机端口。运行镜像的用户为非 root；数据保存在命名卷。首次运行如出现卷权限错误，请核对卷挂载归属 UID 10001，勿以扩大目录权限代替修复。
+Compose 默认使用 `ghcr.io/mnwlzf/modelharbor:latest`，只开放本机端口，运行镜像的用户为非 root，数据保存在命名卷。ARM64 部署自动拉取与 Ubuntu 24.04 主机匹配的镜像架构。首次运行如出现卷权限错误，请核对卷挂载归属 UID 10001，勿以扩大目录权限代替修复。
+
+### GitHub Actions 部署到 Ubuntu 24.04 ARM64
+
+`.github/workflows/docker-arm64.yml` 在 PR 上运行 Go 测试、vet 和前端构建，并通过 QEMU 启动 ARM64 容器验证首页、健康接口、非 root 用户及重启后凭证保留；向 `main` 推送时构建并发布 `linux/amd64` 与 `linux/arm64` 镜像到 GHCR。只有显式启用仓库变量 `DEPLOY_ENABLED=true` 后，`main` 推送才通过 SSH 部署到目标主机，并验证其系统版本、ARM64 架构和容器健康状态。版本标签只发布镜像，不自动部署。
+
+配置 GitHub 仓库：
+
+- 仓库 Secrets：`DEPLOY_HOST`（主机名/IP）、`DEPLOY_USER`（SSH 部署用户）、`DEPLOY_SSH_KEY`（私钥 PEM）、`DEPLOY_KNOWN_HOSTS`（预先核验的 SSH host-key 行）。不要在 Action 中使用未经核验的 `ssh-keyscan` 建立信任。
+- 仓库 Variables：`DEPLOY_ENABLED=true`、`DEPLOY_DIR=/opt/modelharbor`。可选 `MODELHARBOR_BIND_ADDRESS` 和 `MODELHARBOR_HOST_PORT` 在服务器 Compose `.env` 中设置；默认仅 `127.0.0.1:18080`。
+- Ubuntu 主机安装并启用 Docker Engine 与 Compose v2；部署用户可运行 Docker，且能写入 `DEPLOY_DIR`（例如由管理员预先创建 `/opt/modelharbor` 并授予部署用户）。GHCR 包若为私有，先在服务器以只读 `read:packages` 凭证执行一次 `docker login ghcr.io`；公开包不需要服务器登录。
+- 在 GitHub Actions 的 `production-arm64` Environment 配置所需审批规则后，部署作业会受该 Environment 保护。Action 先拉取并验证镜像，再停止旧容器并备份完整数据目录、旧 Compose 和镜像信息到 `DEPLOY_DIR/backups/`，随后重建容器并检查健康状态。备份失败会重新启动原容器；启动失败输出日志并标记工作流失败。
+
+`DEPLOY_KNOWN_HOSTS` 应由管理员在可信网络中核验主机指纹后保存。当前工作流使用 SSH 默认端口 22；服务器若使用其他 SSH 端口，需要相应修改工作流中的 SSH 连接参数和 known_hosts 主机格式（`[主机名]:端口`）。
+
+在服务器的 `DEPLOY_DIR/.env` 中设置 `MODELHARBOR_BIND_ADDRESS=0.0.0.0` 可开放服务器网络访问，设置 `MODELHARBOR_HOST_PORT=18080` 可指定宿主端口；保持默认 `127.0.0.1` 时可通过现有反向代理或 SSH 隧道访问。工作流只更新 `.env` 中的 `MODELHARBOR_IMAGE`，保留这些本机配置。
+
+部署完成后，在服务器执行 `cd /opt/modelharbor && docker compose ps` 查看健康状态；应用数据库、`master.key` 和管理员令牌均留在 Compose 的 `modelharbor-data` 命名卷中，不进入镜像。部署按 SHA 标签固定版本并写入服务器 `.env`，旧镜像和备份不会自动删除。若需回退，先停止服务，结合备份恢复旧配置与整个数据卷，再启动备份 `image.txt` 对应版本；数据库升级后不能只切回旧镜像。`DEPLOY_DIR` 和 Compose 项目名应保持固定，否则会选择不同命名卷。
 
 ## 配置与数据
 

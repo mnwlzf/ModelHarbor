@@ -6,3 +6,10 @@ web/node_modules
 web/dist
 *.log
 .env
+.env.*
+!.env.example
+**/*.token
+**/master.key
+**/*.db
+**/*.db-wal
+**/*.db-shm

@@ -546,6 +546,14 @@ func (s *Store) ProxyRequestPage(ctx context.Context, page, size int, keyID int6
 			return result, err
 		}
 		result.Items[i].Billing = detail.Request.Billing
+		if len(detail.Attempts) > 0 {
+			a := detail.Attempts[len(detail.Attempts)-1]
+			result.Items[i].LastAttempt = &domain.RequestAttemptSummary{
+				SiteName: a.SiteName, AccountName: a.AccountName, TokenName: a.TokenName,
+				UpstreamModel: a.UpstreamModel, UpstreamProtocol: a.UpstreamProtocol,
+				DurationMs: a.DurationMs, TTFTMs: a.TTFTMs, Usage: a.Usage, Billing: a.Billing,
+			}
+		}
 	}
 	return result, nil
 }
