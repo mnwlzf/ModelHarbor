@@ -1,0 +1,91 @@
+// Package billing reconciles provider usage independently of generation traffic.
+package billing
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"log/slog"
+	"math/big"
+	"modelharbor/internal/persistence"
+	"modelharbor/internal/platform"
+	"net/http"
+	"sync"
+	"time"
+)
+
+type Worker struct {
+	Logger *slog.Logger
+	Jitter func() time.Duration
+	Store  *persistence.Store
+	Client *http.Client
+	mu     sync.Mutex
+}
+
+func New(s *persistence.Store) *Worker {
+	return &Worker{Store: s, Client: &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+}
+func (w *Worker) Run(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if err := w.Tick(ctx, now); err != nil && ctx.Err() == nil && w.Logger != nil {
+				w.Logger.Warn("billing reconciliation tick failed")
+			}
+		}
+	}
+}
+func (w *Worker) Tick(ctx context.Context, now time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if err := w.Store.SeedBillingPending(ctx, now); err != nil {
+		return err
+	}
+	tasks, err := w.Store.DueBillingTasks(ctx, now)
+	if err != nil {
+		return err
+	}
+	for _, t := range tasks {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		credential, err := w.Store.AccountManagementCredential(ctx, t.AccountID)
+		if err != nil {
+			if err = w.Store.BillingReadFailed(ctx, t, now, "management_credential_required", 15*time.Minute, true); err != nil {
+				return err
+			}
+			continue
+		}
+		// At most one read at a time across all origins. Persisted gates add spacing.
+		jitter := time.Duration(0)
+		if w.Jitter != nil {
+			jitter = w.Jitter()
+		} else if n, e := rand.Int(rand.Reader, big.NewInt(21)); e == nil {
+			jitter = time.Duration(n.Int64()) * time.Second
+		}
+		accepted, err := w.Store.ReserveBillingRead(ctx, t, now, jitter)
+		if err != nil {
+			return err
+		}
+		if !accepted {
+			continue
+		}
+		page, err := platform.FetchSub2APIUsage(ctx, w.Client, t.BaseURL, credential, t.Model, t.Day, t.Page, t.PageSize)
+		if err != nil {
+			failure := &platform.UsageFetchError{Code: "upstream_unavailable", Retry: 5 * time.Minute}
+			_ = errors.As(err, &failure)
+			if err = w.Store.BillingReadFailed(context.WithoutCancel(ctx), t, now, failure.Code, failure.Retry, failure.Pause); err != nil {
+				return err
+			}
+			continue
+		}
+		if err = w.Store.ApplyBillingPage(ctx, t, page.Records, page.Total, now); err != nil {
+			return err
+		}
+	}
+	return nil
+}

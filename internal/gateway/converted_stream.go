@@ -1,0 +1,134 @@
+package gateway
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	protocolpkg "modelharbor/internal/protocol"
+	"net/http"
+	"strings"
+	"time"
+)
+
+func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *http.Response, result RelayResult, from, to, model string, start time.Time) RelayResult {
+	result.Status = "stream_interrupted"
+	result.Code = "upstream_stream_conversion_failed"
+	result.TTFTMs = nil
+	if !strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
+		result.Code = "upstream_not_sse"
+		return result
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(response.StatusCode)
+	result.Committed = true
+	controller := http.NewResponseController(w)
+	translator := protocolpkg.NewStream(from, to, model)
+	scanner := bufio.NewScanner(io.LimitReader(response.Body, 128*1024*1024+1))
+	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	eventType := ""
+	data := []string{}
+	received := int64(0)
+	write := func(lines []string) error {
+		for _, line := range lines {
+			if result.TTFTMs == nil {
+				v := time.Since(start).Milliseconds()
+				result.TTFTMs = &v
+			}
+			_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
+			n, err := io.WriteString(w, line)
+			result.Bytes += int64(n)
+			if err != nil {
+				return err
+			}
+			if err = controller.Flush(); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	flush := func() error {
+		if len(data) == 0 {
+			return nil
+		}
+		body := strings.Join(data, "\n")
+		result.Usage = ParseUsage([]byte(body), from, result.Usage)
+		lines, err := translator.Push(body, eventType)
+		data = nil
+		eventType = ""
+		if err != nil {
+			return err
+		}
+		return write(lines)
+	}
+	var streamErr error
+	for scanner.Scan() {
+		line := scanner.Text()
+		received += int64(len(line) + 1)
+		if received > 128*1024*1024 {
+			streamErr = fmt.Errorf("stream too large")
+			break
+		}
+		if line == "" {
+			if streamErr = flush(); streamErr != nil {
+				break
+			}
+			if translator.Terminal && from != "gemini" {
+				break
+			}
+		} else if strings.HasPrefix(line, "data:") {
+			data = append(data, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+		} else if strings.HasPrefix(line, "event:") {
+			eventType = strings.TrimSpace(strings.TrimPrefix(line, "event:"))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if streamErr == nil && len(data) > 0 {
+		streamErr = flush()
+	}
+	if streamErr == nil {
+		streamErr = scanner.Err()
+	}
+	if streamErr == nil && ctx.Err() == nil {
+		lines, err := translator.End()
+		if err == nil {
+			err = write(lines)
+		}
+		streamErr = err
+	}
+	if streamErr == nil && ctx.Err() == nil {
+		result.Status = "succeeded"
+		result.Code = ""
+		return result
+	}
+	if ctx.Err() == context.Canceled {
+		result.Status = "cancelled"
+		result.Code = "request_cancelled"
+		return result
+	}
+	if ctx.Err() != nil {
+		result.Code = "request_deadline_exceeded"
+	}
+	errBody := map[string]any{"error": map[string]any{"code": result.Code, "message": "Upstream stream could not be completed"}}
+	event := ""
+	if to == "messages" {
+		event = "error"
+		errBody = map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": result.Code}}
+	}
+	if to == "responses" {
+		event = "error"
+		errBody = map[string]any{"type": "error", "code": result.Code, "message": "Upstream stream could not be completed"}
+	}
+	raw, _ := json.Marshal(errBody)
+	wire := "data: " + string(raw) + "\n\n"
+	if event != "" {
+		wire = "event: " + event + "\n" + wire
+	}
+	_ = write([]string{wire})
+	return result
+}

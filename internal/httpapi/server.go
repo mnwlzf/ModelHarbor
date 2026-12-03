@@ -66,6 +66,10 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /routes", s.createRoute)
 	admin.HandleFunc("POST /routes/{id}/preview", s.preview)
 	admin.HandleFunc("GET /sync-jobs", s.jobs)
+	admin.HandleFunc("GET /billing-sync", s.billingStatus)
+	admin.HandleFunc("POST /accounts/{id}/billing-resume", s.resumeBilling)
+	admin.HandleFunc("PUT /accounts/{id}/billing-options", s.billingOptions)
+	admin.HandleFunc("PUT /accounts/{id}/credential", s.managementCredential)
 	admin.HandleFunc("GET /downstream-keys", s.downstreamKeys)
 	admin.HandleFunc("POST /downstream-keys", s.createDownstreamKey)
 	admin.HandleFunc("PATCH /downstream-keys/{id}", s.downstreamState)
@@ -80,6 +84,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("/api/v1/admin/", http.StripPrefix("/api/v1/admin", s.auth(admin)))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { problem(w, 404, "not_found", "接口不存在") })
 	mux.Handle("/v1/", s.Gateway)
+	mux.Handle("/v1beta/", s.Gateway)
 	mux.Handle("/", spa())
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")

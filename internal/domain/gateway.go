@@ -48,26 +48,28 @@ type ChannelGatewaySettings struct {
 }
 
 type RouteGatewaySettings struct {
-	Strategy       string                   `json:"strategy"`
-	MaxAttempts    int                      `json:"maxAttempts"`
-	TimeoutSeconds int                      `json:"timeoutSeconds"`
-	Channels       []ChannelGatewaySettings `json:"channels"`
+	AllowConversion bool                     `json:"allowConversion"`
+	Strategy        string                   `json:"strategy"`
+	MaxAttempts     int                      `json:"maxAttempts"`
+	TimeoutSeconds  int                      `json:"timeoutSeconds"`
+	Channels        []ChannelGatewaySettings `json:"channels"`
 }
 
 type GatewayCandidate struct {
-	Channel       Channel                `json:"channel"`
-	Settings      ChannelGatewaySettings `json:"settings"`
-	TokenSettings TokenGatewaySettings   `json:"tokenSettings"`
-	Eligible      bool                   `json:"eligible"`
-	Reason        string                 `json:"reason"`
-	Score         float64                `json:"score"`
-	ExpectedMicro *int64                 `json:"expectedMicro"`
-	ReserveMicro  *int64                 `json:"reserveMicro"`
-	SuccessRate   float64                `json:"successRate"`
-	Samples       int                    `json:"samples"`
-	AverageTTFTMs float64                `json:"averageTtftMs"`
-	Inflight      int                    `json:"inflight"`
-	CooldownUntil string                 `json:"cooldownUntil"`
+	UpstreamProtocol string                 `json:"upstreamProtocol"`
+	Channel          Channel                `json:"channel"`
+	Settings         ChannelGatewaySettings `json:"settings"`
+	TokenSettings    TokenGatewaySettings   `json:"tokenSettings"`
+	Eligible         bool                   `json:"eligible"`
+	Reason           string                 `json:"reason"`
+	Score            float64                `json:"score"`
+	ExpectedMicro    *int64                 `json:"expectedMicro"`
+	ReserveMicro     *int64                 `json:"reserveMicro"`
+	SuccessRate      float64                `json:"successRate"`
+	Samples          int                    `json:"samples"`
+	AverageTTFTMs    float64                `json:"averageTtftMs"`
+	Inflight         int                    `json:"inflight"`
+	CooldownUntil    string                 `json:"cooldownUntil"`
 }
 
 type GatewayDecision struct {
@@ -104,6 +106,7 @@ type ProxyRequest struct {
 	DurationMs    int64                `json:"durationMs"`
 	AttemptCount  int                  `json:"attemptCount"`
 	Usage         Usage                `json:"usage"`
+	Billing       UpstreamBilling      `json:"upstreamBilling"`
 	CostMicro     *int64               `json:"costMicro"`
 	CostSource    string               `json:"costSource"`
 	ReservedMicro int64                `json:"reservedMicro"`
@@ -112,6 +115,7 @@ type ProxyRequest struct {
 }
 
 type ProxyAttempt struct {
+	UpstreamProtocol  string          `json:"upstreamProtocol"`
 	RequestID         string          `json:"requestId"`
 	Sequence          int             `json:"sequence"`
 	SiteID            int64           `json:"siteId"`
@@ -133,9 +137,61 @@ type ProxyAttempt struct {
 	UpstreamRequestID string          `json:"upstreamRequestId"`
 	ResponseBytes     int64           `json:"responseBytes"`
 	Usage             Usage           `json:"usage"`
+	Billing           UpstreamBilling `json:"upstreamBilling"`
 	CostMicro         *int64          `json:"costMicro"`
 	CostSource        string          `json:"costSource"`
 	Decision          GatewayDecision `json:"decision"`
+}
+
+// UpstreamBilling is an exact-ID reconciliation result from the provider's
+// own usage ledger. USD amounts stay decimal strings to preserve source precision.
+type UpstreamBilling struct {
+	Status         string  `json:"status"` // not_applicable, pending, matched, paused, expired
+	Source         string  `json:"source"` // sub2api_usage_log
+	RequestID      string  `json:"requestId"`
+	MatchedAt      string  `json:"matchedAt"`
+	Input          *int64  `json:"input"`
+	Output         *int64  `json:"output"`
+	CacheRead      *int64  `json:"cacheRead"`
+	CacheCreation  *int64  `json:"cacheCreation"`
+	ActualCostUSD  *string `json:"actualCostUsd"`
+	ListedCostUSD  *string `json:"listedCostUsd"`
+	QuotaUnits     *int64  `json:"quotaUnits"`
+	CostSource     string  `json:"costSource"` // actual_cost or quota_derived
+	ReconcileError string  `json:"reconcileError"`
+	NextAttemptAt  string  `json:"nextAttemptAt"`
+}
+
+type BillingSyncAccount struct {
+	AccountReads  int    `json:"accountReads"`
+	OriginReads   int    `json:"originReads"`
+	PageSize      int    `json:"pageSize"`
+	SiteID        int64  `json:"siteId"`
+	SiteName      string `json:"siteName"`
+	AccountID     int64  `json:"accountId"`
+	AccountName   string `json:"accountName"`
+	Pending       int    `json:"pending"`
+	Matched       int    `json:"matched"`
+	Paused        int    `json:"paused"`
+	LastPageAt    string `json:"lastPageAt"`
+	NextAllowedAt string `json:"nextAllowedAt"`
+	CooldownUntil string `json:"cooldownUntil"`
+	LastError     string `json:"lastError"`
+}
+
+type Sub2APIUsageRecord struct {
+	ID            int64
+	RequestID     string
+	Model         string
+	CreatedAt     string
+	Input         *int64
+	Output        *int64
+	CacheRead     *int64
+	CacheCreation *int64
+	ActualCostUSD *string
+	ListedCostUSD *string
+	QuotaUnits    *int64
+	RequestTimeMs *int64
 }
 
 type RequestDetail struct {

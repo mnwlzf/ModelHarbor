@@ -218,13 +218,13 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 	seen := map[int64]bool{}
 	for i := range v.Channels {
 		c := &v.Channels[i]
-		protocolsValid := len(c.Protocols) <= 3
+		protocolsValid := len(c.Protocols) <= 4
 		if len(c.Protocols) == 0 {
 			c.Protocols = []string{c.Protocol}
 		}
 		ps := map[string]bool{}
 		for _, p := range c.Protocols {
-			if ps[p] || p != "chat" && p != "messages" && p != "responses" {
+			if ps[p] || p != "chat" && p != "messages" && p != "responses" && p != "gemini" {
 				protocolsValid = false
 			}
 			ps[p] = true
@@ -338,7 +338,7 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Protocol != "chat" && in.Protocol != "messages" && in.Protocol != "responses" || in.Input < 0 || in.Input > 20000000 || in.Output < 1 || in.Output > 1000000 {
+	if in.Protocol != "chat" && in.Protocol != "messages" && in.Protocol != "responses" && in.Protocol != "gemini" || in.Input < 0 || in.Input > 20000000 || in.Output < 1 || in.Output > 1000000 {
 		problem(w, 400, "invalid_preview", "请选择协议及有效输入/输出 Token 上限")
 		return
 	}

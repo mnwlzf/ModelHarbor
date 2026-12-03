@@ -13,12 +13,32 @@ import (
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
+	protocolpkg "modelharbor/internal/protocol"
 	"modelharbor/internal/secure"
 )
 
 func proxyError(w http.ResponseWriter, protocol string, status int, code string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
+	if protocol == "gemini" {
+		name := "INTERNAL"
+		switch status {
+		case 400:
+			name = "INVALID_ARGUMENT"
+		case 401:
+			name = "UNAUTHENTICATED"
+		case 403:
+			name = "PERMISSION_DENIED"
+		case 404:
+			name = "NOT_FOUND"
+		case 429:
+			name = "RESOURCE_EXHAUSTED"
+		case 503:
+			name = "UNAVAILABLE"
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": status, "status": name, "message": code}})
+		return
+	}
 	if protocol == "messages" {
 		_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": code}})
 		return
@@ -28,6 +48,20 @@ func proxyError(w http.ResponseWriter, protocol string, status int, code string)
 func downstreamCredential(r *http.Request) (string, bool) {
 	bearer := r.Header.Get("Authorization")
 	key := r.Header.Get("x-api-key")
+	if google := r.Header.Get("x-goog-api-key"); google != "" {
+		if key != "" && key != google {
+			return "", false
+		}
+		key = google
+	}
+	if strings.HasPrefix(r.URL.Path, "/v1beta/") {
+		if query := r.URL.Query().Get("key"); query != "" {
+			if key != "" && key != query {
+				return "", false
+			}
+			key = query
+		}
+	}
 	if bearer != "" {
 		if !strings.HasPrefix(bearer, "Bearer ") {
 			return "", false
@@ -42,6 +76,10 @@ func downstreamCredential(r *http.Request) (string, bool) {
 }
 func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	protocol := map[string]string{"/v1/chat/completions": "chat", "/v1/messages": "messages", "/v1/responses": "responses"}[r.URL.Path]
+	geminiModel, geminiStream, isGemini := protocolpkg.GeminiPath(r.URL.Path)
+	if isGemini {
+		protocol = "gemini"
+	}
 	key, ok := downstreamCredential(r)
 	if !ok {
 		proxyError(w, protocol, 401, "invalid_api_key")
@@ -72,6 +110,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var model string
+	if isGemini {
+		payload["model"], _ = json.Marshal(geminiModel)
+		payload["stream"], _ = json.Marshal(geminiStream)
+	}
 	var stream bool
 	if json.Unmarshal(payload["model"], &model) != nil || !domain.ValidModelName(model) {
 		proxyError(w, protocol, 400, "invalid_model")
@@ -98,6 +140,30 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	output := int64(0)
 	found := false
+	if isGemini {
+		var cfg map[string]json.RawMessage
+		if payload["generationConfig"] != nil {
+			if json.Unmarshal(payload["generationConfig"], &cfg) != nil {
+				proxyError(w, protocol, 400, "invalid_generation_config")
+				return
+			}
+		}
+		if cfg == nil {
+			cfg = map[string]json.RawMessage{}
+		}
+		if n, ok := cfg["maxOutputTokens"]; ok {
+			if json.Unmarshal(n, &output) != nil || output < 1 || output > 1000000 {
+				proxyError(w, protocol, 400, "invalid_output_limit")
+				return
+			}
+			found = true
+		} else {
+			output = 4096
+			cfg["maxOutputTokens"] = json.RawMessage("4096")
+			payload["generationConfig"], _ = json.Marshal(cfg)
+			found = true
+		}
+	}
 	for _, name := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens"} {
 		if value := payload[name]; value != nil {
 			allowed := protocol == "chat" && (name == "max_tokens" || name == "max_completion_tokens") || protocol == "messages" && name == "max_tokens" || protocol == "responses" && name == "max_output_tokens"
@@ -259,6 +325,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		v := *candidate
+		converted, conversionErr := protocolpkg.ConvertRequest(protocol, v.UpstreamProtocol, payload)
+		if conversionErr != nil {
+			request.Status = "rejected"
+			request.HTTPStatus = 400
+			request.ErrorCode = "protocol_conversion_unsupported"
+			break
+		}
 		for _, c := range route.Channels {
 			if c.TokenID == v.Channel.TokenID && c.UpstreamModel == v.Channel.UpstreamModel {
 				excluded[c.ID] = true
@@ -295,6 +368,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		seq := request.AttemptCount + 1
 		attempt := domain.ProxyAttempt{RequestID: id, Sequence: seq, SiteID: site.ID, AccountID: account.ID, TokenID: token.ID, ChannelID: v.Channel.ID, SiteName: site.Name, AccountName: account.Name, TokenName: token.Name, UpstreamModel: v.Channel.UpstreamModel, Protocol: protocol, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Usage: domain.Usage{Source: "unknown"}, Decision: decision}
 		request.AttemptCount = seq
+		attempt.UpstreamProtocol = v.UpstreamProtocol
 		request.ReservedMicro = nextReserve
 		if err = e.Store.RecordAttemptStart(ctx, request, attempt, nextReserve); err != nil {
 			request.AttemptCount--
@@ -307,9 +381,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		totalReserve = nextReserve
-		payload["model"], _ = json.Marshal(v.Channel.UpstreamModel)
-		if protocol == "chat" && stream {
-			payload["stream_options"] = json.RawMessage("{\"include_usage\":true}")
+		converted["model"], _ = json.Marshal(v.Channel.UpstreamModel)
+		if v.UpstreamProtocol == "chat" && stream {
+			converted["stream_options"] = json.RawMessage("{\"include_usage\":true}")
 		}
 		attemptStart := time.Now()
 		priorUnknown := unknown
@@ -319,7 +393,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		request.ErrorCode = "upstream_execution_interrupted"
 		result := func() RelayResult {
 			defer e.Release(v)
-			return Relay(ctx, client, w, strings.TrimRight(site.BaseURL, "/"), secret, protocol, model, payload, stream)
+			return Relay(ctx, client, w, strings.TrimRight(site.BaseURL, "/"), secret, protocol, model, converted, stream, v.UpstreamProtocol)
 		}()
 		committed = result.Committed
 		attempt.Status = result.Status
@@ -420,6 +494,9 @@ func textCostOnly(raw []byte) bool {
 				if k == "file_id" || k == "image_url" || k == "audio" || k == "video" || k == "modalities" {
 					return false
 				}
+				if k == "inlineData" || k == "fileData" || k == "cachedContent" || k == "thoughtSignature" {
+					return false
+				}
 				if k == "tools" {
 					tools, ok := v.([]any)
 					if !ok {
@@ -431,7 +508,9 @@ func textCostOnly(raw []byte) bool {
 							return false
 						}
 						if typ, _ := obj["type"].(string); typ != "function" && typ != "custom" {
-							return false
+							if obj["functionDeclarations"] == nil && !(obj["name"] != nil && obj["input_schema"] != nil && obj["type"] == nil) {
+								return false
+							}
 						}
 					}
 				}
@@ -466,7 +545,7 @@ func (e *Engine) models(w http.ResponseWriter, r *http.Request, p domain.KeyPoli
 			continue
 		}
 		seen := false
-		for _, protocol := range []string{"chat", "messages", "responses"} {
+		for _, protocol := range []string{"chat", "messages", "responses", "gemini"} {
 			d, err := e.Plan(r.Context(), p, route, cfg, protocol, 1, 1, nil)
 			if err != nil {
 				continue

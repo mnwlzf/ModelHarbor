@@ -28,7 +28,7 @@ func (s *Store) migrateGateway() error {
 	if err := s.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	if version == 4 {
+	if version >= 4 {
 		return nil
 	}
 	tx, err := s.DB.Begin()
@@ -545,7 +545,17 @@ func (s *Store) ProxyRequestPage(ctx context.Context, page, size int, keyID int6
 		return result, err
 	}
 	rows.Close()
-	return result, tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return result, err
+	}
+	for i := range result.Items {
+		detail, err := s.ProxyRequestDetail(ctx, result.Items[i].ID)
+		if err != nil {
+			return result, err
+		}
+		result.Items[i].Billing = detail.Request.Billing
+	}
+	return result, nil
 }
 func (s *Store) ProxyRequestDetail(ctx context.Context, id string) (domain.RequestDetail, error) {
 	v := domain.RequestDetail{Attempts: []domain.ProxyAttempt{}}
@@ -571,7 +581,12 @@ func (s *Store) ProxyRequestDetail(ctx context.Context, id string) (domain.Reque
 		}
 		v.Attempts = append(v.Attempts, a)
 	}
-	return v, rows.Err()
+	if err = rows.Err(); err != nil {
+		return v, err
+	}
+	rows.Close()
+	err = s.AttachBilling(ctx, &v)
+	return v, err
 }
 func (s *Store) ChannelHistory(ctx context.Context, id int64) ([]domain.ProxyAttempt, error) {
 	rows, err := s.DB.QueryContext(ctx, "SELECT data FROM proxy_attempts WHERE channel_id=? AND status<>'running' ORDER BY rowid DESC LIMIT 100", id)

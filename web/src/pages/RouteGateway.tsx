@@ -1,12 +1,12 @@
 import {useEffect,useState} from 'react';
-import {Alert,App,Button,Card,Form,Input,InputNumber,Select,Space,Table,Tag} from 'antd';
+import {Alert,App,Button,Card,Form,Input,InputNumber,Select,Space,Table,Tag,Switch} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,money,protocolOptions,reasonText,strategies,type Route,type KeyPolicy,type GatewayDecision,type RouteGatewaySettings,type GatewayCandidate} from '../api';
 export function DecisionTable({decision}:{decision?:GatewayDecision}){
  return <Table<GatewayCandidate> rowKey={v=>v.channel.id!} size="small" pagination={false} dataSource={decision?.candidates||[]} scroll={{x:950}} columns={[
  {title:'站点 / 账号 / Key',render:(_,v)=><>{v.channel.siteName} / {v.channel.accountName}<div className="muted">{v.channel.tokenName} · {v.channel.upstreamModel}</div></>},
  {title:'资格 / 原因',render:(_,v)=><><Tag color={v.eligible?'green':'default'}>{v.eligible?'可参与':'排除'}</Tag>{reasonText(v.reason)}</>},
- {title:'实际倍率',render:(_,v)=>v.tokenSettings.effectiveRate??'未知'},
+ {title:'上游协议',dataIndex:'upstreamProtocol'},{title:'实际倍率',render:(_,v)=>v.tokenSettings.effectiveRate??'未知'},
  {title:'估算上限',render:(_,v)=>money(v.expectedMicro)},
  {title:'成功率 / 样本',render:(_,v)=><>{(v.successRate*100).toFixed(1)}% / {v.samples}<div className="muted">含冷启动先验</div></>},
  {title:'评分 / 负载',render:(_,v)=><>{v.score.toFixed(3)} / {v.inflight}<div className="muted">{v.cooldownUntil?new Date(v.cooldownUntil).toLocaleString():''}</div></>} ]}/>;
@@ -21,9 +21,9 @@ export default function RouteGateway({route}:{route:Route}){
  return api<RouteGatewaySettings>('/routes/'+route.id+'/gateway',{method:'PUT',body:JSON.stringify({...v,channels})});},onSuccess:v=>{client.setQueryData(['route-gateway',route.id],v);message.success('调度配置已保存');},onError:e=>message.error(e.message)});
  const preview=useMutation({mutationFn:(v:unknown)=>api<{decision:GatewayDecision;selected:GatewayCandidate|null}>('/routes/'+route.id+'/gateway-preview',{method:'POST',body:JSON.stringify(v)}),onSuccess:v=>{setDecision(v.decision);setSelected(v.selected)},onError:e=>message.error(e.message)});
  return <Space orientation="vertical" size={20} style={{width:'100%'}}>
- <Alert showIcon type="info" title="余额调度 · 同协议转发" description="所有策略先按优先级分层，再在当前可用层调度。均衡与轮询按站点 → 账号 → Key 分配，避免 Key 数量多的站点天然获得更多请求；暂不进行跨协议转换。"/>
+ <Alert showIcon type="info" title="余额调度 · 协议适配" description="所有策略先按优先级分层，再在当前可用层调度。均衡与轮询按站点 → 账号 → Key 分配，避免 Key 数量多的站点天然获得更多请求；可启用文本、函数工具的跨协议转换；不支持的语义明确拒绝。"/>
  {q.error&&<Alert type="error" title={q.error.message}/>}
- <Form form={form} layout="vertical" onFinish={v=>save.mutate(v)}>
+ <Form form={form} layout="vertical" onFinish={v=>save.mutate(v)}><Form.Item name="allowConversion" label="允许跨协议转换（文本 / 函数工具）" valuePropName="checked"><Switch/></Form.Item>
  <div className="form-two"><Form.Item label="默认调度策略" name="strategy" rules={[{required:true}]}><Select options={strategies}/></Form.Item><Form.Item label="最多尝试次数（含首次）" name="maxAttempts" rules={[{required:true}]}><InputNumber min={1} max={10}/></Form.Item></div>
  <Form.Item label="整个请求最长时间（秒）" name="timeoutSeconds" rules={[{required:true}]}><InputNumber min={10} max={1800}/></Form.Item>
  <Form.List name="channels">{fields=>fields.map(({key,name,...rest})=>{const c=route.channels.find(c=>c.id===q.data?.channels[name]?.channelId);return <Card key={key} size="small" style={{marginBottom:16}} title={c?c.siteName+' / '+c.accountName+' / '+c.tokenName:'候选'} extra={<Tag>{c?.upstreamModel}</Tag>}>

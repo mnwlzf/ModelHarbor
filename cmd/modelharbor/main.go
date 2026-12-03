@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"modelharbor/internal/billing"
 	"modelharbor/internal/config"
 	"modelharbor/internal/httpapi"
 	"modelharbor/internal/persistence"
@@ -95,6 +96,14 @@ func run(logger *slog.Logger) error {
 	logger.Info("ModelHarbor listening", "address", listener.Addr().String(), "dataDir", cfg.DataDir)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	billingDone := make(chan struct{})
+	go func() {
+		defer close(billingDone)
+		worker := billing.New(store)
+		worker.Logger = logger
+		worker.Run(ctx)
+	}()
+	defer func() { stop(); <-billingDone }()
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)

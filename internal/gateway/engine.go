@@ -14,6 +14,7 @@ import (
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
+	protocolpkg "modelharbor/internal/protocol"
 )
 
 type Engine struct {
@@ -135,6 +136,19 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		}
 		s, ok := settings[c.ID]
 		v := domain.GatewayCandidate{Channel: c, Settings: s, TokenSettings: ts, Eligible: true, Reason: "eligible"}
+		if supportsProtocol(s, protocol) {
+			v.UpstreamProtocol = protocol
+		} else if cfg.AllowConversion {
+			for _, p := range s.Protocols {
+				if protocolpkg.Supported(p) {
+					v.UpstreamProtocol = p
+					break
+				}
+			}
+			if v.UpstreamProtocol == "" && protocolpkg.Supported(s.Protocol) {
+				v.UpstreamProtocol = s.Protocol
+			}
+		}
 		rate := ts.EffectiveRate
 		switch {
 		case !p.Enabled || p.Revoked || p.ExpiresAt != "" && !fresh(p.ExpiresAt):
@@ -163,7 +177,7 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			v.Reason = "billing_mode_unverified"
 		case !fresh(ts.ValidUntil):
 			v.Reason = "billing_metadata_expired"
-		case !ok || !supportsProtocol(s, protocol):
+		case !ok || v.UpstreamProtocol == "":
 			v.Reason = "protocol_not_supported"
 		case excluded[c.ID]:
 			v.Reason = "already_attempted"

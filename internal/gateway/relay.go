@@ -8,11 +8,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"modelharbor/internal/domain"
+	protocolpkg "modelharbor/internal/protocol"
 )
 
 type RelayResult struct {
@@ -51,9 +53,28 @@ func NewHTTPClient() *http.Client {
 // Relay never copies caller authentication/cookies or raw error bodies upstream/downstream.
 // No retries after headers/content have been committed. Network outcome is unknown
 // unless an explicit HTTP rejection below authorizes another attempt.
-func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base, key, protocol, publicModel string, payload map[string]json.RawMessage, stream bool) RelayResult {
+func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base, key, protocol, publicModel string, payload map[string]json.RawMessage, stream bool, upstream ...string) RelayResult {
+	target := protocol
+	if len(upstream) > 0 {
+		target = upstream[0]
+	}
 	result := RelayResult{Status: "outcome_unknown", Code: "upstream_transport_unknown", Usage: domain.Usage{Source: "unknown"}}
-	endpoint := map[string]string{"chat": "/v1/chat/completions", "messages": "/v1/messages", "responses": "/v1/responses"}[protocol]
+	endpoint := map[string]string{"chat": "/v1/chat/completions", "messages": "/v1/messages", "responses": "/v1/responses"}[target]
+	if target == "gemini" {
+		var model string
+		_ = json.Unmarshal(payload["model"], &model)
+		endpoint = "/v1beta/models/" + url.PathEscape(model) + ":generateContent"
+		if stream {
+			endpoint = "/v1beta/models/" + url.PathEscape(model) + ":streamGenerateContent?alt=sse"
+		}
+		copyPayload := map[string]json.RawMessage{}
+		for k, v := range payload {
+			if k != "model" && k != "stream" {
+				copyPayload[k] = v
+			}
+		}
+		payload = copyPayload
+	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		result.Status = "invalid_request"
@@ -66,9 +87,13 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
-	if protocol == "messages" {
+	if target == "messages" {
 		req.Header.Set("x-api-key", key)
 		req.Header.Set("anthropic-version", "2023-06-01")
+	}
+	if target == "gemini" {
+		req.Header.Del("Authorization")
+		req.Header.Set("x-goog-api-key", key)
 	}
 	if stream {
 		req.Header.Set("Accept", "text/event-stream")
@@ -124,6 +149,9 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		return result
 	}
 	if stream {
+		if target != protocol || target == "gemini" {
+			return relayConvertedStream(ctx, w, response, result, target, protocol, publicModel, start)
+		}
 		return relayStream(ctx, w, response, result, protocol, publicModel, start)
 	}
 	body, err := io.ReadAll(io.LimitReader(response.Body, 32*1024*1024+1))
@@ -140,9 +168,9 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		result.Code = "upstream_error_envelope"
 		return result
 	}
-	result.Usage = ParseUsage(body, protocol, result.Usage)
+	result.Usage = ParseUsage(body, target, result.Usage)
 	validEnvelope := false
-	switch protocol {
+	switch target {
 	case "chat":
 		var choices []json.RawMessage
 		validEnvelope = json.Unmarshal(object["choices"], &choices) == nil && choices != nil
@@ -155,22 +183,37 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		var obj string
 		_ = json.Unmarshal(object["object"], &obj)
 		validEnvelope = obj == "response"
+	case "gemini":
+		var candidates []json.RawMessage
+		validEnvelope = json.Unmarshal(object["candidates"], &candidates) == nil && len(candidates) > 0
 	}
 	if !validEnvelope {
 		result.Code = "upstream_invalid_envelope"
 		return result
 	}
-	if protocol == "responses" {
+	if target == "responses" {
 		var status string
 		_ = json.Unmarshal(object["status"], &status)
-		if status != "completed" {
+		if status != "completed" && status != "incomplete" {
 			result.Code = "upstream_response_failed"
 			return result
 		}
 	}
-	result.Usage = ParseUsage(body, protocol, result.Usage)
+	if target != protocol {
+		converted, err := protocolpkg.ConvertResponse(target, protocol, publicModel, body)
+		if err != nil {
+			result.Code = "upstream_response_conversion_failed"
+			return result
+		}
+		body = converted
+		object = nil
+		_ = json.Unmarshal(body, &object)
+	}
 	if _, ok := object["model"]; ok {
 		object["model"], _ = json.Marshal(publicModel)
+	}
+	if target == "gemini" && protocol == "gemini" {
+		object["modelVersion"], _ = json.Marshal(publicModel)
 	}
 	body, _ = json.Marshal(object)
 	w.Header().Set("Content-Type", "application/json")
@@ -239,13 +282,13 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			if protocol == "messages" && typ == "message_start" {
 				recognized = true
 			}
-			if protocol == "responses" && (typ == "response.created" || typ == "response.completed") {
+			if protocol == "responses" && (typ == "response.created" || typ == "response.completed" || typ == "response.incomplete") {
 				recognized = true
 			}
-			if typ == "error" || typ == "response.failed" || typ == "response.incomplete" || obj["error"] != nil {
+			if typ == "error" || typ == "response.failed" || obj["error"] != nil {
 				streamError = true
 			}
-			if protocol == "messages" && typ == "message_stop" || protocol == "responses" && typ == "response.completed" {
+			if protocol == "messages" && typ == "message_stop" || protocol == "responses" && (typ == "response.completed" || typ == "response.incomplete") {
 				terminal = true
 			}
 			result.Usage = ParseUsage([]byte(data), protocol, result.Usage)
@@ -347,6 +390,41 @@ func ParseUsage(raw []byte, protocol string, previous domain.Usage) domain.Usage
 	if json.Unmarshal(raw, &object) != nil {
 		return previous
 	}
+	if protocol == "gemini" {
+		var u map[string]json.RawMessage
+		if json.Unmarshal(object["usageMetadata"], &u) != nil {
+			return previous
+		}
+		read := func(k string) *int64 {
+			var n int64
+			if u[k] == nil || string(u[k]) == "null" || json.Unmarshal(u[k], &n) != nil || n < 0 || n > 1000000000 {
+				return nil
+			}
+			return &n
+		}
+		in, out, cached := read("promptTokenCount"), read("candidatesTokenCount"), read("cachedContentTokenCount")
+		if in != nil {
+			if cached != nil && *cached <= *in {
+				v := *in - *cached
+				in = &v
+			}
+			previous.Input = in
+		}
+		if cached != nil {
+			previous.CacheRead = cached
+		}
+		if out != nil {
+			if thoughts := read("thoughtsTokenCount"); thoughts != nil {
+				v := *out + *thoughts
+				out = &v
+			}
+			previous.Output = out
+		}
+		if in != nil || out != nil {
+			previous.Source = "upstream_reported"
+		}
+		return previous
+	}
 	var typ string
 	_ = json.Unmarshal(object["type"], &typ)
 	if protocol == "messages" && object["message"] != nil {
@@ -371,7 +449,7 @@ func ParseUsage(raw []byte, protocol string, previous domain.Usage) domain.Usage
 			return nil
 		}
 		var value int64
-		if json.Unmarshal(raw, &value) != nil || value < 0 || value > 1000000000 {
+		if string(raw) == "null" || json.Unmarshal(raw, &value) != nil || value < 0 || value > 1000000000 {
 			return nil
 		}
 		return &value
@@ -393,6 +471,17 @@ func ParseUsage(raw []byte, protocol string, previous domain.Usage) domain.Usage
 		if v := read("cache_creation_input_tokens"); v != nil {
 			previous.CacheWrite = v
 		}
+		if previous.CacheWrite == nil {
+			var details map[string]json.RawMessage
+			if json.Unmarshal(usage["cache_creation"], &details) == nil {
+				var a, b int64
+				av, bv := details["ephemeral_5m_input_tokens"], details["ephemeral_1h_input_tokens"]
+				if av != nil && bv != nil && string(av) != "null" && string(bv) != "null" && json.Unmarshal(av, &a) == nil && json.Unmarshal(bv, &b) == nil && a >= 0 && b >= 0 && a+b <= 1000000000 {
+					v := a + b
+					previous.CacheWrite = &v
+				}
+			}
+		}
 	} else {
 		detailsName := "input_tokens_details"
 		if protocol == "chat" {
@@ -401,7 +490,7 @@ func ParseUsage(raw []byte, protocol string, previous domain.Usage) domain.Usage
 		var details map[string]json.RawMessage
 		if in != nil && json.Unmarshal(usage[detailsName], &details) == nil {
 			var cached int64
-			if json.Unmarshal(details["cached_tokens"], &cached) == nil && cached >= 0 && previous.Input != nil && cached <= *previous.Input {
+			if details["cached_tokens"] != nil && string(details["cached_tokens"]) != "null" && json.Unmarshal(details["cached_tokens"], &cached) == nil && cached >= 0 && previous.Input != nil && cached <= *previous.Input {
 				previous.CacheRead = &cached
 				uncached := *previous.Input - cached
 				previous.Input = &uncached
