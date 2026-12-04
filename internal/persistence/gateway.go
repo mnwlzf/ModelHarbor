@@ -179,28 +179,72 @@ func (s *Store) SetTokenGatewaySettings(ctx context.Context, id int64, v domain.
 	return err
 }
 func (s *Store) RouteGatewaySettings(ctx context.Context, r domain.Route) (domain.RouteGatewaySettings, error) {
-	var v domain.RouteGatewaySettings
-	var raw string
-	err := s.DB.QueryRowContext(ctx, "SELECT settings FROM route_gateway_settings WHERE route_id=?", r.ID).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
-		v = domain.RouteGatewaySettings{Strategy: r.Strategy, MaxAttempts: 3, TimeoutSeconds: 180, Channels: []domain.ChannelGatewaySettings{}}
-		for _, c := range r.Channels {
-			v.Channels = append(v.Channels, domain.ChannelGatewaySettings{ChannelID: c.ID, Protocol: "chat", Weight: 1})
+	routes, err := s.Routes(ctx)
+	if err != nil {
+		return domain.RouteGatewaySettings{}, err
+	}
+	for _, current := range routes {
+		if current.ID == r.ID {
+			return *current.Gateway, nil
 		}
-		return v, nil
 	}
-	if err == nil {
-		err = json.Unmarshal([]byte(raw), &v)
-	}
-	return v, err
+	return domain.RouteGatewaySettings{}, sql.ErrNoRows
 }
 func (s *Store) SetRouteGatewaySettings(ctx context.Context, id int64, v domain.RouteGatewaySettings) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var version int64
+	if err = tx.QueryRowContext(ctx, `SELECT version FROM routes WHERE id=? AND deleted_at=''`, id).Scan(&version); err != nil {
+		return err
+	}
+	if v.Version < 1 || version != v.Version {
+		return ErrRouteConflict
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM route_channels WHERE route_id=? AND retired=0`, id)
+	if err != nil {
+		return err
+	}
+	known := map[int64]bool{}
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		known[id] = true
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	if len(v.Channels) != len(known) {
+		return ErrRouteConflict
+	}
+	for _, c := range v.Channels {
+		if !known[c.ChannelID] {
+			return ErrRouteConflict
+		}
+		delete(known, c.ChannelID)
+	}
+	if !routeStrategyValid(v.Strategy) {
+		return ErrRouteChannel
+	}
+	v.Version = 0
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, "INSERT INTO route_gateway_settings(route_id,settings) VALUES(?,?) ON CONFLICT(route_id) DO UPDATE SET settings=excluded.settings", id, string(raw))
-	return err
+	if _, err = tx.ExecContext(ctx, `INSERT INTO route_gateway_settings(route_id,settings) VALUES(?,?) ON CONFLICT(route_id) DO UPDATE SET settings=excluded.settings`, id, string(raw)); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE routes SET scheduling_strategy=?,version=version+1 WHERE id=?`, v.Strategy, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) BeginProxyRequest(ctx context.Context, v domain.ProxyRequest) error {
@@ -617,8 +661,27 @@ func (s *Store) Cooldown(ctx context.Context, scope string) (string, string, err
 	return until, reason, err
 }
 func (s *Store) SetCooldown(ctx context.Context, scope, reason string, until time.Time) error {
-	_, err := s.DB.ExecContext(ctx, "INSERT INTO gateway_cooldowns(scope,until_at,reason) VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET until_at=excluded.until_at,reason=excluded.reason", scope, until.UTC().Format(time.RFC3339Nano), reason)
-	return err
+	// Serialize compare/write rather than comparing RFC3339 strings: fractional
+	// second precision may differ in existing records. A later temporary failure
+	// must not shorten an active Retry-After or authentication cooldown.
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var previous string
+	err = tx.QueryRowContext(ctx, "SELECT until_at FROM gateway_cooldowns WHERE scope=?", scope).Scan(&previous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if existing, e := time.Parse(time.RFC3339Nano, previous); e == nil && existing.After(until) {
+		return tx.Commit()
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO gateway_cooldowns(scope,until_at,reason) VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET until_at=excluded.until_at,reason=excluded.reason", scope, until.UTC().Format(time.RFC3339Nano), reason)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) AccountManagementCredential(ctx context.Context, id int64) (string, error) {

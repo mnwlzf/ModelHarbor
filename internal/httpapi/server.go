@@ -91,9 +91,13 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /tokens/{id}/probe-targets", s.probeTargets)
 	admin.HandleFunc("GET /routes", s.routes)
 	admin.HandleFunc("POST /routes", s.createRoute)
+	admin.HandleFunc("PUT /routes/{id}", s.updateRoute)
+	admin.HandleFunc("PATCH /routes/{id}", s.changeRouteState)
+	admin.HandleFunc("DELETE /routes/{id}", s.deleteRoute)
 	admin.HandleFunc("POST /routes/{id}/preview", s.preview)
 	admin.HandleFunc("GET /sync-jobs", s.jobs)
 	admin.HandleFunc("GET /billing-sync", s.billingStatus)
+	admin.HandleFunc("GET /accounts/{id}/billing-scopes", s.billingScopes)
 	admin.HandleFunc("POST /accounts/{id}/billing-resume", s.resumeBilling)
 	admin.HandleFunc("PUT /accounts/{id}/billing-options", s.billingOptions)
 	admin.HandleFunc("PUT /accounts/{id}/credential", s.managementCredential)
@@ -106,6 +110,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /routes/{id}/gateway", s.routeGateway)
 	admin.HandleFunc("PUT /routes/{id}/gateway", s.routeGateway)
 	admin.HandleFunc("POST /routes/{id}/gateway-preview", s.gatewayPreview)
+	admin.HandleFunc("GET /routes/{id}/health", s.routeHealth)
+	admin.HandleFunc("POST /routes/{id}/cooldown-reset", s.resetRouteCooldown)
 	admin.HandleFunc("GET /requests", s.proxyRequests)
 	admin.HandleFunc("GET /requests/{id}", s.proxyDetail)
 	mux.Handle("/api/v1/admin/", http.StripPrefix("/api/v1/admin", s.auth(admin)))
@@ -563,6 +569,7 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 		Name     string `json:"name"`
 		Strategy string `json:"strategy"`
 		Channels []struct {
+			Disabled      bool   `json:"disabled"`
 			TokenID       int64  `json:"tokenId"`
 			UpstreamModel string `json:"upstreamModel"`
 			Priority      int    `json:"priority"`
@@ -572,7 +579,7 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
-	if !modelName.MatchString(in.Name) || in.Strategy != "priority" && in.Strategy != "round_robin" || len(in.Channels) == 0 || len(in.Channels) > 100 {
+	if !modelName.MatchString(in.Name) || !gateway.StrategyValid(in.Strategy) || len(in.Channels) == 0 || len(in.Channels) > 100 {
 		problem(w, 400, "invalid_route", "请填写有效的模型名、策略及 1–100 个候选")
 		return
 	}
@@ -600,7 +607,7 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		seen[key] = true
-		v.Channels = append(v.Channels, domain.Channel{TokenID: c.TokenID, UpstreamModel: c.UpstreamModel, Priority: c.Priority})
+		v.Channels = append(v.Channels, domain.Channel{TokenID: c.TokenID, UpstreamModel: c.UpstreamModel, Priority: c.Priority, Disabled: c.Disabled})
 	}
 	existing, e := s.Store.Routes(r.Context())
 	if e != nil {
@@ -614,15 +621,11 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	id, e := s.Store.CreateRoute(r.Context(), v)
-	if errors.Is(e, persistence.ErrModelDisabled) {
-		problem(w, 400, "model_disabled", "该 Key 的模型已手动禁用")
-		return
-	}
 	if e != nil {
-		s.internal(w, e)
+		s.routeWriteError(w, e)
 		return
 	}
-	write(w, 201, map[string]int64{"id": id})
+	write(w, 201, map[string]int64{"id": id, "version": 1})
 }
 func fmtChannel(id int64, model string) string { return strconv.FormatInt(id, 10) + ":" + model }
 func (s *Server) preview(w http.ResponseWriter, r *http.Request) {

@@ -190,11 +190,7 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" {
-		v, err := s.Store.RouteGatewaySettings(r.Context(), route)
-		if err != nil {
-			s.internal(w, err)
-			return
-		}
+		v := *route.Gateway
 		for i := range v.Channels {
 			if len(v.Channels[i].Protocols) == 0 && v.Channels[i].Protocol != "" {
 				v.Channels[i].Protocols = []string{v.Channels[i].Protocol}
@@ -205,6 +201,14 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 	}
 	var v domain.RouteGatewaySettings
 	if !decode(w, r, &v) {
+		return
+	}
+	if v.Version < 1 {
+		problem(w, 400, "route_version_required", "请先加载路由配置后再保存")
+		return
+	}
+	if v.Version != route.Version {
+		s.routeWriteError(w, persistence.ErrRouteConflict)
 		return
 	}
 	if !gateway.StrategyValid(v.Strategy) || v.MaxAttempts < 1 || v.MaxAttempts > 10 || v.TimeoutSeconds < 10 || v.TimeoutSeconds > 1800 || len(v.Channels) != len(route.Channels) {
@@ -238,9 +242,10 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 		c.PriceSource = "manual_final"
 	}
 	if err = s.Store.SetRouteGatewaySettings(r.Context(), id, v); err != nil {
-		s.internal(w, err)
+		s.routeWriteError(w, err)
 		return
 	}
+	v.Version++
 	write(w, 200, v)
 }
 func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
@@ -330,10 +335,11 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		KeyID    int64  `json:"keyId"`
-		Protocol string `json:"protocol"`
-		Input    int64  `json:"input"`
-		Output   int64  `json:"output"`
+		KeyID              int64   `json:"keyId"`
+		Protocol           string  `json:"protocol"`
+		Input              int64   `json:"input"`
+		Output             int64   `json:"output"`
+		ExcludedChannelIDs []int64 `json:"excludedChannelIds"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -354,12 +360,24 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, route := range routes {
 		if route.ID == id {
-			cfg, err := s.Store.RouteGatewaySettings(r.Context(), route)
-			if err != nil {
-				s.internal(w, err)
+			excluded := map[int64]bool{}
+			known := map[int64]bool{}
+			for _, c := range route.Channels {
+				known[c.ID] = true
+			}
+			if len(in.ExcludedChannelIDs) > 100 {
+				problem(w, 400, "invalid_preview_exclusions", "模拟排除候选过多")
 				return
 			}
-			decision, err := s.Gateway.Plan(r.Context(), p, route, cfg, in.Protocol, in.Input, in.Output, nil)
+			for _, id := range in.ExcludedChannelIDs {
+				if !known[id] || excluded[id] {
+					problem(w, 400, "invalid_preview_exclusions", "模拟排除包含不存在或重复的候选")
+					return
+				}
+				excluded[id] = true
+			}
+			cfg := *route.Gateway
+			decision, err := s.Gateway.Plan(r.Context(), p, route, cfg, in.Protocol, in.Input, in.Output, excluded)
 			if err != nil {
 				s.internal(w, err)
 				return

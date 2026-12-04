@@ -14,6 +14,9 @@ func Explain(route domain.Route) domain.Decision {
 		case !route.Enabled:
 			v.Eligible = false
 			v.Reason = "路由已停用"
+		case c.Disabled:
+			v.Eligible = false
+			v.Reason = "此路由候选已停用"
 		case !c.SiteEnabled:
 			v.Eligible = false
 			v.Reason = "站点已停用"

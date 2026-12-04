@@ -138,11 +138,14 @@ func TestTimeOrderingUsesTimeBeforeIDAndDeletedBoundaryIsApproximate(t *testing.
 	if err := s.ApplyBillingPage(ctx, task, []domain.Sub2APIUsageRecord{newer, r2}, 2, now); err != nil {
 		t.Fatal(err)
 	}
-	if n := billingCount(t, s, `SELECT checkpoint_id FROM billing_tasks`); n != 11 {
-		t.Fatal(n)
+	if n := billingCount(t, s, `SELECT checkpoint_id FROM billing_tasks`); n != 10 {
+		t.Fatal("missing boundary advanced committed checkpoint", n)
 	}
 	if n := billingCount(t, s, `SELECT approximate FROM billing_tasks`); n != 1 {
 		t.Fatal("deleted boundary not marked approximate")
+	}
+	if n := billingCount(t, s, `SELECT COUNT(*) FROM billing_tasks WHERE last_error='checkpoint_missing' AND scan_count=1 AND next_at=?`, now.Add(30*time.Minute).Unix()); n != 1 {
+		t.Fatal("missing boundary was certified or not backed off")
 	}
 }
 
@@ -248,7 +251,7 @@ func TestDuplicateProviderRequestIDsCannotChooseFirstRow(t *testing.T) {
 	}
 }
 
-func TestWorkerDescendingPagesRespectFiveMinuteGate(t *testing.T) {
+func TestWorkerContinuesWithinRoundAndWaitsFiveMinutesAfterCompletion(t *testing.T) {
 	calls := []int{}
 	s, w, _, _ := fixture(t, func(rw http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -276,13 +279,13 @@ func TestWorkerDescendingPagesRespectFiveMinuteGate(t *testing.T) {
 	if n := billingCount(t, s, `SELECT checkpoint_id FROM billing_tasks`); n != 0 {
 		t.Fatal(n)
 	}
-	if err := w.Tick(ctx, now.Add(3*time.Minute)); err != nil {
+	if err := w.Tick(ctx, now.Add(2*time.Minute+59*time.Second)); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 1 {
-		t.Fatal("five-minute gate bypass", calls)
+		t.Fatal("one-minute continuation gate bypass", calls)
 	}
-	if err := w.Tick(ctx, now.Add(8*time.Minute)); err != nil {
+	if err := w.Tick(ctx, now.Add(3*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 2 || calls[1] != 2 {
@@ -291,7 +294,13 @@ func TestWorkerDescendingPagesRespectFiveMinuteGate(t *testing.T) {
 	if n := billingCount(t, s, `SELECT checkpoint_id FROM billing_tasks`); n != 25 {
 		t.Fatal(n)
 	}
-	if err := w.Tick(ctx, now.Add(14*time.Minute)); err != nil {
+	if err := w.Tick(ctx, now.Add(7*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 {
+		t.Fatal("started next sweep before five-minute interval", calls)
+	}
+	if err := w.Tick(ctx, now.Add(8*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	if len(calls) != 3 || calls[2] != 1 {
@@ -346,7 +355,7 @@ func TestTwentyNewRowsRepeatWholePageWithoutEndingUnfinishedSweep(t *testing.T) 
 	}
 }
 
-func TestPeriodicLookbackFetchesOneExtraPageWithoutPrematureCheckpoint(t *testing.T) {
+func TestExactCheckpointStopsWithoutPeriodicExtraPage(t *testing.T) {
 	s, _, _, _ := fixture(t, func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected network") })
 	ctx := context.Background()
 	now := time.Date(2026, 12, 3, 9, 31, 0, 0, time.UTC)
@@ -358,25 +367,14 @@ func TestPeriodicLookbackFetchesOneExtraPageWithoutPrematureCheckpoint(t *testin
 	if err := s.ApplyBillingPage(ctx, billingTask(t, s, now.Add(2*time.Minute)), []domain.Sub2APIUsageRecord{usageRecord(5, "client:five"), usageRecord(3, "client:three")}, 3, now); err != nil {
 		t.Fatal(err)
 	}
-	if n := billingCount(t, s, `SELECT checkpoint_id FROM billing_tasks`); n != 3 {
-		t.Fatal("lookback advanced early")
-	}
-	if n := billingCount(t, s, `SELECT lookback FROM billing_tasks`); n != 1 {
-		t.Fatal("missing persistent lookback")
-	}
-	now = now.Add(6 * time.Minute)
-	if err := s.ApplyBillingPage(ctx, billingTask(t, s, now), []domain.Sub2APIUsageRecord{usageRecord(2, "client:target-id")}, 3, now); err != nil {
-		t.Fatal(err)
-	}
 	if n := billingCount(t, s, `SELECT checkpoint_id FROM billing_tasks`); n != 5 {
-		t.Fatal(n)
+		t.Fatal("exact boundary not committed")
 	}
 	if n := billingCount(t, s, `SELECT lookback FROM billing_tasks`); n != 0 {
-		t.Fatal("lookback did not end")
+		t.Fatal("extra older read scheduled after exact hit")
 	}
-	b, err := s.AttemptBilling(ctx, "local-request", 1)
-	if err != nil || b.Status != "matched" {
-		t.Fatal(b, err)
+	if n := billingCount(t, s, `SELECT COUNT(*) FROM billing_tasks WHERE page=1 AND scan_count=12 AND next_at=?`, now.Add(5*time.Minute).Unix()); n != 1 {
+		t.Fatal("next sweep not scheduled after completion")
 	}
 }
 

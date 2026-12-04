@@ -195,11 +195,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		proxyError(w, protocol, 403, "model_not_allowed")
 		return
 	}
-	cfg, err := e.Store.RouteGatewaySettings(r.Context(), route)
-	if err != nil {
-		proxyError(w, protocol, 503, "storage_unavailable")
-		return
-	}
+	cfg := *route.Gateway
 	if cfg.MaxAttempts < 1 || cfg.MaxAttempts > 10 || cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 1800 || !StrategyValid(cfg.Strategy) {
 		proxyError(w, protocol, 503, "invalid_route_configuration")
 		return
@@ -284,18 +280,39 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			request.ErrorCode = "routing_unavailable"
 			break
 		}
+		live := map[int64]domain.Channel{}
+		routeFound := false
 		for _, v := range refreshed {
 			if v.ID == route.ID {
-				route = v
+				routeFound = true
+				route.Enabled = v.Enabled
+				for _, c := range v.Channels {
+					live[c.ID] = c
+				}
 				break
 			}
 		}
-		cfgNow, err := e.Store.RouteGatewaySettings(ctx, route)
-		if err != nil {
-			request.ErrorCode = "routing_unavailable"
-			break
+		if !routeFound {
+			route.Enabled = false
 		}
-		decision, err = e.Plan(ctx, policy, route, cfgNow, protocol, input, output, excluded)
+		// Pin model mappings, priority, pricing and strategy to the admission
+		// snapshot. Immediate safety disables/removals can only narrow this pool;
+		// newly added channels never join an already admitted request.
+		for i := range route.Channels {
+			c := &route.Channels[i]
+			current, exists := live[c.ID]
+			if !exists {
+				c.Disabled = true
+				continue
+			}
+			c.Disabled = c.Disabled || current.Disabled
+			c.SiteEnabled = current.SiteEnabled
+			c.AccountEnabled = current.AccountEnabled
+			c.TokenEnabled = current.TokenEnabled
+			c.HasKey = current.HasKey
+			c.ModelDisabled = current.ModelDisabled
+		}
+		decision, err = e.Plan(ctx, policy, route, cfg, protocol, input, output, excluded)
 		if err != nil {
 			request.ErrorCode = "routing_unavailable"
 			break
@@ -530,10 +547,7 @@ func (e *Engine) models(w http.ResponseWriter, r *http.Request, p domain.KeyPoli
 		if !route.Enabled || !contains(p.RouteIDs, route.ID) {
 			continue
 		}
-		cfg, err := e.Store.RouteGatewaySettings(r.Context(), route)
-		if err != nil {
-			continue
-		}
+		cfg := *route.Gateway
 		seen := false
 		for _, protocol := range []string{"chat", "messages", "responses", "gemini"} {
 			d, err := e.Plan(r.Context(), p, route, cfg, protocol, 1, 1, nil)

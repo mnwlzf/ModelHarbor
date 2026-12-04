@@ -148,7 +148,8 @@ func (s *Store) DueBillingTasks(ctx context.Context, now time.Time) ([]BillingTa
  t.checkpoint_time,t.checkpoint_id,t.head_time,t.head_id,t.tail_time,t.tail_id,t.cursor_version,t.approximate,t.lookback
  FROM billing_tasks t JOIN billing_pending p ON p.account_id=t.account_id AND p.model=t.model AND (p.day=t.day OR p.day=date(t.day,'-1 day'))
  JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id
- WHERE (p.status='pending' OR t.active_until>?) AND t.next_at<=? AND s.enabled=1 AND a.enabled=1 GROUP BY t.account_id,t.model,t.day ORDER BY t.next_at,t.account_id,t.model,t.day LIMIT 30`, now.Unix(), now.Unix())
+ WHERE (p.status='pending' OR t.active_until>? OR t.head_id>0) AND t.next_at<=? AND s.enabled=1 AND a.enabled=1 GROUP BY t.account_id,t.model,t.day
+ ORDER BY CASE WHEN t.page>1 OR t.head_id>0 THEN 0 ELSE 1 END,t.next_at,t.account_id,t.model,t.day LIMIT 30`, now.Unix(), now.Unix())
 	if err != nil {
 		return nil, err
 	}
@@ -218,11 +219,11 @@ func (s *Store) ReserveBillingRead(ctx context.Context, t BillingTask, now time.
 	if _, err = tx.ExecContext(ctx, "INSERT INTO billing_reads(origin,account_id,at) VALUES(?,?,?)", t.Origin, t.AccountID, now.Unix()); err != nil {
 		return false, err
 	}
-	for i, scope := range scopes {
+	// Five minutes separates completed sweeps, not pages. Both persistent
+	// gates space continuation reads by at least a minute plus jitter; hourly
+	// budgets and defense cooldowns still apply to every individual page.
+	for _, scope := range scopes {
 		gap := time.Minute
-		if i == 1 {
-			gap = 5 * time.Minute
-		}
 		if _, err = tx.ExecContext(ctx, "UPDATE billing_gates SET next_at=? WHERE scope=?", now.Add(gap+jitter).Unix(), scope); err != nil {
 			return false, err
 		}
@@ -440,7 +441,7 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 			return nil, err
 		}
 		var boundary int64
-		if err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN page>1 THEN 1 ELSE 0 END),0),COALESCE(SUM(approximate),0),COALESCE(MAX(checkpoint_time),0) FROM billing_tasks WHERE account_id=?`, v.AccountID).Scan(&v.ScanningScopes, &v.ApproximateScopes, &boundary); err != nil {
+		if err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN page>1 OR head_id>0 THEN 1 ELSE 0 END),0),COALESCE(SUM(approximate),0),COALESCE(MAX(checkpoint_time),0) FROM billing_tasks WHERE account_id=?`, v.AccountID).Scan(&v.ScanningScopes, &v.ApproximateScopes, &boundary); err != nil {
 			return nil, err
 		}
 		if boundary > 0 {
@@ -466,6 +467,9 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 			v.LastPageAt = time.Unix(last, 0).UTC().Format(time.RFC3339)
 		}
 		next, cooldown := int64(0), int64(0)
+		if err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(MIN(next_at),0) FROM billing_tasks t WHERE account_id=? AND (active_until>? OR head_id>0 OR EXISTS(SELECT 1 FROM billing_pending p WHERE p.account_id=t.account_id AND p.model=t.model AND p.day=t.day AND p.status='pending'))`, v.AccountID, time.Now().Unix()).Scan(&next); err != nil {
+			return nil, err
+		}
 		for _, scope := range []string{"origin:" + origins[i], fmt.Sprintf("account:%d", v.AccountID)} {
 			var n, c int64
 			var p int

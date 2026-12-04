@@ -47,6 +47,8 @@ type AccountToken struct {
 }
 
 type Channel struct {
+	Disabled       bool   `json:"disabled"`
+	Position       int    `json:"position"`
 	ID             int64  `json:"id"`
 	TokenID        int64  `json:"tokenId"`
 	AccountID      int64  `json:"accountId"`
@@ -65,11 +67,13 @@ type Channel struct {
 }
 
 type Route struct {
-	ID       int64     `json:"id"`
-	Name     string    `json:"name"`
-	Strategy string    `json:"strategy"`
-	Enabled  bool      `json:"enabled"`
-	Channels []Channel `json:"channels"`
+	Version  int64                 `json:"version"`
+	Gateway  *RouteGatewaySettings `json:"-"`
+	ID       int64                 `json:"id"`
+	Name     string                `json:"name"`
+	Strategy string                `json:"strategy"`
+	Enabled  bool                  `json:"enabled"`
+	Channels []Channel             `json:"channels"`
 }
 
 type TokenModel struct {

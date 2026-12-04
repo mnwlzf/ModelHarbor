@@ -133,12 +133,20 @@ func TestConversionDisabledAndUnsupportedFieldsNeverCallUpstream(t *testing.T) {
 		cfg.Channels[i].Protocol = "chat"
 		cfg.Channels[i].Protocols = []string{"chat"}
 	}
-	_ = e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg)
+	if err := e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg); err != nil {
+		t.Fatal(err)
+	}
 	if w := invoke(e, key, "/v1/messages", `{"model":"public","max_tokens":32,"messages":[{"role":"user","content":"hello"}]}`); w.Code != 503 {
 		t.Fatal(w.Code, w.Body.String())
 	}
+	cfg, err := e.Store.RouteGatewaySettings(context.Background(), route)
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg.AllowConversion = true
-	_ = e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg)
+	if err := e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg); err != nil {
+		t.Fatal(err)
+	}
 	w := invoke(e, key, "/v1/messages", `{"model":"public","max_tokens":32,"thinking":{"type":"enabled","budget_tokens":16},"messages":[{"role":"user","content":"hello"}]}`)
 	if w.Code != 400 {
 		t.Fatal(w.Code, w.Body.String())

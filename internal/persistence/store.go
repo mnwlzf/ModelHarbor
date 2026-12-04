@@ -53,13 +53,13 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateIncrementalBilling} {
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateIncrementalBilling, s.migrateRouteLifecycle} {
 		if err = migrate(); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
-	if _, err = s.DB.Exec("PRAGMA user_version=10"); err != nil {
+	if _, err = s.DB.Exec("PRAGMA user_version=11"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -71,7 +71,7 @@ func (s *Store) migrate() error {
 	if err := s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 10 {
+	if version > 11 {
 		return fmt.Errorf("database schema is newer than this application")
 	}
 	hasSites, err := s.tableExists("sites")
@@ -668,75 +668,10 @@ func (s *Store) TokenCredential(ctx context.Context, id int64) (domain.Site, dom
 	return site, account, token, key, err
 }
 
-func (s *Store) Routes(ctx context.Context) ([]domain.Route, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id,name,strategy,enabled FROM routes ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	items := []domain.Route{}
-	for rows.Next() {
-		var v domain.Route
-		if err = rows.Scan(&v.ID, &v.Name, &v.Strategy, &v.Enabled); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		v.Channels = []domain.Channel{}
-		items = append(items, v)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
-	for i := range items {
-		r, e := s.DB.QueryContext(ctx, `SELECT rc.id,t.id,a.id,s.id,s.name,a.name,t.name,s.platform,s.enabled,a.enabled,t.enabled,t.credential<>'',EXISTS(SELECT 1 FROM token_models tm WHERE tm.token_id=t.id AND tm.name=rc.upstream_model AND tm.enabled=0),rc.upstream_model,rc.priority FROM route_channels rc JOIN account_tokens t ON t.id=rc.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE rc.route_id=? ORDER BY rc.priority,rc.id`, items[i].ID)
-		if e != nil {
-			return nil, e
-		}
-		for r.Next() {
-			var c domain.Channel
-			if e = r.Scan(&c.ID, &c.TokenID, &c.AccountID, &c.SiteID, &c.SiteName, &c.AccountName, &c.TokenName, &c.Platform, &c.SiteEnabled, &c.AccountEnabled, &c.TokenEnabled, &c.HasKey, &c.ModelDisabled, &c.UpstreamModel, &c.Priority); e != nil {
-				r.Close()
-				return nil, e
-			}
-			items[i].Channels = append(items[i].Channels, c)
-		}
-		e = r.Err()
-		r.Close()
-		if e != nil {
-			return nil, e
-		}
-	}
-	return items, nil
-}
+func (s *Store) Routes(ctx context.Context) ([]domain.Route, error) { return s.loadRoutes(ctx) }
 
 func (s *Store) CreateRoute(ctx context.Context, v domain.Route) (int64, error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO routes(name,strategy,enabled) VALUES(?,?,?)`, v.Name, v.Strategy, v.Enabled)
-	if err != nil {
-		return 0, err
-	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	for _, c := range v.Channels {
-		var disabled bool
-		if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM token_models WHERE token_id=? AND name=? AND enabled=0)`, c.TokenID, c.UpstreamModel).Scan(&disabled); err != nil {
-			return 0, err
-		}
-		if disabled {
-			return 0, ErrModelDisabled
-		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO route_channels(route_id,token_id,upstream_model,priority) VALUES(?,?,?,?)`, id, c.TokenID, c.UpstreamModel, c.Priority); err != nil {
-			return 0, err
-		}
-	}
-	return id, tx.Commit()
+	return s.saveRoute(ctx, v, true)
 }
 
 // RefreshTokenModels reconciles upstream discovery atomically while retaining operator enabled state.

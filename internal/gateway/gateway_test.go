@@ -69,7 +69,7 @@ func setup(t *testing.T, upstream http.HandlerFunc, count int) (*Engine, string,
 	if route.ID != id {
 		t.Fatal(route)
 	}
-	cfg := domain.RouteGatewaySettings{Strategy: "priority", MaxAttempts: 3, TimeoutSeconds: 10, Channels: []domain.ChannelGatewaySettings{}}
+	cfg := domain.RouteGatewaySettings{Version: route.Version, Strategy: "priority", MaxAttempts: 3, TimeoutSeconds: 10, Channels: []domain.ChannelGatewaySettings{}}
 	for _, c := range route.Channels {
 		cfg.Channels = append(cfg.Channels, domain.ChannelGatewaySettings{ChannelID: c.ID, Protocol: "chat", Protocols: []string{"chat", "messages", "responses"}, Weight: 1, InputPriceMicro: ptr(1000000), OutputPriceMicro: ptr(2000000), CacheReadPriceMicro: ptr(100000), CacheWritePriceMicro: ptr(1250000), PriceValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), PriceSource: "test"})
 	}
@@ -178,6 +178,7 @@ func TestRateLimitDoesNotRotateSiblingKeysOfSameAccount(t *testing.T) {
 	}
 	cfg, _ := e.Store.RouteGatewaySettings(context.Background(), route)
 	cfg.Channels = nil
+	cfg.Version = target.Version
 	for _, c := range target.Channels {
 		cfg.Channels = append(cfg.Channels, domain.ChannelGatewaySettings{ChannelID: c.ID, Protocol: "chat", Weight: 1})
 	}

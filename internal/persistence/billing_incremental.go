@@ -120,7 +120,7 @@ func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, 
 	}
 	headTime, headID := t.HeadTime, t.HeadID
 	tailTime, tailID := t.TailTime, t.TailID
-	hit, crossed, progressed := false, false, false
+	hit, progressed := false, false
 	lastTime, lastID := int64(0), int64(0)
 	seen := make(map[int64]bool, len(records))
 	for i, r := range records {
@@ -135,9 +135,6 @@ func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, 
 		}
 		if t.CheckpointID != 0 && at == t.CheckpointTime && r.ID == t.CheckpointID {
 			hit = true
-		}
-		if t.CheckpointID != 0 && positionBefore(at, r.ID, t.CheckpointTime, t.CheckpointID) {
-			crossed = true
 		}
 		if t.TailID == 0 || positionBefore(at, r.ID, t.TailTime, t.TailID) {
 			progressed = true
@@ -159,44 +156,42 @@ func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, 
 	}
 	checkpointTime, checkpointID := t.CheckpointTime, t.CheckpointID
 	page, scans, nextTotal := t.Page+1, t.ScanCount, total
-	next := now.Add(5 * time.Minute).Unix()
+	next := now.Add(time.Minute).Unix()
 	approximate := t.Approximate
-	lookback := t.Lookback
 	end := t.Page*t.PageSize >= total
-	complete := hit || crossed || end || t.Lookback
-	// One extra older page every 12 completed sweeps compensates for nearby
-	// late inserts. It is budgeted and resumable just like any other page.
-	if (hit || crossed) && !end && !t.Lookback && (t.ScanCount+1)%12 == 0 {
-		complete, lookback = false, true
-	}
+	drift := t.Page > 1 && total < t.Total && !hit
+	complete := hit || end && t.CheckpointID == 0 && !drift
+	lastError := ""
 	if complete {
 		// Never move a committed checkpoint backwards, including after deletion.
 		if headID != 0 && (checkpointID == 0 || positionBefore(checkpointTime, checkpointID, headTime, headID)) {
 			checkpointTime, checkpointID = headTime, headID
 		}
-		if t.CheckpointID != 0 && !hit && !t.Lookback {
-			approximate = true
-		}
 		page, nextTotal, scans = 1, -1, scans+1
 		headTime, headID, tailTime, tailID = 0, 0, 0, 0
-		lookback = false
-	} else if t.Page > 1 && total < t.Total {
-		// Offset drift or a deleted range: retry from the head, keeping the old
-		// committed boundary. Do not certify an unfinished sweep as complete.
+		next = now.Add(5 * time.Minute).Unix()
+	} else if drift {
 		page, nextTotal = 1, -1
 		headTime, headID, tailTime, tailID = 0, 0, 0, 0
 		approximate = true
-		lookback = false
+	} else if end {
+		// Reaching an older timestamp or the end is not an exact boundary hit.
+		// Preserve the old committed checkpoint and expose the missing anchor;
+		// do not silently certify the sweep or hammer the entire date again.
+		page, nextTotal = 1, -1
+		headTime, headID, tailTime, tailID = 0, 0, 0, 0
+		approximate, lastError = true, "checkpoint_missing"
+		next = now.Add(30 * time.Minute).Unix()
 	} else if t.Page > 1 && !progressed {
 		// A whole new page may have been inserted ahead of this offset. The
 		// repeated page is NOT the previous completed boundary; continue older
 		// pages rather than restarting at the head and starving the sweep.
 		approximate = true
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE billing_tasks SET page=?,total=?,scan_count=?,next_at=?,last_at=?,last_error='',
+	res, err := tx.ExecContext(ctx, `UPDATE billing_tasks SET page=?,total=?,scan_count=?,next_at=?,last_at=?,last_error=?,
  checkpoint_time=?,checkpoint_id=?,head_time=?,head_id=?,tail_time=?,tail_id=?,cursor_version=cursor_version+1,approximate=?,lookback=?,recent=0
  WHERE account_id=? AND model=? AND day=? AND page=? AND page_size=? AND cursor_version=?`,
-		page, nextTotal, scans, next, now.Unix(), checkpointTime, checkpointID, headTime, headID, tailTime, tailID, approximate, lookback,
+		page, nextTotal, scans, next, now.Unix(), lastError, checkpointTime, checkpointID, headTime, headID, tailTime, tailID, approximate, false,
 		t.AccountID, t.Model, t.Day, t.Page, t.PageSize, t.CursorVersion)
 	if err != nil {
 		return err

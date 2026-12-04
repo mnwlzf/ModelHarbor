@@ -60,6 +60,7 @@ export default function Logs(){
  <Descriptions bordered size="small" column={3} items={[
  {key:'id',label:'请求编号',children:<Typography.Text copyable>{detail.data.request.id}</Typography.Text>,span:3},
  {key:'key',label:'分发 Key',children:detail.data.request.keyName},{key:'model',label:'模型 / 协议',children:detail.data.request.model+' / '+detail.data.request.protocol},{key:'status',label:'结果',children:statusTag(detail.data.request.status)},
+ {key:'routeVersion',label:'路由配置版本',children:detail.data.request.routeSnapshot?.version?'v'+detail.data.request.routeSnapshot?.version:'历史未记录',span:3},
  {key:'time',label:'开始时间',children:new Date(detail.data.request.startedAt).toLocaleString()},{key:'duration',label:'总耗时',children:detail.data.request.durationMs+' ms'},{key:'attempts',label:'尝试次数',children:detail.data.request.attemptCount},
  {key:'bill',label:'上游实际账单',children:<BillAmount billing={detail.data.request.upstreamBilling}/>,span:3},{key:'usage',label:'最终尝试响应 Token',children:<UsageView usage={detail.data.request.usage}/>,span:3},
  {key:'cost',label:'所有尝试费用',children:money(detail.data.request.costMicro)},{key:'reserve',label:'未知费用保留预占',children:money(detail.data.request.reservedMicro)},{key:'error',label:'原因',children:reasonText(detail.data.request.errorCode)}
@@ -70,7 +71,7 @@ export default function Logs(){
  {key:'duration',label:'耗时',children:a.durationMs+' ms'},{key:'ttft',label:'首响应 / 首数据',children:a.ttftMs==null?'未知':a.ttftMs+' ms'},{key:'bytes',label:'已转发',children:a.responseBytes+' 字节'},
  {key:'path',label:'协议链路',children:a.protocol+' → '+(a.upstreamProtocol||a.protocol),span:3},{key:'bill',label:'上游账单用量',children:<BillUsage billing={a.upstreamBilling}/>,span:3},{key:'amount',label:'实际费用（USD）',children:<BillAmount billing={a.upstreamBilling}/>,span:3},{key:'usage',label:'原响应 Token',children:<UsageView usage={a.usage}/>,span:3},
  {key:'cost',label:'本次费用',children:money(a.costMicro)},{key:'source',label:'费用来源',children:a.costSource},{key:'upstream',label:'上游响应 X-Request-ID',children:a.upstreamRequestId||'未提供'},{key:'clientId',label:'Sub2API X-Client-Request-ID',children:a.upstreamClientRequestId||'历史未采集或上游未提供',span:3},{key:'billingId',label:'账单关联 ID',children:a.upstreamBilling.requestId||'缺少精确关联依据',span:3}]}/>
- <details style={{marginTop:16}}><summary>查看当时的候选与排除原因（{a.decision.candidates.length} 个）</summary><DecisionTable decision={a.decision}/></details>
+ <details style={{marginTop:16}}><summary>查看当时的候选与排除原因（{a.decision.candidates.length} 个 · {a.decision.routeVersion?'v'+a.decision.routeVersion:'历史版本未知'}）</summary><DecisionTable decision={a.decision}/></details>
  </Card>}))}/>
  {detail.data.attempts.length===0&&<Alert type="warning" title="此请求未发起上游尝试" description={reasonText(detail.data.request.errorCode)}/>}
  <details><summary>最后一次选路快照</summary><DecisionTable decision={detail.data.request.decision}/></details>

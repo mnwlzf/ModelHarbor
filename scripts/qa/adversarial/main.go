@@ -102,7 +102,7 @@ func run() bool {
 	must(err)
 	routes, err := s.Routes(ctx)
 	must(err)
-	must(s.SetRouteGatewaySettings(ctx, rid, domain.RouteGatewaySettings{Strategy: "priority", MaxAttempts: 2, TimeoutSeconds: 10, Channels: []domain.ChannelGatewaySettings{{ChannelID: routes[0].Channels[0].ID, Protocol: "chat", Protocols: []string{"chat", "messages", "responses"}, Weight: 1}}}))
+	must(s.SetRouteGatewaySettings(ctx, rid, domain.RouteGatewaySettings{Version: routes[0].Version, Strategy: "priority", MaxAttempts: 2, TimeoutSeconds: 10, Channels: []domain.ChannelGatewaySettings{{ChannelID: routes[0].Channels[0].ID, Protocol: "chat", Protocols: []string{"chat", "messages", "responses"}, Weight: 1}}}))
 	_, key, err := s.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "test", RouteIDs: []int64{rid}, MaxRpm: 1000, MaxInflight: 2})
 	must(err)
 	e := gateway.New(s)

@@ -50,6 +50,7 @@ type ChannelGatewaySettings struct {
 }
 
 type RouteGatewaySettings struct {
+	Version         int64                    `json:"version"`
 	AllowConversion bool                     `json:"allowConversion"`
 	Strategy        string                   `json:"strategy"`
 	MaxAttempts     int                      `json:"maxAttempts"`
@@ -58,6 +59,7 @@ type RouteGatewaySettings struct {
 }
 
 type GatewayCandidate struct {
+	Cooldowns        []GatewayCooldown      `json:"cooldowns,omitempty"`
 	UpstreamProtocol string                 `json:"upstreamProtocol"`
 	Channel          Channel                `json:"channel"`
 	Settings         ChannelGatewaySettings `json:"settings"`
@@ -74,13 +76,30 @@ type GatewayCandidate struct {
 	CooldownUntil    string                 `json:"cooldownUntil"`
 }
 
+type GatewayCooldown struct {
+	Scope  string `json:"scope"`
+	Until  string `json:"until"`
+	Reason string `json:"reason"`
+}
+
+type CooldownReset struct {
+	ID        int64  `json:"id"`
+	RouteID   int64  `json:"routeId"`
+	ChannelID int64  `json:"channelId"`
+	Scope     string `json:"scope"`
+	Until     string `json:"until"`
+	Reason    string `json:"reason"`
+	ResetAt   string `json:"resetAt"`
+}
+
 type GatewayDecision struct {
-	RouteID    int64              `json:"routeId"`
-	Model      string             `json:"model"`
-	Protocol   string             `json:"protocol"`
-	Strategy   string             `json:"strategy"`
-	CapturedAt string             `json:"capturedAt"`
-	Candidates []GatewayCandidate `json:"candidates"`
+	RouteVersion int64              `json:"routeVersion"`
+	RouteID      int64              `json:"routeId"`
+	Model        string             `json:"model"`
+	Protocol     string             `json:"protocol"`
+	Strategy     string             `json:"strategy"`
+	CapturedAt   string             `json:"capturedAt"`
+	Candidates   []GatewayCandidate `json:"candidates"`
 }
 
 type Usage struct {

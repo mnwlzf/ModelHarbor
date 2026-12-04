@@ -124,7 +124,7 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 	if p.Strategy != "" {
 		strategy = p.Strategy
 	}
-	d := domain.GatewayDecision{RouteID: route.ID, Model: route.Name, Protocol: protocol, Strategy: strategy, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano), Candidates: []domain.GatewayCandidate{}}
+	d := domain.GatewayDecision{RouteID: route.ID, RouteVersion: route.Version, Model: route.Name, Protocol: protocol, Strategy: strategy, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano), Candidates: []domain.GatewayCandidate{}}
 	settings := map[int64]domain.ChannelGatewaySettings{}
 	for _, v := range cfg.Channels {
 		settings[v.ChannelID] = v
@@ -157,6 +157,8 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			v.Reason = "route_not_allowed"
 		case !route.Enabled:
 			v.Reason = "route_disabled"
+		case c.Disabled:
+			v.Reason = "channel_disabled"
 		case !c.SiteEnabled:
 			v.Reason = "site_disabled"
 		case !c.AccountEnabled:
@@ -250,7 +252,13 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 				return d, err
 			}
 			if fresh(until) {
-				v.CooldownUntil = until
+				v.Cooldowns = append(v.Cooldowns, domain.GatewayCooldown{Scope: scope, Until: until, Reason: reason})
+				// The candidate remains blocked until every applicable scope expires.
+				previous, _ := time.Parse(time.RFC3339Nano, v.CooldownUntil)
+				current, _ := time.Parse(time.RFC3339Nano, until)
+				if current.After(previous) {
+					v.CooldownUntil = until
+				}
 				if v.Reason == "eligible" {
 					v.Reason = reason
 				}
@@ -309,7 +317,12 @@ func (e *Engine) Select(d domain.GatewayDecision, advance bool) *domain.GatewayC
 	if len(pool) == 0 {
 		return nil
 	}
-	sort.SliceStable(pool, func(i, j int) bool { return pool[i].Channel.ID < pool[j].Channel.ID })
+	sort.SliceStable(pool, func(i, j int) bool {
+		if pool[i].Channel.Position != pool[j].Channel.Position {
+			return pool[i].Channel.Position < pool[j].Channel.Position
+		}
+		return pool[i].Channel.ID < pool[j].Channel.ID
+	})
 	if d.Strategy == "cost_first" {
 		sort.SliceStable(pool, func(i, j int) bool {
 			a, b := pool[i], pool[j]

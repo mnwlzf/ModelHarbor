@@ -1,3 +1,4 @@
+import BillingScopes from './BillingScopes';
 import {useState} from 'react';
 import {Alert,App,Button,Form,Input,Modal,Select,Space,Table,Tag} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
@@ -20,10 +21,10 @@ export default function BillingPanel(){
  const resume=useMutation({mutationFn:(id:number)=>api('/accounts/'+id+'/billing-resume',{method:'POST',body:'{}'}),onSuccess:()=>{client.invalidateQueries({queryKey:['billing-sync']});message.success('已恢复排队；冷却与请求预算仍生效');},onError:e=>message.error(e.message)});
  const credential=useMutation({mutationFn:(v:{accessToken:string})=>api('/accounts/'+selected!.accountId+'/credential',{method:'PUT',body:JSON.stringify(v)}),onSuccess:()=>{form.resetFields();setSelected(undefined);message.success('管理凭证已加密保存，请在列表恢复排队');client.invalidateQueries({queryKey:['billing-sync']});},onError:e=>message.error(e.message)});
  return <Space orientation="vertical" size={16} style={{width:'100%'}}>
- <Alert type="info" showIcon title="低频增量采集，不重复调用模型" description="按时间和日志 ID 倒序采集，遇到上轮检查点结束。缓存最长保留 24 小时，命中后删除。每页可选 20 / 50 / 100（默认 20）条，每账号最多 12 次/小时、同站点来源共享 30 次/小时，账号查询至少间隔 5 分钟。只按上游请求 ID 精确关联；刷新本页只读本地状态。"/>
+ <Alert type="info" showIcon title="低频增量采集，不重复调用模型" description="每5分钟启动一轮，轮内按时间和ID倒序逐页采集；时间、ID同时命中上轮检查点才结束。默认每页20条（可选50/100），页间至少1分钟加抖动，账号12次/小时、同源30次/小时。命中缓存后删除，最多保存24小时。展开账号查看每个模型/日期的页码和检查点；刷新本页只读本地状态。"/>
  <Alert type="warning" showIcon title="防护与错误会停止或延后采集" description="401/403/防护页暂停；429 遵守 Retry-After 且至少冷却 15 分钟。手动恢复不清空预算与冷却。美元实际费用暂不直接冲抵本地记账单位的额度。"/>
  {q.error&&<Alert type="error" title={q.error.message}/>}
- <Table<BillingSyncAccount> rowKey="accountId" loading={q.isPending} dataSource={q.data} scroll={{x:1050}} columns={[
+ <Table<BillingSyncAccount> expandable={{expandedRowRender:v=><BillingScopes accountId={v.accountId}/>}} rowKey="accountId" loading={q.isPending} dataSource={q.data} scroll={{x:1050}} columns={[
  {title:'站点 / 账号',render:(_,v)=><>{v.siteName} / {v.accountName}</>},
  {title:'待匹配 / 已匹配',render:(_,v)=><>{v.pending} / {v.matched}</>},
  {title:'状态',render:(_,v)=><><Tag color={v.paused?'orange':'green'}>{v.paused?'已暂停':v.scanningScopes?'继续翻页':'等待增量检查'}</Tag>{v.approximateScopes>0&&<Tag color="gold">存在近似覆盖</Tag>}</>},

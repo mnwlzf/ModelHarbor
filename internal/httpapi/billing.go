@@ -4,8 +4,41 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 )
+
+func (s *Server) billingScopes(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	page, size := 1, 20
+	for _, p := range []struct {
+		name   string
+		target *int
+		max    int
+	}{{"page", &page, 1000000}, {"pageSize", &size, 100}} {
+		if raw := r.URL.Query().Get(p.name); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 1 || n > p.max {
+				problem(w, 400, "invalid_pagination", "分页参数无效")
+				return
+			}
+			*p.target = n
+		}
+	}
+	v, err := s.Store.BillingScopes(r.Context(), id, page, size)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "account_not_found", "账号不存在")
+		return
+	}
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, v)
+}
 
 func (s *Server) billingStatus(w http.ResponseWriter, r *http.Request) {
 	items, err := s.Store.BillingSyncAccounts(r.Context())

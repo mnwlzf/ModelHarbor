@@ -65,7 +65,7 @@ func TestOverlappingBranchSchemaCombinations(t *testing.T) {
 					t.Fatal(err)
 				}
 				var v int
-				if err = s.DB.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 10 {
+				if err = s.DB.QueryRow("PRAGMA user_version").Scan(&v); err != nil || v != 11 {
 					t.Fatal(v, err)
 				}
 				for _, table := range []string{"billing_pending", "billing_matches", "account_management", "account_sessions", "schema_migrations"} {
