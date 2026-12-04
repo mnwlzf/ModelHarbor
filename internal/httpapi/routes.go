@@ -12,6 +12,8 @@ import (
 
 func (s *Server) routeWriteError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, persistence.ErrPoolManaged):
+		problem(w, 409, "model_pool_managed", "此模型池由上游 Key 的目录与探测结果自动维护；可停用入口，或在上游 Key 模型页面排除来源")
 	case errors.Is(err, persistence.ErrRouteConflict):
 		problem(w, 409, "route_version_conflict", "路由已被其他页面修改，当前草稿已保留；请重新加载后核对保存")
 	case errors.Is(err, persistence.ErrRouteName):
@@ -56,9 +58,11 @@ func (s *Server) updateRoute(w http.ResponseWriter, r *http.Request) {
 		v.Channels = append(v.Channels, domain.Channel{TokenID: c.TokenID, UpstreamModel: strings.TrimSpace(c.UpstreamModel), Priority: c.Priority, Disabled: c.Disabled})
 	}
 	if err := s.Store.UpdateRoute(r.Context(), v); err != nil {
+		s.Logger.Warn("admin.route_update_rejected", "route_id", id, "loaded_version", in.Version, "error_class", routeErrorClass(err))
 		s.routeWriteError(w, err)
 		return
 	}
+	s.Logger.Info("admin.route_updated", "route_id", id, "version", in.Version+1, "strategy", v.Strategy, "enabled", v.Enabled, "candidate_count", len(v.Channels))
 	write(w, 200, map[string]int64{"id": id, "version": in.Version + 1})
 }
 func (s *Server) changeRouteState(w http.ResponseWriter, r *http.Request) { s.routeState(w, r, false) }
@@ -80,8 +84,31 @@ func (s *Server) routeState(w http.ResponseWriter, r *http.Request, remove bool)
 		return
 	}
 	if err := s.Store.ChangeRouteState(r.Context(), id, in.Version, in.Enabled); err != nil {
+		s.Logger.Warn("admin.route_state_change_rejected", "route_id", id, "loaded_version", in.Version, "deleted", remove, "error_class", routeErrorClass(err))
 		s.routeWriteError(w, err)
 		return
 	}
+	if remove {
+		s.Logger.Info("admin.route_archived", "route_id", id, "version", in.Version+1)
+	} else {
+		s.Logger.Info("admin.route_state_changed", "route_id", id, "version", in.Version+1, "enabled", *in.Enabled)
+	}
 	write(w, 200, map[string]int64{"id": id, "version": in.Version + 1})
+}
+
+func routeErrorClass(err error) string {
+	switch {
+	case errors.Is(err, persistence.ErrRouteConflict):
+		return "version_conflict"
+	case errors.Is(err, persistence.ErrRouteName):
+		return "name_conflict"
+	case errors.Is(err, persistence.ErrRouteChannel):
+		return "invalid_channel"
+	case errors.Is(err, persistence.ErrModelDisabled):
+		return "model_disabled"
+	case errors.Is(err, sql.ErrNoRows):
+		return "route_not_found"
+	default:
+		return "storage_error"
+	}
 }

@@ -17,13 +17,22 @@ import (
 	"modelharbor/internal/config"
 	"modelharbor/internal/httpapi"
 	"modelharbor/internal/managementauth"
+	"modelharbor/internal/modelpool"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/qqbot"
 	"modelharbor/internal/secure"
 )
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	var level slog.Level
+	if raw := os.Getenv("MODELHARBOR_LOG_LEVEL"); raw != "" {
+		if err := level.UnmarshalText([]byte(strings.TrimSpace(raw))); err != nil {
+			slog.New(slog.NewJSONHandler(os.Stdout, nil)).Error("invalid MODELHARBOR_LOG_LEVEL; expected DEBUG, INFO, WARN or ERROR")
+			os.Exit(1)
+		}
+	}
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	logger.Info("diagnostics.configured", "log_level", level.String(), "format", "json", "body_logging", false, "credential_logging", false)
 	if err := run(logger); err != nil {
 		logger.Error("startup failed", "error", err)
 		os.Exit(1)
@@ -110,7 +119,9 @@ func run(logger *slog.Logger) error {
 	go func() { defer close(refreshDone); auth.Run(ctx) }()
 	syncDone := make(chan struct{})
 	go func() { defer close(syncDone); api.RunManagementSync(ctx) }()
-	defer func() { stop(); <-syncDone; <-billingDone; <-refreshDone }()
+	poolDone := make(chan struct{})
+	go func() { defer close(poolDone); worker := modelpool.New(store); worker.Logger = logger; worker.Run(ctx) }()
+	defer func() { stop(); <-poolDone; <-syncDone; <-billingDone; <-refreshDone }()
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)

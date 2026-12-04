@@ -1,0 +1,215 @@
+package persistence
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"time"
+
+	"modelharbor/internal/domain"
+)
+
+// ReconcileModelPools only owns managed routes and auto-managed channels.
+// Retired channel identities and route IDs are never reused for another model.
+func (s *Store) ReconcileModelPools(ctx context.Context, now time.Time) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	err = reconcileModelPools(ctx, tx, now)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	type source struct {
+		token     int64
+		protocols []string
+		strategy  string
+	}
+	pools := map[string][]source{}
+	names := []string{}
+	rows, err := tx.QueryContext(ctx, `SELECT x.model,x.token_id,x.protocol,c.config FROM model_pool_probes x
+ JOIN model_pool_config c ON c.token_id=x.token_id
+ JOIN token_models m ON m.token_id=x.token_id AND m.name=x.model
+ JOIN account_tokens t ON t.id=x.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id
+ WHERE m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND t.enabled=1 AND t.credential<>'' AND a.enabled=1 AND s.enabled=1
+ AND x.credential=t.credential AND json_extract(c.config,'$.enabled')=1 AND x.status IN ('passed','retry') AND x.valid_until>?
+ AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)
+ ORDER BY x.model,x.token_id,x.protocol`, now.Unix())
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var model, protocol, raw string
+		var token int64
+		if err = rows.Scan(&model, &token, &protocol, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		var cfg domain.ModelPoolConfig
+		if err = json.Unmarshal([]byte(raw), &cfg); err != nil {
+			rows.Close()
+			return err
+		}
+		list, exists := pools[model]
+		if !exists {
+			names = append(names, model)
+		}
+		if len(list) > 0 && list[len(list)-1].token == token {
+			list[len(list)-1].protocols = append(list[len(list)-1].protocols, protocol)
+		} else {
+			list = append(list, source{token: token, protocols: []string{protocol}, strategy: cfg.Strategy})
+		}
+		pools[model] = list
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	// Include empty pools so disappearance retires their old candidates.
+	rows, err = tx.QueryContext(ctx, `SELECT name FROM routes WHERE managed=1 AND deleted_at='' ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var n string
+		if err = rows.Scan(&n); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, ok := pools[n]; !ok {
+			pools[n] = nil
+			names = append(names, n)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		var id int64
+		var managed bool
+		var deleted, strategy string
+		err = tx.QueryRowContext(ctx, `SELECT id,managed,deleted_at,COALESCE(NULLIF(scheduling_strategy,''),strategy) FROM routes WHERE name=?`, name).Scan(&id, &managed, &deleted, &strategy)
+		if errors.Is(err, sql.ErrNoRows) {
+			if len(pools[name]) == 0 {
+				continue
+			}
+			strategy = pools[name][0].strategy
+			res, e := tx.ExecContext(ctx, `INSERT INTO routes(name,strategy,scheduling_strategy,enabled,managed) VALUES(?,?,?,1,1)`, name, routeBaseStrategy(strategy), strategy)
+			if e != nil {
+				return e
+			}
+			id, err = res.LastInsertId()
+			if err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else if !managed || deleted != "" {
+			continue
+		}
+		cfg := domain.RouteGatewaySettings{Strategy: strategy, MaxAttempts: 3, TimeoutSeconds: 180, Channels: []domain.ChannelGatewaySettings{}}
+		var raw string
+		err = tx.QueryRowContext(ctx, `SELECT settings FROM route_gateway_settings WHERE route_id=?`, id).Scan(&raw)
+		if err == nil {
+			if err = json.Unmarshal([]byte(raw), &cfg); err != nil {
+				return err
+			}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		old := map[int64]domain.ChannelGatewaySettings{}
+		for _, c := range cfg.Channels {
+			old[c.ChannelID] = c
+		}
+		before := cfg
+		type identity struct {
+			id, token int64
+			model     string
+			auto      bool
+		}
+		previous := []identity{}
+		rows, err = tx.QueryContext(ctx, `SELECT id,token_id,upstream_model,auto_managed FROM route_channels WHERE route_id=? AND retired=0 ORDER BY id`, id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var c identity
+			if err = rows.Scan(&c.id, &c.token, &c.model, &c.auto); err != nil {
+				rows.Close()
+				return err
+			}
+			previous = append(previous, c)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE route_channels SET retired=1 WHERE route_id=? AND auto_managed=1`, id); err != nil {
+			return err
+		}
+		cfg.Channels = []domain.ChannelGatewaySettings{}
+		desired := map[int64]bool{}
+		for _, src := range pools[name] {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO route_channels(route_id,token_id,upstream_model,priority,auto_managed) VALUES(?,?,?,0,1) ON CONFLICT(route_id,token_id,upstream_model) DO UPDATE SET retired=CASE WHEN auto_managed=1 THEN 0 ELSE retired END`, id, src.token, name); err != nil {
+				return err
+			}
+			var cid int64
+			var auto bool
+			if err = tx.QueryRowContext(ctx, `SELECT id,auto_managed FROM route_channels WHERE route_id=? AND token_id=? AND upstream_model=?`, id, src.token, name).Scan(&cid, &auto); err != nil {
+				return err
+			}
+			if !auto {
+				continue
+			}
+			desired[cid] = true
+			c, ok := old[cid]
+			if !ok {
+				c = domain.ChannelGatewaySettings{ChannelID: cid, Weight: 1}
+			}
+			c.Protocols = src.protocols
+			c.Protocol = src.protocols[0]
+			cfg.Channels = append(cfg.Channels, c)
+		}
+		changed := false
+		for _, c := range previous {
+			if c.auto {
+				if !desired[c.id] {
+					changed = true
+				}
+				delete(desired, c.id)
+			} else {
+				cfg.Channels = append(cfg.Channels, old[c.id])
+			}
+		}
+		if len(desired) > 0 {
+			changed = true
+		}
+		cfg.Version = 0
+		if !reflect.DeepEqual(before, cfg) {
+			changed = true
+		}
+		if changed {
+			data, e := json.Marshal(cfg)
+			if e != nil {
+				return e
+			}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO route_gateway_settings(route_id,settings) VALUES(?,?) ON CONFLICT(route_id) DO UPDATE SET settings=excluded.settings`, id, string(data)); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE routes SET version=version+1 WHERE id=?`, id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

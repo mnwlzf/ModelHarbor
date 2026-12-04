@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { App, Alert, Button, Card, Empty, Modal, Drawer, Input, Space, Switch, Tag } from 'antd';
 import { ArrowRightOutlined, BranchesOutlined, CheckCircleFilled, CloseCircleFilled, PlusOutlined, PlayCircleOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, strategies, type Route, type Decision } from '../api';
+import { api, strategies, protocolOptions, type Route, type Decision } from '../api';
 import RouteEditor from './RouteEditor';
 import RouteRuntimePreview from './RouteRuntimePreview';
 import RouteHealth from './RouteHealth';
@@ -10,7 +10,7 @@ import RouteHealth from './RouteHealth';
 import RouteGateway from './RouteGateway';
 
 export default function Routing() {
-  const routes = useQuery({ queryKey: ['routes'], queryFn: () => api<Route[]>('/routes') });
+  const routes = useQuery({ queryKey: ['routes'], queryFn: () => api<Route[]>('/routes'), refetchInterval: 15000 });
   const [gatewayOpen, setGatewayOpen] = useState(false);
   const [gatewayRoute,setGatewayRoute]=useState<Route>();
   const [gatewayDirty,setGatewayDirty]=useState(false);
@@ -31,19 +31,19 @@ export default function Routing() {
   const closeGateway=()=>{if(gatewayDirty){Modal.confirm({title:'放弃未保存的调度草稿？',content:'关闭后本次协议、价格和调度修改将被丢弃。',onOk:()=>{setGatewayDirty(false);setGatewayOpen(false)}})}else setGatewayOpen(false)};
   const err = routes.error || decision.error;
   return <>
-    <div className="page-heading"><div><div className="eyebrow">ROUTING WORKSPACE</div><h1>路由工作台</h1><p>每条候选明确绑定站点、账号和账号下的一个调用 Key。</p></div><Button type="primary" icon={<PlusOutlined />} onClick={() => {setEditing(undefined);setOpen(true)}}>新建模型路由</Button></div>
+    <div className="page-heading"><div><div className="eyebrow">ROUTING WORKSPACE</div><h1>路由工作台</h1><p>自动模型池按模型汇聚多个上游 Key；候选明确显示站点、账号、Key 和已验证协议。</p></div><Button type="primary" icon={<PlusOutlined />} onClick={() => {setEditing(undefined);setOpen(true)}}>新建模型路由</Button></div>
     {err && <Alert type="error" showIcon title={err.message} />}
     <div className="routing-workspace">
       <aside className="route-rail"><Input.Search placeholder="搜索模型路由" allowClear value={search} onChange={e=>setSearch(e.target.value)} style={{marginBottom:14}}/><div className="rail-heading"><span>模型路由</span><Tag>{routes.data?.length || 0}</Tag></div>
-        {routes.isPending ? <Card loading /> : routes.data?.length ? routes.data.filter(r=>r.name.toLowerCase().includes(search.toLowerCase())).map(route => <button className={'route-select ' + (route.id === active?.id ? 'active' : '')} key={route.id} onClick={() => setSelected(route.id)}><BranchesOutlined /><div><strong>{route.name}</strong><span>{route.channels.length} 个 Key 候选 · {strategyLabel(route.strategy)}</span></div><span className={'status-dot ' + (route.enabled ? '' : 'off')} /></button>) : <div className="rail-empty">尚未配置路由<br />先创建一个模型入口</div>}
+        {routes.isPending ? <Card loading /> : routes.data?.length ? routes.data.filter(r=>r.name.toLowerCase().includes(search.toLowerCase())).map(route => <button className={'route-select ' + (route.id === active?.id ? 'active' : '')} key={route.id} onClick={() => setSelected(route.id)}><BranchesOutlined /><div><strong>{route.name}</strong><span>{route.managed?'自动池 · ':'人工路由 · '}{route.channels.length} 个 Key 候选 · {strategyLabel(route.strategy)}</span></div><span className={'status-dot ' + (route.enabled ? '' : 'off')} /></button>) : <div className="rail-empty">尚未配置路由<br />先创建一个模型入口</div>}
       </aside>
       <section className="route-canvas">{active ? <>
-        <div className="route-canvas-head"><div><Tag color="green">对外模型入口</Tag><h2>{active.name}</h2><p>候选身份显示到具体账号和 Key，停用状态按层级解释。</p></div><Space wrap><Switch checked={active.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={change.isPending} onChange={enabled=>change.mutate({route:active,enabled})}/><Button icon={<EditOutlined/>} onClick={()=>{setEditing(active);setOpen(true)}}>编辑候选</Button><Button onClick={() => {setGatewayRoute(active);setGatewayDirty(false);setGatewayOpen(true)}}>调度、协议与价格</Button><Button icon={<PlayCircleOutlined />} loading={decision.isFetching} onClick={() => decision.refetch()}>重新预演</Button><Button danger icon={<DeleteOutlined/>} onClick={remove}>删除</Button></Space></div>
-        <div className="entry-node"><span className="entry-icon"><BranchesOutlined /></span><div><strong>{active.name}</strong><span>{strategyLabel(active.strategy)} · v{active.version}</span></div><Tag>{active.enabled ? '启用' : '停用'}</Tag></div>
+        <div className="route-canvas-head"><div><Tag color="green">{active.managed?'自动模型池':'人工模型入口'}</Tag><h2>{active.name}</h2><p>候选身份显示到具体账号和 Key，停用状态按层级解释。</p></div><Space wrap><Switch checked={active.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={change.isPending} onChange={enabled=>change.mutate({route:active,enabled})}/><Button disabled={active.managed} icon={<EditOutlined/>} onClick={()=>{setEditing(active);setOpen(true)}}>编辑候选</Button><Button onClick={() => {setGatewayRoute(active);setGatewayDirty(false);setGatewayOpen(true)}}>调度、协议与价格</Button><Button icon={<PlayCircleOutlined />} loading={decision.isFetching} onClick={() => decision.refetch()}>重新预演</Button><Button disabled={active.managed} danger icon={<DeleteOutlined/>} onClick={remove}>删除</Button></Space></div>
+        {active.managed&&<Alert type="info" showIcon title="候选由探测结果自动维护" description="新增模型通过探测后自动建立入口；同名模型的多个 Key 汇入此处。请在上游 Key 的模型页面排除来源。此处可停用整个入口或修改调度与价格；协议由探测结果决定。"/>}<div className="entry-node"><span className="entry-icon"><BranchesOutlined /></span><div><strong>{active.name}</strong><span>{strategyLabel(active.strategy)} · v{active.version}</span></div><Tag>{active.enabled ? '启用' : '停用'}</Tag></div>
         <div className="connector"><span /></div><div className="candidate-heading"><span>账号 Key 候选</span><span>按优先级升序排列</span></div>
         <div className="candidate-list">{decision.data?.candidates.map((candidate, i) => <div key={candidate.tokenId + ':' + candidate.upstreamModel} className={'candidate-node ' + (candidate.eligible ? '' : 'disabled')}>
           <span className="candidate-rank">{String(i + 1).padStart(2, '0')}</span><span className={'platform-avatar ' + (candidate.platform === 'sub2api' ? 'purple' : '')}>{candidate.platform === 'sub2api' ? 'S' : 'N'}</span>
-          <div className="candidate-main"><strong>{candidate.siteName} / {candidate.accountName}</strong><span>{candidate.tokenName} · {candidate.upstreamModel}</span></div><Tag color={candidate.eligible ? 'green' : 'default'}>{candidate.eligible ? '配置合格' : '已排除'}</Tag><span className="candidate-priority">优先级 {candidate.priority}</span><Switch size="small" aria-label={'候选 '+candidate.tokenName+' '+candidate.upstreamModel} checked={!active.channels.find(c=>c.tokenId===candidate.tokenId&&c.upstreamModel===candidate.upstreamModel)?.disabled} loading={candidateState.isPending} onChange={enabled=>candidateState.mutate({route:active,tokenId:candidate.tokenId,model:candidate.upstreamModel,enabled})}/>
+          <div className="candidate-main"><strong>{candidate.siteName} / {candidate.accountName}</strong><span>{candidate.tokenName} · {candidate.upstreamModel}</span><Space size={4} wrap>{active.channels.find(c=>c.tokenId===candidate.tokenId&&c.upstreamModel===candidate.upstreamModel)?.verifiedProtocols?.map(p=><Tag key={p} color="blue">{protocolOptions.find(v=>v.value===p)?.label||p}</Tag>)}</Space></div><Tag color={candidate.eligible ? 'green' : 'default'}>{candidate.eligible ? '配置合格' : '已排除'}</Tag><span className="candidate-priority">优先级 {candidate.priority}</span><Switch disabled={active.managed} size="small" aria-label={'候选 '+candidate.tokenName+' '+candidate.upstreamModel} checked={!active.channels.find(c=>c.tokenId===candidate.tokenId&&c.upstreamModel===candidate.upstreamModel)?.disabled} loading={candidateState.isPending} onChange={enabled=>candidateState.mutate({route:active,tokenId:candidate.tokenId,model:candidate.upstreamModel,enabled})}/>
         </div>)}</div>
       </> : <div className="canvas-empty"><BranchesOutlined /><h2>从一个模型入口开始</h2><p>选择每个上游账号下具有相应模型权限的调用 Key。</p><Button type="primary" onClick={() => {setEditing(undefined);setOpen(true)}}>创建模型路由 <ArrowRightOutlined /></Button></div>}</section>
       <aside className="decision-panel"><div className="rail-heading">选路解释</div>{active ? <>

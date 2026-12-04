@@ -6,6 +6,13 @@ services:
       - "${MODELHARBOR_BIND_ADDRESS:-127.0.0.1}:${MODELHARBOR_HOST_PORT:-18080}:18080"
     volumes:
       - modelharbor-data:/data
+    environment:
+      MODELHARBOR_LOG_LEVEL: ${MODELHARBOR_LOG_LEVEL:-INFO}
+    logging:
+      driver: json-file
+      options:
+        max-size: ${MODELHARBOR_LOG_MAX_SIZE:-20m}
+        max-file: ${MODELHARBOR_LOG_MAX_FILES:-5}
     restart: unless-stopped
     stop_grace_period: 20s
     security_opt:

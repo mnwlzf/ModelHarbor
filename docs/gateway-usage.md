@@ -63,6 +63,23 @@ GET /v1/models 只显示下游 Key 有权使用且配置具备能力的模型。
 
 ## 日志看什么
 
+测试环境建议保留应用标准输出的JSON日志。每条转发日志以`request_id`关联，依次查找`gateway.request_admitted`、`gateway.no_eligible_candidate`或`gateway.attempt_started`、`gateway.attempt_finished`、`gateway.cooldown_applied`及`gateway.request_finished`。检查`route_version`、`channel_id/account_id/token_id`、客户端/上游协议、`error_code`、上游HTTP状态、是否允许重试/已提交响应、耗时、usage来源和预留结算。账单读取用`billing.page_started`与`billing.page_committed`按账号/模型/UTC日期/页码关联；关注`head_id/tail_id/checkpoint_id/next_page/completed_rounds/pending_count/matched_count/next_at`。失败检查`billing.page_failed`的错误码和退避秒数，落库错误看`billing.page_commit_failed`。管理路由编辑与冷却解除分别记录`admin.route_*`和`admin.cooldown_reset*`事件。所有字段是结构化键值，按事件名筛选并保留完整时间戳。
+
+应用不会把认证头、管理员/模型密钥、管理会话凭证、请求正文/工具参数、模型输出、原始上游错误正文或完整URL写入这些日志。客户端/上游请求关联ID只记录“是否存在”，精确值仍在经过管理员鉴权的请求详情中。对外排查可发送相关时间窗口的日志事件、请求ID和脱敏请求详情，不要发送认证文件、环境变量或原始数据库。
+
+默认`MODELHARBOR_LOG_LEVEL=INFO`，记录关键业务阶段；测试时可设为`DEBUG`，增加逐次候选排除与访问门等待信息。也支持`WARN`/`ERROR`；非法级别会拒绝启动，不把输入原文输出。即使校验/认证失败，推理入口也返回本平台生成的`x-request-id`用于查日志；这类请求可能尚未进入数据库列表。`diagnostic_code`补充转换失败类别（例如`upstream_response_conversion_unsupported_reasoning`），不记录思考正文，也不改变原有客户端错误码。
+
+使用仓库`compose.yaml`时，日志驱动默认`json-file`，每份20MiB、最多5份，可通过`MODELHARBOR_LOG_MAX_SIZE`/`MODELHARBOR_LOG_MAX_FILES`调整。日志输出到标准输出/标准错误，不写数据库，也不会自动打包数据库或凭证。实际Compose配置若独立维护，需同步上述环境变量与logging字段。
+
+Docker测试环境需要使用包含本次改动的镜像，在`.env`设置`MODELHARBOR_LOG_LEVEL=DEBUG`后重新创建容器；复现完成后导出近30分钟：
+
+```bash
+docker compose up -d
+docker compose logs --since 30m --no-color modelharbor > modelharbor-diagnostics.log
+```
+
+Windows直接运行时可先设置`$env:MODELHARBOR_LOG_LEVEL='DEBUG'`，再将程序标准输出重定向至日志文件。Windows普通文件不会自动轮转，需要由启动脚本或运维工具管理保留期。排查材料建议包含：复现时间与时区、对应请求ID、相关日志时间窗口、入口协议/公开模型、预期和实际结果；正文与凭证无需提供。
+
 “转发请求”列表由服务端分页，支持分发 Key、状态、精确模型筛选，以及“仅看已切换”。管理 API 还支持 from（包含）/to（不包含）RFC3339 时间范围。
 
 展开请求可看到：

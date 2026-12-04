@@ -60,7 +60,7 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 		data = nil
 		eventType = ""
 		if err != nil {
-			return err
+			return fmt.Errorf("conversion: %w", err)
 		}
 		return write(lines)
 	}
@@ -96,6 +96,9 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	}
 	if streamErr == nil && ctx.Err() == nil {
 		lines, err := translator.End()
+		if err != nil {
+			err = fmt.Errorf("conversion: %w", err)
+		}
 		if err == nil {
 			err = write(lines)
 		}
@@ -113,6 +116,8 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	}
 	if ctx.Err() != nil {
 		result.Code = "request_deadline_exceeded"
+	} else if streamErr != nil && strings.HasPrefix(streamErr.Error(), "conversion:") {
+		result.DiagnosticCode = strings.Replace(conversionErrorCode(streamErr), "upstream_response_conversion_", "upstream_stream_conversion_", 1)
 	}
 	errBody := map[string]any{"error": map[string]any{"code": result.Code, "message": "Upstream stream could not be completed"}}
 	event := ""

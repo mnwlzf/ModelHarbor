@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"path"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,11 +42,17 @@ type Server struct {
 }
 
 func (s *Server) Handler() http.Handler {
+	if s.Logger == nil {
+		s.Logger = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
 	if s.Auth == nil {
 		s.Auth = managementauth.New(s.Store)
 	}
 	if s.Gateway == nil {
 		s.Gateway = gateway.New(s.Store)
+	}
+	if s.Gateway.Logger == nil {
+		s.Gateway.Logger = s.Logger
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +97,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /tokens/{id}/models", s.models)
 	admin.HandleFunc("PATCH /tokens/{id}/models", s.toggleModels)
 	admin.HandleFunc("GET /tokens/{id}/probe-targets", s.probeTargets)
+	admin.HandleFunc("GET /tokens/{id}/model-pool", s.modelPool)
+	admin.HandleFunc("PUT /tokens/{id}/model-pool", s.modelPool)
 	admin.HandleFunc("GET /routes", s.routes)
 	admin.HandleFunc("POST /routes", s.createRoute)
 	admin.HandleFunc("PUT /routes/{id}", s.updateRoute)
@@ -127,7 +136,9 @@ func (s *Server) Handler() http.Handler {
 		w.Header().Set("X-Frame-Options", "DENY")
 		defer func() {
 			if recover() != nil {
-				s.Logger.Error("http request panic")
+				// Stack frames diagnose the code path; the panic value itself may
+				// contain caller/provider content and is deliberately omitted.
+				s.Logger.Error("http.request_panic", "request_id", w.Header().Get("x-request-id"), "stack", string(debug.Stack()))
 				problem(w, 500, "internal_error", "内部请求异常")
 			}
 		}()
@@ -616,9 +627,11 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	id, e := s.Store.CreateRoute(r.Context(), v)
 	if e != nil {
+		s.Logger.Warn("admin.route_create_rejected", "strategy", v.Strategy, "candidate_count", len(v.Channels), "error_class", routeErrorClass(e))
 		s.routeWriteError(w, e)
 		return
 	}
+	s.Logger.Info("admin.route_created", "route_id", id, "version", 1, "strategy", v.Strategy, "candidate_count", len(v.Channels))
 	write(w, 201, map[string]int64{"id": id, "version": 1})
 }
 func fmtChannel(id int64, model string) string { return strconv.FormatInt(id, 10) + ":" + model }

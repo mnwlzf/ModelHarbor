@@ -107,7 +107,7 @@ func TestManagementMigrationFromV4(t *testing.T) {
 	}
 	defer reopened.DB.Close()
 	var version int
-	if err = reopened.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 11 {
+	if err = reopened.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 12 {
 		t.Fatalf("version=%d err=%v", version, err)
 	}
 	state, err := reopened.ManagementState(context.Background(), a)

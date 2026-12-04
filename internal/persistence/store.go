@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/platform"
@@ -53,13 +54,13 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateIncrementalBilling, s.migrateRouteLifecycle} {
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateIncrementalBilling, s.migrateRouteLifecycle, s.migrateModelPool} {
 		if err = migrate(); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
-	if _, err = s.DB.Exec("PRAGMA user_version=11"); err != nil {
+	if _, err = s.DB.Exec("PRAGMA user_version=12"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -71,7 +72,7 @@ func (s *Store) migrate() error {
 	if err := s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 11 {
+	if version > 12 {
 		return fmt.Errorf("database schema is newer than this application")
 	}
 	hasSites, err := s.tableExists("sites")
@@ -704,6 +705,15 @@ func (s *Store) RefreshTokenModels(ctx context.Context, tokenID int64, names []s
 			return nil, err
 		}
 	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,status='pending' WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, tokenID, tokenID); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET catalog_version=catalog_version+1,lease_until=0 WHERE token_id=?`, tokenID); err != nil {
+		return nil, err
+	}
+	if err = reconcileModelPools(ctx, tx, time.Now()); err != nil {
+		return nil, err
+	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
@@ -753,7 +763,7 @@ func (s *Store) SetTokenModelsEnabled(ctx context.Context, tokenID int64, names 
 	}
 	for _, name := range names {
 		if enabled {
-			res, e := tx.ExecContext(ctx, `UPDATE token_models SET enabled=1 WHERE token_id=? AND name=?`, tokenID, name)
+			res, e := tx.ExecContext(ctx, `UPDATE token_models SET enabled=1,manual_disabled=0 WHERE token_id=? AND name=?`, tokenID, name)
 			if e != nil {
 				return e
 			}
@@ -762,10 +772,13 @@ func (s *Store) SetTokenModelsEnabled(ctx context.Context, tokenID int64, names 
 				return ErrInvalidModels
 			}
 		} else {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,0,0) ON CONFLICT(token_id,name) DO UPDATE SET enabled=0`, tokenID, name); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,?,0,0,1) ON CONFLICT(token_id,name) DO UPDATE SET enabled=0,manual_disabled=1`, tokenID, name); err != nil {
 				return err
 			}
 		}
+	}
+	if err = reconcileModelPools(ctx, tx, time.Now()); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

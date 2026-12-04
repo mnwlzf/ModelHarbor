@@ -33,6 +33,53 @@ type BillingScopePage struct {
 	PageSize int            `json:"pageSize"`
 }
 
+type BillingTaskProgress struct {
+	CheckpointTime  int64
+	HeadTime        int64
+	TailTime        int64
+	Page            int    `json:"page"`
+	PageSize        int    `json:"pageSize"`
+	Total           int    `json:"total"`
+	CompletedRounds int    `json:"completedRounds"`
+	CheckpointID    int64  `json:"checkpointId"`
+	HeadID          int64  `json:"headId"`
+	TailID          int64  `json:"tailId"`
+	NextAt          string `json:"nextAt"`
+	Status          string `json:"status"`
+	LastError       string `json:"lastError"`
+	PendingCount    int    `json:"pendingCount"`
+	MatchedCount    int    `json:"matchedCount"`
+}
+
+func (s *Store) BillingTaskProgress(ctx context.Context, account int64, model, day string) (BillingTaskProgress, error) {
+	var v BillingTaskProgress
+	var next, active int64
+	err := s.DB.QueryRowContext(ctx, `SELECT t.page,t.page_size,t.total,t.scan_count,t.checkpoint_id,t.head_id,t.tail_id,t.next_at,t.active_until,t.last_error,t.checkpoint_time,t.head_time,t.tail_time,
+(SELECT COUNT(*) FROM billing_pending p WHERE p.account_id=t.account_id AND p.model=t.model AND p.day=t.day AND p.status='pending'),
+(SELECT COUNT(*) FROM billing_pending p WHERE p.account_id=t.account_id AND p.model=t.model AND p.day=t.day AND p.status='matched')
+FROM billing_tasks t WHERE t.account_id=? AND t.model=? AND t.day=?`, account, model, day).Scan(&v.Page, &v.PageSize, &v.Total, &v.CompletedRounds, &v.CheckpointID, &v.HeadID, &v.TailID, &next, &active, &v.LastError, &v.CheckpointTime, &v.HeadTime, &v.TailTime, &v.PendingCount, &v.MatchedCount)
+	if err != nil {
+		return v, err
+	}
+	if next > 0 {
+		v.NextAt = time.Unix(next, 0).UTC().Format(time.RFC3339Nano)
+	}
+	v.Status = "waiting"
+	if active <= time.Now().Unix() {
+		v.Status = "inactive"
+	}
+	if v.Page > 1 || v.HeadID > 0 {
+		v.Status = "scanning"
+	}
+	if v.LastError != "" {
+		v.Status = "retrying"
+	}
+	if v.LastError == "checkpoint_missing" {
+		v.Status = "boundary_missing"
+	}
+	return v, nil
+}
+
 func (s *Store) BillingScopes(ctx context.Context, account int64, page, size int) (BillingScopePage, error) {
 	v := BillingScopePage{Items: []BillingScope{}, Page: page, PageSize: size}
 	if page < 1 || page > 1000000 || size < 1 || size > 100 {

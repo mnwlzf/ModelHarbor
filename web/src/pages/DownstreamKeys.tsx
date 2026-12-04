@@ -7,6 +7,7 @@ type Source={site:Site;account:Account;token:AccountToken};
 export default function DownstreamKeys(){
  const[open,setOpen]=useState(false);const[secret,setSecret]=useState('');const[detail,setDetail]=useState<KeyPolicy|null>(null);
  const[form]=Form.useForm();const{message}=App.useApp();const client=useQueryClient();
+ const followPool=Form.useWatch('followModelPool',form);
  const keys=useQuery({queryKey:['downstream-keys'],queryFn:()=>api<KeyPolicy[]>('/downstream-keys')});
  const routes=useQuery({queryKey:['routes'],queryFn:()=>api<Route[]>('/routes')});
  const sources=useQuery({queryKey:['key-options'],queryFn:async()=>{const result:Source[]=[];for(const site of await api<Site[]>('/sites'))for(const account of await api<Account[]>('/sites/'+site.id+'/accounts'))for(const token of await api<AccountToken[]>('/accounts/'+account.id+'/tokens'))result.push({site,account,token});return result;}});
@@ -22,11 +23,11 @@ export default function DownstreamKeys(){
  };
  const scopeCount=(p:KeyPolicy)=>p.siteIds.length+p.accountIds.length+p.tokenIds.length;
  return <><div className="page-heading"><div><div className="eyebrow">CLIENT ACCESS</div><h1>分发 Key</h1><p>为工具或项目签发独立入口，限制可用模型、来源、实际倍率及消费。</p></div><Button type="primary" onClick={()=>setOpen(true)}>签发 Key</Button></div>
- <Alert type="info" showIcon title="权限取交集" description="模型路由必须显式选择；站点、账号、上游 Key 留空表示继承已授权路由中的来源。额度采用统一记账单位；配置的最终 Token 价格决定本地估算与预占，并非上游账单。"/>
+ <Alert type="info" showIcon title="权限取交集" description="可固定授权模型路由，或跟随自动模型池获得当前与未来通过探测的模型；跟随模式不会自动授权人工路由。站点、账号、上游 Key、倍率和额度限制始终生效。"/>
  {(keys.error||sources.error||routes.error)&&<Alert type="error" title={(keys.error||sources.error||routes.error)?.message}/>}
  <Table<KeyPolicy> rowKey="id" loading={keys.isPending} dataSource={keys.data} pagination={false} scroll={{x:820}} columns={[
   {title:'名称',render:(_,v)=><><strong>{v.name}</strong><div className="muted token-secret-hint">{v.prefix}…</div></>},
-  {title:'模型路由',width:180,render:(_,v)=><Space size={4} wrap={false}><Tag color="geekblue">{v.routeIds.length} 条</Tag><span className="muted">{routeName(v.routeIds[0])}{v.routeIds.length>1?' 等':''}</span></Space>},
+  {title:'模型路由',width:180,render:(_,v)=><Space size={4} wrap><Tag color="geekblue">{v.followModelPool?'跟随自动池':`${v.routeIds.length} 条`}</Tag>{v.routeIds.length>0&&<span className="muted">{routeName(v.routeIds[0])}{v.routeIds.length>1?' 等':''}</span>}</Space>},
   {title:'状态',width:110,render:(_,v)=>v.revoked?<Tag>已吊销</Tag>:<Switch checked={v.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={state.isPending} onChange={enabled=>state.mutate({id:v.id,enabled})}/>},
   {title:'限流',width:150,render:(_,v)=><span className="muted">{v.maxRpm} RPM · {v.maxInflight} 并发</span>},
   {title:'操作',key:'ops',fixed:'right',width:150,className:'table-action-cell',render:(_,v)=><Space size={10} wrap={false}><Button type="link" onClick={()=>setDetail(v)}>详情</Button><Popconfirm title={'删除 '+v.name+'？'} description="删除后不可恢复，该 Key 立即失效；历史请求记录会保留。" okText="删除" cancelText="取消" onConfirm={()=>remove.mutate(v.id)}><Button type="link" danger disabled={remove.isPending}>删除</Button></Popconfirm></Space>},
@@ -45,7 +46,7 @@ export default function DownstreamKeys(){
     {key:'budget',label:'终身消费额度',children:detail.budgetMicro==null?'不限':money(detail.budgetMicro)},
     {key:'request',label:'单请求费用上限',children:detail.maxRequestMicro==null?'不限':money(detail.maxRequestMicro)},
    ]}/>
-   <div style={{marginTop:16}}><strong>允许的模型路由</strong><div className="model-tags" style={{marginTop:8}}>{detail.routeIds.map(id=><Tag key={id}>{routeName(id)}</Tag>)}</div></div>
+   <div style={{marginTop:16}}><strong>允许的模型路由</strong><div className="model-tags" style={{marginTop:8}}>{detail.followModelPool&&<Tag color="green">跟随自动模型池（包含未来通过探测的模型）</Tag>}{detail.routeIds.map(id=><Tag key={id}>{routeName(id)}</Tag>)}</div></div>
    <div style={{marginTop:16}}><strong>来源范围（{scopeCount(detail)} 项，留空表示继承路由）</strong>
     <div className="model-tags" style={{marginTop:8}}>{detail.siteIds.map(id=><Tag key={'s'+id} color="cyan">站点 {sourceLabel('site',id)}</Tag>)}{detail.accountIds.map(id=><Tag key={'a'+id} color="purple">账号 {sourceLabel('account',id)}</Tag>)}{detail.tokenIds.map(id=><Tag key={'t'+id} color="blue">Key {sourceLabel('token',id)}</Tag>)}{scopeCount(detail)===0&&<span className="muted">未限制来源</span>}</div>
    </div>
@@ -54,7 +55,8 @@ export default function DownstreamKeys(){
  </Drawer>
  <Drawer title="签发下游 Key" open={open} onClose={()=>setOpen(false)} width={680} destroyOnHidden><Form form={form} layout="vertical" initialValues={{maxRpm:60,maxInflight:4,routeIds:[],siteIds:[],accountIds:[],tokenIds:[],strategy:''}} onFinish={v=>create.mutate(v)}>
  <Form.Item label="项目 / 工具名称" name="name" rules={[{required:true},{max:200}]}><Input placeholder="例如 Claude Code 工作项目"/></Form.Item>
- <Form.Item label="允许的模型路由（必选）" name="routeIds" rules={[{required:true,type:'array',min:1}]}><Select mode="multiple" options={routes.data?.map(r=>({value:r.id,label:r.name}))}/></Form.Item>
+ <Form.Item label="跟随自动模型池" name="followModelPool" valuePropName="checked" extra="开启后自动允许当前与未来的自动模型池；来源、倍率、预算等限制仍取交集。"><Switch/></Form.Item>
+ <Form.Item label={followPool?'额外固定授权的路由（可选）':'允许的模型路由（必选）'} name="routeIds" rules={followPool?[]:[{required:true,type:'array',min:1}]}><Select mode="multiple" options={routes.data?.map(r=>({value:r.id,label:r.name+(r.managed?' · 自动池':' · 人工路由')}))}/></Form.Item>
  <Form.Item label="允许的站点" name="siteIds"><Select mode="multiple" allowClear options={options('site')}/></Form.Item>
  <Form.Item label="允许的账号" name="accountIds"><Select mode="multiple" allowClear options={options('account')}/></Form.Item>
  <Form.Item label="允许的上游 Key" name="tokenIds"><Select mode="multiple" allowClear options={sources.data?.map(s=>({value:s.token.id,label:s.site.name+' / '+s.account.name+' / '+s.token.name}))}/></Form.Item>

@@ -1,0 +1,477 @@
+package persistence
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+
+	"modelharbor/internal/domain"
+)
+
+func (s *Store) migrateModelPool() error {
+	for _, item := range []struct {
+		table   string
+		columns map[string]string
+	}{
+		{"routes", map[string]string{"managed": "INTEGER NOT NULL DEFAULT 0"}},
+		{"route_channels", map[string]string{"auto_managed": "INTEGER NOT NULL DEFAULT 0"}},
+		{"token_models", map[string]string{"manual_disabled": "INTEGER NOT NULL DEFAULT 0"}},
+	} {
+		if err := s.requireColumns(item.table, item.columns); err != nil {
+			return err
+		}
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range []string{
+		`CREATE TABLE IF NOT EXISTS model_pool_config(token_id INTEGER PRIMARY KEY REFERENCES account_tokens(id) ON DELETE CASCADE,version INTEGER NOT NULL DEFAULT 1,config TEXT NOT NULL,next_refresh INTEGER NOT NULL DEFAULT 0,last_refresh INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',catalog_version INTEGER NOT NULL DEFAULT 0,lease_until INTEGER NOT NULL DEFAULT 0,lease_visit INTEGER NOT NULL DEFAULT 0)`,
+		`CREATE TABLE IF NOT EXISTS model_pool_probes(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,protocol TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',tested_at INTEGER NOT NULL DEFAULT 0,valid_until INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0,error_code TEXT NOT NULL DEFAULT '',credential TEXT NOT NULL DEFAULT '',usage TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(token_id,model,protocol))`,
+		`CREATE TABLE IF NOT EXISTS model_pool_visits(id INTEGER PRIMARY KEY,token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,origin TEXT NOT NULL,at INTEGER NOT NULL,kind TEXT NOT NULL,request_count INTEGER NOT NULL)`,
+		`CREATE INDEX IF NOT EXISTS model_pool_visits_budget_idx ON model_pool_visits(token_id,at)`,
+		`CREATE INDEX IF NOT EXISTS model_pool_visits_origin_idx ON model_pool_visits(origin,at)`,
+		`CREATE TABLE IF NOT EXISTS model_pool_gates(origin TEXT PRIMARY KEY,next_at INTEGER NOT NULL)`,
+	} {
+		if _, err = tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	var done int
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name='model_pool_v1'`).Scan(&done); err != nil {
+		return err
+	}
+	if done == 0 {
+		if _, err = tx.Exec(`UPDATE token_models SET manual_disabled=1 WHERE enabled=0`); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`INSERT INTO schema_migrations(name) VALUES('model_pool_v1')`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func defaultPoolConfig() domain.ModelPoolConfig {
+	return domain.ModelPoolConfig{Version: 1, EnableNew: true, RefreshMinutes: 30, ProbeDailyLimit: 12, ProbeValidityHours: 24, Protocols: []string{"chat"}, Strategy: "balanced"}
+}
+func ValidPoolConfig(v domain.ModelPoolConfig) bool {
+	if v.Version < 1 || v.RefreshMinutes < 5 || v.RefreshMinutes > 1440 || v.ProbeDailyLimit < 1 || v.ProbeDailyLimit > 100 || v.ProbeValidityHours < 1 || v.ProbeValidityHours > 168 || !routeStrategyValid(v.Strategy) || len(v.Protocols) == 0 || len(v.Protocols) > 4 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, p := range v.Protocols {
+		if !slices.Contains([]string{"chat", "messages", "responses", "gemini"}, p) || seen[p] {
+			return false
+		}
+		seen[p] = true
+	}
+	return true
+}
+func (s *Store) PoolConfig(ctx context.Context, token int64) (domain.ModelPoolConfig, error) {
+	v := defaultPoolConfig()
+	var raw string
+	var next, last int64
+	err := s.DB.QueryRowContext(ctx, `SELECT p.config,p.version,p.next_refresh,p.last_refresh,p.last_error FROM account_tokens t LEFT JOIN model_pool_config p ON p.token_id=t.id WHERE t.id=?`, token).Scan(&raw, &v.Version, &next, &last, &v.LastError)
+	if err != nil {
+		var exists int
+		if e := s.DB.QueryRowContext(ctx, `SELECT 1 FROM account_tokens WHERE id=?`, token).Scan(&exists); e != nil {
+			return v, e
+		}
+		var configured int
+		if e := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_config WHERE token_id=?`, token).Scan(&configured); e != nil {
+			return v, e
+		}
+		if configured == 0 {
+			return v, nil
+		}
+		return v, err
+	}
+	version := v.Version
+	lastError := v.LastError
+	if err = json.Unmarshal([]byte(raw), &v); err != nil {
+		return v, err
+	}
+	v.Version = version
+	v.LastError = lastError
+	if next > 0 {
+		v.NextRefresh = time.Unix(next, 0).UTC().Format(time.RFC3339)
+	}
+	if last > 0 {
+		v.LastRefresh = time.Unix(last, 0).UTC().Format(time.RFC3339)
+	}
+	start := time.Now().UTC().Truncate(24 * time.Hour).Unix()
+	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='probe' AND at>=?`, token, start).Scan(&v.TodayProbeRequests)
+	return v, err
+}
+func (s *Store) SetPoolConfig(ctx context.Context, token int64, v domain.ModelPoolConfig) error {
+	if !ValidPoolConfig(v) {
+		return ErrRouteChannel
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err = tx.QueryRowContext(ctx, `SELECT 1 FROM account_tokens WHERE id=?`, token).Scan(&exists); err != nil {
+		return err
+	}
+	var version int64
+	err = tx.QueryRowContext(ctx, `SELECT version FROM model_pool_config WHERE token_id=?`, token).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		version = 1
+	} else if err != nil {
+		return err
+	}
+	if v.Version != version {
+		return ErrRouteConflict
+	}
+	v.Version = version + 1
+	v.NextRefresh = ""
+	v.LastRefresh = ""
+	v.LastError = ""
+	v.TodayProbeRequests = 0
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_config(token_id,version,config) VALUES(?,?,?) ON CONFLICT(token_id) DO UPDATE SET version=excluded.version,config=excluded.config,next_refresh=0,lease_until=0`, token, v.Version, string(raw)); err != nil {
+		return err
+	}
+	if err = reconcileModelPools(ctx, tx, time.Now()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolStatus, error) {
+	v := domain.ModelPoolStatus{Probes: []domain.ModelPoolProbe{}}
+	var err error
+	v.Config, err = s.PoolConfig(ctx, token)
+	if err != nil {
+		return v, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT x.model,x.protocol,x.status,x.tested_at,x.valid_until,x.next_at,x.error_code,x.usage,
+ CASE WHEN c.token_id IS NULL OR json_extract(c.config,'$.enabled')<>1 THEN 'pool_disabled'
+ WHEN t.enabled<>1 OR a.enabled<>1 OR s.enabled<>1 THEN 'source_disabled'
+ WHEN m.enabled<>1 OR m.manual_disabled=1 THEN 'model_disabled' WHEN m.available<>1 THEN 'model_missing'
+ WHEN x.credential<>t.credential THEN 'probe_required'
+ WHEN x.status NOT IN ('passed','retry') OR x.valid_until<=? THEN 'probe_required'
+ WHEN NOT EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol) THEN 'protocol_disabled'
+ WHEN r.id IS NOT NULL AND (r.managed=0 OR r.deleted_at<>'') THEN 'name_conflict'
+ WHEN r.id IS NOT NULL AND r.enabled=0 THEN 'route_disabled' ELSE 'ready' END
+ FROM model_pool_probes x JOIN account_tokens t ON t.id=x.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id JOIN token_models m ON m.token_id=x.token_id AND m.name=x.model
+ LEFT JOIN model_pool_config c ON c.token_id=x.token_id LEFT JOIN routes r ON r.name=x.model
+ WHERE x.token_id=? ORDER BY x.model,x.protocol LIMIT 4000`, time.Now().Unix(), token)
+	if err != nil {
+		return v, err
+	}
+	defer rows.Close()
+	stamp := func(n int64) string {
+		if n == 0 {
+			return ""
+		}
+		return time.Unix(n, 0).UTC().Format(time.RFC3339)
+	}
+	for rows.Next() {
+		var p domain.ModelPoolProbe
+		var tested, valid, next int64
+		var raw string
+		if err = rows.Scan(&p.Model, &p.Protocol, &p.Status, &tested, &valid, &next, &p.ErrorCode, &raw, &p.RouteState); err != nil {
+			return v, err
+		}
+		p.TestedAt, p.ValidUntil, p.NextAt = stamp(tested), stamp(valid), stamp(next)
+		var u struct {
+			domain.Usage
+			domain.PoolObservation
+		}
+		if err = json.Unmarshal([]byte(raw), &u); err != nil {
+			return v, err
+		}
+		p.Input, p.Output = u.Input, u.Output
+		p.PoolObservation = u.PoolObservation
+		v.Probes = append(v.Probes, p)
+	}
+	return v, rows.Err()
+}
+
+type PoolWork struct {
+	TokenID                 int64
+	Version, CatalogVersion int64
+	SealedKey, Origin       string
+	Config                  domain.ModelPoolConfig
+	Model, Protocol         string
+	VisitID                 int64
+}
+
+func (s *Store) PoolTokens(ctx context.Context) ([]int64, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT p.token_id FROM model_pool_config p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE s.enabled=1 AND a.enabled=1 AND t.enabled=1 AND t.credential<>'' AND json_extract(p.config,'$.enabled')=1 ORDER BY COALESCE((SELECT MAX(v.at) FROM model_pool_visits v WHERE v.token_id=p.token_id),0),p.token_id LIMIT 1000`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []int64{}
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// Reserve before network I/O. Per-origin minute/hour gates and daily probe
+// counts survive restart, configuration changes and manual queue requests.
+func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string, now time.Time) (PoolWork, bool, error) {
+	w := PoolWork{TokenID: token, Origin: origin}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return w, false, err
+	}
+	defer tx.Rollback()
+	var raw string
+	var next, lease int64
+	var active bool
+	err = tx.QueryRowContext(ctx, `SELECT p.version,p.catalog_version,p.config,p.next_refresh,p.lease_until,t.credential,s.enabled AND a.enabled AND t.enabled FROM model_pool_config p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE p.token_id=?`, token).Scan(&w.Version, &w.CatalogVersion, &raw, &next, &lease, &w.SealedKey, &active)
+	if err != nil {
+		return w, false, err
+	}
+	if err = json.Unmarshal([]byte(raw), &w.Config); err != nil {
+		return w, false, err
+	}
+	if !active || !w.Config.Enabled || lease > now.Unix() {
+		return w, false, nil
+	}
+	var gate int64
+	err = tx.QueryRowContext(ctx, `SELECT next_at FROM model_pool_gates WHERE origin=?`, origin).Scan(&gate)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return w, false, err
+	}
+	if gate > now.Unix() {
+		return w, false, nil
+	}
+	var reads int
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>?`, origin, now.Add(-time.Hour).Unix()).Scan(&reads); err != nil {
+		return w, false, err
+	}
+	if reads >= 30 {
+		return w, false, nil
+	}
+	kind, count := "catalog", 1
+	if next > now.Unix() {
+		if !w.Config.AutoProbe {
+			return w, false, nil
+		}
+		var billing string
+		err = tx.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, token).Scan(&billing)
+		if errors.Is(err, sql.ErrNoRows) {
+			return w, false, nil
+		}
+		if err != nil {
+			return w, false, err
+		}
+		var ts domain.TokenGatewaySettings
+		if err = json.Unmarshal([]byte(billing), &ts); err != nil {
+			return w, false, err
+		}
+		until, e := time.Parse(time.RFC3339, ts.ValidUntil)
+		if e != nil || !now.Before(until) || ts.BillingMode != "balance" {
+			return w, false, nil
+		}
+		start := now.UTC().Truncate(24 * time.Hour).Unix()
+		var used int
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='probe' AND at>=?`, token, start).Scan(&used); err != nil {
+			return w, false, err
+		}
+		if used+1 > w.Config.ProbeDailyLimit || reads+1 > 30 {
+			return w, false, nil
+		}
+		rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND (p.next_at<=? OR p.credential<>?) ORDER BY p.tested_at,p.model,p.protocol`, token, now.Unix(), w.SealedKey)
+		if e != nil {
+			return w, false, e
+		}
+		for rows.Next() {
+			var model, protocol string
+			if e = rows.Scan(&model, &protocol); e != nil {
+				rows.Close()
+				return w, false, e
+			}
+			if slices.Contains(w.Config.Protocols, protocol) {
+				w.Model, w.Protocol = model, protocol
+				break
+			}
+		}
+		e = rows.Err()
+		rows.Close()
+		if e != nil {
+			return w, false, e
+		}
+		if w.Model == "" {
+			return w, false, nil
+		}
+		kind, count = "probe", 1
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,?,?,?,?)`, token, origin, now.Unix(), kind, count)
+	if err != nil {
+		return w, false, err
+	}
+	w.VisitID, err = res.LastInsertId()
+	if err != nil {
+		return w, false, err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=?,lease_visit=? WHERE token_id=?`, now.Add(5*time.Minute).Unix(), w.VisitID, token); err != nil {
+		return w, false, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=excluded.next_at`, origin, now.Add(time.Minute+time.Duration(w.VisitID%20)*time.Second).Unix()); err != nil {
+		return w, false, err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM model_pool_visits WHERE at<?`, now.Add(-48*time.Hour).Unix())
+	if err != nil {
+		return w, false, err
+	}
+	return w, true, tx.Commit()
+}
+
+func poolCurrent(ctx context.Context, tx *sql.Tx, w PoolWork) error {
+	var version, catalog, visit int64
+	var sealed string
+	var enabled bool
+	err := tx.QueryRowContext(ctx, `SELECT p.version,p.catalog_version,t.credential,s.enabled AND a.enabled AND t.enabled AND json_extract(p.config,'$.enabled')=1,p.lease_visit FROM model_pool_config p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE p.token_id=?`, w.TokenID).Scan(&version, &catalog, &sealed, &enabled, &visit)
+	if err != nil {
+		return err
+	}
+	if version != w.Version || catalog != w.CatalogVersion || sealed != w.SealedKey || !enabled || visit != w.VisitID {
+		return ErrRouteConflict
+	}
+	return nil
+}
+func (s *Store) CommitPoolCatalog(ctx context.Context, w PoolWork, names []string, now time.Time) error {
+	if len(names) > domain.MaxTokenModels {
+		return ErrInvalidModels
+	}
+	seen := map[string]bool{}
+	for _, n := range names {
+		if !domain.ValidModelName(n) || seen[n] {
+			return ErrInvalidModels
+		}
+		seen[n] = true
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = poolCurrent(ctx, tx, w); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE token_models SET available=0 WHERE token_id=?`, w.TokenID); err != nil {
+		return err
+	}
+	for _, name := range names {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,?,1) ON CONFLICT(token_id,name) DO UPDATE SET available=1,enabled=CASE WHEN token_models.manual_disabled=0 AND excluded.enabled=1 THEN 1 ELSE token_models.enabled END`, w.TokenID, name, w.Config.EnableNew); err != nil {
+			return err
+		}
+		for _, p := range w.Config.Protocols {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_probes(token_id,model,protocol) VALUES(?,?,?) ON CONFLICT DO NOTHING`, w.TokenID, name, p); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,status='pending' WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=?,last_refresh=?,last_error='',catalog_version=catalog_version+1,lease_until=0 WHERE token_id=?`, now.Add(time.Duration(w.Config.RefreshMinutes)*time.Minute).Unix(), now.Unix(), w.TokenID); err != nil {
+		return err
+	}
+	if err = reconcileModelPools(ctx, tx, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code string, usage domain.Usage, now time.Time, observations ...domain.PoolObservation) error {
+	if status != "passed" && status != "retry" && status != "failed" {
+		return ErrInvalidModels
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = poolCurrent(ctx, tx, w); err != nil {
+		return err
+	}
+	var active bool
+	if err = tx.QueryRowContext(ctx, `SELECT enabled AND available FROM token_models WHERE token_id=? AND name=?`, w.TokenID, w.Model).Scan(&active); err != nil {
+		return err
+	}
+	if !active {
+		return ErrModelDisabled
+	}
+	valid := int64(0)
+	next := now.Add(30 * time.Minute).Unix()
+	if status == "passed" {
+		valid = now.Add(time.Duration(w.Config.ProbeValidityHours) * time.Hour).Unix()
+		next = now.Add(time.Duration(w.Config.ProbeValidityHours) * time.Hour / 2).Unix()
+	}
+	var obs domain.PoolObservation
+	if len(observations) > 0 {
+		obs = observations[0]
+	}
+	evidence := struct {
+		domain.Usage
+		domain.PoolObservation
+	}{usage, obs}
+	raw, err := json.Marshal(evidence)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,valid_until=CASE WHEN ?='retry' AND credential=? THEN valid_until ELSE ? END,next_at=?,error_code=?,usage=?,credential=? WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, w.SealedKey, valid, next, code, string(raw), w.SealedKey, w.TokenID, w.Model, w.Protocol); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID)
+	if err != nil {
+		return err
+	}
+	if err = reconcileModelPools(ctx, tx, now); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now time.Time, delays ...time.Duration) error {
+	delay := 15 * time.Minute
+	for _, d := range delays {
+		if d > delay {
+			delay = d
+		}
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = poolCurrent(ctx, tx, w); errors.Is(err, ErrRouteConflict) || errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?) WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=MAX(next_at,excluded.next_at)`, w.Origin, now.Add(delay).Unix()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) PoolProtocolReady(ctx context.Context, token int64, model, p string) (bool, error) {
+	var count int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`, token, model, p, time.Now().Unix()).Scan(&count)
+	return count > 0, err
+}
+
+var ErrPoolManaged = errors.New("model pool membership is automatically managed")

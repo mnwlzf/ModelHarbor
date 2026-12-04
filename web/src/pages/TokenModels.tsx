@@ -3,6 +3,7 @@ import { App, Alert, Button, Checkbox, Empty, Input, Select, Space, Switch, Tabl
 import { ReloadOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type AccountToken, type TokenModel, type TokenModelCatalog } from '../api';
+import ModelPool from './ModelPool';
 
 export default function ModelPanel({ token, active }: { token: AccountToken; active: boolean }) {
   const client = useQueryClient();
@@ -71,6 +72,6 @@ export default function ModelPanel({ token, active }: { token: AccountToken; act
       <Input.TextArea aria-label="预先禁用模型名单" rows={3} value={manual} onChange={e => setManual(e.target.value)} placeholder={'old-model-a\nretired-model-b'} disabled={busy} />
       <Button style={{ marginTop: 12 }} disabled={!manual.trim() || busy || catalog.isFetching} loading={update.isPending} onClick={addExclusions}>保存为禁用名单</Button>
     </section>
-    <Alert type="warning" showIcon title="允许探测不代表已验证可用" description="实际模型探测执行器尚未接入。此处维护探测候选目录与排除策略；被上游删除的模型不会进入候选，但人工开关会保留。" />
+    <ModelPool tokenId={token.id}/>
   </div>;
 }

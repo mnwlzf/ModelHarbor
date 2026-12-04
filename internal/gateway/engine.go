@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"math/big"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 
 type Engine struct {
 	Client          *http.Client
+	Logger          *slog.Logger
 	Store           *persistence.Store
 	mu              sync.Mutex
 	keyInflight     map[int64]int
@@ -153,7 +155,7 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		switch {
 		case !p.Enabled || p.Revoked || p.ExpiresAt != "" && !fresh(p.ExpiresAt):
 			v.Reason = "downstream_key_disabled"
-		case !contains(p.RouteIDs, route.ID):
+		case !p.RouteAllowed(route):
 			v.Reason = "route_not_allowed"
 		case !route.Enabled:
 			v.Reason = "route_disabled"
@@ -189,6 +191,15 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			v.Reason = "effective_rate_below_minimum"
 		case p.MaxRate != nil && rate != nil && *rate > *p.MaxRate:
 			v.Reason = "effective_rate_above_maximum"
+		}
+		if v.Reason == "eligible" && c.AutoManaged {
+			ready, err := e.Store.PoolProtocolReady(ctx, c.TokenID, c.UpstreamModel, v.UpstreamProtocol)
+			if err != nil {
+				return d, err
+			}
+			if !ready {
+				v.Reason = "model_probe_required"
+			}
 		}
 		if v.Reason == "eligible" {
 			model, err := e.Store.ModelSetting(ctx, c.TokenID, c.UpstreamModel)

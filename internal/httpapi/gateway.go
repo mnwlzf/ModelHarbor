@@ -37,8 +37,8 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.Name = strings.TrimSpace(v.Name)
-	if v.ID != 0 || v.Prefix != "" || v.Revoked || v.CreatedAt != "" || v.Name == "" || len(v.Name) > 200 || len(v.RouteIDs) == 0 || len(v.RouteIDs) > 1000 || v.MaxRpm < 1 || v.MaxRpm > 100000 || v.MaxInflight < 1 || v.MaxInflight > 1000 || !validRate(v.MinRate) || !validRate(v.MaxRate) || v.MinRate != nil && v.MaxRate != nil && *v.MinRate > *v.MaxRate || !nonnegative(v.BudgetMicro) || !nonnegative(v.MaxRequestMicro) || v.Strategy != "" && !gateway.StrategyValid(v.Strategy) {
-		problem(w, 400, "invalid_key_policy", "请配置名称、至少一条模型路由、正数限流和有效的权限/金额范围")
+	if v.ID != 0 || v.Prefix != "" || v.Revoked || v.CreatedAt != "" || v.Name == "" || len(v.Name) > 200 || !v.FollowModelPool && len(v.RouteIDs) == 0 || len(v.RouteIDs) > 1000 || v.MaxRpm < 1 || v.MaxRpm > 100000 || v.MaxInflight < 1 || v.MaxInflight > 1000 || !validRate(v.MinRate) || !validRate(v.MaxRate) || v.MinRate != nil && v.MaxRate != nil && *v.MinRate > *v.MaxRate || !nonnegative(v.BudgetMicro) || !nonnegative(v.MaxRequestMicro) || v.Strategy != "" && !gateway.StrategyValid(v.Strategy) {
+		problem(w, 400, "invalid_key_policy", "请配置名称、固定路由或跟随自动池、正数限流和有效的权限/金额范围")
 		return
 	}
 	if v.ExpiresAt != "" {
@@ -257,10 +257,12 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 		c.PriceSource = "manual_final"
 	}
 	if err = s.Store.SetRouteGatewaySettings(r.Context(), id, v); err != nil {
+		s.Logger.Warn("admin.route_settings_rejected", "route_id", id, "loaded_version", v.Version, "error_class", routeErrorClass(err))
 		s.routeWriteError(w, err)
 		return
 	}
 	v.Version++
+	s.Logger.Info("admin.route_settings_updated", "route_id", id, "version", v.Version, "strategy", v.Strategy, "candidate_count", len(v.Channels), "allow_conversion", v.AllowConversion, "max_attempts", v.MaxAttempts, "timeout_seconds", v.TimeoutSeconds)
 	write(w, 200, v)
 }
 func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {

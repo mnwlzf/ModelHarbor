@@ -1,0 +1,50 @@
+package httpapi
+
+import (
+	"database/sql"
+	"errors"
+	"modelharbor/internal/domain"
+	"modelharbor/internal/persistence"
+	"net/http"
+)
+
+func (s *Server) modelPool(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	if r.Method == http.MethodPut {
+		var cfg domain.ModelPoolConfig
+		if !decode(w, r, &cfg) {
+			return
+		}
+		if !persistence.ValidPoolConfig(cfg) {
+			problem(w, 400, "invalid_pool_config", "请设置有效协议、5–1440 分钟刷新、每日 1–100 次探测及 1–168 小时有效期")
+			return
+		}
+		err := s.Store.SetPoolConfig(r.Context(), id, cfg)
+		if errors.Is(err, persistence.ErrRouteConflict) {
+			problem(w, 409, "pool_version_conflict", "配置已变化，请刷新后重新保存")
+			return
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			problem(w, 404, "key_not_found", "上游 Key 不存在")
+			return
+		}
+		if err != nil {
+			s.internal(w, err)
+			return
+		}
+		s.Logger.Info("model_pool.config_updated", "token_id", id, "enabled", cfg.Enabled, "auto_probe", cfg.AutoProbe, "daily_probe_limit", cfg.ProbeDailyLimit, "version", cfg.Version+1)
+	}
+	v, err := s.Store.PoolStatus(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "key_not_found", "上游 Key 不存在")
+		return
+	}
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, v)
+}

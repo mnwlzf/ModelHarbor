@@ -5,6 +5,7 @@ import "strings"
 // All monetary amounts are integer micro-units in the operator's single configured
 // accounting currency. Price fields are final prices, after group/FX conversion.
 type KeyPolicy struct {
+	FollowModelPool bool     `json:"followModelPool"`
 	ID              int64    `json:"id"`
 	Name            string   `json:"name"`
 	Prefix          string   `json:"prefix"`

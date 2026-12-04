@@ -47,26 +47,29 @@ type AccountToken struct {
 }
 
 type Channel struct {
-	Disabled       bool   `json:"disabled"`
-	Position       int    `json:"position"`
-	ID             int64  `json:"id"`
-	TokenID        int64  `json:"tokenId"`
-	AccountID      int64  `json:"accountId"`
-	SiteID         int64  `json:"siteId"`
-	SiteName       string `json:"siteName"`
-	AccountName    string `json:"accountName"`
-	TokenName      string `json:"tokenName"`
-	Platform       string `json:"platform"`
-	SiteEnabled    bool   `json:"siteEnabled"`
-	AccountEnabled bool   `json:"accountEnabled"`
-	TokenEnabled   bool   `json:"tokenEnabled"`
-	HasKey         bool   `json:"hasKey"`
-	ModelDisabled  bool   `json:"modelDisabled"`
-	UpstreamModel  string `json:"upstreamModel"`
-	Priority       int    `json:"priority"`
+	VerifiedProtocols []string `json:"verifiedProtocols,omitempty"`
+	AutoManaged       bool     `json:"autoManaged"`
+	Disabled          bool     `json:"disabled"`
+	Position          int      `json:"position"`
+	ID                int64    `json:"id"`
+	TokenID           int64    `json:"tokenId"`
+	AccountID         int64    `json:"accountId"`
+	SiteID            int64    `json:"siteId"`
+	SiteName          string   `json:"siteName"`
+	AccountName       string   `json:"accountName"`
+	TokenName         string   `json:"tokenName"`
+	Platform          string   `json:"platform"`
+	SiteEnabled       bool     `json:"siteEnabled"`
+	AccountEnabled    bool     `json:"accountEnabled"`
+	TokenEnabled      bool     `json:"tokenEnabled"`
+	HasKey            bool     `json:"hasKey"`
+	ModelDisabled     bool     `json:"modelDisabled"`
+	UpstreamModel     string   `json:"upstreamModel"`
+	Priority          int      `json:"priority"`
 }
 
 type Route struct {
+	Managed  bool                  `json:"managed"`
 	Version  int64                 `json:"version"`
 	Gateway  *RouteGatewaySettings `json:"-"`
 	ID       int64                 `json:"id"`

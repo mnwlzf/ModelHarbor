@@ -19,6 +19,7 @@ import (
 )
 
 type RelayResult struct {
+	DiagnosticCode   string
 	Committed        bool
 	Status           string
 	Code             string
@@ -211,6 +212,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		converted, err := protocolpkg.ConvertResponse(target, protocol, publicModel, body)
 		if err != nil {
 			result.Code = "upstream_response_conversion_failed"
+			result.DiagnosticCode = conversionErrorCode(err)
 			return result
 		}
 		body = converted
@@ -238,6 +240,27 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	result.Status = "succeeded"
 	result.Code = ""
 	return result
+}
+
+func conversionErrorCode(err error) string {
+	if err == nil {
+		return "upstream_response_conversion_failed"
+	}
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "reasoning"), strings.Contains(message, "refusal"), strings.Contains(message, "thoughtsignature"), strings.Contains(message, "thought signature"):
+		return "upstream_response_conversion_unsupported_reasoning"
+	case strings.Contains(message, "invalid function arguments"), strings.Contains(message, "invalid streamed function arguments"):
+		return "upstream_response_conversion_invalid_tool_arguments"
+	case strings.Contains(message, "cache creation usage"):
+		return "upstream_response_conversion_cache_usage_unrepresentable"
+	case strings.Contains(message, "finish reason"), strings.Contains(message, "not completed"), strings.Contains(message, "blocked"):
+		return "upstream_response_conversion_terminal_state_unsupported"
+	case strings.Contains(message, "unsupported"), strings.Contains(message, "cannot be translated"), strings.Contains(message, "requires exactly one"):
+		return "upstream_response_conversion_unsupported_semantics"
+	default:
+		return "upstream_response_conversion_invalid_response"
+	}
 }
 
 func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Response, result RelayResult, protocol, publicModel string, start time.Time) RelayResult {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -263,6 +264,30 @@ func (s *Store) SetRouteGatewaySettings(ctx context.Context, id int64, v domain.
 	for _, c := range v.Channels {
 		if !known[c.ChannelID] {
 			return ErrRouteConflict
+		}
+		var auto bool
+		if err = tx.QueryRowContext(ctx, `SELECT auto_managed FROM route_channels WHERE id=?`, c.ChannelID).Scan(&auto); err != nil {
+			return err
+		}
+		if auto {
+			var raw string
+			if err = tx.QueryRowContext(ctx, `SELECT settings FROM route_gateway_settings WHERE route_id=?`, id).Scan(&raw); err != nil {
+				return err
+			}
+			var old domain.RouteGatewaySettings
+			if err = json.Unmarshal([]byte(raw), &old); err != nil {
+				return err
+			}
+			matched := false
+			for _, previous := range old.Channels {
+				if previous.ChannelID == c.ChannelID && previous.Protocol == c.Protocol && slices.Equal(previous.Protocols, c.Protocols) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return ErrPoolManaged
+			}
 		}
 		delete(known, c.ChannelID)
 	}

@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -144,8 +146,14 @@ func run() bool {
 		status := ""
 		if id := w.Header().Get("X-Request-ID"); id != "" {
 			d, er := s.ProxyRequestDetail(ctx, id)
-			must(er)
-			status = d.Request.Status
+			// Rejected-before-admission requests now have trace IDs too, without
+			// creating chargeable request records. Only these cases may be absent.
+			if errors.Is(er, sql.ErrNoRows) && (tc.want == 400 || tc.want == 401) && calls == 0 {
+				status = "rejected_before_admission"
+			} else {
+				must(er)
+				status = d.Request.Status
+			}
 		}
 		pass := w.Code == tc.want
 		if tc.source != "ok" {

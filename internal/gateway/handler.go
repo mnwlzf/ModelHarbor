@@ -57,33 +57,47 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isGemini {
 		protocol = "gemini"
 	}
+	id, idErr := secure.Token("req_")
+	if idErr != nil {
+		proxyError(w, protocol, 503, "request_id_unavailable")
+		return
+	}
+	w.Header().Set("x-request-id", id)
+	keyID := int64(0)
+	reject := func(status int, code string) {
+		if e.Logger != nil {
+			e.Logger.Warn("gateway.request_rejected", "request_id", id, "key_id", keyID, "protocol", protocol, "http_status", status, "error_code", code)
+		}
+		proxyError(w, protocol, status, code)
+	}
 	key, ok := downstreamCredential(r)
 	if !ok {
-		proxyError(w, protocol, 401, "invalid_api_key")
+		reject(401, "invalid_api_key")
 		return
 	}
 	policy, err := e.Store.AuthenticateDownstream(r.Context(), key)
 	if err != nil {
-		proxyError(w, protocol, 401, "invalid_api_key")
+		reject(401, "invalid_api_key")
 		return
 	}
+	keyID = policy.ID
 	if r.Method == "GET" && r.URL.Path == "/v1/models" {
 		e.models(w, r, policy)
 		return
 	}
 	if protocol == "" || r.Method != "POST" {
-		proxyError(w, protocol, 404, "unsupported_endpoint")
+		reject(404, "unsupported_endpoint")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 8*1024*1024)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
-		proxyError(w, protocol, 413, "request_too_large")
+		reject(413, "request_too_large")
 		return
 	}
 	var payload map[string]json.RawMessage
 	if jsonsafe.Unmarshal(raw, &payload) != nil || payload == nil {
-		proxyError(w, protocol, 400, "invalid_json")
+		reject(400, "invalid_json")
 		return
 	}
 	var model string
@@ -93,22 +107,22 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var stream bool
 	if json.Unmarshal(payload["model"], &model) != nil || !domain.ValidModelName(model) {
-		proxyError(w, protocol, 400, "invalid_model")
+		reject(400, "invalid_model")
 		return
 	}
 	if v, exists := payload["stream"]; exists && json.Unmarshal(v, &stream) != nil {
-		proxyError(w, protocol, 400, "invalid_stream")
+		reject(400, "invalid_stream")
 		return
 	}
 	// Server-side state must not be sent to an arbitrary different account.
 	for _, name := range []string{"previous_response_id", "conversation", "file_id", "background"} {
 		if value := payload[name]; value != nil && string(value) != "null" && string(value) != "false" {
-			proxyError(w, protocol, 400, "stateful_feature_not_supported")
+			reject(400, "stateful_feature_not_supported")
 			return
 		}
 	}
 	if hasStateReference(raw) {
-		proxyError(w, protocol, 400, "stateful_feature_not_supported")
+		reject(400, "stateful_feature_not_supported")
 		return
 	}
 	if protocol == "responses" {
@@ -121,7 +135,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var cfg map[string]json.RawMessage
 		if payload["generationConfig"] != nil {
 			if json.Unmarshal(payload["generationConfig"], &cfg) != nil {
-				proxyError(w, protocol, 400, "invalid_generation_config")
+				reject(400, "invalid_generation_config")
 				return
 			}
 		}
@@ -130,7 +144,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if n, ok := cfg["maxOutputTokens"]; ok {
 			if json.Unmarshal(n, &output) != nil || output < 1 || output > 1000000 {
-				proxyError(w, protocol, 400, "invalid_output_limit")
+				reject(400, "invalid_output_limit")
 				return
 			}
 			found = true
@@ -145,12 +159,12 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if value := payload[name]; value != nil {
 			allowed := protocol == "chat" && (name == "max_tokens" || name == "max_completion_tokens") || protocol == "messages" && name == "max_tokens" || protocol == "responses" && name == "max_output_tokens"
 			if !allowed || found {
-				proxyError(w, protocol, 400, "invalid_output_limit_field")
+				reject(400, "invalid_output_limit_field")
 				return
 			}
 			var n int64
 			if json.Unmarshal(value, &n) != nil || n < 1 || n > 1000000 {
-				proxyError(w, protocol, 400, "invalid_output_limit")
+				reject(400, "invalid_output_limit")
 				return
 			}
 			if !found || n > output {
@@ -162,7 +176,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		output = 4096
 		if protocol == "messages" {
-			proxyError(w, protocol, 400, "max_tokens_required")
+			reject(400, "max_tokens_required")
 			return
 		}
 		name := "max_tokens"
@@ -172,32 +186,32 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		payload[name] = json.RawMessage("4096")
 	}
 	if !textCostOnly(raw) {
-		proxyError(w, protocol, 400, "non_token_feature_not_supported")
+		reject(400, "non_token_feature_not_supported")
 		return
 	}
 	if err := protocolpkg.ValidateRequest(protocol, payload); err != nil {
-		proxyError(w, protocol, 400, "invalid_conversation")
+		reject(400, "invalid_conversation")
 		return
 	}
 	routes, err := e.Store.Routes(r.Context())
 	if err != nil {
-		proxyError(w, protocol, 503, "storage_unavailable")
+		reject(503, "storage_unavailable")
 		return
 	}
 	var route domain.Route
 	for _, v := range routes {
-		if v.Name == model && contains(policy.RouteIDs, v.ID) {
+		if v.Name == model && policy.RouteAllowed(v) {
 			route = v
 			break
 		}
 	}
 	if route.ID == 0 {
-		proxyError(w, protocol, 403, "model_not_allowed")
+		reject(403, "model_not_allowed")
 		return
 	}
 	cfg := *route.Gateway
 	if cfg.MaxAttempts < 1 || cfg.MaxAttempts > 10 || cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 1800 || !StrategyValid(cfg.Strategy) {
-		proxyError(w, protocol, 503, "invalid_route_configuration")
+		reject(503, "invalid_route_configuration")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(cfg.TimeoutSeconds)*time.Second)
@@ -206,22 +220,23 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	input := int64(len(raw))*2 + 4096
 	decision, err := e.Plan(ctx, policy, route, cfg, protocol, input, output, nil)
 	if err != nil {
-		proxyError(w, protocol, 503, "routing_unavailable")
-		return
-	}
-	id, err := secure.Token("req_")
-	if err != nil {
-		proxyError(w, protocol, 503, "request_id_unavailable")
+		if e.Logger != nil {
+			e.Logger.Error("gateway.route_plan_failed", "request_id", id, "route_id", route.ID, "route_version", route.Version, "model", model, "protocol", protocol)
+		}
+		reject(503, "routing_unavailable")
 		return
 	}
 	request := domain.ProxyRequest{ID: id, KeyID: policy.ID, KeyName: policy.Name, RouteID: route.ID, Model: model, Protocol: protocol, Stream: stream, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Usage: domain.Usage{Source: "unknown"}, KeySnapshot: policy, RouteSnapshot: cfg, Decision: decision}
 	// Admit before opening any upstream connection, including requests with no candidates.
 	if err = e.Admit(ctx, policy, request); err != nil {
-		proxyError(w, protocol, 429, "key_limit_or_budget_exceeded")
+		reject(429, "key_limit_or_budget_exceeded")
 		return
 	}
 	defer e.ReleaseKey(policy.ID)
 	w.Header().Set("x-request-id", id)
+	if e.Logger != nil {
+		e.Logger.Info("gateway.request_admitted", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", policy.ID, "model", model, "protocol", protocol, "stream", stream, "strategy", decision.Strategy, "candidate_count", len(decision.Candidates), "eligible_count", eligibleCount(decision.Candidates))
+	}
 	started := time.Now()
 	settled, reserved, totalReserve := int64(0), int64(0), int64(0)
 	unknown := false
@@ -243,11 +258,16 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		cleanup, c := context.WithTimeout(context.Background(), 5*time.Second)
 		defer c()
 		if err := e.Store.FinishProxyRequest(cleanup, request, reserved, settled); err != nil {
+			if e.Logger != nil {
+				e.Logger.Error("gateway.request_log_finalize_failed", "request_id", id, "route_id", route.ID, "status", request.Status, "error", err.Error())
+			}
 			// The prior durable reservation remains. Never release possibly consumed funds.
 			if !committed {
-				proxyError(w, protocol, 503, "request_log_finalize_failed")
+				reject(503, "request_log_finalize_failed")
 				committed = true
 			}
+		} else if e.Logger != nil {
+			e.Logger.Info("gateway.request_finished", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", request.KeyID, "model", request.Model, "protocol", request.Protocol, "status", request.Status, "error_code", request.ErrorCode, "http_status", request.HTTPStatus, "attempts", request.AttemptCount, "duration_ms", request.DurationMs, "cost_source", request.CostSource, "cost_micro", request.CostMicro, "reserved_micro", request.ReservedMicro, "usage_source", request.Usage.Source, "input_tokens", request.Usage.Input, "output_tokens", request.Usage.Output)
 		}
 	}
 	defer finish()
@@ -272,12 +292,18 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			request.Status = "rejected"
 			request.HTTPStatus = 403
 			request.ErrorCode = "key_disabled_during_request"
+			if e.Logger != nil {
+				e.Logger.Warn("gateway.failover_blocked", "request_id", id, "route_id", route.ID, "reason", request.ErrorCode)
+			}
 			break
 		}
 		policy = current
 		refreshed, err := e.Store.Routes(ctx)
 		if err != nil {
 			request.ErrorCode = "routing_unavailable"
+			if e.Logger != nil {
+				e.Logger.Error("gateway.failover_route_read_failed", "request_id", id, "route_id", route.ID, "error", err.Error())
+			}
 			break
 		}
 		live := map[int64]domain.Channel{}
@@ -315,11 +341,20 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		decision, err = e.Plan(ctx, policy, route, cfg, protocol, input, output, excluded)
 		if err != nil {
 			request.ErrorCode = "routing_unavailable"
+			if e.Logger != nil {
+				e.Logger.Error("gateway.failover_plan_failed", "request_id", id, "route_id", route.ID, "error", err.Error())
+			}
 			break
 		}
 		request.Decision = decision
+		if e.Logger != nil {
+			e.Logger.Debug("gateway.route_decision", "request_id", id, "route_id", route.ID, "route_version", route.Version, "strategy", decision.Strategy, "candidates", candidateDiagnostics(decision.Candidates))
+		}
 		candidate := e.Select(decision, true)
 		if candidate == nil {
+			if e.Logger != nil {
+				e.Logger.Warn("gateway.no_eligible_candidate", "request_id", id, "route_id", route.ID, "route_version", route.Version, "attempt", request.AttemptCount, "strategy", decision.Strategy, "candidates", candidateDiagnostics(decision.Candidates))
+			}
 			break
 		}
 		v := *candidate
@@ -328,6 +363,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			request.Status = "rejected"
 			request.HTTPStatus = 400
 			request.ErrorCode = "protocol_conversion_unsupported"
+			if e.Logger != nil {
+				e.Logger.Warn("gateway.request_conversion_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "client_protocol", protocol, "upstream_protocol", v.UpstreamProtocol, "error_class", "unsupported_request_semantics")
+			}
 			break
 		}
 		for _, c := range route.Channels {
@@ -341,16 +379,25 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		if !e.Acquire(v, cap) {
+			if e.Logger != nil {
+				e.Logger.Info("gateway.candidate_capacity_race", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID)
+			}
 			continue
 		}
 		site, account, token, secret, err := e.Store.TokenCredential(ctx, v.Channel.TokenID)
 		if err != nil || !site.Enabled || !account.Enabled || !token.Enabled || secret == "" {
 			e.Release(v)
+			if e.Logger != nil {
+				e.Logger.Warn("gateway.candidate_credential_unavailable", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "credential_read_failed", err != nil, "site_enabled", site.Enabled, "account_enabled", account.Enabled, "key_enabled", token.Enabled, "has_credential", secret != "")
+			}
 			continue
 		}
 		base, endpointErr := platform.InferenceBase(site)
 		if endpointErr != nil {
 			e.Release(v)
+			if e.Logger != nil {
+				e.Logger.Warn("gateway.candidate_endpoint_unavailable", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "reason", "invalid_inference_endpoint")
+			}
 			continue
 		}
 		attemptPayload := platform.ApplyParamOverride(converted, site.SiteOptions)
@@ -382,7 +429,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			} else {
 				request.ErrorCode = "attempt_log_unavailable"
 			}
+			if e.Logger != nil {
+				e.Logger.Error("gateway.attempt_admission_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "attempt", seq, "error_class", request.ErrorCode, "error", err.Error())
+			}
 			break
+		}
+		if e.Logger != nil {
+			e.Logger.Info("gateway.attempt_started", "request_id", id, "route_id", route.ID, "route_version", route.Version, "attempt", seq, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "client_protocol", protocol, "upstream_protocol", v.UpstreamProtocol, "model", model, "upstream_model", v.Channel.UpstreamModel, "stream", stream, "reserved_micro", reserve)
 		}
 		totalReserve = nextReserve
 		attemptPayload["model"], _ = json.Marshal(v.Channel.UpstreamModel)
@@ -401,6 +454,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			defer siteClient.CloseIdleConnections()
 			return Relay(ctx, siteClient, w, strings.TrimRight(base, "/"), secret, protocol, model, attemptPayload, stream, v.UpstreamProtocol)
 		}()
+		if e.Logger != nil {
+			e.Logger.Info("gateway.attempt_finished", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "status", result.Status, "error_code", result.Code, "diagnostic_code", result.DiagnosticCode, "upstream_http_status", result.HTTPStatus, "retry_authorized", result.Retry, "response_committed", result.Committed, "duration_ms", time.Since(attemptStart).Milliseconds(), "ttft_ms", result.TTFTMs, "response_bytes", result.Bytes, "usage_source", result.Usage.Source, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output, "client_request_id_present", result.UpstreamClientID != "", "upstream_request_id_present", result.UpstreamID != "")
+		}
 		committed = result.Committed
 		attempt.Status = result.Status
 		attempt.HTTPStatus = result.HTTPStatus
@@ -449,12 +505,30 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := e.Store.SetCooldown(logctx, scope, result.Code, until); err != nil {
 				saveErr = err
+				if e.Logger != nil {
+					e.Logger.Error("gateway.cooldown_persist_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", strings.SplitN(scope, ":", 2)[0], "error", err.Error())
+				}
+			} else if e.Logger != nil {
+				e.Logger.Warn("gateway.cooldown_applied", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", strings.SplitN(scope, ":", 2)[0], "reason", result.Code, "requested_until", until.UTC().Format(time.RFC3339Nano))
 			}
 		} else if result.Status != "cancelled" && (result.Status == "outcome_unknown" || result.Status == "stream_interrupted" || result.HTTPStatus >= 500) {
 			// Affect later logical requests, never replay this ambiguous attempt.
 			if err := e.Store.SetCooldown(logctx, fmt.Sprintf("channel:%d", v.Channel.ID), "upstream_temporary_failure", time.Now().Add(15*time.Second)); err != nil {
 				saveErr = err
+				if e.Logger != nil {
+					e.Logger.Error("gateway.cooldown_persist_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", "channel", "error", err.Error())
+				}
+			} else if e.Logger != nil {
+				e.Logger.Warn("gateway.cooldown_applied", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", "channel", "reason", "upstream_temporary_failure", "requested_until", time.Now().Add(15*time.Second).UTC().Format(time.RFC3339Nano))
 			}
+		}
+		if saveErr == nil && result.Status != "succeeded" && e.Logger != nil {
+			e.Logger.Warn("gateway.failover_decision", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "retry_authorized", result.Retry, "response_committed", result.Committed, "action", func() string {
+				if !result.Retry || result.Committed {
+					return "stop"
+				}
+				return "continue"
+			}(), "reason", result.Code)
 		}
 		logcancel()
 		request.Status = result.Status
@@ -466,6 +540,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if saveErr != nil {
 			request.ErrorCode = "attempt_log_persist_failed"
+			if e.Logger != nil {
+				e.Logger.Error("gateway.attempt_persist_failed", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "error", saveErr.Error())
+			}
 			break
 		}
 		if result.Status == "succeeded" {
@@ -477,9 +554,27 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !committed {
-		proxyError(w, protocol, request.HTTPStatus, request.ErrorCode)
+		reject(request.HTTPStatus, request.ErrorCode)
 		committed = true
 	}
+}
+
+func candidateDiagnostics(candidates []domain.GatewayCandidate) []map[string]any {
+	items := make([]map[string]any, 0, len(candidates))
+	for _, c := range candidates {
+		items = append(items, map[string]any{"channel_id": c.Channel.ID, "account_id": c.Channel.AccountID, "token_id": c.Channel.TokenID, "priority": c.Channel.Priority, "eligible": c.Eligible, "reason": c.Reason, "cooldown_until": c.CooldownUntil, "score": c.Score, "samples": c.Samples})
+	}
+	return items
+}
+
+func eligibleCount(candidates []domain.GatewayCandidate) int {
+	n := 0
+	for _, candidate := range candidates {
+		if candidate.Eligible {
+			n++
+		}
+	}
+	return n
 }
 
 func textCostOnly(raw []byte) bool {
@@ -544,7 +639,7 @@ func (e *Engine) models(w http.ResponseWriter, r *http.Request, p domain.KeyPoli
 	}
 	data := []map[string]any{}
 	for _, route := range routes {
-		if !route.Enabled || !contains(p.RouteIDs, route.ID) {
+		if !route.Enabled || !p.RouteAllowed(route) {
 			continue
 		}
 		cfg := *route.Gateway

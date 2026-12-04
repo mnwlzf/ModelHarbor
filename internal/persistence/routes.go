@@ -70,14 +70,14 @@ func (s *Store) loadRoutes(ctx context.Context) ([]domain.Route, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT id,name,COALESCE(NULLIF(scheduling_strategy,''),strategy),enabled,version FROM routes WHERE deleted_at='' ORDER BY id`)
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,COALESCE(NULLIF(scheduling_strategy,''),strategy),enabled,version,managed FROM routes WHERE deleted_at='' ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	items := []domain.Route{}
 	for rows.Next() {
 		var v domain.Route
-		if err = rows.Scan(&v.ID, &v.Name, &v.Strategy, &v.Enabled, &v.Version); err != nil {
+		if err = rows.Scan(&v.ID, &v.Name, &v.Strategy, &v.Enabled, &v.Version, &v.Managed); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -91,7 +91,7 @@ func (s *Store) loadRoutes(ctx context.Context) ([]domain.Route, error) {
 	}
 	for i := range items {
 		rows, err = tx.QueryContext(ctx, `SELECT rc.id,t.id,a.id,s.id,s.name,a.name,t.name,s.platform,s.enabled,a.enabled,t.enabled,t.credential<>'',
- EXISTS(SELECT 1 FROM token_models tm WHERE tm.token_id=t.id AND tm.name=rc.upstream_model AND tm.enabled=0),rc.upstream_model,rc.priority,rc.disabled,rc.position
+ EXISTS(SELECT 1 FROM token_models tm WHERE tm.token_id=t.id AND tm.name=rc.upstream_model AND tm.enabled=0),rc.upstream_model,rc.priority,rc.disabled,rc.position,rc.auto_managed
  FROM route_channels rc JOIN account_tokens t ON t.id=rc.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id
  WHERE rc.route_id=? AND rc.retired=0 ORDER BY rc.priority,rc.position,rc.id`, items[i].ID)
 		if err != nil {
@@ -99,7 +99,7 @@ func (s *Store) loadRoutes(ctx context.Context) ([]domain.Route, error) {
 		}
 		for rows.Next() {
 			var c domain.Channel
-			if err = rows.Scan(&c.ID, &c.TokenID, &c.AccountID, &c.SiteID, &c.SiteName, &c.AccountName, &c.TokenName, &c.Platform, &c.SiteEnabled, &c.AccountEnabled, &c.TokenEnabled, &c.HasKey, &c.ModelDisabled, &c.UpstreamModel, &c.Priority, &c.Disabled, &c.Position); err != nil {
+			if err = rows.Scan(&c.ID, &c.TokenID, &c.AccountID, &c.SiteID, &c.SiteName, &c.AccountName, &c.TokenName, &c.Platform, &c.SiteEnabled, &c.AccountEnabled, &c.TokenEnabled, &c.HasKey, &c.ModelDisabled, &c.UpstreamModel, &c.Priority, &c.Disabled, &c.Position, &c.AutoManaged); err != nil {
 				rows.Close()
 				return nil, err
 			}
@@ -116,6 +116,16 @@ func (s *Store) loadRoutes(ctx context.Context) ([]domain.Route, error) {
 		}
 		items[i].Strategy = cfg.Strategy
 		items[i].Gateway = &cfg
+		for j, c := range items[i].Channels {
+			if c.AutoManaged {
+				for _, setting := range cfg.Channels {
+					if setting.ChannelID == c.ID {
+						items[i].Channels[j].VerifiedProtocols = setting.Protocols
+						break
+					}
+				}
+			}
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return nil, err
@@ -181,8 +191,12 @@ func (s *Store) saveRoute(ctx context.Context, r domain.Route, create bool) (int
 		r.ID = 0
 	} else {
 		var version int64
-		if err = tx.QueryRowContext(ctx, `SELECT version FROM routes WHERE id=? AND deleted_at=''`, r.ID).Scan(&version); err != nil {
+		var managed bool
+		if err = tx.QueryRowContext(ctx, `SELECT version,managed FROM routes WHERE id=? AND deleted_at=''`, r.ID).Scan(&version, &managed); err != nil {
 			return 0, err
+		}
+		if managed {
+			return 0, ErrPoolManaged
 		}
 		if r.Version < 1 || version != r.Version {
 			return 0, ErrRouteConflict
@@ -278,11 +292,15 @@ func (s *Store) ChangeRouteState(ctx context.Context, id, version int64, enabled
 	}
 	defer tx.Rollback()
 	var current int64
-	if err = tx.QueryRowContext(ctx, `SELECT version FROM routes WHERE id=? AND deleted_at=''`, id).Scan(&current); err != nil {
+	var managed bool
+	if err = tx.QueryRowContext(ctx, `SELECT version,managed FROM routes WHERE id=? AND deleted_at=''`, id).Scan(&current, &managed); err != nil {
 		return err
 	}
 	if version < 1 || current != version {
 		return ErrRouteConflict
+	}
+	if enabled == nil && managed {
+		return ErrPoolManaged
 	}
 	if enabled == nil {
 		_, err = tx.ExecContext(ctx, `UPDATE routes SET enabled=0,deleted_at=?,version=version+1 WHERE id=?`, time.Now().UTC().Format(time.RFC3339Nano), id)
