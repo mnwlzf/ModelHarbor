@@ -1,0 +1,285 @@
+package persistence
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+	"testing"
+	"time"
+
+	"modelharbor/internal/domain"
+)
+
+func firstQueueSetup(t *testing.T, s *Store, token int64, now time.Time) {
+	t.Helper()
+	if _, err := s.DB.Exec(`INSERT INTO model_pool_first_queue(token_id,credential,expires_at) SELECT id,credential,? FROM account_tokens WHERE id=?`, now.Add(24*time.Hour).Unix(), token); err != nil {
+		t.Fatal(err)
+	}
+}
+func firstBilling(t *testing.T, s *Store, token int64, now time.Time) {
+	t.Helper()
+	if _, err := s.DB.Exec(`INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings`, token, fmt.Sprintf(`{"billingMode":"balance","validUntil":%q}`, now.Add(time.Hour).UTC().Format(time.RFC3339))); err != nil {
+		t.Fatal(err)
+	}
+}
+func firstReserve(t *testing.T, s *Store, token int64, now time.Time) PoolWork {
+	t.Helper()
+	w, ok, err := s.ReserveFirstPoolWork(context.Background(), token, "https://first.example", now)
+	if err != nil || !ok {
+		t.Fatalf("reserve first ok=%v err=%v", ok, err)
+	}
+	return w
+}
+
+func TestFirstPoolIndependentBudgetOnceAndRegularCollision(t *testing.T) {
+	s, _, _, id, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, id, "chat", "messages")
+	firstBilling(t, s, id, now)
+	firstQueueSetup(t, s, id, now)
+	if _, err := s.DB.Exec(`INSERT INTO model_pool_gates(origin,next_at) VALUES('https://first.example',?)`, now.Add(time.Hour).Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'https://first.example',?,'probe',100)`, id, now.Unix()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.ReservePoolWork(ctx, id, "https://first.example", now); err != nil || ok {
+		t.Fatal("normal stole pending queue", ok, err)
+	}
+	catalog := firstReserve(t, s, id, now)
+	if !catalog.First || catalog.Model != "" {
+		t.Fatal(catalog)
+	}
+	if err := s.CommitPoolCatalog(ctx, catalog, []string{"a", "b"}, now); err != nil {
+		t.Fatal(err)
+	}
+	// The first lane ignores regular next_at/retry and daily/origin budgets.
+	if _, err := s.DB.Exec(`UPDATE model_pool_probes SET next_at=? WHERE token_id=?`, now.Add(24*time.Hour).Unix(), id); err != nil {
+		t.Fatal(err)
+	}
+	visited := map[string]bool{}
+	for i := 1; i <= 4; i++ {
+		at := now.Add(time.Duration(i) * 10 * time.Second)
+		job := firstReserve(t, s, id, at)
+		pair := job.Model + "/" + job.Protocol
+		if visited[pair] || job.Feature != "" {
+			t.Fatal("repeated or advanced", job)
+		}
+		visited[pair] = true
+		if _, ok, err := s.ReservePoolWork(ctx, id, "other-origin", at); err != nil || ok {
+			t.Fatal("normal collided", ok, err)
+		}
+		status := "passed"
+		if i == 1 {
+			status = "retry"
+		}
+		if err := s.CommitPoolProbe(ctx, job, status, "", domain.Usage{}, at); err != nil {
+			t.Fatal(err)
+		}
+		if status != "passed" {
+			if err := s.PoolWorkFailed(ctx, job, "timeout", at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, ok, err := s.ReserveFirstPoolWork(ctx, id, "https://first.example", now.Add(50*time.Second)); err != nil || ok {
+		t.Fatal("first repeated retry", ok, err)
+	}
+	var normal, first int
+	if err := s.DB.QueryRow(`SELECT SUM(CASE WHEN kind IN ('catalog','probe') THEN request_count ELSE 0 END),SUM(CASE WHEN kind IN ('first_catalog','first_probe') THEN request_count ELSE 0 END) FROM model_pool_visits WHERE token_id=?`, id).Scan(&normal, &first); err != nil || normal != 100 || first != 5 {
+		t.Fatal(normal, first, err)
+	}
+	var queue string
+	if err := s.DB.QueryRow(`SELECT status FROM model_pool_first_queue WHERE token_id=?`, id).Scan(&queue); err != nil || queue != "done" {
+		t.Fatal(queue, err)
+	}
+}
+
+func TestFirstPoolSharedLeaseCrashAndOriginConcurrency(t *testing.T) {
+	s, _, _, one, two := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	for _, id := range []int64{one, two} {
+		poolSetup(t, s, id, "chat")
+		firstBilling(t, s, id, now)
+	}
+	// A regular reservation that wins before enqueue blocks first work.
+	regular, ok, err := s.ReservePoolWork(ctx, one, "https://first.example", now)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	firstQueueSetup(t, s, one, now)
+	if _, ok, err = s.ReserveFirstPoolWork(ctx, one, "https://first.example", now); err != nil || ok {
+		t.Fatal("first ignored existing normal lease", ok, err)
+	}
+	if err = s.CommitPoolCatalog(ctx, regular, []string{"a", "b"}, now); err != nil {
+		t.Fatal(err)
+	}
+	// The normal catalog satisfies initial discovery; tested pairs are skipped.
+	poolPass(t, s, one, "a", "chat", now)
+	firstQueueSetup(t, s, two, now)
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	wins := []PoolWork{}
+	for _, id := range []int64{one, two} {
+		wg.Add(1)
+		go func(id int64) {
+			defer wg.Done()
+			w, ok, e := s.ReserveFirstPoolWork(ctx, id, "https://first.example", now.Add(2*time.Second))
+			mu.Lock()
+			defer mu.Unlock()
+			if e != nil {
+				t.Error(e)
+			}
+			if ok {
+				wins = append(wins, w)
+			}
+		}(id)
+	}
+	wg.Wait()
+	if len(wins) != 1 {
+		t.Fatalf("origin concurrency exceeded: %d", len(wins))
+	}
+	job := wins[0]
+	if job.TokenID != one {
+		if err = s.SkipFirstPoolWork(ctx, job, now); err != nil {
+			t.Fatal(err)
+		}
+		job = firstReserve(t, s, one, now.Add(3*time.Second))
+	}
+	if job.Model != "b" {
+		t.Fatal("repeated normal tested model", job)
+	}
+	// Simulate crash: lease expires, but durable per-pair claim forbids retry.
+	if _, ok, err = s.ReserveFirstPoolWork(ctx, one, "https://first.example", now.Add(6*time.Minute)); err != nil || ok {
+		t.Fatal("crash repeated pair", ok, err)
+	}
+	// The crash reservation postpones normal retry, rather than handing its
+	// uncommitted pair directly to the regular worker after lease expiry.
+	if _, err = s.DB.Exec(`UPDATE model_pool_probes SET next_at=? WHERE token_id=? AND model='a'`, now.Add(time.Hour).Unix(), one); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, e := s.ReservePoolWork(ctx, one, "https://new-origin", now.Add(6*time.Minute)); e != nil || ok {
+		t.Fatal("crashed first pair immediately retried by normal", ok, e)
+	}
+	if _, err = s.DB.Exec(`UPDATE model_pool_probes SET next_at=0 WHERE token_id=? AND model='a'`, one); err != nil {
+		t.Fatal(err)
+	}
+	// A newer regular reservation fences late first commits and late skip calls.
+	newer, ok, err := s.ReservePoolWork(ctx, one, "https://new-origin", now.Add(6*time.Minute))
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if err = s.CommitPoolProbe(ctx, job, "passed", "", domain.Usage{}, now.Add(6*time.Minute)); !errors.Is(err, ErrRouteConflict) {
+		t.Fatal("late first result accepted", err)
+	}
+	if err = s.SkipFirstPoolWork(ctx, job, now); err != nil {
+		t.Fatal(err)
+	}
+	var visit int64
+	var lease int64
+	if err = s.DB.QueryRow(`SELECT lease_visit,lease_until FROM model_pool_config WHERE token_id=?`, one).Scan(&visit, &lease); err != nil || visit != newer.VisitID || lease == 0 {
+		t.Fatal("stale skip released newer lease", visit, lease, err)
+	}
+}
+
+func TestFirstPoolFailureBoundsBillingAndNoHistoricalActivation(t *testing.T) {
+	s, _, _, id, old := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, id, "chat")
+	poolSetup(t, s, old, "chat")
+	ids, err := s.FirstPoolTokens(ctx, now)
+	if err != nil || len(ids) != 0 {
+		t.Fatal("historical key queued", ids, err)
+	}
+	firstQueueSetup(t, s, id, now)
+	for i := 0; i < 3; i++ {
+		at := now.Add(time.Duration(i) * 10 * time.Second)
+		job := firstReserve(t, s, id, at)
+		if err = s.PoolWorkFailed(ctx, job, "catalog_unavailable", at); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok, e := s.ReserveFirstPoolWork(ctx, id, "https://first.example", at.Add(time.Second)); e != nil || ok {
+			t.Fatal("failure backoff missing", ok, e)
+		}
+	}
+	if _, ok, e := s.ReserveFirstPoolWork(ctx, id, "https://first.example", now.Add(time.Minute)); e != nil || ok {
+		t.Fatal("catalog failure unlimited", ok, e)
+	}
+	if _, err = s.DB.Exec(`UPDATE model_pool_first_queue SET status='pending',catalog_attempts=0 WHERE token_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	job := firstReserve(t, s, id, now.Add(time.Minute))
+	if err = s.CommitPoolCatalog(ctx, job, []string{"a"}, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	// No billing evidence: first catalog may run but no paid inference.
+	if _, ok, e := s.ReserveFirstPoolWork(ctx, id, "https://first.example", now.Add(61*time.Second)); e != nil || ok {
+		t.Fatal("bypassed billing", ok, e)
+	}
+	// Pending queues expire and cannot starve normal maintenance forever.
+	if _, err = s.DB.Exec(`UPDATE model_pool_first_queue SET status='pending',expires_at=? WHERE token_id=?`, now.Add(-time.Second).Unix(), id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, e := s.ReservePoolWork(ctx, id, "https://normal.example", now.Add(time.Hour)); e != nil || !ok {
+		t.Fatal("expired first starved normal", ok, e)
+	}
+}
+
+func TestFirstPoolRetryAfterOriginAndFairness(t *testing.T) {
+	s, _, _, one, two := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	for _, id := range []int64{one, two} {
+		poolSetup(t, s, id, "chat")
+		firstBilling(t, s, id, now)
+		firstQueueSetup(t, s, id, now)
+	}
+	catalog := firstReserve(t, s, one, now)
+	if err := s.CommitPoolCatalog(ctx, catalog, []string{"a"}, now); err != nil {
+		t.Fatal(err)
+	}
+	ids, err := s.FirstPoolTokens(ctx, now)
+	if err != nil || len(ids) != 2 || ids[0] != two {
+		t.Fatal("new imports starved behind active catalog", ids, err)
+	}
+	probe := firstReserve(t, s, one, now.Add(time.Second))
+	if err = s.CommitPoolProbe(ctx, probe, "retry", "upstream_429", domain.Usage{}, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.PoolWorkFailed(ctx, probe, "upstream_429", now.Add(time.Second), 40*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, e := s.ReserveFirstPoolWork(ctx, two, "https://first.example", now.Add(20*time.Second)); e != nil || ok {
+		t.Fatal("Retry-After not shared across first keys", ok, e)
+	}
+	var normalGates int
+	if err = s.DB.QueryRow(`SELECT COUNT(*) FROM model_pool_gates`).Scan(&normalGates); err != nil || normalGates != 0 {
+		t.Fatal("first cooldown affected normal gate", normalGates, err)
+	}
+	if _, ok, e := s.ReserveFirstPoolWork(ctx, two, "https://first.example", now.Add(42*time.Second)); e != nil || !ok {
+		t.Fatal("first gate did not expire", ok, e)
+	}
+}
+
+func TestFirstPoolRequestCap(t *testing.T) {
+	s, _, _, id, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, id, "chat")
+	firstBilling(t, s, id, now)
+	firstQueueSetup(t, s, id, now)
+	job := firstReserve(t, s, id, now)
+	if err := s.CommitPoolCatalog(ctx, job, []string{"a"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`UPDATE model_pool_first_queue SET probe_requests=? WHERE token_id=?`, domain.MaxTokenModels*4, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.ReserveFirstPoolWork(ctx, id, "https://first.example", now.Add(time.Second)); err != nil || ok {
+		t.Fatal("first budget cap bypassed", ok, err)
+	}
+}

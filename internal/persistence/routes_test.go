@@ -93,7 +93,7 @@ func TestRouteSchema10UpgradeAndFutureSchemaGuard(t *testing.T) {
 	}
 	t.Cleanup(func() { upgraded.DB.Close() })
 	got := currentRoute(t, upgraded, id)
-	if got.Version != 1 || got.Strategy != "stable_first" || got.Channels[0].ID != r.Channels[0].ID || got.Channels[0].Disabled || got.Gateway.Channels[0].Protocol != "messages" {
+	if got.Enabled || got.Version != 2 || got.Strategy != "stable_first" || got.Channels[0].ID != r.Channels[0].ID || got.Channels[0].Disabled || got.Gateway.Channels[0].Protocol != "messages" {
 		t.Fatal("legacy mapping/config lost", got)
 	}
 	var version int
@@ -242,8 +242,8 @@ func TestRouteInvalidEditRollsBackAndDeletionPreservesGrants(t *testing.T) {
 		t.Fatal("deleted route restored", err)
 	}
 	grant, err := s.DownstreamKey(ctx, p.ID)
-	if err != nil || !reflect.DeepEqual(grant.RouteIDs, []int64{id}) {
-		t.Fatal("grant changed", err)
+	if err != nil || len(grant.RouteIDs) != 0 || !grant.Enabled {
+		t.Fatal("unbound key changed after route deletion", err)
 	}
 	if _, err = s.CreateRoute(ctx, domain.Route{Name: "public", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: key, UpstreamModel: "other"}}}); !errors.Is(err, ErrRouteName) {
 		t.Fatal("archived name reused", err)

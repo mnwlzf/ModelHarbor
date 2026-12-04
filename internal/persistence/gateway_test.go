@@ -12,6 +12,56 @@ import (
 
 func gatewayInt(v int64) *int64 { return &v }
 
+func TestAccountConcurrencyZeroDoesNotImposeLimit(t *testing.T) {
+	ctx := context.Background()
+	vault, _ := secure.New(make([]byte, 32))
+	s, err := Open(filepath.Join(t.TempDir(), "limits.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.DB.Close()
+	site, err := s.CreateSite(ctx, domain.Site{Name: "limits", Platform: "sub2api", BaseURL: "https://limits.test", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := s.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.CreateAccountToken(ctx, account, "a", "a-secret", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.CreateAccountToken(ctx, account, "b", "b-secret", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		got, err := s.AccountConcurrencyLimit(ctx, account)
+		if err != nil || got != want {
+			t.Fatalf("got %d want %d: %v", got, want, err)
+		}
+	}
+	check(2)
+	if err = s.SetTokenGatewaySettings(ctx, a, domain.TokenGatewaySettings{MaxAccountInflight: 0}); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+	if err = s.SetTokenGatewaySettings(ctx, b, domain.TokenGatewaySettings{MaxAccountInflight: 0}); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err = s.SetTokenGatewaySettings(ctx, b, domain.TokenGatewaySettings{MaxAccountInflight: 7}); err != nil {
+		t.Fatal(err)
+	}
+	check(7)
+	if err = s.SetTokenGatewaySettings(ctx, a, domain.TokenGatewaySettings{MaxAccountInflight: 3}); err != nil {
+		t.Fatal(err)
+	}
+	check(3)
+}
+
 func TestProxyRequestPageIncludesLastAttemptSummaryWithoutChangingStoredRequest(t *testing.T) {
 	ctx := context.Background()
 	vault, _ := secure.New(make([]byte, 32))

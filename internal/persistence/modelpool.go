@@ -36,6 +36,9 @@ func (s *Store) migrateModelPool() error {
 		`CREATE INDEX IF NOT EXISTS model_pool_visits_budget_idx ON model_pool_visits(token_id,at)`,
 		`CREATE INDEX IF NOT EXISTS model_pool_visits_origin_idx ON model_pool_visits(origin,at)`,
 		`CREATE TABLE IF NOT EXISTS model_pool_gates(origin TEXT PRIMARY KEY,next_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS model_pool_first_queue(token_id INTEGER PRIMARY KEY REFERENCES account_tokens(id) ON DELETE CASCADE,credential TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',catalog_done INTEGER NOT NULL DEFAULT 0,catalog_attempts INTEGER NOT NULL DEFAULT 0,probe_requests INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0,expires_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS model_pool_first_attempts(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,protocol TEXT NOT NULL,PRIMARY KEY(token_id,model,protocol))`,
+		`CREATE TABLE IF NOT EXISTS model_pool_first_gates(origin TEXT PRIMARY KEY,next_at INTEGER NOT NULL,lease_until INTEGER NOT NULL DEFAULT 0,lease_visit INTEGER NOT NULL DEFAULT 0)`,
 		`CREATE TABLE IF NOT EXISTS protocol_evidence(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,client_protocol TEXT NOT NULL,upstream_protocol TEXT NOT NULL,feature TEXT NOT NULL,status TEXT NOT NULL,tested_at INTEGER NOT NULL,valid_until INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '',source TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,version INTEGER NOT NULL,observation TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(token_id,model,client_protocol,upstream_protocol,feature))`,
 		`INSERT OR IGNORE INTO schema_migrations(name) VALUES('protocol_evidence_v1')`,
 		`CREATE TABLE IF NOT EXISTS protocol_probe_turns(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,protocol TEXT NOT NULL,client_protocol TEXT NOT NULL,call_id TEXT NOT NULL,name TEXT NOT NULL,arguments TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(token_id,model,protocol,client_protocol))`,
@@ -44,6 +47,11 @@ func (s *Store) migrateModelPool() error {
 		if _, err = tx.Exec(q); err != nil {
 			return err
 		}
+	}
+	// Disable legacy manual mappings at every startup. Managed routes are never
+	// touched; their user-selected enabled state survives upgrades/restarts.
+	if _, err = tx.Exec(`UPDATE routes SET enabled=0,version=version+1 WHERE managed=0 AND enabled=1 AND deleted_at=''`); err != nil {
+		return err
 	}
 	var done int
 	if err = tx.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name='model_pool_v1'`).Scan(&done); err != nil {
@@ -226,6 +234,7 @@ type PoolWork struct {
 	Model, Protocol         string
 	VisitID                 int64
 	Feature                 string
+	First                   bool
 	ClientProtocol          string
 	ProtocolSnapshot        ProtocolSnapshot
 }
@@ -266,7 +275,14 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	if err = json.Unmarshal([]byte(raw), &w.Config); err != nil {
 		return w, false, err
 	}
-	if !active || !w.Config.Enabled || lease > now.Unix() {
+	if !active || !w.Config.Enabled || lease > now.Unix() || w.SealedKey == "" {
+		return w, false, nil
+	}
+	var firstPending int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_first_queue WHERE token_id=? AND status='pending' AND credential=? AND expires_at>?`, token, w.SealedKey, now.Unix()).Scan(&firstPending); err != nil {
+		return w, false, err
+	}
+	if firstPending != 0 {
 		return w, false, nil
 	}
 	var gate int64
@@ -278,7 +294,7 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 		return w, false, nil
 	}
 	var reads int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>?`, origin, now.Add(-time.Hour).Unix()).Scan(&reads); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('catalog','probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&reads); err != nil {
 		return w, false, err
 	}
 	if reads >= 30 {
@@ -421,7 +437,7 @@ func (s *Store) CommitPoolCatalog(ctx context.Context, w PoolWork, names []strin
 		return err
 	}
 	for _, name := range names {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,?,1) ON CONFLICT(token_id,name) DO UPDATE SET available=1,enabled=CASE WHEN token_models.manual_disabled=0 AND excluded.enabled=1 THEN 1 ELSE token_models.enabled END`, w.TokenID, name, w.Config.EnableNew); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,1,1) ON CONFLICT(token_id,name) DO UPDATE SET available=1,enabled=CASE WHEN token_models.manual_disabled=0 THEN 1 ELSE token_models.enabled END`, w.TokenID, name); err != nil {
 			return err
 		}
 		for _, p := range w.Config.Protocols {
@@ -443,6 +459,14 @@ func (s *Store) CommitPoolCatalog(ctx context.Context, w PoolWork, names []strin
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=?,last_refresh=?,last_error='',catalog_version=catalog_version+1,lease_until=0 WHERE token_id=?`, now.Add(time.Duration(w.Config.RefreshMinutes)*time.Minute).Unix(), now.Unix(), w.TokenID); err != nil {
+		return err
+	}
+	// A normal catalog visit already in flight when the import queued its first
+	// check satisfies that queue too; never issue a second initial catalog read.
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_first_queue SET catalog_done=1,next_at=0 WHERE token_id=? AND status='pending' AND credential=?`, w.TokenID, w.SealedKey); err != nil {
+		return err
+	}
+	if err = releaseFirstOrigin(ctx, tx, w); err != nil {
 		return err
 	}
 	if err = reconcileModelPools(ctx, tx, now); err != nil {
@@ -494,12 +518,18 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if err != nil {
 		return err
 	}
+	if err = releaseFirstOrigin(ctx, tx, w); err != nil {
+		return err
+	}
 	if err = reconcileModelPools(ctx, tx, now); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now time.Time, delays ...time.Duration) error {
+	if w.First {
+		return s.firstPoolWorkFailed(ctx, w, code, now, delays...)
+	}
 	delay := 15 * time.Minute
 	for _, d := range delays {
 		if d > delay {
@@ -529,6 +559,29 @@ func (s *Store) PoolProtocolReady(ctx context.Context, token int64, model, p str
 	var count int
 	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`, token, model, p, time.Now().Unix()).Scan(&count)
 	return count > 0, err
+}
+
+// ModelProtocolReady gates manual as well as managed candidates on observed
+// per-key, per-model success. Catalog presence and channel configuration alone
+// are never proof that an inference request will work.
+func (s *Store) ModelProtocolReady(ctx context.Context, token int64, model, client, upstream string) (bool, error) {
+	var active bool
+	err := s.DB.QueryRowContext(ctx, `SELECT m.enabled AND m.available AND m.manual_disabled=0 AND t.enabled AND t.credential<>'' AND a.enabled AND s.enabled FROM token_models m JOIN account_tokens t ON t.id=m.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE m.token_id=? AND m.name=?`, token, model).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil || !active {
+		return false, err
+	}
+	// Native basic pool probes cannot attest to cross-protocol conversion.
+	if client == upstream {
+		ready, err := s.PoolProtocolReady(ctx, token, model, upstream)
+		if err != nil || ready {
+			return ready, err
+		}
+	}
+	evidence, err := s.ProtocolEvidence(ctx, token, model, client, upstream, "basic")
+	return evidence.Status == "passed", err
 }
 
 var ErrPoolManaged = errors.New("model pool membership is automatically managed")

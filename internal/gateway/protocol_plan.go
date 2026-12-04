@@ -63,6 +63,16 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 				continue
 			}
 		}
+		// Discovery and manual channel configuration are not probe evidence.
+		// Gate every key-model path, including manually configured routes.
+		ready, err := e.Store.ModelProtocolReady(ctx, c.TokenID, c.UpstreamModel, client, upstream)
+		if err != nil {
+			return "", "", err
+		}
+		if !ready {
+			reason = "model_probe_required"
+			continue
+		}
 		if c.AutoManaged {
 			ready, err := e.Store.PoolProtocolReady(ctx, c.TokenID, c.UpstreamModel, upstream)
 			if err != nil {

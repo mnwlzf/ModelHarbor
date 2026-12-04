@@ -299,9 +299,6 @@ func (s *Store) ChangeRouteState(ctx context.Context, id, version int64, enabled
 	if version < 1 || current != version {
 		return ErrRouteConflict
 	}
-	if enabled == nil && managed {
-		return ErrPoolManaged
-	}
 	if enabled == nil {
 		_, err = tx.ExecContext(ctx, `UPDATE routes SET enabled=0,deleted_at=?,version=version+1 WHERE id=?`, time.Now().UTC().Format(time.RFC3339Nano), id)
 	} else {

@@ -307,6 +307,13 @@ func TestResponseBindingsSurviveRestartAndEnforceCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Continuation is only supported on automatically generated routes. The
+	// generic gateway fixture creates a legacy/manual route, so mark it as a
+	// managed fixture before the restart exercises persistence rather than the
+	// legacy-route shutdown migration.
+	if _, err = e.Store.DB.ExecContext(ctx, `UPDATE routes SET managed=1 WHERE id=?`, route.ID); err != nil {
+		t.Fatal(err)
+	}
 	var path string
 	if err = e.Store.DB.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {
 		t.Fatal(err)

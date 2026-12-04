@@ -82,11 +82,11 @@ func TestModelPoolAdminConfigAndDynamicKey(t *testing.T) {
 	if err = json.Unmarshal(w.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
-	if !created.Key.FollowModelPool || created.Secret == "" {
-		t.Fatal("dynamic grant lost")
+	if created.Key.FollowModelPool || len(created.Key.RouteIDs) != 0 || created.Secret == "" {
+		t.Fatal("legacy followModelPool should be ignored; empty route grants follow all available routes")
 	}
-	if w = request(h, "POST", "/api/v1/admin/downstream-keys", `{"name":"no grant","routeIds":[],"maxRpm":30,"maxInflight":2}`, true); w.Code != 400 {
-		t.Fatal("fixed empty grant", w.Code)
+	if w = request(h, "POST", "/api/v1/admin/downstream-keys", `{"name":"no grant","routeIds":[],"maxRpm":30,"maxInflight":2}`, true); w.Code != 201 {
+		t.Fatal("default all-route grant rejected", w.Code)
 	}
 	// Model-pool config APIs only update local state, even when explicitly enabled.
 	if w = request(h, "GET", path, "", true); w.Code != 200 || strings.Contains(w.Body.String(), "never-contact") {

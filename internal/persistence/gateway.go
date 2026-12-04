@@ -89,6 +89,9 @@ func (s *Store) CreateDownstreamKey(ctx context.Context, p domain.KeyPolicy) (do
 	if err != nil {
 		return p, "", err
 	}
+	// Client keys select candidates dynamically, never pin route identities.
+	p.RouteIDs = []int64{}
+	p.FollowModelPool = false
 	p.Prefix = plain[:14]
 	p.Enabled = true
 	p.Revoked = false
@@ -757,7 +760,8 @@ func (s *Store) AccountManagementCredential(ctx context.Context, id int64) (stri
 }
 
 // AccountConcurrencyLimit applies to every route referencing this account.
-// The most restrictive sibling-key declaration wins; unconfigured keys use 2.
+// The most restrictive positive sibling-key declaration wins; zero means
+// unlimited, while unconfigured keys retain the conservative default of 2.
 func (s *Store) AccountConcurrencyLimit(ctx context.Context, id int64) (int, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT COALESCE(g.settings,'') FROM account_tokens t LEFT JOIN token_gateway_settings g ON g.token_id=t.id WHERE t.account_id=?`, id)
 	if err != nil {
@@ -776,16 +780,11 @@ func (s *Store) AccountConcurrencyLimit(ctx context.Context, id int64) (int, err
 			if err = json.Unmarshal([]byte(raw), &v); err != nil {
 				return 0, err
 			}
-			if v.MaxAccountInflight > 0 {
-				n = v.MaxAccountInflight
-			}
+			n = v.MaxAccountInflight
 		}
-		if limit == 0 || n < limit {
+		if n > 0 && (limit == 0 || n < limit) {
 			limit = n
 		}
-	}
-	if limit == 0 {
-		limit = 2
 	}
 	return limit, rows.Err()
 }

@@ -7,10 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestGatewayUsesSiteEndpointHeadersAndSampling(t *testing.T) {
-	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+	e, key, _, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		t.Error("main panel used for inference")
 		w.WriteHeader(500)
 	}, 1)
@@ -32,6 +33,14 @@ func TestGatewayUsesSiteEndpointHeadersAndSampling(t *testing.T) {
 	}
 	o := domain.SiteOptions{GlobalWeight: 2, APIEndpoints: []domain.APIEndpoint{{URL: endpoint.URL, Enabled: true}}, CustomHeaders: []domain.CustomHeader{{Key: "X-Site", Value: "yes"}}, ParamOverride: map[string]any{"temperature": 0}}
 	if err = e.Store.UpdateSiteConfiguration(context.Background(), sites[0].ID, sites[0].Name, sites[0].BaseURL, o); err != nil {
+		t.Fatal(err)
+	}
+	// Changing endpoint/settings invalidates prior probe evidence: re-probe.
+	snapshot, err := e.Store.ProtocolSnapshot(context.Background(), tokens[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = e.Store.SaveProtocolEvidence(context.Background(), tokens[0], "actual", "chat", "chat", "basic", "passed", "", "test", snapshot, time.Now(), time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","messages":[{"role":"user","content":"hello"}],"max_tokens":2,"temperature":1}`)

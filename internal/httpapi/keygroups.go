@@ -205,6 +205,22 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 				result.SyncWarning = "上游已创建并导入，但启用本地 Key 失败；请手动确认"
 			}
 			result.EnabledLocal = enabled
+			// Imported keys are already enabled by default; count those as well
+			// so this result describes usable local keys, not only state changes.
+			if enableErr == nil {
+				tokens, readErr := s.Store.AccountTokens(syncCtx, id)
+				if readErr == nil {
+					result.EnabledLocal = 0
+					for _, token := range tokens {
+						for _, upstreamID := range createdIDs {
+							if token.UpstreamID == upstreamID && token.Enabled {
+								result.EnabledLocal++
+								break
+							}
+						}
+					}
+				}
+			}
 		}
 	}
 	write(w, 200, result)

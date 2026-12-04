@@ -175,8 +175,8 @@ func TestModelPoolConflictAndManagedWrites(t *testing.T) {
 	}
 	poolPass(t, s, id, "manual", "chat", now)
 	poolPass(t, s, id, "auto", "chat", now)
-	if got := currentRoute(t, s, manual); got.Managed || got.Version != 1 {
-		t.Fatal("manual route overwritten", got)
+	if got := currentRoute(t, s, manual); !got.Managed || got.Version <= 1 || len(got.Channels) != 1 || got.Channels[0].UpstreamModel != "manual" {
+		t.Fatal("legacy route not adopted", got)
 	}
 	status, err := s.PoolStatus(ctx, id)
 	if err != nil {
@@ -188,8 +188,8 @@ func TestModelPoolConflictAndManagedWrites(t *testing.T) {
 			found = true
 		}
 	}
-	if !found {
-		t.Fatal("conflict hidden", status)
+	if found {
+		t.Fatal("adopted legacy still conflicts", status)
 	}
 	routes, _ := s.Routes(ctx)
 	var r domain.Route
@@ -199,9 +199,6 @@ func TestModelPoolConflictAndManagedWrites(t *testing.T) {
 		}
 	}
 	if err = s.UpdateRoute(ctx, r); !errors.Is(err, ErrPoolManaged) {
-		t.Fatal(err)
-	}
-	if err = s.ChangeRouteState(ctx, r.ID, r.Version, nil); !errors.Is(err, ErrPoolManaged) {
 		t.Fatal(err)
 	}
 	cfg := *r.Gateway

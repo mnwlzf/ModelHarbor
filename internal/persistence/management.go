@@ -281,7 +281,7 @@ func (s *Store) SaveManagementSnapshot(ctx context.Context, id int64, snapshot d
 			for suffix := 1; names[name]; suffix++ {
 				name = fmt.Sprintf("%s (同步 %d)", base, suffix)
 			}
-			res, e := tx.ExecContext(ctx, `INSERT INTO account_tokens(account_id,name,credential,enabled,is_default,upstream_id) VALUES(?,?,'',0,0,?)`, id, name, key.ID)
+			res, e := tx.ExecContext(ctx, `INSERT INTO account_tokens(account_id,name,credential,enabled,is_default,upstream_id) VALUES(?,?,'',1,0,?)`, id, name, key.ID)
 			if e != nil {
 				return e
 			}
@@ -294,6 +294,9 @@ func (s *Store) SaveManagementSnapshot(ctx context.Context, id int64, snapshot d
 				return e
 			}
 			if _, e = tx.ExecContext(ctx, `UPDATE account_tokens SET credential=? WHERE id=?`, cipher, tokenID); e != nil {
+				return e
+			}
+			if e = initializeImportedKeyDefaults(ctx, tx, tokenID, *key, snapshot, time.Now()); e != nil {
 				return e
 			}
 			key.LocalTokenID = tokenID

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { App, Alert, Button, Checkbox, Empty, Input, Select, Space, Switch, Table, Tag } from 'antd';
+import { App, Alert, Button, Empty, Input, Select, Space, Switch, Table, Tag } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type AccountToken, type TokenModel, type TokenModelCatalog } from '../api';
@@ -11,7 +11,6 @@ export default function ModelPanel({ token, active }: { token: Pick<AccountToken
   const [filter, setFilter] = useState('all');
   const [selected, setSelected] = useState<React.Key[]>([]);
   const [manual, setManual] = useState('');
-  const [allowNew, setAllowNew] = useState(false);
   const queryKey = ['token-models', token.id];
   const catalog = useQuery({ queryKey, queryFn: () => api<TokenModelCatalog>(`/tokens/${token.id}/models`) });
   const invalidate = () => {
@@ -21,8 +20,8 @@ export default function ModelPanel({ token, active }: { token: Pick<AccountToken
   };
   const refresh = useMutation({
     onMutate: async () => { await client.cancelQueries({ queryKey }); },
-    mutationFn: () => api<TokenModelCatalog>(`/tokens/${token.id}/models`, { method: 'POST', body: JSON.stringify({ enableNew: allowNew }) }),
-    onSuccess: data => { client.setQueryData(queryKey, data); setSelected([]); invalidate(); message.success('目录已刷新，原有模型开关保持不变'); },
+    mutationFn: () => api<TokenModelCatalog>(`/tokens/${token.id}/models`, { method: 'POST', body: JSON.stringify({}) }),
+    onSuccess: data => { client.setQueryData(queryKey, data); setSelected([]); invalidate(); message.success('目录已刷新；手动禁用策略保持不变，新发现模型默认启用'); },
     onError: e => message.error(e.message),
   });
   const update = useMutation({
@@ -45,13 +44,12 @@ export default function ModelPanel({ token, active }: { token: Pick<AccountToken
     update.mutate({ models: names, enabled: false });
   };
   return <div className="model-manager">
-    <Alert type="info" showIcon title="先管理模型，再安排探测" description="刷新只读取上游模型目录，不执行模型调用。禁用是本 Key 的持久化排除策略，刷新不会重新启用；后续探测与路由会排除禁用模型。" />
+    <Alert type="info" showIcon title="先管理模型，再安排探测" description="新发现模型默认启用；刷新只读取上游模型目录，不执行模型调用。手动禁用是本 Key 的持久化排除策略，刷新不会重新启用；后续探测与路由会排除禁用模型。" />
     {!canRefresh && <Alert type="warning" showIcon title="站点、账号或 Key 已停用，仍可管理本地模型策略，但暂不能刷新上游目录" />}
     <div className="model-summary"><Tag>已记录 {entries.length}</Tag><Tag color="green">可探测 {enabled}</Tag><Tag color="default">已禁用 {disabled}</Tag><Tag color="orange">上游未列出 {entries.filter(m => !m.available).length}</Tag></div>
     <div className="model-toolbar">
-      <Space wrap><Button icon={<ReloadOutlined />} loading={refresh.isPending} disabled={!canRefresh || update.isPending || catalog.isFetching} onClick={() => refresh.mutate()}>刷新上游目录</Button>
-        <Checkbox checked={allowNew} disabled={busy} onChange={e => setAllowNew(e.target.checked)}>自动启用新发现模型</Checkbox></Space>
-      <span className="muted">默认新模型待启用，避免目录残留直接进入探测</span>
+      <Space wrap><Button icon={<ReloadOutlined />} loading={refresh.isPending} disabled={!canRefresh || update.isPending || catalog.isFetching} onClick={() => refresh.mutate()}>刷新上游目录</Button></Space>
+      <span className="muted">新发现模型默认启用；是否执行付费探测由自动维护与真实探测设置控制</span>
     </div>
     {catalog.error && <Alert type="error" showIcon title={catalog.error.message} />}
     <div className="model-toolbar">

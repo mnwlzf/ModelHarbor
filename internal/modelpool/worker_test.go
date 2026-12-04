@@ -89,7 +89,8 @@ func TestAutomaticModelPoolDiscoveryProbeAuthorizationAndForward(t *testing.T) {
 	must(err)
 	rate := 1.0
 	must(s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(7 * 24 * time.Hour).Format(time.RFC3339), MaxAccountInflight: 2, MaxKeyInflight: 2}))
-	// Issue dynamic and fixed clients before the models exist.
+	// Issue clients before the models exist. An empty route allowlist follows
+	// all available routes, regardless of the legacy followModelPool flag.
 	_, dynamic, err := s.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "dynamic", FollowModelPool: true, MaxRpm: 100, MaxInflight: 2})
 	must(err)
 	_, fixed, err := s.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "fixed", MaxRpm: 100, MaxInflight: 2})
@@ -145,8 +146,8 @@ func TestAutomaticModelPoolDiscoveryProbeAuthorizationAndForward(t *testing.T) {
 	}
 	for _, key := range []string{dynamic, fixed} {
 		w := call("GET", "/v1/models", key, "")
-		if w.Code != 200 || strings.Contains(w.Body.String(), "model-a") != (key == dynamic) {
-			t.Fatal("dynamic/fixed visibility", w.Code, w.Body.String())
+		if w.Code != 200 || !strings.Contains(w.Body.String(), "model-a") {
+			t.Fatal("empty route grant should list available routes for all keys", w.Code, w.Body.String())
 		}
 	}
 	w := call("POST", "/v1/chat/completions", dynamic, `{"model":"model-a","messages":[{"role":"user","content":"hello"}],"max_tokens":8}`)
@@ -154,8 +155,8 @@ func TestAutomaticModelPoolDiscoveryProbeAuthorizationAndForward(t *testing.T) {
 		t.Fatal("pool forwarding", w.Code, w.Body.String())
 	}
 	w = call("POST", "/v1/chat/completions", fixed, `{"model":"model-a","messages":[{"role":"user","content":"hello"}],"max_tokens":8}`)
-	if w.Code == 200 {
-		t.Fatal("fixed key gained future pool")
+	if w.Code != 200 {
+		t.Fatal("empty route grant should follow available route", w.Code, w.Body.String())
 	}
 	// New discovery publishes no route until its own probe succeeds.
 	models.Store([]string{"model-a", "model-b"})

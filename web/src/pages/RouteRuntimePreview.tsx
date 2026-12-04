@@ -15,9 +15,9 @@ export default function RouteRuntimePreview({route,healthRevision=0}:{route:Rout
  const candidate=visible?.selected;const d=visible?.decision;
  const activeTier=candidate?.channel.priority;
  return <Card className="route-runtime-preview" title={<Space wrap><span>实际选路预演</span><Tag>配置 v{route.version}</Tag></Space>} extra={<Link to="/keys">管理分发 Key</Link>}>
-  <p className="muted">先按原生 / 安全转换分级，再检查来源、倍率、预算、冷却与并发。预演可检查所选能力的证据，不调用模型；真实请求中的额外字段仍需在执行时校验。</p>
+  <p className="muted">分发 Key 不绑定路由；请求时按模型匹配候选。先按原生 / 安全转换分级，再检查来源、倍率、预算、冷却与并发。预演可检查所选能力的证据，不调用模型；真实请求中的额外字段仍需在执行时校验。</p>
   <Form form={form} layout="vertical" initialValues={{protocol:'chat',input:4096,output:4096,excludedChannelIds:[]}} onFinish={v=>run.mutate(v)}>
- <div className="route-preview-fields"><Form.Item name="keyId" label="分发 Key" rules={[{required:true,message:'请选择用于验证权限的分发 Key'}]}><Select showSearch optionFilterProp="label" loading={keys.isPending} placeholder="选择项目或工具使用的 Key" options={keys.data?.map(k=>({value:k.id,label:k.name+(k.revoked?'（已吊销）':!k.enabled?'（已停用）':k.expiresAt&&new Date(k.expiresAt)<=new Date()?'（已过期）':'')+(!(k.routeIds.includes(route.id)||k.followModelPool&&route.managed)?' · 未授权此路由':'')}))}/></Form.Item>
+   <div className="route-preview-fields"><Form.Item name="keyId" label="分发 Key" rules={[{required:true,message:'请选择用于验证权限的分发 Key'}]}><Select showSearch optionFilterProp="label" loading={keys.isPending} placeholder="选择项目或工具使用的 Key" options={keys.data?.map(k=>({value:k.id,label:k.name+(k.revoked?'（已吊销）':!k.enabled?'（已停用）':k.expiresAt&&new Date(k.expiresAt)<=new Date()?'（已过期）':'')}))}/></Form.Item>
    <Form.Item name="protocol" label="客户端协议" rules={[{required:true}]}><Select options={protocolOptions}/></Form.Item>
    <Form.Item name="input" label="预计输入 Token" rules={[{required:true}]}><InputNumber min={0} max={20000000}/></Form.Item><Form.Item name="output" label="最大输出 Token" rules={[{required:true}]}><InputNumber min={1} max={1000000}/></Form.Item></div>
    <Form.Item name="excludedChannelIds" label="模拟已尝试或不可用的候选（可选）"><Select mode="multiple" allowClear placeholder="检查原候选不可用时会切向哪里" options={route.channels.map(c=>({value:c.id,label:c.siteName+' / '+c.accountName+' / '+c.tokenName+' · '+c.upstreamModel}))}/></Form.Item>

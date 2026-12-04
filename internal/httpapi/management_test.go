@@ -58,7 +58,7 @@ func TestManagementSyncRoutesAndAtomicFailure(t *testing.T) {
 	if w := post(h, base+"/sync", ""); w.Code != 200 || strings.Contains(w.Body.String(), "sk-secret") || !strings.Contains(w.Body.String(), `"balance":12.5`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w := request(h, "GET", base+"/tokens", "", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"enabled":false`) {
+	if w := request(h, "GET", base+"/tokens", "", true); w.Code != 200 || !strings.Contains(w.Body.String(), `"enabled":true`) {
 		t.Fatal(w.Body.String())
 	}
 	fail.Store(true)

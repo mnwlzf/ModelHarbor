@@ -20,8 +20,8 @@ type DeletionSummary struct {
 }
 
 // DeleteAccountCascade removes a local account, its keys and the route channels
-// that referenced them. Routes left without any candidate are retired (soft
-// deleted). No upstream API is called.
+// that referenced them. Empty managed pools retain their identity and enabled
+// preference so verified replacement sources can rejoin. No upstream API is called.
 func (s *Store) DeleteAccountCascade(ctx context.Context, accountID int64) (DeletionSummary, error) {
 	return s.deleteCascade(ctx, `id=?`, []any{accountID}, "")
 }
@@ -93,13 +93,23 @@ func (s *Store) deleteCascade(ctx context.Context, accountWhere string, args []a
 		if err = pruneRouteSettings(ctx, tx, routeID, removed); err != nil {
 			return summary, err
 		}
-		if remaining == 0 {
+		var managed bool
+		if err = tx.QueryRowContext(ctx, `SELECT managed FROM routes WHERE id=?`, routeID).Scan(&managed); err != nil {
+			return summary, err
+		}
+		if remaining == 0 && !managed {
 			res, e := tx.ExecContext(ctx, `UPDATE routes SET enabled=0,deleted_at=?,version=version+1 WHERE id=? AND deleted_at=''`, now, routeID)
 			if e != nil {
 				return summary, e
 			}
 			if n, _ := res.RowsAffected(); n > 0 {
 				summary.RoutesRetired++
+			}
+		} else {
+			// Removing a source is not an explicit route deletion. Keep an empty
+			// automatic pool and its switch state, but invalidate loaded drafts.
+			if _, err = tx.ExecContext(ctx, `UPDATE routes SET version=version+1 WHERE id=? AND deleted_at=''`, routeID); err != nil {
+				return summary, err
 			}
 		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_cooldown_resets WHERE route_id=? OR channel_id IN (`+placeholders(len(removed))+`)`, append([]any{routeID}, anySlice(removed)...)...); err != nil {

@@ -86,6 +86,15 @@ func TestGatewayPreviewSimulatedFailureRespectsScopeAndNeverMutatesConfig(t *tes
 	if _, err = s.RefreshTokenModels(ctx, token, []string{"primary", "backup"}, true); err != nil {
 		t.Fatal(err)
 	}
+	snapshot, err := s.ProtocolSnapshot(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []string{"primary", "backup"} {
+		if err = s.SaveProtocolEvidence(ctx, token, model, "chat", "chat", "basic", "passed", "", "test", snapshot, time.Now(), time.Hour); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rate := 0.08
 	if err = s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), MaxKeyInflight: 2, MaxAccountInflight: 2}); err != nil {
 		t.Fatal(err)

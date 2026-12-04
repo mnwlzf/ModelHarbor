@@ -44,13 +44,13 @@ func TestModelRefreshPreservesIntentAndKeyIsolation(t *testing.T) {
 	s, _, _, key, other := modelStore(t)
 	ctx := context.Background()
 	entries, err := s.RefreshTokenModels(ctx, key, []string{"a", "b"})
-	if err != nil || len(entries) != 2 || entries[0].Enabled || !entries[0].Available {
-		t.Fatalf("unsafe default: %+v %v", entries, err)
+	if err != nil || len(entries) != 2 || !entries[0].Enabled || !entries[0].Available {
+		t.Fatalf("new models should default enabled: %+v %v", entries, err)
 	}
 	if err = s.SetTokenModelsEnabled(ctx, key, []string{"a"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.SetTokenModelsEnabled(ctx, key, []string{"future"}, false); err != nil {
+	if err = s.SetTokenModelsEnabled(ctx, key, []string{"b", "future"}, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = s.RefreshTokenModels(ctx, other, []string{"a"}, true); err != nil {

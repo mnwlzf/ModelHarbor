@@ -82,13 +82,7 @@ type ModelPoolStatus struct {
 	Probes []ModelPoolProbe `json:"probes"`
 }
 
-// RouteAllowed preserves explicit route grants and optionally follows future
-// automatically managed model pools; it never grants manual routes implicitly.
-func (p KeyPolicy) RouteAllowed(r Route) bool {
-	for _, id := range p.RouteIDs {
-		if id == r.ID {
-			return true
-		}
-	}
-	return p.FollowModelPool && r.Managed
-}
+// RouteAllowed no longer binds client credentials to route identities. Routes
+// describe model pools; source, rate and budget restrictions are applied to each
+// candidate at request time. Legacy routeIds/followModelPool fields are ignored.
+func (p KeyPolicy) RouteAllowed(r Route) bool { return true }

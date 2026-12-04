@@ -1,7 +1,11 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
+	"time"
+
+	"modelharbor/internal/modelpool"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -40,7 +44,7 @@ func TestSub2APIAccountVerifyConnectAndSkip(t *testing.T) {
 		json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": data})
 	}))
 	defer upstream.Close()
-	h := testHandler(t)
+	h, store := handler(t)
 	body, _ := json.Marshal(map[string]string{"name": "site", "platform": "sub2api", "baseUrl": upstream.URL})
 	post(h, "/api/v1/admin/sites", string(body))
 	base := "/api/v1/admin/sites/1/accounts"
@@ -53,11 +57,28 @@ func TestSub2APIAccountVerifyConnectAndSkip(t *testing.T) {
 	if w := post(h, base+"/connect", `{"accessToken":"bad-token","skipModelFetch":true}`); w.Code != 400 {
 		t.Fatal("skip bypassed auth", w.Code)
 	}
-	if w := post(h, base+"/connect", `{"accessToken":"session-secret","skipModelFetch":true,"refreshToken":"refresh-secret","tokenExpiresAt":253402300799000}`); w.Code != 201 || !strings.Contains(w.Body.String(), `"initialized":true`) {
+	if w := post(h, base+"/connect", `{"accessToken":"session-secret","skipModelFetch":true,"refreshToken":"refresh-secret","tokenExpiresAt":253402300799000}`); w.Code != 201 || !strings.Contains(w.Body.String(), `"initialized":true`) || !strings.Contains(w.Body.String(), `"modelInitialization":"skipped_first_check"`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if err := modelpool.New(store).TickFirst(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if models.Load() != 0 {
+		t.Fatal("skip fetched models through fast queue")
+	}
+	// A separate site permits a second connection to the same upstream user.
+	post(h, "/api/v1/admin/sites", string(body))
+	if w := post(h, "/api/v1/admin/sites/2/accounts/connect", `{"accessToken":"session-secret"}`); w.Code != 201 || !strings.Contains(w.Body.String(), `"modelInitialization":"background_first_check"`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	if models.Load() != 0 {
-		t.Fatal("skip fetched models")
+		t.Fatal("HTTP request synchronously fetched models")
+	}
+	if err := modelpool.New(store).TickFirst(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if models.Load() != 1 {
+		t.Fatal("independent worker failed to fetch first catalog", models.Load())
 	}
 	if w := post(h, base+"/connect", `{"name":"duplicate","accessToken":"session-secret"}`); w.Code != 409 {
 		t.Fatal(w.Code, w.Body.String())

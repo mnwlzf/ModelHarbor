@@ -154,9 +154,20 @@ func run(logger *slog.Logger) (runErr error) {
 	go func() { defer close(refreshDone); auth.Run(ctx) }()
 	syncDone := make(chan struct{})
 	go func() { defer close(syncDone); api.RunManagementSync(ctx) }()
+	poolWorker := modelpool.New(store)
+	poolWorker.Logger = logger
 	poolDone := make(chan struct{})
-	go func() { defer close(poolDone); worker := modelpool.New(store); worker.Logger = logger; worker.Run(ctx) }()
-	defer func() { stop(); <-poolDone; <-syncDone; <-billingDone; <-refreshDone }()
+	go func() { defer close(poolDone); poolWorker.Run(ctx) }()
+	firstPoolDone := make(chan struct{})
+	go func() { defer close(firstPoolDone); poolWorker.RunFirst(ctx) }()
+	defer func() {
+		stop()
+		<-firstPoolDone
+		<-poolDone
+		<-syncDone
+		<-billingDone
+		<-refreshDone
+	}()
 	shutdownDone := make(chan struct{})
 	go func() {
 		defer close(shutdownDone)

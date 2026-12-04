@@ -17,6 +17,10 @@ func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *t
 	e, _, manual, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 2)
 	ctx := context.Background()
 	now := time.Now()
+	// This test supplies its own observations, not the manual-route fixture's.
+	if _, err := e.Store.DB.ExecContext(ctx, "DELETE FROM protocol_evidence"); err != nil {
+		t.Fatal(err)
+	}
 	for i, token := range tokens {
 		cfg, err := e.Store.PoolConfig(ctx, token)
 		if err != nil {
@@ -90,10 +94,8 @@ func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range d.Candidates {
-		if c.Reason != "route_not_allowed" {
-			t.Fatal("dynamic grant leaked manual route", c)
-		}
+	if !d.Candidates[0].Eligible || d.Candidates[1].Reason != "model_probe_required" {
+		t.Fatal("manual route must use the same per-key protocol evidence", d)
 	}
 	policy.TokenIDs = []int64{tokens[1]}
 	d, err = e.Plan(ctx, policy, pool, *pool.Gateway, "chat", 1, 1, nil)

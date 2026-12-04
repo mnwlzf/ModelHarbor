@@ -50,6 +50,18 @@ func setup(t *testing.T, upstream http.HandlerFunc, count int) (*Engine, string,
 		if _, err = store.RefreshTokenModels(ctx, token, []string{"actual"}, true); err != nil {
 			t.Fatal(err)
 		}
+		// Routing fixtures represent keys whose basic protocol paths were probed.
+		snapshot, err := store.ProtocolSnapshot(ctx, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, client := range []string{"chat", "messages", "responses", "gemini"} {
+			for _, upstream := range []string{"chat", "messages", "responses", "gemini"} {
+				if err = store.SaveProtocolEvidence(ctx, token, "actual", client, upstream, "basic", "passed", "", "test", snapshot, time.Now(), time.Hour); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		rate := float64(i + 1)
 		if err = store.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "manual", GroupRate: &rate, EffectiveRate: &rate, ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), MaxAccountInflight: 4, MaxKeyInflight: 4}); err != nil {
 			t.Fatal(err)
@@ -492,7 +504,7 @@ func TestNonStreamingMessagesResponsesAndCancellation(t *testing.T) {
 	})
 }
 
-func TestModelsDoNotExposeUnauthorizedRouteAndExpiry(t *testing.T) {
+func TestModelsExposeUnboundModelPoolsAndEnforceExpiry(t *testing.T) {
 	e, _, route, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Fatal("models accessed generation") }, 1)
 	_, key, err := e.Store.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "no routes", RouteIDs: []int64{}, MaxRpm: 100, MaxInflight: 1})
 	if err != nil {
@@ -502,7 +514,7 @@ func TestModelsDoNotExposeUnauthorizedRouteAndExpiry(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer "+key)
 	w := httptest.NewRecorder()
 	e.ServeHTTP(w, r)
-	if w.Code != 200 || strings.Contains(w.Body.String(), "public") {
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "public") {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	_, expired, err := e.Store.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "expired", RouteIDs: []int64{route.ID}, ExpiresAt: time.Now().Add(-time.Second).UTC().Format(time.RFC3339), MaxRpm: 100, MaxInflight: 1})

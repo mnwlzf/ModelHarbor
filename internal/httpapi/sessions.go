@@ -105,33 +105,20 @@ func (s *Server) connectSessionAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := map[string]any{"id": accountID, "initialized": false, "modelFetchSkipped": in.SkipModelFetch}
-	if err = s.SyncManagement(ctx, accountID); err != nil {
+	syncCtx := ctx
+	if in.SkipModelFetch {
+		syncCtx = persistence.WithSkipFirstPool(ctx)
+	}
+	if err = s.SyncManagement(syncCtx, accountID); err != nil {
 		result["warning"] = "账号已创建，但上游数据初始化未完成，请在账号中重试同步；不要重复创建"
 	} else {
 		result["initialized"] = true
-		if !in.SkipModelFetch {
-			tokens, listErr := s.Store.AccountTokens(ctx, accountID)
-			if listErr != nil {
-				result["warning"] = "账号已创建，上游数据同步成功但模型目录初始化未完成"
-			} else {
-				for index, token := range tokens {
-					if ctx.Err() != nil || index >= 100 {
-						result["warning"] = "账号已创建，本次模型初始化达到时间或数量上限；其余请手动刷新"
-						break
-					}
-					keySite, _, _, key, readErr := s.Store.TokenCredential(ctx, token.ID)
-					if readErr == nil {
-						var models []string
-						models, readErr = platform.ModelsForSite(ctx, keySite, key)
-						if readErr == nil {
-							_, readErr = s.Store.RefreshTokenModels(ctx, token.ID, models)
-						}
-					}
-					if readErr != nil {
-						result["warning"] = "账号已创建，部分 Key 模型目录读取失败；可稍后手动刷新"
-					}
-				}
-			}
+		// New-key discovery is persisted with the import transaction and owned
+		// by the process-lifetime first queue, never by this HTTP request.
+		if in.SkipModelFetch {
+			result["modelInitialization"] = "skipped_first_check"
+		} else {
+			result["modelInitialization"] = "background_first_check"
 		}
 	}
 	state, stateErr := s.Store.AccountSession(ctx, accountID)

@@ -582,69 +582,7 @@ func (s *Server) routes(w http.ResponseWriter, r *http.Request) {
 var modelName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$`)
 
 func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Name     string `json:"name"`
-		Strategy string `json:"strategy"`
-		Channels []struct {
-			Disabled      bool   `json:"disabled"`
-			TokenID       int64  `json:"tokenId"`
-			UpstreamModel string `json:"upstreamModel"`
-			Priority      int    `json:"priority"`
-		} `json:"channels"`
-	}
-	if !decode(w, r, &in) {
-		return
-	}
-	in.Name = strings.TrimSpace(in.Name)
-	if !modelName.MatchString(in.Name) || !gateway.StrategyValid(in.Strategy) || len(in.Channels) == 0 || len(in.Channels) > 100 {
-		problem(w, 400, "invalid_route", "请填写有效的模型名、策略及 1–100 个候选")
-		return
-	}
-	seen := map[string]bool{}
-	v := domain.Route{Name: in.Name, Strategy: in.Strategy, Enabled: true}
-	for _, c := range in.Channels {
-		c.UpstreamModel = strings.TrimSpace(c.UpstreamModel)
-		_, _, _, credential, credentialErr := s.Store.TokenCredential(r.Context(), c.TokenID)
-		if credentialErr != nil || credential == "" {
-			problem(w, 400, "invalid_channel", "请选择已存在且已配置调用密钥的账号 Key")
-			return
-		}
-		key := fmtChannel(c.TokenID, c.UpstreamModel)
-		if !modelName.MatchString(c.UpstreamModel) || c.Priority < 0 || c.Priority > 10000 || seen[key] {
-			problem(w, 400, "invalid_channel", "候选账号 Key、模型或顺位无效，且同一 Key 与模型不能重复")
-			return
-		}
-		setting, settingErr := s.Store.ModelSetting(r.Context(), c.TokenID, c.UpstreamModel)
-		if settingErr != nil && !errors.Is(settingErr, sql.ErrNoRows) {
-			s.internal(w, settingErr)
-			return
-		}
-		if settingErr == nil && !setting.Enabled {
-			problem(w, 400, "model_disabled", "该 Key 的模型已手动禁用")
-			return
-		}
-		seen[key] = true
-		v.Channels = append(v.Channels, domain.Channel{TokenID: c.TokenID, UpstreamModel: c.UpstreamModel, Priority: c.Priority, Disabled: c.Disabled})
-	}
-	existing, e := s.Store.Routes(r.Context())
-	if e != nil {
-		s.internal(w, e)
-		return
-	}
-	for _, route := range existing {
-		if route.Name == v.Name {
-			problem(w, 409, "duplicate_model", "对外模型名称已存在")
-			return
-		}
-	}
-	id, e := s.Store.CreateRoute(r.Context(), v)
-	if e != nil {
-		s.Logger.Warn("admin.route_create_rejected", "request_id", diagnostics.RequestID(r.Context()), "strategy", v.Strategy, "candidate_count", len(v.Channels), "error_class", routeErrorClass(e))
-		s.routeWriteError(w, e)
-		return
-	}
-	s.Logger.Info("admin.route_created", "request_id", diagnostics.RequestID(r.Context()), "route_id", id, "version", 1, "strategy", v.Strategy, "candidate_count", len(v.Channels))
-	write(w, 201, map[string]int64{"id": id, "version": 1})
+	problem(w, 405, "automatic_routes_only", "Routes are generated automatically from upstream model discovery and probes")
 }
 func fmtChannel(id int64, model string) string { return strconv.FormatInt(id, 10) + ":" + model }
 func (s *Server) preview(w http.ResponseWriter, r *http.Request) {

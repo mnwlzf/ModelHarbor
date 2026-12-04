@@ -60,7 +60,7 @@ export default function KeyGroupCreator({ accountId, accountName, onClose, onSav
         <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, lineHeight: 1.9 }}>
           <li>Key 名称默认为分组名，可加前缀（前缀-分组名）。</li>
           <li>创建成功后自动同步并启用新建的本地 Key；未创建成功的分组会在提示中列出原因。</li>
-          <li>路由仍需手动添加候选；创建 Key 不会自动改路由。</li>
+          <li>新增 Key 需经目录刷新与协议探测后才会自动进入模型路由。</li>
         </ul>
       </Card>
     </div>

@@ -84,6 +84,15 @@ func TestKeyGroupCatalogAndBulkCreate(t *testing.T) {
 		t.Fatalf("initial sync=%d %s", w.Code, w.Body.String())
 	}
 
+	// A synchronized key is enabled by default; an explicit local disable must
+	// still survive later bulk creation and the follow-up synchronization.
+	imported, err := store.AccountTokens(ctx, account)
+	if err != nil || len(imported) != 1 || !imported[0].Enabled {
+		t.Fatal(imported, err)
+	}
+	if err = store.ToggleAccountToken(ctx, imported[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
 	w := request(h, "GET", "/api/v1/admin/accounts/"+strconv.FormatInt(account, 10)+"/key-groups", "", true)
 	if w.Code != 200 {
 		t.Fatalf("catalog=%d %s", w.Code, w.Body.String())

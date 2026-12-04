@@ -59,7 +59,7 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 	return nil
 }
 func (w *Worker) work(ctx context.Context, id int64, now time.Time) (workErr error) {
-	site, _, token, key, err := w.Store.TokenCredential(ctx, id)
+	site, _, token, _, err := w.Store.TokenCredential(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -82,6 +82,21 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) (workErr err
 		}
 		return err
 	}
+	return w.execute(ctx, id, job, now)
+}
+
+// execute is shared by regular maintenance and the first-discovery queue. Both
+// lanes must reserve through the store before reaching network I/O.
+func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork, now time.Time) (workErr error) {
+	site, _, token, _, err := w.Store.TokenCredential(ctx, id)
+	if err != nil {
+		if job.First {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = w.Store.SkipFirstPoolWork(cleanup, job, time.Now())
+		}
+		return err
+	}
 	ctx = diagnostics.WithLogger(ctx, w.Logger, "token_id", id, "visit_id", job.VisitID, "site_id", site.ID, "model", job.Model, "upstream_protocol", job.Protocol, "client_protocol", job.ClientProtocol, "feature", job.Feature)
 	start := time.Now()
 	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.work_started", "config_version", job.Version, "catalog_version", job.CatalogVersion, "daily_probe_limit", job.Config.ProbeDailyLimit, "probe_profile", job.Config.ProbeProfile)
@@ -92,8 +107,13 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) (workErr err
 		}
 		diagnostics.Log(ctx, level, "model_pool.work_finished", "error_class", diagnostics.ErrorClass(workErr), "duration_ms", time.Since(start).Milliseconds())
 	}()
-	key, err = w.Store.Vault.Open(job.SealedKey, fmt.Sprintf("token:%d", id))
+	key, err := w.Store.Vault.Open(job.SealedKey, fmt.Sprintf("token:%d", id))
 	if err != nil {
+		if job.First {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = w.Store.SkipFirstPoolWork(cleanup, job, time.Now())
+		}
 		return err
 	}
 	// Re-read the source after reserving a visit. A concurrent endpoint change
@@ -108,6 +128,9 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) (workErr err
 	}
 	if snapshot != job.ProtocolSnapshot || !site.Enabled || !token.Enabled {
 		diagnostics.Log(ctx, slog.LevelWarn, "model_pool.work_discarded", "reason", "source_changed_or_disabled")
+		if job.First {
+			return w.Store.SkipFirstPoolWork(ctx, job, now)
+		}
 		return nil
 	}
 	timeout, cancel := context.WithTimeout(ctx, 45*time.Second)

@@ -39,8 +39,8 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v.Name = strings.TrimSpace(v.Name)
-	if v.ID != 0 || v.Prefix != "" || v.Revoked || v.CreatedAt != "" || v.Name == "" || len(v.Name) > 200 || !v.FollowModelPool && len(v.RouteIDs) == 0 || len(v.RouteIDs) > 1000 || v.MaxRpm < 1 || v.MaxRpm > 100000 || v.MaxInflight < 1 || v.MaxInflight > 1000 || !validRate(v.MinRate) || !validRate(v.MaxRate) || v.MinRate != nil && v.MaxRate != nil && *v.MinRate > *v.MaxRate || !nonnegative(v.BudgetMicro) || !nonnegative(v.MaxRequestMicro) || v.Strategy != "" && !gateway.StrategyValid(v.Strategy) {
-		problem(w, 400, "invalid_key_policy", "请配置名称、固定路由或跟随自动池、正数限流和有效的权限/金额范围")
+	if v.ID != 0 || v.Prefix != "" || v.Revoked || v.CreatedAt != "" || v.Name == "" || len(v.Name) > 200 || len(v.RouteIDs) > 1000 || v.MaxRpm < 0 || v.MaxRpm > 100000 || v.MaxInflight < 0 || v.MaxInflight > 1000 || !validRate(v.MinRate) || !validRate(v.MaxRate) || v.MinRate != nil && v.MaxRate != nil && *v.MinRate > *v.MaxRate || !nonnegative(v.BudgetMicro) || !nonnegative(v.MaxRequestMicro) || v.Strategy != "" && !gateway.StrategyValid(v.Strategy) {
+		problem(w, 400, "invalid_key_policy", "请配置名称、非负限流（0 表示无限制）和有效的来源/倍率/金额范围")
 		return
 	}
 	if v.ExpiresAt != "" {
@@ -50,15 +50,10 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	routes, err := s.Store.Routes(r.Context())
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	routeIDs := map[int64]bool{}
-	for _, route := range routes {
-		routeIDs[route.ID] = true
-	}
+	// Retain decoding compatibility for older clients, but route bindings no
+	// longer participate in authorization or require existing route records.
+	v.RouteIDs = []int64{}
+	v.FollowModelPool = false
 	sites, err := s.Store.Sites(r.Context())
 	if err != nil {
 		s.internal(w, err)
@@ -87,7 +82,7 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	for _, check := range []struct {
 		ids   []int64
 		valid map[int64]bool
-	}{{v.RouteIDs, routeIDs}, {v.SiteIDs, siteIDs}, {v.AccountIDs, accountIDs}, {v.TokenIDs, tokenIDs}} {
+	}{{v.SiteIDs, siteIDs}, {v.AccountIDs, accountIDs}, {v.TokenIDs, tokenIDs}} {
 		seen := map[int64]bool{}
 		if len(check.ids) > 1000 {
 			problem(w, 400, "invalid_scope", "权限范围过大")
@@ -173,7 +168,7 @@ func (s *Server) tokenGateway(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &v) {
 		return
 	}
-	if v.BillingMode != "balance" && v.BillingMode != "subscription" && v.BillingMode != "unknown" || !validRate(v.GroupRate) || !validRate(v.EffectiveRate) || v.MaxAccountInflight < 1 || v.MaxAccountInflight > 1000 || v.MaxKeyInflight < 1 || v.MaxKeyInflight > 1000 || !validUntil(v.ValidUntil) || len(v.GroupID) > 200 || v.BillingMode == "balance" && v.EffectiveRate == nil {
+	if v.BillingMode != "balance" && v.BillingMode != "subscription" && v.BillingMode != "unknown" || !validRate(v.GroupRate) || !validRate(v.EffectiveRate) || v.MaxAccountInflight < 0 || v.MaxAccountInflight > 1000 || v.MaxKeyInflight < 0 || v.MaxKeyInflight > 1000 || !validUntil(v.ValidUntil) || len(v.GroupID) > 200 || v.BillingMode == "balance" && v.EffectiveRate == nil {
 		problem(w, 400, "invalid_billing_settings", "请设置有效计费类型、倍率、并发限制及未来 30 天内的有效期")
 		return
 	}
@@ -214,6 +209,10 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		write(w, 200, v)
+		return
+	}
+	if !route.Managed {
+		s.routeWriteError(w, persistence.ErrPoolManaged)
 		return
 	}
 	var v domain.RouteGatewaySettings

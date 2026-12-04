@@ -278,13 +278,16 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			return d, err
 		}
 		keyCap := ts.MaxKeyInflight
-		if keyCap < 1 {
-			keyCap = 2
-		}
-		if v.Reason == "eligible" && (accountLoad >= accountCap || keyLoad >= keyCap) {
+		if v.Reason == "eligible" && ((accountCap > 0 && accountLoad >= accountCap) || (keyCap > 0 && keyLoad >= keyCap)) {
 			v.Reason = "upstream_concurrency_full"
 		}
-		load := math.Max(float64(accountLoad)/float64(accountCap), float64(keyLoad)/float64(keyCap))
+		load := 0.0
+		if accountCap > 0 {
+			load = float64(accountLoad) / float64(accountCap)
+		}
+		if keyCap > 0 {
+			load = math.Max(load, float64(keyLoad)/float64(keyCap))
+		}
 		costScore := .4
 		if v.ExpectedMicro != nil {
 			costScore = 1 / (1 + float64(*v.ExpectedMicro)/20000)
@@ -439,17 +442,19 @@ func (e *Engine) Select(d domain.GatewayDecision, advance bool) *domain.GatewayC
 func (e *Engine) Admit(ctx context.Context, p domain.KeyPolicy, r domain.ProxyRequest) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.keyInflight[p.ID] >= p.MaxInflight {
+	if p.MaxInflight > 0 && e.keyInflight[p.ID] >= p.MaxInflight {
 		return fmt.Errorf("key_concurrency_limit")
 	}
-	recent, err := e.Store.RecentAccepted(ctx, p.ID, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		return err
+	if p.MaxRpm > 0 {
+		recent, err := e.Store.RecentAccepted(ctx, p.ID, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano))
+		if err != nil {
+			return err
+		}
+		if len(recent) >= p.MaxRpm {
+			return fmt.Errorf("key_rpm_limit")
+		}
 	}
-	if len(recent) >= p.MaxRpm {
-		return fmt.Errorf("key_rpm_limit")
-	}
-	if err = e.Store.BeginProxyRequest(ctx, r); err != nil {
+	if err := e.Store.BeginProxyRequest(ctx, r); err != nil {
 		return err
 	}
 	e.keyInflight[p.ID]++
@@ -466,10 +471,7 @@ func (e *Engine) Acquire(v domain.GatewayCandidate, accountCap int) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	keyCap := v.TokenSettings.MaxKeyInflight
-	if keyCap < 1 {
-		keyCap = 2
-	}
-	if e.accountInflight[v.Channel.AccountID] >= accountCap || e.tokenInflight[v.Channel.TokenID] >= keyCap {
+	if (accountCap > 0 && e.accountInflight[v.Channel.AccountID] >= accountCap) || (keyCap > 0 && e.tokenInflight[v.Channel.TokenID] >= keyCap) {
 		return false
 	}
 	e.accountInflight[v.Channel.AccountID]++

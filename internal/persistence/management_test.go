@@ -199,8 +199,8 @@ func TestManagementSnapshotImportsSecretsSafelyAndPreservesLocalKeys(t *testing.
 		t.Fatalf("decrypt=%q err=%v", plain, err)
 	}
 	var enabled bool
-	if err = s.DB.QueryRow(`SELECT enabled FROM account_tokens WHERE id=?`, state.Snapshot.Keys[1].LocalTokenID).Scan(&enabled); err != nil || enabled {
-		t.Fatalf("new key should be disabled: %v %v", enabled, err)
+	if err = s.DB.QueryRow(`SELECT enabled FROM account_tokens WHERE id=?`, state.Snapshot.Keys[1].LocalTokenID).Scan(&enabled); err != nil || !enabled {
+		t.Fatalf("new key should be enabled: %v %v", enabled, err)
 	}
 	var enabledModel bool
 	if err = s.DB.QueryRow(`SELECT enabled FROM token_models WHERE token_id=? AND name='keep-model'`, existing).Scan(&enabledModel); err != nil || enabledModel {
@@ -213,6 +213,16 @@ func TestManagementSnapshotImportsSecretsSafelyAndPreservesLocalKeys(t *testing.
 	tokens, err = s.AccountTokens(ctx, id)
 	if err != nil || len(tokens) != 2 {
 		t.Fatalf("duplicate imported key: %+v %v", tokens, err)
+	}
+	// Re-synchronizing must not re-enable an operator-disabled key.
+	if err = s.ToggleAccountToken(ctx, state.Snapshot.Keys[1].LocalTokenID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.DB.QueryRow(`SELECT enabled FROM account_tokens WHERE id=?`, state.Snapshot.Keys[1].LocalTokenID).Scan(&enabled); err != nil || enabled {
+		t.Fatalf("resync overrode disabled state: %v %v", enabled, err)
 	}
 }
 

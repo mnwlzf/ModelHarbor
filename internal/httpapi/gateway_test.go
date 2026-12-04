@@ -81,10 +81,17 @@ func TestProxyLogsPaginationBeyondTenPagesAndPermissions(t *testing.T) {
 		t.Fatal(w.Code)
 	}
 }
-func TestDownstreamKeyAPIDeniesImplicitAllRoutes(t *testing.T) {
+func TestDownstreamKeyAPIAllowsUnboundAndUnlimited(t *testing.T) {
 	h := testHandler(t)
-	w := post(h, "/api/v1/admin/downstream-keys", `{"name":"空路由","routeIds":[],"maxRpm":60,"maxInflight":2}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatal(w.Code, w.Body.String())
+	for _, limits := range []string{`"maxRpm":60,"maxInflight":2`, `"maxRpm":0,"maxInflight":0`} {
+		w := post(h, "/api/v1/admin/downstream-keys", `{"name":"动态模型","routeIds":[],`+limits+`}`)
+		if w.Code != http.StatusCreated {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	for _, limits := range []string{`"maxRpm":-1,"maxInflight":0`, `"maxRpm":0,"maxInflight":-1`} {
+		if w := post(h, "/api/v1/admin/downstream-keys", `{"name":"无效",`+limits+`}`); w.Code != http.StatusBadRequest {
+			t.Fatal(w.Code, w.Body.String())
+		}
 	}
 }

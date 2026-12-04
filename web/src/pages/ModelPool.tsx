@@ -4,17 +4,18 @@ import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,num,protocolOptions,reasonText,strategies,type ModelPoolConfig,type ModelPoolProbe,type ModelPoolStatus} from '../api';
 import ProtocolCapabilities from '../components/ProtocolCapabilities';
 
-const states:Record<string,string>={ready:'已进入模型池',source_disabled:'站点 / 账号 / Key 已停用',pool_disabled:'自动维护已关闭',model_disabled:'模型已排除',model_missing:'上游已下架',probe_required:'等待探测 / 复测',protocol_disabled:'协议未选中',name_conflict:'与人工路由或归档名称冲突',route_disabled:'模型入口已停用'};
+const states:Record<string,string>={ready:'已进入模型池',source_disabled:'站点 / 账号 / Key 已停用',pool_disabled:'自动维护已关闭',model_disabled:'模型已排除',model_missing:'上游已下架',probe_required:'等待探测 / 复测',protocol_disabled:'协议未选中',name_conflict:'与已删除路由名称冲突',route_disabled:'模型入口已停用'};
 const stamp=(v:string)=>v?new Date(v).toLocaleString():'—';
 export default function ModelPool({tokenId,onDirtyChange}:{tokenId:number;onDirtyChange?:(dirty:boolean)=>void}){
  const client=useQueryClient();const{message}=App.useApp();const[editing,setEditing]=useState(false);
  const key=['model-pool',tokenId];
  const q=useQuery({queryKey:key,queryFn:()=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`),refetchInterval:editing?false:15000});
  const setEdit=(value:boolean)=>{setEditing(value);onDirtyChange?.(value)};
- const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`,{method:'PUT',body:JSON.stringify(v)}),onSuccess:data=>{client.setQueryData(key,data);setEdit(false);client.invalidateQueries({queryKey:['routes']});client.invalidateQueries({queryKey:['model-pools']});message.success('模型池配置已保存');},onError:e=>message.error(e.message)});
+ const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`,{method:'PUT',body:JSON.stringify({...v,enableNew:true})}),onSuccess:data=>{client.setQueryData(key,data);setEdit(false);client.invalidateQueries({queryKey:['routes']});client.invalidateQueries({queryKey:['model-pools']});message.success('模型池配置已保存');},onError:e=>message.error(e.message)});
  const cfg=q.data?.config;
  return <Card title="此 Key 的自动维护与探测" size="small" extra={<Button size="small" onClick={()=>q.refetch()} disabled={editing} loading={q.isFetching}>刷新状态</Button>}>
   <Alert type="warning" showIcon title="基础对话通过不代表编程工具或完整客户端兼容；真实验证会消耗余额" description="基础探测最多输出 32 Token；编程验证每项独立请求、最多输出 256 Token，工具调用与回传分次执行。所有请求共用同源约 1 分钟间隔、每小时 30 次和每日次数上限。默认不增加验证项目；思考和状态续接仍未验收。"/>
+  <Alert type="info" showIcon title="新发现模型默认启用" description="目录刷新保留手动禁用名单；新模型无需额外启用开关。只有开启自动维护与真实探测，才会按所选协议、间隔和次数上限执行付费探测；进入模型池仍需满足有效探测等条件。"/>
   {q.error&&<Alert type="error" title={q.error.message}/>}
   {cfg&&<>
    <Descriptions style={{marginTop:16}} size="small" column={2} items={[
@@ -25,7 +26,7 @@ export default function ModelPool({tokenId,onDirtyChange}:{tokenId:number;onDirt
     {key:'error',label:'最近异常',children:cfg.lastError?reasonText(cfg.lastError):'—'},
    ]}/>
    {!editing?<Button style={{margin:'12px 0'}} onClick={()=>setEdit(true)}>设置自动维护与探测</Button>:<Form key={cfg.version} layout="vertical" initialValues={{...cfg,probeProfile:cfg.probeProfile||'basic',probeClientProtocols:cfg.probeClientProtocols||[]}} onFinish={v=>save.mutate({...cfg,...v})} style={{marginTop:16}}>
-    <Space wrap><Form.Item name="enabled" label="自动维护模型池" valuePropName="checked"><Switch/></Form.Item><Form.Item name="autoProbe" label="真实探测（消耗余额）" valuePropName="checked"><Switch/></Form.Item><Form.Item name="enableNew" label="新模型自动进入待探测队列" valuePropName="checked"><Switch/></Form.Item></Space>
+    <Space wrap><Form.Item name="enabled" label="自动维护模型池" valuePropName="checked"><Switch/></Form.Item><Form.Item name="autoProbe" label="真实探测（消耗余额）" valuePropName="checked"><Switch/></Form.Item></Space>
     <Form.Item name="protocols" label="需要验证的协议" rules={[{required:true,type:'array',min:1}]}><Select mode="multiple" options={protocolOptions}/></Form.Item>
     <Form.Item name="probeProfile" label="验证范围" extra="编程验证逐项验证流式、工具调用、工具回传和流式工具；不会一次并发发送。"><Select options={[{value:'basic',label:'基础对话（保留现有低成本探测）'},{value:'coding',label:'编程工具验证（增加付费请求）'}]}/></Form.Item>
     <Form.Item name="probeReasoning" label="额外验证可见思考与流式思考（增加付费请求）" valuePropName="checked" extra="仅编程验证生效。每条非Gemini协议链额外两次请求；实际返回明文思考才通过，不代表签名或加密思考支持。"><Switch/></Form.Item>

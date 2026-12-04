@@ -122,8 +122,25 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 			}
 		} else if err != nil {
 			return err
-		} else if !managed || deleted != "" {
+		} else if deleted != "" {
 			continue
+		} else if !managed {
+			// Adopt legacy/manual route identity for automatic ownership. Preserve
+			// the route ID for request history/grants, but retire every old channel
+			// so no hand-authored candidate can participate in the new pool.
+			if _, err = tx.ExecContext(ctx, `UPDATE routes SET managed=1,version=version+1 WHERE id=?`, id); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE route_channels SET retired=1 WHERE route_id=?`, id); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE route_channels SET auto_managed=1,disabled=0,priority=0,position=0 WHERE route_id=? AND upstream_model=?`, id, name); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `DELETE FROM route_gateway_settings WHERE route_id=?`, id); err != nil {
+				return err
+			}
+			managed = true
 		}
 		cfg := domain.RouteGatewaySettings{AllowConversion: true, Strategy: strategy, MaxAttempts: 3, TimeoutSeconds: 180, Channels: []domain.ChannelGatewaySettings{}}
 		var raw string

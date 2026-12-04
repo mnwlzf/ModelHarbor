@@ -17,7 +17,8 @@ export default function TokenGateway({token}:{token:AccountToken}){
  <Form.Item name="groupId" label="上游分组编号"><Input/></Form.Item>
  <div className="form-two"><Form.Item name="groupRate" label="分组基础倍率"><InputNumber min={0} max={100000}/></Form.Item><Form.Item name="effectiveRate" label="实际有效倍率（含个人/时段修正）"><InputNumber min={0} max={100000}/></Form.Item></div>
  <Form.Item name="validUntil" label="核验有效期（未来 30 天内，含时区）" rules={[{required:true}]}><Input placeholder={new Date(Date.now()+86400000).toISOString()}/></Form.Item>
- <div className="form-two"><Form.Item name="maxAccountInflight" label="整个账号并发上限" rules={[{required:true}]}><InputNumber min={1} max={1000}/></Form.Item><Form.Item name="maxKeyInflight" label="此 Key 并发上限" rules={[{required:true}]}><InputNumber min={1} max={1000}/></Form.Item></div>
- <Alert type="warning" title="人工确认会标记为 manual" description="同账号各 Key 声明的账号并发上限取最小值；高峰倍率可能变化，短有效期更适合动态分组。"/>
+ <div className="form-two"><Form.Item name="maxAccountInflight" label="整个账号并发上限" extra="0 表示无限制" rules={[{required:true}]}><InputNumber min={0} max={1000} precision={0}/></Form.Item><Form.Item name="maxKeyInflight" label="此 Key 并发上限" extra="0 表示无限制" rules={[{required:true}]}><InputNumber min={0} max={1000} precision={0}/></Form.Item></div>
+ <Alert type="info" showIcon title="并发限制独立生效" description="账号上限与此 Key 上限同时生效。相同账号各 Key 声明的账号上限取最小正数，0 不增加限制，全部为 0 时账号无限制；尚未配置时使用系统默认值。"/>
+ <Alert type="warning" title="人工确认会标记为 manual" description="高峰倍率可能变化，短有效期更适合动态分组。"/>
  <Button type="primary" htmlType="submit" loading={save.isPending} style={{marginTop:16}}>保存人工确认</Button></Form>}</Space>;
 }

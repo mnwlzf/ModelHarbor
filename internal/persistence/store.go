@@ -587,8 +587,8 @@ func (s *Store) TokenOwnerByAccount(ctx context.Context, accountID int64) (domai
 	return site, account, err
 }
 
-// EnableTokensByUpstream enables freshly created keys after an explicit
-// operator request; other imported keys keep their disabled default.
+// EnableTokensByUpstream enables explicitly selected upstream identities after
+// an operator create request without modifying other local key switches.
 func (s *Store) EnableTokensByUpstream(ctx context.Context, accountID int64, upstreamIDs []int64) (int, error) {
 	if len(upstreamIDs) == 0 {
 		return 0, nil
@@ -677,7 +677,11 @@ func (s *Store) CreateRoute(ctx context.Context, v domain.Route) (int64, error) 
 
 // RefreshTokenModels reconciles upstream discovery atomically while retaining operator enabled state.
 func (s *Store) RefreshTokenModels(ctx context.Context, tokenID int64, names []string, enableNew ...bool) ([]domain.TokenModel, error) {
-	newEnabled := len(enableNew) > 0 && enableNew[0]
+	// Discovery always enables newly discovered models by default. Keep the
+	// variadic argument for source compatibility with older callers, but do not
+	// let stale clients suppress newly fetched models; explicit operator denies
+	// remain protected by manual_disabled below.
+	newEnabled := true
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -701,7 +705,7 @@ func (s *Store) RefreshTokenModels(ctx context.Context, tokenID int64, names []s
 		return nil, err
 	}
 	for _, name := range names {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,?,1) ON CONFLICT(token_id,name) DO UPDATE SET available=1`, tokenID, name, newEnabled); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,?,1) ON CONFLICT(token_id,name) DO UPDATE SET available=1,enabled=CASE WHEN token_models.manual_disabled=0 THEN 1 ELSE token_models.enabled END`, tokenID, name, newEnabled); err != nil {
 			return nil, err
 		}
 	}

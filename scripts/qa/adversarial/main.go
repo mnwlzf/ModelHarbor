@@ -98,6 +98,11 @@ func run() bool {
 	must(err)
 	_, err = s.RefreshTokenModels(ctx, token, []string{"actual"}, true)
 	must(err)
+	snapshot, err := s.ProtocolSnapshot(ctx, token)
+	must(err)
+	for _, p := range []string{"chat", "messages", "responses"} {
+		must(s.SaveProtocolEvidence(ctx, token, "actual", p, p, "basic", "passed", "", "test", snapshot, time.Now(), time.Hour))
+	}
 	rate := 1.
 	must(s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), MaxAccountInflight: 2, MaxKeyInflight: 2}))
 	rid, err := s.CreateRoute(ctx, domain.Route{Name: "public", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: "actual"}}})

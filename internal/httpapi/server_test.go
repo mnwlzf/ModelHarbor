@@ -2,12 +2,15 @@ package httpapi
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"modelharbor/internal/domain"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -185,15 +188,19 @@ func TestOneSiteHasManyAccountsAndEachAccountHasManyKeys(t *testing.T) {
 }
 
 func TestRouteCandidatesSelectSpecificAccountKey(t *testing.T) {
-	h := testHandler(t)
+	h, store := handler(t)
 	post(h, "/api/v1/admin/sites", "{\"name\":\"main\",\"platform\":\"new-api\",\"baseUrl\":\"https://example.com\"}")
 	post(h, "/api/v1/admin/sites/1/accounts", "{\"name\":\"alice\"}")
 	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"production\",\"apiKey\":\"sk-production\",\"isDefault\":true}")
 	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"backup\",\"apiKey\":\"sk-backup\"}")
 	body := "{\"name\":\"model\",\"strategy\":\"priority\",\"channels\":[{\"tokenId\":1,\"upstreamModel\":\"upstream-a\",\"priority\":10},{\"tokenId\":2,\"upstreamModel\":\"upstream-b\",\"priority\":20}]}"
 	w := post(h, "/api/v1/admin/routes", body)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("route: %d %s", w.Code, w.Body.String())
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("manual creation accepted: %d", w.Code)
+	}
+	_, err := store.CreateRoute(context.Background(), domain.Route{Name: "model", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: 1, UpstreamModel: "upstream-a", Priority: 10}, {TokenID: 2, UpstreamModel: "upstream-b", Priority: 20}}})
+	if err != nil {
+		t.Fatal(err)
 	}
 	w = request(h, http.MethodPost, "/api/v1/admin/routes/1/preview", "", true)
 	var result struct {
@@ -207,7 +214,7 @@ func TestRouteCandidatesSelectSpecificAccountKey(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || len(result.Candidates) != 2 || result.Candidates[0].TokenID != 1 || result.Candidates[0].AccountName != "alice" || result.Candidates[0].TokenName != "production" || !result.Candidates[0].Eligible {
 		t.Fatalf("bad key-specific preview: %+v %s %v", result, w.Body.String(), err)
 	}
-	if w = post(h, "/api/v1/admin/routes", "{\"name\":\"bad\",\"strategy\":\"priority\",\"channels\":[{\"tokenId\":999,\"upstreamModel\":\"model\",\"priority\":1}]}"); w.Code != http.StatusBadRequest {
+	if w = post(h, "/api/v1/admin/routes", "{\"name\":\"bad\",\"strategy\":\"priority\",\"channels\":[{\"tokenId\":999,\"upstreamModel\":\"model\",\"priority\":1}]}"); w.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("unknown key accepted: %d %s", w.Code, w.Body.String())
 	}
 }
@@ -228,17 +235,19 @@ func TestSiteRejectsAmbiguousCredentialAndUnsafeURL(t *testing.T) {
 }
 
 func TestDisabledAccountOrKeyExcludesOnlyItsOwnCandidates(t *testing.T) {
-	h := testHandler(t)
+	h, store := handler(t)
 	post(h, "/api/v1/admin/sites", "{\"name\":\"main\",\"platform\":\"new-api\",\"baseUrl\":\"https://example.com\"}")
 	post(h, "/api/v1/admin/sites/1/accounts", "{\"name\":\"alice\"}")
 	post(h, "/api/v1/admin/sites/1/accounts", "{\"name\":\"bob\"}")
 	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"main\",\"apiKey\":\"sk-alice\"}")
 	post(h, "/api/v1/admin/accounts/1/tokens", "{\"name\":\"backup\",\"apiKey\":\"sk-backup\"}")
 	post(h, "/api/v1/admin/accounts/2/tokens", "{\"name\":\"main\",\"apiKey\":\"sk-bob\"}")
-	w := post(h, "/api/v1/admin/routes", "{\"name\":\"model\",\"strategy\":\"priority\",\"channels\":[{\"tokenId\":1,\"upstreamModel\":\"model\",\"priority\":10},{\"tokenId\":2,\"upstreamModel\":\"model\",\"priority\":20},{\"tokenId\":3,\"upstreamModel\":\"model\",\"priority\":30}]}")
-	if w.Code != 201 {
-		t.Fatalf("route setup failed: %s", w.Body.String())
+	id, err := store.CreateRoute(context.Background(), domain.Route{Name: "model", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: 1, UpstreamModel: "model", Priority: 10}, {TokenID: 2, UpstreamModel: "model", Priority: 20}, {TokenID: 3, UpstreamModel: "model", Priority: 30}}})
+	if err != nil {
+		t.Fatal(err)
 	}
+	_, _ = store.DB.Exec(`UPDATE routes SET managed=1 WHERE id=?`, id)
+	w := request(h, http.MethodPost, "/api/v1/admin/routes/"+strconv.FormatInt(id, 10)+"/preview", "", true)
 	request(h, http.MethodPatch, "/api/v1/admin/tokens/1", "{\"enabled\":false}", true)
 	w = request(h, http.MethodPost, "/api/v1/admin/routes/1/preview", "", true)
 	var result struct {
