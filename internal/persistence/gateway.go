@@ -44,6 +44,42 @@ func (s *Store) migrateGateway() error {
 			return err
 		}
 	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	// Soft delete keeps request history (proxy_requests references this table).
+	return s.requireColumns("downstream_keys", map[string]string{"deleted_at": "TEXT NOT NULL DEFAULT ''"})
+}
+
+// DeleteDownstreamKey retires a client key: it can no longer authenticate and
+// is hidden from the list, while historical requests keep their reference.
+func (s *Store) DeleteDownstreamKey(ctx context.Context, id int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var raw string
+	if err = tx.QueryRowContext(ctx, `SELECT policy FROM downstream_keys WHERE id=? AND deleted_at=''`, id).Scan(&raw); err != nil {
+		return err
+	}
+	var p domain.KeyPolicy
+	if err = json.Unmarshal([]byte(raw), &p); err != nil {
+		return err
+	}
+	p.Revoked = true
+	p.Enabled = false
+	updated, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE downstream_keys SET policy=?,deleted_at=? WHERE id=? AND deleted_at=''`, string(updated), time.Now().UTC().Format(time.RFC3339Nano), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return sql.ErrNoRows
+	}
 	return tx.Commit()
 }
 
@@ -77,7 +113,7 @@ func (s *Store) CreateDownstreamKey(ctx context.Context, p domain.KeyPolicy) (do
 	return p, plain, tx.Commit()
 }
 func (s *Store) DownstreamKeys(ctx context.Context) ([]domain.KeyPolicy, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT policy FROM downstream_keys ORDER BY id DESC")
+	rows, err := s.DB.QueryContext(ctx, "SELECT policy FROM downstream_keys WHERE deleted_at='' ORDER BY id DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -108,7 +144,7 @@ func (s *Store) DownstreamKey(ctx context.Context, id int64) (domain.KeyPolicy, 
 func (s *Store) AuthenticateDownstream(ctx context.Context, key string) (domain.KeyPolicy, error) {
 	var raw string
 	var p domain.KeyPolicy
-	err := s.DB.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE key_hash=?", secure.Hash(key)).Scan(&raw)
+	err := s.DB.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE key_hash=? AND deleted_at=''", secure.Hash(key)).Scan(&raw)
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &p)
 	}

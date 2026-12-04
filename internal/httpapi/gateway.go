@@ -133,6 +133,21 @@ func (s *Server) downstreamState(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, 200, map[string]bool{"ok": true})
 }
+func (s *Server) deleteDownstreamKey(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	if err := s.Store.DeleteDownstreamKey(r.Context(), id); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			problem(w, 404, "key_not_found", "分发 Key 不存在或已删除")
+			return
+		}
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, map[string]bool{"ok": true})
+}
 func (s *Server) tokenGateway(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {

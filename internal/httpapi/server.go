@@ -105,6 +105,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /downstream-keys", s.downstreamKeys)
 	admin.HandleFunc("POST /downstream-keys", s.createDownstreamKey)
 	admin.HandleFunc("PATCH /downstream-keys/{id}", s.downstreamState)
+	admin.HandleFunc("DELETE /downstream-keys/{id}", s.deleteDownstreamKey)
 	admin.HandleFunc("GET /tokens/{id}/gateway", s.tokenGateway)
 	admin.HandleFunc("PUT /tokens/{id}/gateway", s.tokenGateway)
 	admin.HandleFunc("POST /tokens/{id}/inspect-billing", s.inspectBilling)
