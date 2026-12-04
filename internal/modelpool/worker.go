@@ -80,6 +80,19 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	// Re-read the source after reserving a visit. A concurrent endpoint change
+	// must not let an old URL generate evidence for a new endpoint snapshot.
+	site, _, token, _, err = w.Store.TokenCredential(ctx, id)
+	if err != nil {
+		return err
+	}
+	snapshot, err := w.Store.ProtocolSnapshot(ctx, id)
+	if err != nil {
+		return err
+	}
+	if snapshot != job.ProtocolSnapshot || !site.Enabled || !token.Enabled {
+		return nil
+	}
 	timeout, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	if job.Model == "" {
@@ -107,11 +120,19 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) error {
 	payload := probePayload(job.Model, job.Protocol)
 	client := platform.SiteClient(site, gateway.NewHTTPClient())
 	defer client.CloseIdleConnections()
+	if job.Feature != "" {
+		return w.codingProbe(timeout, job, base, key, client, now)
+	}
 	started := time.Now()
-	result := gateway.Relay(timeout, client, &discardResponse{header: make(http.Header)}, base, key, job.Protocol, job.Model, payload, false)
+	capture := &probeResponse{header: make(http.Header)}
+	result := gateway.Relay(timeout, client, capture, base, key, job.Protocol, job.Model, payload, false)
 	status, code := "retry", result.Code
 	if result.Status == "succeeded" {
-		status, code = "passed", ""
+		if !capture.overflow && basicReplyUsable(capture.body.Bytes(), job.Protocol) {
+			status, code = "passed", ""
+		} else {
+			status, code = "failed", "probe_feature_not_observed"
+		}
 	} else if result.HTTPStatus == 401 || result.HTTPStatus == 403 || result.HTTPStatus == 400 || result.HTTPStatus == 404 || result.HTTPStatus == 422 {
 		status = "failed"
 	}
@@ -155,9 +176,3 @@ func probePayload(model, protocol string) map[string]json.RawMessage {
 	}
 	return out
 }
-
-type discardResponse struct{ header http.Header }
-
-func (w *discardResponse) Header() http.Header         { return w.header }
-func (w *discardResponse) WriteHeader(int)             {}
-func (w *discardResponse) Write(p []byte) (int, error) { return len(p), nil }

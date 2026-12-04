@@ -3,9 +3,8 @@ import { App, Alert, Button, Checkbox, Empty, Input, Select, Space, Switch, Tabl
 import { ReloadOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type AccountToken, type TokenModel, type TokenModelCatalog } from '../api';
-import ModelPool from './ModelPool';
 
-export default function ModelPanel({ token, active }: { token: AccountToken; active: boolean }) {
+export default function ModelPanel({ token, active }: { token: Pick<AccountToken,'id'|'name'|'enabled'|'hasKey'>; active: boolean }) {
   const client = useQueryClient();
   const { message } = App.useApp();
   const [search, setSearch] = useState('');
@@ -18,6 +17,7 @@ export default function ModelPanel({ token, active }: { token: AccountToken; act
   const invalidate = () => {
     client.invalidateQueries({ queryKey: ['decision'] });
     client.invalidateQueries({ queryKey: ['routes'] });
+    client.invalidateQueries({ queryKey: ['model-pools'] });
   };
   const refresh = useMutation({
     onMutate: async () => { await client.cancelQueries({ queryKey }); },
@@ -72,6 +72,5 @@ export default function ModelPanel({ token, active }: { token: AccountToken; act
       <Input.TextArea aria-label="预先禁用模型名单" rows={3} value={manual} onChange={e => setManual(e.target.value)} placeholder={'old-model-a\nretired-model-b'} disabled={busy} />
       <Button style={{ marginTop: 12 }} disabled={!manual.trim() || busy || catalog.isFetching} loading={update.isPending} onClick={addExclusions}>保存为禁用名单</Button>
     </section>
-    <ModelPool tokenId={token.id}/>
   </div>;
 }

@@ -19,6 +19,9 @@ func (s *Store) ReconcileModelPools(ctx context.Context, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE expires_at<=?`, now.Unix()); err != nil {
+		return err
+	}
 	err = reconcileModelPools(ctx, tx, now)
 	if err != nil {
 		return err
@@ -116,7 +119,7 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 		} else if !managed || deleted != "" {
 			continue
 		}
-		cfg := domain.RouteGatewaySettings{Strategy: strategy, MaxAttempts: 3, TimeoutSeconds: 180, Channels: []domain.ChannelGatewaySettings{}}
+		cfg := domain.RouteGatewaySettings{AllowConversion: true, Strategy: strategy, MaxAttempts: 3, TimeoutSeconds: 180, Channels: []domain.ChannelGatewaySettings{}}
 		var raw string
 		err = tx.QueryRowContext(ctx, `SELECT settings FROM route_gateway_settings WHERE route_id=?`, id).Scan(&raw)
 		if err == nil {

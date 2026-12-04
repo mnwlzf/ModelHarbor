@@ -62,6 +62,9 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 	if !Supported(p) {
 		return r, fmt.Errorf("unsupported protocol")
 	}
+	if err := conversionMessageFields(p, o); err != nil {
+		return r, err
+	}
 	// These fields have provider-specific semantics that cannot be translated.
 	allowed := map[string]bool{}
 	common := map[string][]string{

@@ -98,6 +98,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		req.Header.Del("Authorization")
 		req.Header.Set("x-goog-api-key", key)
 	}
+	applyProtocolHeaders(ctx, target, req.Header)
 	if stream {
 		req.Header.Set("Accept", "text/event-stream")
 	} else {

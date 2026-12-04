@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { App, Alert, Button, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
 import { ArrowLeftOutlined, CopyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Site, type Account, type AccountToken } from '../api';
 import ModelPanel from './TokenModels';
+import ModelPool from './ModelPool';
 import TokenGateway from './TokenGateway';
 import AccountManagement from './AccountManagement';
 import EditConnection from './EditConnection';
@@ -42,6 +43,8 @@ export default function Sites() {
   const [accountFilter, setAccountFilter] = useState<number>();
   const [createKind, setCreateKind] = useState<CreateKind | null>(null);
   const [modelKey, setModelKey] = useState<KeyRow | null>(null);
+	const [keyTab,setKeyTab]=useState('models');
+	const [poolDirty,setPoolDirty]=useState(false);
   const [managementAccount, setManagementAccount] = useState<Account | null>(null);
   const [editing, setEditing] = useState<Site | Account | null>(null);
   const [copying, setCopying] = useState<number | null>(null);
@@ -114,6 +117,11 @@ export default function Sites() {
   };
   const matches = (name: string, enabled: boolean) => name.toLowerCase().includes(search.toLowerCase()) && (status === 'all' || enabled === (status === 'enabled'));
   const currentModel = modelKey && keys.data?.find(k => k.id === modelKey.id);
+  const requestedModelID=Number(params.get('modelKey'));
+	useEffect(()=>{if(requestedModelID>0&&keys.data&&!modelKey){const requested=keys.data.find(k=>k.id===requestedModelID);if(requested){setModelKey(requested);setKeyTab(params.get('keyTab')==='pool'?'pool':'models');}}},[requestedModelID,keys.data,modelKey,params]);
+	const openKey=(key:KeyRow,tab:string)=>{setPoolDirty(false);setKeyTab(tab);setModelKey(key)};
+	const closeKey=()=>{const close=()=>{setPoolDirty(false);setModelKey(null);if(params.has('modelKey')){const next=new URLSearchParams(params);next.delete('modelKey');next.delete('keyTab');setParams(next,{replace:true});}};if(poolDirty)Modal.confirm({title:'放弃此 Key 未保存的探测配置？',onOk:close});else close()};
+	const changeKeyTab=(tab:string)=>{if(poolDirty)Modal.confirm({title:'放弃此 Key 未保存的探测配置？',onOk:()=>{setPoolDirty(false);setKeyTab(tab)}});else setKeyTab(tab)};
   const error = sites.error || (site && (accounts.error || keys.error));
   return <>
     <div className="page-heading">
@@ -147,7 +155,7 @@ export default function Sites() {
           { title: '分组', width: 260, render: (_, k) => k.groupName ? <Space size={6} wrap={false}><span className="token-group-name">{k.groupName}</span>{k.groupPlatform && <Tag>{k.groupPlatform}</Tag>}{k.groupRate !== null && <Tag color="blue">×{k.groupRate}</Tag>}</Space> : <span className="muted">未同步</span> },
           { title: '状态', width: 96, render: (_, k) => <Tooltip title="仅在本系统启用或禁用该 Key 参与调度；不会修改上游 Sub2API 中的 Key 状态"><Switch checked={k.enabled} loading={toggle.isPending} checkedChildren="启用" unCheckedChildren="禁用" onChange={enabled => toggle.mutate({ path: `/tokens/${k.id}`, enabled })} /></Tooltip> },
           { title: '更新时间', width: 172, render: (_, k) => <span className="muted">{k.updatedAt ? new Date(k.updatedAt).toLocaleString() : '—'}</span> },
-          { title: '操作', key: 'ops', fixed: 'right', width: 200, className: 'table-action-cell', render: (_, k) => <Space size={10} wrap={false}><Button type="link" onClick={() => setModelKey(k)}>模型管理</Button><Button type="link" onClick={() => setKeyEditing(k)}>编辑</Button><Popconfirm title="删除此调用 Key？" description="会先删除上游 Sub2API 中的该 Key，再删除本地记录；仍被路由引用时不允许删除。" okText="删除" cancelText="取消" onConfirm={() => removeKey.mutate(k.id)}><Button type="link" danger disabled={removeKey.isPending}>删除</Button></Popconfirm></Space> },
+          { title: '操作', key: 'ops', fixed: 'right', width: 240, className: 'table-action-cell', render: (_, k) => <Space size={10} wrap={false}><Button type="link" onClick={() => openKey(k,'models')}>模型</Button><Button type="link" onClick={() => openKey(k,'pool')}>维护 / 探测</Button><Button type="link" onClick={() => setKeyEditing(k)}>编辑</Button><Popconfirm title="删除此调用 Key？" description="会先删除上游 Sub2API 中的该 Key，再删除本地记录；仍被路由引用时不允许删除。" okText="删除" cancelText="取消" onConfirm={() => removeKey.mutate(k.id)}><Button type="link" danger disabled={removeKey.isPending}>删除</Button></Popconfirm></Space> },
         ]} />}
       </div>
       {site && <Alert className="section-note" type={site.enabled ? 'info' : 'warning'} showIcon title={site.enabled ? '账号和调用 Key 分开管理' : '站点已停用'} description="管理凭证不作为调用 Key 使用。模型禁用名单独立保存在每个 Key 下，停用上级不会改写下级开关。" />}
@@ -157,8 +165,12 @@ export default function Sites() {
     </Modal>
     {editing && !('baseUrl' in editing) && <EditConnection value={editing} onClose={()=>setEditing(null)} onSaved={()=>{invalidate();setEditing(null);}} />}
     {(createKind === 'site' || editing && 'baseUrl' in editing) && <SiteEditor site={editing && 'baseUrl' in editing ? editing : undefined} onClose={()=>{setCreateKind(null);setEditing(null);}} onSaved={id=>{invalidate();setCreateKind(null);setEditing(null);if(!editing)navigate(new URLSearchParams({siteId:String(id)}));}} />}
-    <Modal title={`${currentModel?.account.name ?? ''} / ${currentModel?.name ?? ''} · 模型管理`} open={!!modelKey && !!site} onCancel={() => setModelKey(null)} width={1000} footer={null} destroyOnHidden>
-      {currentModel && site && <Tabs key={currentModel.id} items={[{ key: 'models', label: '模型目录', children: <ModelPanel token={currentModel} active={site.enabled && currentModel.account.enabled} /> }, { key: 'billing', label: '计费与并发', children: <TokenGateway token={currentModel} /> }]} />}
+    <Modal title={`${currentModel?.account.name ?? ''} / ${currentModel?.name ?? ''} · Key 管理`} open={!!modelKey && !!site} onCancel={closeKey} width={1120} footer={null} destroyOnHidden maskClosable={false}>
+      {currentModel && site && <Tabs key={currentModel.id} activeKey={keyTab} onChange={changeKeyTab} destroyOnHidden items={[
+        { key: 'models', label: '模型目录与排除', children: <ModelPanel token={currentModel} active={site.enabled && currentModel.account.enabled} /> },
+        { key: 'pool', label: '自动维护与探测', children: <ModelPool tokenId={currentModel.id} onDirtyChange={setPoolDirty} /> },
+        { key: 'billing', label: '计费与并发', children: <TokenGateway token={currentModel} /> },
+      ]} />}
     </Modal>
     {groupCreatorFor && <KeyGroupCreator accountId={groupCreatorFor.id} accountName={groupCreatorFor.name} onClose={()=>setGroupCreatorFor(null)} onSaved={invalidate} />}
     {keyEditing && <KeyEditor token={keyEditing} onClose={()=>setKeyEditing(null)} onSaved={()=>{invalidate();setKeyEditing(null);}} />}

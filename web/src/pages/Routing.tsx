@@ -1,60 +1,51 @@
-import { useState } from 'react';
-import { App, Alert, Button, Card, Empty, Modal, Drawer, Input, Space, Switch, Tag } from 'antd';
-import { ArrowRightOutlined, BranchesOutlined, CheckCircleFilled, CloseCircleFilled, PlusOutlined, PlayCircleOutlined, EditOutlined, DeleteOutlined } from '@ant-design/icons';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, strategies, protocolOptions, type Route, type Decision } from '../api';
-import RouteEditor from './RouteEditor';
-import RouteRuntimePreview from './RouteRuntimePreview';
-import RouteHealth from './RouteHealth';
-
+import {useState} from 'react';
+import {Link} from 'react-router-dom';
+import {Alert,App,Button,Card,Descriptions,Drawer,Empty,Input,Modal,Pagination,Space,Switch,Tabs,Tag,Tooltip} from 'antd';
+import {ApiOutlined,ArrowRightOutlined,BranchesOutlined,KeyOutlined,ReloadOutlined} from '@ant-design/icons';
+import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
+import {api,strategies,type PoolOverview,type PoolSourceSummary,type Route} from '../api';
+import ManualRouting from './ManualRouting';
+import ModelPoolCard from './ModelPoolCard';
 import RouteGateway from './RouteGateway';
+import RouteHealth from './RouteHealth';
+import RouteRuntimePreview from './RouteRuntimePreview';
 
-export default function Routing() {
-  const routes = useQuery({ queryKey: ['routes'], queryFn: () => api<Route[]>('/routes'), refetchInterval: 15000 });
-  const [gatewayOpen, setGatewayOpen] = useState(false);
-  const [gatewayRoute,setGatewayRoute]=useState<Route>();
-  const [gatewayDirty,setGatewayDirty]=useState(false);
-  const [selected, setSelected] = useState<number | null>(null);
-  const [open, setOpen] = useState(false);
-  const [editing,setEditing]=useState<Route>();
-  const [search,setSearch]=useState('');
-  const [healthRevision,setHealthRevision]=useState(0);
-  const { message } = App.useApp();
-  const client = useQueryClient();
-  const active = routes.data?.find(v => v.id === selected) || routes.data?.[0];
-  const decision = useQuery({ queryKey: ['decision', active?.id, active?.version], queryFn: () => api<Decision>('/routes/' + active!.id + '/preview', { method: 'POST' }), enabled: !!active });
-  const refresh=()=>{for(const key of ['routes','decision','route-gateway','downstream-keys'])client.invalidateQueries({queryKey:[key]});};
-  const change=useMutation({mutationFn:({route,enabled}:{route:Route;enabled:boolean})=>api('/routes/'+route.id,{method:'PATCH',body:JSON.stringify({version:route.version,enabled})}),onSuccess:()=>{refresh();message.success('路由状态已更新');},onError:e=>{message.error(e.message);refresh()}});
-  const candidateState=useMutation({mutationFn:({route,tokenId,model,enabled}:{route:Route;tokenId:number;model:string;enabled:boolean})=>api('/routes/'+route.id,{method:'PUT',body:JSON.stringify({version:route.version,name:route.name,strategy:route.strategy,enabled:route.enabled,channels:route.channels.map(c=>({tokenId:c.tokenId,upstreamModel:c.upstreamModel,priority:c.priority,disabled:c.tokenId===tokenId&&c.upstreamModel===model?!enabled:c.disabled}))})}),onSuccess:()=>{refresh();message.success('候选状态已保存');},onError:e=>{message.error(e.message);refresh()}});
-  const remove=()=>active&&Modal.confirm({title:'删除路由 '+active.name+'？',content:'删除后停止接受此入口的新请求，已有下游授权不会自动转给其他路由。历史日志与账单保留，已用模型名保留以防误授权。',okText:'删除路由',okButtonProps:{danger:true},onOk:async()=>{try{await api('/routes/'+active.id,{method:'DELETE',body:JSON.stringify({version:active.version})});setSelected(null);refresh();message.success('路由已删除，历史记录保留');}catch(e){message.error(e instanceof Error?e.message:'删除失败');refresh();throw e;}}});
-  const strategyLabel=(value:string)=>strategies.find(s=>s.value===value)?.label||value;
-  const closeGateway=()=>{if(gatewayDirty){Modal.confirm({title:'放弃未保存的调度草稿？',content:'关闭后本次协议、价格和调度修改将被丢弃。',onOk:()=>{setGatewayDirty(false);setGatewayOpen(false)}})}else setGatewayOpen(false)};
-  const err = routes.error || decision.error;
-  return <>
-    <div className="page-heading"><div><div className="eyebrow">ROUTING WORKSPACE</div><h1>路由工作台</h1><p>自动模型池按模型汇聚多个上游 Key；候选明确显示站点、账号、Key 和已验证协议。</p></div><Button type="primary" icon={<PlusOutlined />} onClick={() => {setEditing(undefined);setOpen(true)}}>新建模型路由</Button></div>
-    {err && <Alert type="error" showIcon title={err.message} />}
-    <div className="routing-workspace">
-      <aside className="route-rail"><Input.Search placeholder="搜索模型路由" allowClear value={search} onChange={e=>setSearch(e.target.value)} style={{marginBottom:14}}/><div className="rail-heading"><span>模型路由</span><Tag>{routes.data?.length || 0}</Tag></div>
-        {routes.isPending ? <Card loading /> : routes.data?.length ? routes.data.filter(r=>r.name.toLowerCase().includes(search.toLowerCase())).map(route => <button className={'route-select ' + (route.id === active?.id ? 'active' : '')} key={route.id} onClick={() => setSelected(route.id)}><BranchesOutlined /><div><strong>{route.name}</strong><span>{route.managed?'自动池 · ':'人工路由 · '}{route.channels.length} 个 Key 候选 · {strategyLabel(route.strategy)}</span></div><span className={'status-dot ' + (route.enabled ? '' : 'off')} /></button>) : <div className="rail-empty">尚未配置路由<br />先创建一个模型入口</div>}
-      </aside>
-      <section className="route-canvas">{active ? <>
-        <div className="route-canvas-head"><div><Tag color="green">{active.managed?'自动模型池':'人工模型入口'}</Tag><h2>{active.name}</h2><p>候选身份显示到具体账号和 Key，停用状态按层级解释。</p></div><Space wrap><Switch checked={active.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={change.isPending} onChange={enabled=>change.mutate({route:active,enabled})}/><Button disabled={active.managed} icon={<EditOutlined/>} onClick={()=>{setEditing(active);setOpen(true)}}>编辑候选</Button><Button onClick={() => {setGatewayRoute(active);setGatewayDirty(false);setGatewayOpen(true)}}>调度、协议与价格</Button><Button icon={<PlayCircleOutlined />} loading={decision.isFetching} onClick={() => decision.refetch()}>重新预演</Button><Button disabled={active.managed} danger icon={<DeleteOutlined/>} onClick={remove}>删除</Button></Space></div>
-        {active.managed&&<Alert type="info" showIcon title="候选由探测结果自动维护" description="新增模型通过探测后自动建立入口；同名模型的多个 Key 汇入此处。请在上游 Key 的模型页面排除来源。此处可停用整个入口或修改调度与价格；协议由探测结果决定。"/>}<div className="entry-node"><span className="entry-icon"><BranchesOutlined /></span><div><strong>{active.name}</strong><span>{strategyLabel(active.strategy)} · v{active.version}</span></div><Tag>{active.enabled ? '启用' : '停用'}</Tag></div>
-        <div className="connector"><span /></div><div className="candidate-heading"><span>账号 Key 候选</span><span>按优先级升序排列</span></div>
-        <div className="candidate-list">{decision.data?.candidates.map((candidate, i) => <div key={candidate.tokenId + ':' + candidate.upstreamModel} className={'candidate-node ' + (candidate.eligible ? '' : 'disabled')}>
-          <span className="candidate-rank">{String(i + 1).padStart(2, '0')}</span><span className={'platform-avatar ' + (candidate.platform === 'sub2api' ? 'purple' : '')}>{candidate.platform === 'sub2api' ? 'S' : 'N'}</span>
-          <div className="candidate-main"><strong>{candidate.siteName} / {candidate.accountName}</strong><span>{candidate.tokenName} · {candidate.upstreamModel}</span><Space size={4} wrap>{active.channels.find(c=>c.tokenId===candidate.tokenId&&c.upstreamModel===candidate.upstreamModel)?.verifiedProtocols?.map(p=><Tag key={p} color="blue">{protocolOptions.find(v=>v.value===p)?.label||p}</Tag>)}</Space></div><Tag color={candidate.eligible ? 'green' : 'default'}>{candidate.eligible ? '配置合格' : '已排除'}</Tag><span className="candidate-priority">优先级 {candidate.priority}</span><Switch disabled={active.managed} size="small" aria-label={'候选 '+candidate.tokenName+' '+candidate.upstreamModel} checked={!active.channels.find(c=>c.tokenId===candidate.tokenId&&c.upstreamModel===candidate.upstreamModel)?.disabled} loading={candidateState.isPending} onChange={enabled=>candidateState.mutate({route:active,tokenId:candidate.tokenId,model:candidate.upstreamModel,enabled})}/>
-        </div>)}</div>
-      </> : <div className="canvas-empty"><BranchesOutlined /><h2>从一个模型入口开始</h2><p>选择每个上游账号下具有相应模型权限的调用 Key。</p><Button type="primary" onClick={() => {setEditing(undefined);setOpen(true)}}>创建模型路由 <ArrowRightOutlined /></Button></div>}</section>
-      <aside className="decision-panel"><div className="rail-heading">选路解释</div>{active ? <>
-        <div className="decision-summary"><span className="eyebrow">CURRENT STRATEGY</span><h3>{strategyLabel(active.strategy)}</h3><p>路由绑定具体账号 Key；站点、账号和 Key 的启停状态分别参与候选检查。</p></div>
-        <div className="decision-reasons">{decision.data?.candidates.map(c => <div key={c.tokenId + ':' + c.upstreamModel}><span className={c.eligible ? 'reason-ok' : 'reason-off'}>{c.eligible ? <CheckCircleFilled /> : <CloseCircleFilled />}</span><div><strong>{c.siteName} / {c.accountName} / {c.tokenName}</strong><p>{c.reason}</p></div></div>)}</div>
-        <Alert type="info" showIcon title="配置检查与实际选路" description="此处显示配置层面的启停。下方“实际选路预演”会按分发 Key 和协议检查倍率、预算、健康与来源限制，并可模拟排除候选，检查后续去向。" />
-      </> : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="选择路由后查看账号 Key 候选" />}</aside>
-    </div>
-    {active&&<RouteRuntimePreview key={active.id} route={active} healthRevision={healthRevision}/>}
-    {active&&<RouteHealth key={'health-'+active.id} route={active} onReset={()=>setHealthRevision(v=>v+1)}/>}
-    <Drawer title={(gatewayRoute?.name || '') + ' · 运行时调度'} width={1100} open={gatewayOpen} onClose={closeGateway} destroyOnHidden>{gatewayRoute && <RouteGateway key={gatewayRoute.id} route={routes.data?.find(r=>r.id===gatewayRoute.id)||gatewayRoute} onDirtyChange={setGatewayDirty}/>}</Drawer>
-    {open&&<RouteEditor route={editing} onClose={()=>setOpen(false)} onSaved={id=>{setSelected(id);setOpen(false)}}/>}
-  </>;
+export default function Routing(){
+ const[tab,setTab]=useState('automatic');
+ return <>
+  <div className="page-heading"><div><div className="eyebrow">MODEL ROUTING</div><h1>模型池与路由</h1><p>模型池由上游 Key 管理；此处查看聚合结果与分发调度。</p></div><Link to="/keys"><Button icon={<KeyOutlined/>}>分发 Key</Button></Link></div>
+  <Tabs activeKey={tab} onChange={setTab} destroyOnHidden items={[{key:'automatic',label:<Space><BranchesOutlined/>自动模型池</Space>,children:<AutomaticPools/>},{key:'manual',label:<span className="pool-optional-tab">人工路由 <small>可选</small></span>,children:<ManualRouting/>}]}/>
+ </>;
+}
+
+function AutomaticPools(){
+ const client=useQueryClient();const{message}=App.useApp();
+ const[page,setPage]=useState(1);const[search,setSearch]=useState('');const[query,setQuery]=useState('');const[routeID,setRouteID]=useState<number>();const[routeDirty,setRouteDirty]=useState(false);const[healthRevision,setHealthRevision]=useState(0);const[routeTab,setRouteTab]=useState('preview');const[expanded,setExpanded]=useState<string>();
+ const overview=useQuery({queryKey:['model-pools',page,search],queryFn:()=>api<PoolOverview>(`/model-pools?page=${page}&pageSize=20&search=${encodeURIComponent(search)}`),refetchInterval:15000});
+ const routes=useQuery({queryKey:['routes'],queryFn:()=>api<Route[]>('/routes'),enabled:!!routeID,refetchInterval:routeID&&!routeDirty?15000:false});
+ const data=overview.data;const sources=data?.sources||[];const byToken=new Map<number,PoolSourceSummary>(sources.map(s=>[s.tokenId,s]));const route=routes.data?.find(r=>r.id===routeID&&r.managed);
+ const sync=()=>{client.invalidateQueries({queryKey:['model-pools']});client.invalidateQueries({queryKey:['routes']});client.invalidateQueries({queryKey:['route-gateway']});};
+ const state=useMutation({mutationFn:({route,enabled}:{route:Route;enabled:boolean})=>api(`/routes/${route.id}`,{method:'PATCH',body:JSON.stringify({version:route.version,enabled})}),onSuccess:()=>{sync();message.success('模型入口状态已更新')},onError:e=>{sync();message.error(e.message)}});
+ const closeRoute=()=>{if(routeDirty)Modal.confirm({title:'放弃未保存的调度设置？',onOk:()=>{setRouteDirty(false);setRouteID(undefined)}});else setRouteID(undefined)};
+ return <div className="pool-workspace">
+  <div className="pool-overview-strip"><div><Tag color="green">自动生成</Tag><span>目录与探测在“站点与账号 → 调用 Key 管理”配置；本页只聚合查看与调度。</span></div><Link to="/sites"><Button size="small" icon={<ApiOutlined/>}>打开上游 Key 管理</Button></Link></div>
+  {overview.error&&<Alert type="error" showIcon title={overview.error.message}/>}
+  <div className="pool-compact-stats">{[
+   ['来源 Key',data?sources.length:'—',`${sources.filter(v=>v.active&&v.hasKey).length} 个启用`],
+   ['自动维护',data?sources.filter(v=>v.enabled).length:'—',`${sources.filter(v=>v.enabled&&v.autoProbe).length} 个开启探测`],
+   [search?'搜索结果':'已发现模型',data?data.total:'—','包含待探测与已排除'],
+   ['自动入口',data?data.managedModels:'—','按模型名聚合'],
+  ].map(([label,value,note])=><Card key={String(label)} size="small"><div>{label}</div><strong>{value}</strong><span>{note}</span></Card>)}</div>
+  <Card className="pool-model-card" title={<Space><BranchesOutlined/>模型与通道<Tag>{data?.total??0}</Tag></Space>} extra={<Space><Tooltip title="只刷新本地聚合状态，不请求任何上游"><Button size="small" icon={<ReloadOutlined/>} loading={overview.isFetching} onClick={()=>overview.refetch()}>刷新</Button></Tooltip><Tag>15 秒自动更新</Tag></Space>}>
+   <div className="pool-toolbar"><Input.Search placeholder="搜索模型名称" value={query} onChange={e=>setQuery(e.target.value)} onSearch={v=>{setSearch(v.trim());setPage(1);setExpanded(undefined)}} allowClear style={{width:300,maxWidth:'100%'}}/><span className="muted">点击模型卡片，在弹窗中查看来源与协议详情</span></div>
+   {overview.isPending?<div className="model-pool-card-grid">{Array.from({length:6},(_,i)=><Card loading key={i} className="model-pool-loading"/>)}</div>:data?.models.length?<div className="model-pool-card-grid">{data.models.map((model,index)=><ModelPoolCard key={model.name} id={'pool-'+page+'-'+index} model={model} sources={byToken} expanded={expanded===model.name} onToggle={()=>setExpanded(old=>old===model.name?undefined:model.name)} onSchedule={()=>{setRouteDirty(false);setRouteTab('preview');setRouteID(model.routeId)}}/>)}</div>:<Empty description={search?'没有匹配的模型':'尚无上游模型目录'}>{!search&&<Link to="/sites"><Button>前往上游 Key 管理</Button></Link>}</Empty>}
+   <Pagination className="model-pool-pagination" current={page} pageSize={20} total={data?.total||0} showSizeChanger={false} onChange={value=>{setPage(value);setExpanded(undefined)}} showTotal={total=>`共 ${total} 个模型`}/>
+  </Card>
+  <div className="pool-footer-note">通道有效不代表每个分发 Key 都能调用；来源、倍率、预算、协议和实时健康仍参与筛选。<Link to="/keys">管理分发 Key <ArrowRightOutlined/></Link></div>
+  <Drawer title={route?`${route.name} · 调度与分发`:'模型调度'} width={1180} open={!!routeID} onClose={closeRoute} destroyOnHidden>{routes.error&&<Alert type="error" title={routes.error.message}/>} {route?<><Descriptions size="small" column={3} items={[{key:'model',label:'模型',children:route.name},{key:'sources',label:'当前通道',children:route.channels.length},{key:'strategy',label:'调度策略',children:strategies.find(v=>v.value===route.strategy)?.label||route.strategy}]}/><Space style={{margin:'14px 0'}}><span>入口状态</span><Switch checked={route.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={state.isPending} onChange={enabled=>state.mutate({route,enabled})}/><Tag>v{route.version}</Tag></Space><Tabs activeKey={routeTab} onChange={setRouteTab} items={[
+   {key:'preview',label:'分发预演',children:<RouteRuntimePreview route={route} healthRevision={healthRevision}/>},
+   {key:'health',label:'通道健康',children:<RouteHealth route={route} onReset={()=>setHealthRevision(v=>v+1)}/>},
+   {key:'settings',label:'策略与价格',children:<RouteGateway route={route} showPreview={false} onDirtyChange={setRouteDirty}/>},
+  ]}/></>:routes.isPending?<Card loading/>:<Empty description="入口已变化，请刷新模型列表"/>}</Drawer>
+ </div>;
 }

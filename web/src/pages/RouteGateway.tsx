@@ -3,16 +3,17 @@ import {Alert,App,Button,Card,Form,Input,InputNumber,Select,Space,Table,Tag,Swit
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,money,protocolOptions,reasonText,strategies,type Route,type KeyPolicy,type GatewayDecision,type RouteGatewaySettings,type GatewayCandidate} from '../api';
 export function DecisionTable({decision,selectedId}:{decision?:GatewayDecision;selectedId?:number}){
- return <Table<GatewayCandidate> rowKey={v=>v.channel.id!} rowClassName={v=>v.channel.id===selectedId?'route-predicted-row':''} size="small" pagination={false} dataSource={decision?.candidates||[]} scroll={{x:1100}} columns={[
+ const capabilityNames:Record<string,string>={basic:'基础对话',streaming:'流式',tools:'工具调用',tool_roundtrip:'工具闭环',streaming_tools:'流式工具',reasoning:'思考'};
+ return <>{!!decision?.requiredCapabilities?.length&&<Space wrap style={{marginBottom:8}}><span className="muted">本次需要</span>{decision.requiredCapabilities.map(v=><Tag key={v}>{capabilityNames[v]||v}</Tag>)}</Space>}<Table<GatewayCandidate> rowKey={v=>v.channel.id!} rowClassName={v=>v.channel.id===selectedId?'route-predicted-row':''} size="small" pagination={false} dataSource={decision?.candidates||[]} scroll={{x:1100}} columns={[
  {title:'优先级 / 顺序',render:(_,v)=><>{v.channel.priority}<div className="muted">第 {(v.channel.position??0)+1} 位{v.channel.id===selectedId?' · 预计选择':''}</div></>},
  {title:'站点 / 账号 / Key',render:(_,v)=><>{v.channel.siteName} / {v.channel.accountName}<div className="muted">{v.channel.tokenName} · {v.channel.upstreamModel}</div></>},
  {title:'资格 / 原因',render:(_,v)=><><Tag color={v.eligible?'green':'default'}>{v.eligible?'可参与':'排除'}</Tag>{reasonText(v.reason)}</>},
- {title:'上游协议 / 权重',render:(_,v)=><>{v.upstreamProtocol||'—'}<div className="muted">权重 {v.settings.weight}</div></>},{title:'实际倍率',render:(_,v)=>v.tokenSettings.effectiveRate??'未知'},
+ {title:'上游协议 / 权重',render:(_,v)=><>{v.upstreamProtocol||'—'} {v.upstreamProtocol&&<Tag color={v.conversion?'orange':'blue'}>{v.conversion?'兼容转换':'原生优先'}</Tag>}<div className="muted">权重 {v.settings.weight}</div></>},{title:'实际倍率',render:(_,v)=>v.tokenSettings.effectiveRate??'未知'},
  {title:'估算上限',render:(_,v)=>money(v.expectedMicro)},
  {title:'成功率 / 样本',render:(_,v)=><>{(v.successRate*100).toFixed(1)}% / {v.samples}<div className="muted">含冷启动先验</div></>},
- {title:'评分 / 负载',render:(_,v)=><>{v.score.toFixed(3)} / {v.inflight}<div className="muted">{v.cooldownUntil?new Date(v.cooldownUntil).toLocaleString():''}</div></>} ]}/>;
+ {title:'评分 / 负载',render:(_,v)=><>{v.score.toFixed(3)} / {v.inflight}<div className="muted">{v.cooldownUntil?new Date(v.cooldownUntil).toLocaleString():''}</div></>} ]}/></>;
 }
-export default function RouteGateway({route,onDirtyChange}:{route:Route;onDirtyChange?:(dirty:boolean)=>void}){
+export default function RouteGateway({route,onDirtyChange,showPreview=true}:{route:Route;onDirtyChange?:(dirty:boolean)=>void;showPreview?:boolean}){
  const[form]=Form.useForm();const[previewForm]=Form.useForm();const{message}=App.useApp();const client=useQueryClient();const[decision,setDecision]=useState<GatewayDecision>();const[selected,setSelected]=useState<GatewayCandidate|null>();const[dirty,setDirty]=useState(false);
  const[draftRoute,setDraftRoute]=useState(route);
  const q=useQuery({queryKey:['route-gateway',route.id],queryFn:()=>api<RouteGatewaySettings>('/routes/'+route.id+'/gateway')});
@@ -41,7 +42,7 @@ export default function RouteGateway({route,onDirtyChange}:{route:Route;onDirtyC
  <Form.Item {...rest} name={[name,'priceValidUntil']} label="价格有效期（未来 30 天内，含时区）"><Input placeholder={new Date(Date.now()+86400000).toISOString()}/></Form.Item></Card>})}</Form.List>
  <Alert type="warning" title="价格必须是统一记账单位的最终单价" description="已包含上游倍率和换算，不会再次相乘。未知费用不能用于额度保证或成本优先；估算只是本地保护，不代替上游账单。成本优先要求已知价格及平滑成功率至少 90%。"/>
  <Button type="primary" htmlType="submit" loading={save.isPending} disabled={conflict||!q.data} style={{marginTop:16}}>保存调度配置</Button></Form>
- <Card title="按下游 Key 预演"><Form form={previewForm} layout="vertical" initialValues={{protocol:'chat',input:4096,output:4096}} onFinish={v=>preview.mutate(v)}><div className="form-two"><Form.Item label="分发 Key" name="keyId" rules={[{required:true}]}><Select options={keys.data?.filter(k=>k.enabled&&!k.revoked).map(k=>({value:k.id,label:k.name}))}/></Form.Item><Form.Item label="客户端协议" name="protocol" rules={[{required:true}]}><Select options={protocolOptions}/></Form.Item></div><Space wrap><Form.Item label="估计输入 Token" name="input"><InputNumber min={0} max={20000000}/></Form.Item><Form.Item label="最大输出 Token" name="output"><InputNumber min={1} max={1000000}/></Form.Item><Button htmlType="submit" loading={preview.isPending}>按已保存配置预演</Button></Space></Form>
- {decision&&<><Alert type={selected?'success':'warning'} title={selected?'预计选择：'+selected.channel.siteName+' / '+selected.channel.accountName+' / '+selected.channel.tokenName:'当前没有可选择候选'}/><DecisionTable decision={decision}/></>}</Card>
+ {showPreview&&<Card title="按下游 Key 预演"><Form form={previewForm} layout="vertical" initialValues={{protocol:'chat',input:4096,output:4096}} onFinish={v=>preview.mutate(v)}><div className="form-two"><Form.Item label="分发 Key" name="keyId" rules={[{required:true}]}><Select options={keys.data?.filter(k=>k.enabled&&!k.revoked).map(k=>({value:k.id,label:k.name}))}/></Form.Item><Form.Item label="客户端协议" name="protocol" rules={[{required:true}]}><Select options={protocolOptions}/></Form.Item></div><Space wrap><Form.Item label="估计输入 Token" name="input"><InputNumber min={0} max={20000000}/></Form.Item><Form.Item label="最大输出 Token" name="output"><InputNumber min={1} max={1000000}/></Form.Item><Button htmlType="submit" loading={preview.isPending}>按已保存配置预演</Button></Space></Form>
+ {decision&&<><Alert type={selected?'success':'warning'} title={selected?'预计选择：'+selected.channel.siteName+' / '+selected.channel.accountName+' / '+selected.channel.tokenName:'当前没有可选择候选'}/><DecisionTable decision={decision}/></>}</Card>}
  </Space>;
 }

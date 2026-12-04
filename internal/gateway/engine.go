@@ -121,12 +121,19 @@ func ActualCost(s domain.ChannelGatewaySettings, u domain.Usage) *int64 {
 	return v
 }
 
-func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Route, cfg domain.RouteGatewaySettings, protocol string, input, output int64, excluded map[int64]bool) (domain.GatewayDecision, error) {
+func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Route, cfg domain.RouteGatewaySettings, protocol string, input, output int64, excluded map[int64]bool, prepared ...*protocolpkg.PreparedRequest) (domain.GatewayDecision, error) {
+	var request *protocolpkg.PreparedRequest
+	if len(prepared) > 0 {
+		request = prepared[0]
+	}
 	strategy := cfg.Strategy
 	if p.Strategy != "" {
 		strategy = p.Strategy
 	}
 	d := domain.GatewayDecision{RouteID: route.ID, RouteVersion: route.Version, Model: route.Name, Protocol: protocol, Strategy: strategy, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano), Candidates: []domain.GatewayCandidate{}}
+	if request != nil {
+		d.RequiredCapabilities = requestFeatures(request.Requirements)
+	}
 	settings := map[int64]domain.ChannelGatewaySettings{}
 	for _, v := range cfg.Channels {
 		settings[v.ChannelID] = v
@@ -138,19 +145,12 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		}
 		s, ok := settings[c.ID]
 		v := domain.GatewayCandidate{Channel: c, Settings: s, TokenSettings: ts, Eligible: true, Reason: "eligible"}
-		if supportsProtocol(s, protocol) {
-			v.UpstreamProtocol = protocol
-		} else if cfg.AllowConversion {
-			for _, p := range s.Protocols {
-				if protocolpkg.Supported(p) {
-					v.UpstreamProtocol = p
-					break
-				}
-			}
-			if v.UpstreamProtocol == "" && protocolpkg.Supported(s.Protocol) {
-				v.UpstreamProtocol = s.Protocol
-			}
+		var protocolReason string
+		v.UpstreamProtocol, protocolReason, err = e.candidateProtocol(ctx, c, s, protocol, cfg.AllowConversion, request)
+		if err != nil {
+			return d, err
 		}
+		v.Conversion = v.UpstreamProtocol != "" && v.UpstreamProtocol != protocol
 		rate := ts.EffectiveRate
 		switch {
 		case !p.Enabled || p.Revoked || p.ExpiresAt != "" && !fresh(p.ExpiresAt):
@@ -182,7 +182,7 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		case !fresh(ts.ValidUntil):
 			v.Reason = "billing_metadata_expired"
 		case !ok || v.UpstreamProtocol == "":
-			v.Reason = "protocol_not_supported"
+			v.Reason = protocolReason
 		case excluded[c.ID]:
 			v.Reason = "already_attempted"
 		case (p.MinRate != nil || p.MaxRate != nil) && rate == nil:
@@ -191,15 +191,6 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			v.Reason = "effective_rate_below_minimum"
 		case p.MaxRate != nil && rate != nil && *rate > *p.MaxRate:
 			v.Reason = "effective_rate_above_maximum"
-		}
-		if v.Reason == "eligible" && c.AutoManaged {
-			ready, err := e.Store.PoolProtocolReady(ctx, c.TokenID, c.UpstreamModel, v.UpstreamProtocol)
-			if err != nil {
-				return d, err
-			}
-			if !ready {
-				v.Reason = "model_probe_required"
-			}
 		}
 		if v.Reason == "eligible" {
 			model, err := e.Store.ModelSetting(ctx, c.TokenID, c.UpstreamModel)
@@ -313,9 +304,18 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 
 func (e *Engine) Select(d domain.GatewayDecision, advance bool) *domain.GatewayCandidate {
 	pool := []domain.GatewayCandidate{}
+	// Native protocol candidates are a separate tier. Conversion is a fallback,
+	// even when a translated channel has a better price or lower route priority.
+	preferNative := false
+	for _, v := range d.Candidates {
+		if v.Eligible && !v.Conversion {
+			preferNative = true
+			break
+		}
+	}
 	tier := int(^uint(0) >> 1)
 	for _, v := range d.Candidates {
-		if v.Eligible {
+		if v.Eligible && (!preferNative || !v.Conversion) {
 			if v.Channel.Priority < tier {
 				tier = v.Channel.Priority
 				pool = nil

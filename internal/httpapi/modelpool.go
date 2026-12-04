@@ -6,7 +6,33 @@ import (
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"net/http"
+	"strconv"
 )
+
+func (s *Server) modelPoolOverview(w http.ResponseWriter, r *http.Request) {
+	page, size := 1, 20
+	for key, target := range map[string]*int{"page": &page, "pageSize": &size} {
+		if raw := r.URL.Query().Get(key); raw != "" {
+			v, err := strconv.Atoi(raw)
+			if err != nil || v < 1 || key == "page" && v > 1000000 || key == "pageSize" && v > 50 {
+				problem(w, 400, "invalid_page", "页码或每页条数无效（每页最多 50）")
+				return
+			}
+			*target = v
+		}
+	}
+	search := r.URL.Query().Get("search")
+	if len(search) > 200 {
+		problem(w, 400, "invalid_search", "模型搜索条件过长")
+		return
+	}
+	overview, err := s.Store.ModelPoolOverview(r.Context(), page, size, search)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, overview)
+}
 
 func (s *Server) modelPool(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)

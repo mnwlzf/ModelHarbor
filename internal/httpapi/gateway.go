@@ -13,6 +13,7 @@ import (
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
+	protocolpkg "modelharbor/internal/protocol"
 )
 
 func validUntil(s string) bool {
@@ -357,6 +358,8 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 		Input              int64   `json:"input"`
 		Output             int64   `json:"output"`
 		ExcludedChannelIDs []int64 `json:"excludedChannelIds"`
+		Stream             bool    `json:"stream"`
+		Tools              bool    `json:"tools"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -394,7 +397,8 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 				excluded[id] = true
 			}
 			cfg := *route.Gateway
-			decision, err := s.Gateway.Plan(r.Context(), p, route, cfg, in.Protocol, in.Input, in.Output, excluded)
+			prepared := protocolpkg.RequirementPreview(in.Protocol, protocolpkg.Requirements{Streaming: in.Stream, Tools: in.Tools})
+			decision, err := s.Gateway.Plan(r.Context(), p, route, cfg, in.Protocol, in.Input, in.Output, excluded, prepared)
 			if err != nil {
 				s.internal(w, err)
 				return

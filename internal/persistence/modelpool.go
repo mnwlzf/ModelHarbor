@@ -36,6 +36,9 @@ func (s *Store) migrateModelPool() error {
 		`CREATE INDEX IF NOT EXISTS model_pool_visits_budget_idx ON model_pool_visits(token_id,at)`,
 		`CREATE INDEX IF NOT EXISTS model_pool_visits_origin_idx ON model_pool_visits(origin,at)`,
 		`CREATE TABLE IF NOT EXISTS model_pool_gates(origin TEXT PRIMARY KEY,next_at INTEGER NOT NULL)`,
+		`CREATE TABLE IF NOT EXISTS protocol_evidence(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,client_protocol TEXT NOT NULL,upstream_protocol TEXT NOT NULL,feature TEXT NOT NULL,status TEXT NOT NULL,tested_at INTEGER NOT NULL,valid_until INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '',source TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,version INTEGER NOT NULL,observation TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(token_id,model,client_protocol,upstream_protocol,feature))`,
+		`INSERT OR IGNORE INTO schema_migrations(name) VALUES('protocol_evidence_v1')`,
+		`CREATE TABLE IF NOT EXISTS protocol_probe_turns(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,protocol TEXT NOT NULL,client_protocol TEXT NOT NULL,call_id TEXT NOT NULL,name TEXT NOT NULL,arguments TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(token_id,model,protocol,client_protocol))`,
 	} {
 		if _, err = tx.Exec(q); err != nil {
 			return err
@@ -60,6 +63,16 @@ func defaultPoolConfig() domain.ModelPoolConfig {
 	return domain.ModelPoolConfig{Version: 1, EnableNew: true, RefreshMinutes: 30, ProbeDailyLimit: 12, ProbeValidityHours: 24, Protocols: []string{"chat"}, Strategy: "balanced"}
 }
 func ValidPoolConfig(v domain.ModelPoolConfig) bool {
+	clients := map[string]bool{}
+	for _, p := range v.ProbeClientProtocols {
+		if !slices.Contains([]string{"chat", "messages", "responses", "gemini"}, p) || clients[p] {
+			return false
+		}
+		clients[p] = true
+	}
+	if v.ProbeProfile != "" && v.ProbeProfile != "basic" && v.ProbeProfile != "coding" {
+		return false
+	}
 	if v.Version < 1 || v.RefreshMinutes < 5 || v.RefreshMinutes > 1440 || v.ProbeDailyLimit < 1 || v.ProbeDailyLimit > 100 || v.ProbeValidityHours < 1 || v.ProbeValidityHours > 168 || !routeStrategyValid(v.Strategy) || len(v.Protocols) == 0 || len(v.Protocols) > 4 {
 		return false
 	}
@@ -196,7 +209,12 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 		p.PoolObservation = u.PoolObservation
 		v.Probes = append(v.Probes, p)
 	}
-	return v, rows.Err()
+	err = rows.Err()
+	rows.Close() // The store has one connection; close before loading capabilities.
+	if err == nil {
+		err = s.attachPoolCapabilities(ctx, token, v.Probes)
+	}
+	return v, err
 }
 
 type PoolWork struct {
@@ -206,6 +224,9 @@ type PoolWork struct {
 	Config                  domain.ModelPoolConfig
 	Model, Protocol         string
 	VisitID                 int64
+	Feature                 string
+	ClientProtocol          string
+	ProtocolSnapshot        ProtocolSnapshot
 }
 
 func (s *Store) PoolTokens(ctx context.Context) ([]int64, error) {
@@ -311,10 +332,27 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 		if e != nil {
 			return w, false, e
 		}
+		// Interleave advanced visits with basic discovery. A large catalog must
+		// not starve all coding checks behind hundreds of fresh basic probes.
+		if w.Config.ProbeProfile == "coding" && (w.Model == "" || used%2 == 1) {
+			advanced := w
+			advanced.Model = ""
+			advanced.Protocol = ""
+			if err = reserveCodingFeature(ctx, tx, &advanced, now); err != nil {
+				return w, false, err
+			}
+			if advanced.Model != "" {
+				w = advanced
+			}
+		}
 		if w.Model == "" {
 			return w, false, nil
 		}
 		kind, count = "probe", 1
+	}
+	w.ProtocolSnapshot, err = protocolSnapshot(ctx, tx, token)
+	if err != nil {
+		return w, false, err
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,?,?,?,?)`, token, origin, now.Unix(), kind, count)
 	if err != nil {
@@ -347,6 +385,15 @@ func poolCurrent(ctx context.Context, tx *sql.Tx, w PoolWork) error {
 	}
 	if version != w.Version || catalog != w.CatalogVersion || sealed != w.SealedKey || !enabled || visit != w.VisitID {
 		return ErrRouteConflict
+	}
+	if w.ProtocolSnapshot.Credential != "" {
+		current, err := protocolSnapshot(ctx, tx, w.TokenID)
+		if err != nil {
+			return err
+		}
+		if current != w.ProtocolSnapshot {
+			return ErrRouteConflict
+		}
 	}
 	return nil
 }
@@ -383,6 +430,12 @@ func (s *Store) CommitPoolCatalog(ctx context.Context, w PoolWork, names []strin
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,status='pending' WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_evidence WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=?,last_refresh=?,last_error='',catalog_version=catalog_version+1,lease_until=0 WHERE token_id=?`, now.Add(time.Duration(w.Config.RefreshMinutes)*time.Minute).Unix(), now.Unix(), w.TokenID); err != nil {

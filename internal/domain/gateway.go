@@ -60,21 +60,25 @@ type RouteGatewaySettings struct {
 }
 
 type GatewayCandidate struct {
-	Cooldowns        []GatewayCooldown      `json:"cooldowns,omitempty"`
-	UpstreamProtocol string                 `json:"upstreamProtocol"`
-	Channel          Channel                `json:"channel"`
-	Settings         ChannelGatewaySettings `json:"settings"`
-	TokenSettings    TokenGatewaySettings   `json:"tokenSettings"`
-	Eligible         bool                   `json:"eligible"`
-	Reason           string                 `json:"reason"`
-	Score            float64                `json:"score"`
-	ExpectedMicro    *int64                 `json:"expectedMicro"`
-	ReserveMicro     *int64                 `json:"reserveMicro"`
-	SuccessRate      float64                `json:"successRate"`
-	Samples          int                    `json:"samples"`
-	AverageTTFTMs    float64                `json:"averageTtftMs"`
-	Inflight         int                    `json:"inflight"`
-	CooldownUntil    string                 `json:"cooldownUntil"`
+	Cooldowns        []GatewayCooldown `json:"cooldowns,omitempty"`
+	UpstreamProtocol string            `json:"upstreamProtocol"`
+	// Conversion is true when this candidate needs a protocol translator. Native
+	// candidates are preferred before priority/cost ordering because a lower
+	// fidelity path must never win merely due to its price.
+	Conversion    bool                   `json:"conversion"`
+	Channel       Channel                `json:"channel"`
+	Settings      ChannelGatewaySettings `json:"settings"`
+	TokenSettings TokenGatewaySettings   `json:"tokenSettings"`
+	Eligible      bool                   `json:"eligible"`
+	Reason        string                 `json:"reason"`
+	Score         float64                `json:"score"`
+	ExpectedMicro *int64                 `json:"expectedMicro"`
+	ReserveMicro  *int64                 `json:"reserveMicro"`
+	SuccessRate   float64                `json:"successRate"`
+	Samples       int                    `json:"samples"`
+	AverageTTFTMs float64                `json:"averageTtftMs"`
+	Inflight      int                    `json:"inflight"`
+	CooldownUntil string                 `json:"cooldownUntil"`
 }
 
 type GatewayCooldown struct {
@@ -94,13 +98,14 @@ type CooldownReset struct {
 }
 
 type GatewayDecision struct {
-	RouteVersion int64              `json:"routeVersion"`
-	RouteID      int64              `json:"routeId"`
-	Model        string             `json:"model"`
-	Protocol     string             `json:"protocol"`
-	Strategy     string             `json:"strategy"`
-	CapturedAt   string             `json:"capturedAt"`
-	Candidates   []GatewayCandidate `json:"candidates"`
+	RequiredCapabilities []string           `json:"requiredCapabilities,omitempty"`
+	RouteVersion         int64              `json:"routeVersion"`
+	RouteID              int64              `json:"routeId"`
+	Model                string             `json:"model"`
+	Protocol             string             `json:"protocol"`
+	Strategy             string             `json:"strategy"`
+	CapturedAt           string             `json:"capturedAt"`
+	Candidates           []GatewayCandidate `json:"candidates"`
 }
 
 type Usage struct {

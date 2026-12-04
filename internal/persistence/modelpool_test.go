@@ -395,3 +395,100 @@ func TestModelPoolMigrationRetainsLegacyManualDeny(t *testing.T) {
 		t.Fatal("refresh reversed legacy operator intent", model, err)
 	}
 }
+
+func TestModelPoolOverviewShowsExistingCatalogAndExplainsReadiness(t *testing.T) {
+	s, _, _, one, two := modelStore(t)
+	ctx := context.Background()
+	if _, err := s.RefreshTokenModels(ctx, one, []string{"shared", "legacy"}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RefreshTokenModels(ctx, two, []string{"shared"}, true); err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.ModelPoolOverview(ctx, 1, 20, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.Total != 2 || len(v.Models) != 2 || len(v.Sources) != 2 {
+		t.Fatal(v)
+	}
+	var shared *PoolModelSummary
+	for i := range v.Models {
+		if v.Models[i].Name == "shared" {
+			shared = &v.Models[i]
+		}
+	}
+	if shared == nil || len(shared.Sources) != 2 || shared.State != "pending" || shared.RouteID != 0 {
+		t.Fatal("existing catalog hidden or incorrectly routed", shared)
+	}
+	for _, src := range shared.Sources {
+		if len(src.Protocols) != 1 || src.Protocols[0].RouteState != "pool_disabled" {
+			t.Fatal("pool not configured reason missing", src)
+		}
+	}
+	page, err := s.ModelPoolOverview(ctx, 1, 20, "shared")
+	if err != nil || page.Total != 1 || len(page.Models) != 1 || page.Models[0].Name != "shared" {
+		t.Fatal(page, err)
+	}
+	if _, err = s.ModelPoolOverview(ctx, 1, 51, ""); !errors.Is(err, ErrInvalidModels) {
+		t.Fatal("oversized page accepted", err)
+	}
+}
+
+func TestModelPoolOverviewSeparatesAvailabilityFromRoutingPermissions(t *testing.T) {
+	s, siteID, accountID, one, two := modelStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	for _, id := range []int64{one, two} {
+		poolSetup(t, s, id, "chat")
+		if err := s.CommitPoolCatalog(ctx, poolJob(t, s, id), []string{"shared"}, now); err != nil {
+			t.Fatal(err)
+		}
+		poolPass(t, s, id, "shared", "chat", now)
+	}
+	overview := func() PoolOverview {
+		t.Helper()
+		v, err := s.ModelPoolOverview(ctx, 1, 20, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	v := overview()
+	if len(v.Sources) != 2 || v.Sources[0].SiteID != siteID || v.Sources[0].AccountID != accountID {
+		t.Fatal("key management deep-link identity lost", v.Sources)
+	}
+	if len(v.Models) != 1 || v.Models[0].State != "pending" || v.Models[0].Sources[0].Protocols[0].RouteState != "billing_required" {
+		t.Fatal("unknown billing shown ready", v)
+	}
+	rate := 1.0
+	for _, id := range []int64{one, two} {
+		if err := s.SetTokenGatewaySettings(ctx, id, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(time.Hour).Format(time.RFC3339)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v = overview()
+	if v.Models[0].State != "ready" || v.Models[0].ReadySources != 2 || v.ManagedModels != 1 {
+		t.Fatal(v)
+	}
+	route := currentRoute(t, s, v.Models[0].RouteID)
+	if v.Models[0].RouteVersion != route.Version || v.Models[0].Strategy != route.Strategy {
+		t.Fatal("aggregate route metadata is inconsistent", v.Models[0])
+	}
+	if err := s.SetTokenModelsEnabled(ctx, one, []string{"shared"}, false); err != nil {
+		t.Fatal(err)
+	}
+	v = overview()
+	if v.Models[0].ReadySources != 1 || len(v.Models[0].Sources) != 2 || v.Models[0].Sources[0].Protocols[0].RouteState != "model_disabled" {
+		t.Fatal("excluded source hidden", v)
+	}
+	r := currentRoute(t, s, v.Models[0].RouteID)
+	off := false
+	if err := s.ChangeRouteState(ctx, r.ID, r.Version, &off); err != nil {
+		t.Fatal(err)
+	}
+	v = overview()
+	if v.Models[0].State != "blocked" || v.Models[0].Sources[1].Protocols[0].RouteState != "route_disabled" {
+		t.Fatal("disabled route shown usable", v)
+	}
+}

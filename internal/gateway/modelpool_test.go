@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
+	protocolpkg "modelharbor/internal/protocol"
 )
 
 func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *testing.T) {
@@ -63,6 +65,26 @@ func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *t
 	}
 	if !d.Candidates[0].Eligible || d.Candidates[1].Eligible {
 		t.Fatal("unprobed protocol selected", d)
+	}
+	for _, body := range []string{
+		`{"model":"actual","messages":[{"role":"user","content":"hi"}],"max_tokens":5,"stream":true}`,
+		`{"model":"actual","messages":[{"role":"user","content":"hi"}],"max_tokens":5,"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}]}`,
+	} {
+		var payload map[string]json.RawMessage
+		if err = json.Unmarshal([]byte(body), &payload); err != nil {
+			t.Fatal(err)
+		}
+		request, err := protocolpkg.PrepareRequest("chat", payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		limited, err := e.Plan(ctx, policy, pool, *pool.Gateway, "chat", 1, 1, nil, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e.Select(limited, false) != nil || !strings.Contains(limited.Candidates[0].Reason, "capability_unverified") {
+			t.Fatal("basic probe authorized an unverified feature", limited)
+		}
 	}
 	d, err = e.Plan(ctx, policy, manual, *manual.Gateway, "chat", 1, 1, nil)
 	if err != nil {

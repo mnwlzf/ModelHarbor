@@ -53,8 +53,9 @@ func (s *Store) UpdateSiteConfiguration(ctx context.Context, id int64, name, bas
 	}
 	defer tx.Rollback()
 	var old string
+	var oldOptions string
 	var count int
-	if e = tx.QueryRowContext(ctx, `SELECT base_url,(SELECT COUNT(*) FROM accounts WHERE site_id=sites.id) FROM sites WHERE id=?`, id).Scan(&old, &count); e != nil {
+	if e = tx.QueryRowContext(ctx, `SELECT base_url,options,(SELECT COUNT(*) FROM accounts WHERE site_id=sites.id) FROM sites WHERE id=?`, id).Scan(&old, &oldOptions, &count); e != nil {
 		return e
 	}
 	if old != base && count > 0 {
@@ -62,6 +63,14 @@ func (s *Store) UpdateSiteConfiguration(ctx context.Context, id int64, name, bas
 	}
 	if _, e = tx.ExecContext(ctx, `UPDATE sites SET name=?,base_url=?,options=? WHERE id=?`, name, base, string(raw), id); e != nil {
 		return e
+	}
+	if old != base || oldOptions != string(raw) {
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,status='pending' WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, id); e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_config SET catalog_version=catalog_version+1,next_refresh=0,lease_until=0 WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, id); e != nil {
+			return e
+		}
 	}
 	return tx.Commit()
 }

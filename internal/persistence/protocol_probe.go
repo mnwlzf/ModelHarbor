@@ -1,0 +1,136 @@
+package persistence
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"modelharbor/internal/domain"
+	"slices"
+	"time"
+)
+
+// Every feature is one gated visit, including the follow-up tool turn. No
+// feature runs outside the configured daily/hourly/origin request budgets.
+func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time) error {
+	snapshot, err := protocolSnapshot(ctx, tx, w.TokenID)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND p.credential=? AND p.status IN ('passed','retry') AND p.valid_until>? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 ORDER BY p.model,p.protocol`, w.TokenID, w.SealedKey, now.Unix())
+	if err != nil {
+		return err
+	}
+	type item struct{ model, protocol string }
+	items := []item{}
+	for rows.Next() {
+		var v item
+		if err = rows.Scan(&v.model, &v.protocol); err != nil {
+			rows.Close()
+			return err
+		}
+		if slices.Contains(w.Config.Protocols, v.protocol) {
+			items = append(items, v)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, v := range items {
+		clients := []string{v.protocol}
+		for _, client := range w.Config.ProbeClientProtocols {
+			if !slices.Contains(clients, client) {
+				clients = append(clients, client)
+			}
+		}
+		for _, client := range clients {
+			features := []string{"streaming", "tools", "tool_roundtrip", "streaming_tools"}
+			if client != v.protocol {
+				features = append([]string{"basic"}, features...)
+			}
+			for _, feature := range features {
+				e, err := protocolEvidence(ctx, tx, w.TokenID, v.model, client, v.protocol, feature, snapshot, now)
+				if err != nil {
+					return err
+				}
+				if e.Status == "passed" {
+					continue
+				}
+				tested, _ := time.Parse(time.RFC3339, e.TestedAt)
+				if !tested.IsZero() && now.Before(tested.Add(30*time.Minute)) {
+					break
+				}
+				if feature == "tool_roundtrip" {
+					var count int
+					if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>?`, w.TokenID, v.model, v.protocol, client, w.SealedKey, snapshot.Endpoint, now.Unix()).Scan(&count); err != nil {
+						return err
+					}
+					if count == 0 {
+						feature = "tools"
+					}
+				}
+				w.Model, w.Protocol, w.Feature = v.model, v.protocol, feature
+				w.ClientProtocol = client
+				return nil
+			}
+		}
+	}
+	return nil
+}
+
+type ProbeToolTurn struct{ ID, Name, Arguments string }
+
+func (s *Store) ProbeToolTurn(ctx context.Context, w PoolWork, now time.Time) (ProbeToolTurn, error) {
+	var v ProbeToolTurn
+	err := s.DB.QueryRowContext(ctx, `SELECT call_id,name,arguments FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, w.SealedKey, w.ProtocolSnapshot.Endpoint, now.Unix()).Scan(&v.ID, &v.Name, &v.Arguments)
+	return v, err
+}
+
+func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code string, turn *ProbeToolTurn, now time.Time, observations ...domain.ProtocolProbeObservation) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = poolCurrent(ctx, tx, w); err != nil {
+		return err
+	}
+	snapshot, err := protocolSnapshot(ctx, tx, w.TokenID)
+	if err != nil {
+		return err
+	}
+	if snapshot != w.ProtocolSnapshot {
+		return ErrRouteConflict
+	}
+	if turn != nil && status == "passed" {
+		_, err = tx.ExecContext(ctx, `INSERT INTO protocol_probe_turns(token_id,model,protocol,client_protocol,call_id,name,arguments,credential,endpoint,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(token_id,model,protocol,client_protocol) DO UPDATE SET call_id=excluded.call_id,name=excluded.name,arguments=excluded.arguments,credential=excluded.credential,endpoint=excluded.endpoint,expires_at=excluded.expires_at`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, turn.ID, turn.Name, turn.Arguments, w.SealedKey, snapshot.Endpoint, now.Add(30*time.Minute).Unix())
+		if err != nil {
+			return err
+		}
+	}
+	if w.Feature == "tool_roundtrip" || status != "passed" {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE expires_at<=?`, now.Unix()); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID); err != nil {
+		return err
+	}
+	if err = saveProtocolEvidence(ctx, tx, w.TokenID, w.Model, w.ClientProtocol, w.Protocol, w.Feature, status, code, "coding_probe", w.ProtocolSnapshot, now, time.Duration(w.Config.ProbeValidityHours)*time.Hour); err != nil {
+		return err
+	}
+	if len(observations) > 0 {
+		raw, err := json.Marshal(observations[0])
+		if err != nil {
+			return err
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE protocol_evidence SET observation=? WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND tested_at=?`, string(raw), w.TokenID, w.Model, w.ClientProtocol, w.Protocol, w.Feature, now.Unix()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

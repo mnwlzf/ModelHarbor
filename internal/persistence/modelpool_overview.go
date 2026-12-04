@@ -1,0 +1,321 @@
+package persistence
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"modelharbor/internal/domain"
+)
+
+type PoolSourceSummary struct {
+	SiteID       int64  `json:"siteId"`
+	AccountID    int64  `json:"accountId"`
+	TokenID      int64  `json:"tokenId"`
+	TokenName    string `json:"tokenName"`
+	SiteName     string `json:"siteName"`
+	AccountName  string `json:"accountName"`
+	Active       bool   `json:"active"`
+	HasKey       bool   `json:"hasKey"`
+	Enabled      bool   `json:"enabled"`
+	AutoProbe    bool   `json:"autoProbe"`
+	BillingReady bool   `json:"billingReady"`
+	ModelCount   int    `json:"modelCount"`
+	LastRefresh  string `json:"lastRefresh"`
+	LastError    string `json:"lastError"`
+}
+type PoolSourceModel struct {
+	TokenID   int64                   `json:"tokenId"`
+	Enabled   bool                    `json:"enabled"`
+	Available bool                    `json:"available"`
+	Protocols []domain.ModelPoolProbe `json:"protocols"`
+}
+type PoolModelSummary struct {
+	RouteVersion int64             `json:"routeVersion"`
+	Strategy     string            `json:"strategy"`
+	Name         string            `json:"name"`
+	RouteID      int64             `json:"routeId"`
+	RouteEnabled bool              `json:"routeEnabled"`
+	State        string            `json:"state"`
+	ReadySources int               `json:"readySources"`
+	Sources      []PoolSourceModel `json:"sources"`
+}
+type PoolOverview struct {
+	Sources       []PoolSourceSummary `json:"sources"`
+	Models        []PoolModelSummary  `json:"models"`
+	Total         int                 `json:"total"`
+	ManagedModels int                 `json:"managedModels"`
+	Page          int                 `json:"page"`
+	PageSize      int                 `json:"pageSize"`
+}
+
+// Overview reads local state in one snapshot. Only selected model names load
+// detailed evidence; visiting this page never contacts an upstream service.
+func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search string) (PoolOverview, error) {
+	out := PoolOverview{Sources: []PoolSourceSummary{}, Models: []PoolModelSummary{}, Page: page, PageSize: size}
+	if page < 1 || page > 1000000 || size < 1 || size > 50 || len(search) > 200 {
+		return out, ErrInvalidModels
+	}
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	now := time.Now()
+	stamp := func(v int64) string {
+		if v <= 0 {
+			return ""
+		}
+		return time.Unix(v, 0).UTC().Format(time.RFC3339)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.name,s.id,a.id,s.name,a.name,s.enabled AND a.enabled AND t.enabled,t.credential<>'',COALESCE(c.config,''),COALESCE(c.last_refresh,0),COALESCE(c.last_error,''),COALESCE(g.settings,''),(SELECT COUNT(*) FROM token_models m WHERE m.token_id=t.id AND m.available=1)
+ FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id LEFT JOIN model_pool_config c ON c.token_id=t.id LEFT JOIN token_gateway_settings g ON g.token_id=t.id ORDER BY s.id,a.id,t.id`)
+	if err != nil {
+		return out, err
+	}
+	configs := map[int64]domain.ModelPoolConfig{}
+	sourceIndex := map[int64]int{}
+	for rows.Next() {
+		var v PoolSourceSummary
+		var config, billing string
+		var last int64
+		if err = rows.Scan(&v.TokenID, &v.TokenName, &v.SiteID, &v.AccountID, &v.SiteName, &v.AccountName, &v.Active, &v.HasKey, &config, &last, &v.LastError, &billing, &v.ModelCount); err != nil {
+			rows.Close()
+			return out, err
+		}
+		cfg := defaultPoolConfig()
+		if config != "" {
+			if err = json.Unmarshal([]byte(config), &cfg); err != nil {
+				rows.Close()
+				return out, err
+			}
+		}
+		configs[v.TokenID] = cfg
+		v.Enabled, v.AutoProbe = cfg.Enabled, cfg.AutoProbe
+		v.LastRefresh = stamp(last)
+		var bill domain.TokenGatewaySettings
+		if billing != "" {
+			if err = json.Unmarshal([]byte(billing), &bill); err != nil {
+				rows.Close()
+				return out, err
+			}
+		}
+		until, _ := time.Parse(time.RFC3339, bill.ValidUntil)
+		v.BillingReady = bill.BillingMode == "balance" && now.Before(until)
+		sourceIndex[v.TokenID] = len(out.Sources)
+		out.Sources = append(out.Sources, v)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return out, err
+	}
+	const names = `WITH names AS (SELECT name FROM token_models UNION SELECT name FROM routes WHERE managed=1 AND deleted_at='') `
+	if err = tx.QueryRowContext(ctx, names+`SELECT COUNT(*) FROM names WHERE instr(lower(name),lower(?))>0`, search).Scan(&out.Total); err != nil {
+		return out, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routes WHERE managed=1 AND deleted_at=''`).Scan(&out.ManagedModels); err != nil {
+		return out, err
+	}
+	rows, err = tx.QueryContext(ctx, names+`SELECT n.name,COALESCE(r.id,0),COALESCE(r.managed,0),COALESCE(r.enabled,0),COALESCE(r.deleted_at,''),COALESCE(r.version,0),COALESCE(NULLIF(r.scheduling_strategy,''),r.strategy,'') FROM names n LEFT JOIN routes r ON r.name=n.name WHERE instr(lower(n.name),lower(?))>0 ORDER BY n.name LIMIT ? OFFSET ?`, search, size, (page-1)*size)
+	if err != nil {
+		return out, err
+	}
+	index := map[string]int{}
+	conflicts := map[string]bool{}
+	args := []any{}
+	marks := []string{}
+	for rows.Next() {
+		var m PoolModelSummary
+		var managed bool
+		var deleted string
+		if err = rows.Scan(&m.Name, &m.RouteID, &managed, &m.RouteEnabled, &deleted, &m.RouteVersion, &m.Strategy); err != nil {
+			rows.Close()
+			return out, err
+		}
+		conflicts[m.Name] = m.RouteID > 0 && (!managed || deleted != "")
+		if conflicts[m.Name] {
+			m.RouteID = 0
+			m.RouteVersion = 0
+			m.Strategy = ""
+			m.RouteEnabled = false
+		}
+		m.Sources = []PoolSourceModel{}
+		index[m.Name] = len(out.Models)
+		out.Models = append(out.Models, m)
+		args = append(args, m.Name)
+		marks = append(marks, "?")
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return out, err
+	}
+	if len(args) == 0 {
+		return out, tx.Commit()
+	}
+	query := `SELECT m.name,m.token_id,m.enabled,m.available,COALESCE(p.protocol,''),COALESCE(p.status,'pending'),COALESCE(p.tested_at,0),COALESCE(p.valid_until,0),COALESCE(p.next_at,0),COALESCE(p.error_code,''),COALESCE(p.usage,'{}'),COALESCE(p.credential=t.credential,0),EXISTS(SELECT 1 FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE r.managed=1 AND r.deleted_at='' AND r.name=m.name AND rc.token_id=m.token_id AND rc.upstream_model=m.name AND rc.auto_managed=1 AND rc.retired=0 AND rc.disabled=0)
+ FROM token_models m JOIN account_tokens t ON t.id=m.token_id LEFT JOIN model_pool_probes p ON p.token_id=m.token_id AND p.model=m.name WHERE m.name IN (` + strings.Join(marks, ",") + `) ORDER BY m.name,m.token_id,p.protocol`
+	rows, err = tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var model string
+		var token int64
+		var enabled, available, current, joined bool
+		var p domain.ModelPoolProbe
+		var tested, valid, next int64
+		var raw string
+		if err = rows.Scan(&model, &token, &enabled, &available, &p.Protocol, &p.Status, &tested, &valid, &next, &p.ErrorCode, &raw, &current, &joined); err != nil {
+			rows.Close()
+			return out, err
+		}
+		m := &out.Models[index[model]]
+		list := m.Sources
+		if len(list) == 0 || list[len(list)-1].TokenID != token {
+			m.Sources = append(list, PoolSourceModel{TokenID: token, Enabled: enabled, Available: available, Protocols: []domain.ModelPoolProbe{}})
+		}
+		src := out.Sources[sourceIndex[token]]
+		cfg := configs[token]
+		if p.Protocol == "" {
+			continue
+		}
+		p.Model = model
+		p.TestedAt, p.ValidUntil, p.NextAt = stamp(tested), stamp(valid), stamp(next)
+		var evidence struct {
+			domain.Usage
+			domain.PoolObservation
+		}
+		if err = json.Unmarshal([]byte(raw), &evidence); err != nil {
+			rows.Close()
+			return out, err
+		}
+		p.Input, p.Output = evidence.Input, evidence.Output
+		p.PoolObservation = evidence.PoolObservation
+		switch {
+		case !src.Active || !src.HasKey:
+			p.RouteState = "source_disabled"
+		case !enabled:
+			p.RouteState = "model_disabled"
+		case !available:
+			p.RouteState = "model_missing"
+		case !cfg.Enabled:
+			p.RouteState = "pool_disabled"
+		case !slices.Contains(cfg.Protocols, p.Protocol):
+			p.RouteState = "protocol_disabled"
+		case conflicts[model]:
+			p.RouteState = "name_conflict"
+		case p.Status == "failed":
+			p.RouteState = "probe_failed"
+		case !current || valid <= now.Unix() || p.Status != "passed" && p.Status != "retry":
+			p.RouteState = "probe_required"
+		case !m.RouteEnabled && m.RouteID > 0:
+			p.RouteState = "route_disabled"
+		case !src.BillingReady:
+			p.RouteState = "billing_required"
+		case !joined:
+			p.RouteState = "awaiting_join"
+		default:
+			p.RouteState = "ready"
+		}
+		n := len(m.Sources) - 1
+		m.Sources[n].Protocols = append(m.Sources[n].Protocols, p)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return out, err
+	}
+	views := map[int64]evidenceView{}
+	modelNames := make([]string, len(out.Models))
+	for i, m := range out.Models {
+		modelNames[i] = m.Name
+	}
+	for i := range out.Models {
+		m := &out.Models[i]
+		m.State = "blocked"
+		pending, failed, conflict := false, false, conflicts[m.Name]
+		for j := range m.Sources {
+			source := &m.Sources[j]
+			view, loaded := views[source.TokenID]
+			if !loaded {
+				snapshot, e := protocolSnapshot(ctx, tx, source.TokenID)
+				if e != nil {
+					return out, e
+				}
+				view, e = loadEvidenceView(ctx, tx, source.TokenID, modelNames, snapshot, now)
+				if e != nil {
+					return out, e
+				}
+				views[source.TokenID] = view
+			}
+			cfg := configs[source.TokenID]
+			src := out.Sources[sourceIndex[source.TokenID]]
+			// Show configured protocols even before the first catalog/probe job exists.
+			for _, protocol := range cfg.Protocols {
+				found := false
+				for _, p := range source.Protocols {
+					if p.Protocol == protocol {
+						found = true
+						break
+					}
+				}
+				if !found {
+					state := "probe_required"
+					switch {
+					case !src.Active || !src.HasKey:
+						state = "source_disabled"
+					case !source.Enabled:
+						state = "model_disabled"
+					case !source.Available:
+						state = "model_missing"
+					case !cfg.Enabled:
+						state = "pool_disabled"
+					case conflict:
+						state = "name_conflict"
+					}
+					source.Protocols = append(source.Protocols, domain.ModelPoolProbe{Model: m.Name, Protocol: protocol, Status: "pending", RouteState: state})
+				}
+			}
+			ready := false
+			for k := range source.Protocols {
+				attachPoolCapabilities(&source.Protocols[k], view, now)
+				p := source.Protocols[k]
+				switch p.RouteState {
+				case "ready":
+					ready = true
+				case "probe_required", "awaiting_join", "pool_disabled", "billing_required":
+					pending = true
+				case "probe_failed":
+					failed = true
+				case "name_conflict":
+					conflict = true
+				}
+			}
+			if ready {
+				m.ReadySources++
+			}
+		}
+		switch {
+		case m.ReadySources > 0:
+			m.State = "ready"
+		case conflict:
+			m.State = "conflict"
+		case failed:
+			m.State = "failed"
+		case pending:
+			m.State = "pending"
+		case len(m.Sources) == 0:
+			m.State = "retired"
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return out, fmt.Errorf("read model pool overview: %w", err)
+	}
+	return out, nil
+}

@@ -189,7 +189,8 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(400, "non_token_feature_not_supported")
 		return
 	}
-	if err := protocolpkg.ValidateRequest(protocol, payload); err != nil {
+	prepared, prepareErr := protocolpkg.PrepareRequest(protocol, payload)
+	if prepareErr != nil {
 		reject(400, "invalid_conversation")
 		return
 	}
@@ -216,9 +217,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
+	ctx = withProtocolHeaders(ctx, protocol, r.Header)
 	// Conservative local estimate, not a fabricated upstream token count.
 	input := int64(len(raw))*2 + 4096
-	decision, err := e.Plan(ctx, policy, route, cfg, protocol, input, output, nil)
+	decision, err := e.Plan(ctx, policy, route, cfg, protocol, input, output, nil, prepared)
 	if err != nil {
 		if e.Logger != nil {
 			e.Logger.Error("gateway.route_plan_failed", "request_id", id, "route_id", route.ID, "route_version", route.Version, "model", model, "protocol", protocol)
@@ -338,7 +340,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.HasKey = current.HasKey
 			c.ModelDisabled = current.ModelDisabled
 		}
-		decision, err = e.Plan(ctx, policy, route, cfg, protocol, input, output, excluded)
+		decision, err = e.Plan(ctx, policy, route, cfg, protocol, input, output, excluded, prepared)
 		if err != nil {
 			request.ErrorCode = "routing_unavailable"
 			if e.Logger != nil {
@@ -352,13 +354,26 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		candidate := e.Select(decision, true)
 		if candidate == nil {
+			if request.AttemptCount == 0 {
+				for _, c := range decision.Candidates {
+					if c.Reason == "protocol_conversion_unsupported" {
+						request.Status = "rejected"
+						request.HTTPStatus = 400
+						request.ErrorCode = "protocol_conversion_unsupported"
+						break
+					}
+					if c.Reason == "request_capability_unverified" {
+						request.ErrorCode = "request_capability_unverified"
+					}
+				}
+			}
 			if e.Logger != nil {
 				e.Logger.Warn("gateway.no_eligible_candidate", "request_id", id, "route_id", route.ID, "route_version", route.Version, "attempt", request.AttemptCount, "strategy", decision.Strategy, "candidates", candidateDiagnostics(decision.Candidates))
 			}
 			break
 		}
 		v := *candidate
-		converted, conversionErr := protocolpkg.ConvertRequest(protocol, v.UpstreamProtocol, payload)
+		converted, conversionErr := prepared.Body(v.UpstreamProtocol)
 		if conversionErr != nil {
 			request.Status = "rejected"
 			request.HTTPStatus = 400
@@ -562,7 +577,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func candidateDiagnostics(candidates []domain.GatewayCandidate) []map[string]any {
 	items := make([]map[string]any, 0, len(candidates))
 	for _, c := range candidates {
-		items = append(items, map[string]any{"channel_id": c.Channel.ID, "account_id": c.Channel.AccountID, "token_id": c.Channel.TokenID, "priority": c.Channel.Priority, "eligible": c.Eligible, "reason": c.Reason, "cooldown_until": c.CooldownUntil, "score": c.Score, "samples": c.Samples})
+		items = append(items, map[string]any{"channel_id": c.Channel.ID, "account_id": c.Channel.AccountID, "token_id": c.Channel.TokenID, "priority": c.Channel.Priority, "upstream_protocol": c.UpstreamProtocol, "conversion": c.Conversion, "eligible": c.Eligible, "reason": c.Reason, "cooldown_until": c.CooldownUntil, "score": c.Score, "samples": c.Samples})
 	}
 	return items
 }

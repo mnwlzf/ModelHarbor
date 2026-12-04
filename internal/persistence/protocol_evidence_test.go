@@ -1,0 +1,173 @@
+package persistence
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"modelharbor/internal/domain"
+	"modelharbor/internal/secure"
+)
+
+func TestProtocolEvidenceIsFeatureKeyEndpointAndRevisionScoped(t *testing.T) {
+	s, site, _, one, two := modelStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	for _, token := range []int64{one, two} {
+		poolSetup(t, s, token, "chat")
+		if err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now); err != nil {
+			t.Fatal(err)
+		}
+		poolPass(t, s, token, "m", "chat", now)
+	}
+	snapshot, err := s.ProtocolSnapshot(ctx, one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save := func(status string, at time.Time) error {
+		return s.SaveProtocolEvidence(ctx, one, "m", "messages", "chat", "tools", status, "test", "coding_probe", snapshot, at, time.Hour)
+	}
+	if err = save("passed", now); err != nil {
+		t.Fatal(err)
+	}
+	check := func(token int64, client, feature, want string) {
+		t.Helper()
+		v, e := s.ProtocolEvidence(ctx, token, "m", client, "chat", feature)
+		if e != nil || v.Status != want {
+			t.Fatal(token, client, feature, want, v, e)
+		}
+	}
+	check(one, "messages", "tools", "passed")
+	check(one, "chat", "tools", "unverified")
+	check(two, "messages", "tools", "unverified")
+	check(one, "messages", "streaming", "unverified")
+	if err = save("retry", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	check(one, "messages", "tools", "passed")
+	if err = save("failed", now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	check(one, "messages", "tools", "failed")
+	if err = save("passed", now); err != nil {
+		t.Fatal(err)
+	}
+	check(one, "messages", "tools", "failed") // late old success cannot resurrect a newer failure
+	if err = save("passed", now.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	opts, err := s.SiteOptions(ctx, site)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.ParamOverride = map[string]any{"temperature": 0.1}
+	if err = s.UpdateSiteConfiguration(ctx, site, "site", "http://example.com", opts); err != nil {
+		t.Fatal(err)
+	}
+	check(one, "messages", "tools", "unverified")
+	if err = save("passed", now.Add(4*time.Second)); !errors.Is(err, ErrRouteConflict) {
+		t.Fatal("old endpoint committed evidence", err)
+	}
+	if ready, err := s.PoolProtocolReady(ctx, one, "m", "chat"); err != nil || ready {
+		t.Fatal("old basic probe survived endpoint change", ready, err)
+	}
+}
+
+func TestProtocolMigrationFrom12IsRepeatableAndKeepsOldBasicEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade.db")
+	vault, _ := secure.New(make([]byte, 32))
+	s, err := Open(path, vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	now := time.Now()
+	site, err := s.CreateSite(ctx, domain.Site{Name: "kept", Platform: "sub2api", BaseURL: "http://example.com", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := s.CreateAccount(ctx, domain.Account{SiteID: site, Name: "kept", Enabled: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.CreateAccountToken(ctx, account, "kept", "test-only", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolSetup(t, s, token, "chat")
+	if err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now); err != nil {
+		t.Fatal(err)
+	}
+	poolPass(t, s, token, "m", "chat", now)
+	for _, q := range []string{`DROP TABLE protocol_evidence`, `DROP TABLE protocol_probe_turns`, `DELETE FROM schema_migrations WHERE name='protocol_evidence_v1'`, `PRAGMA user_version=12`} {
+		if _, err = s.DB.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.DB.Close()
+	for i := 0; i < 2; i++ {
+		s, err = Open(path, vault)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := s.PoolStatus(ctx, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(status.Probes) != 1 || status.Probes[0].Capabilities.Basic != "passed" || status.Probes[0].Capabilities.Streaming != "unverified" || status.Config.ProbeProfile != "" {
+			t.Fatal("migration invented capability or enabled paid profile", status)
+		}
+		var version int
+		if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 13 {
+			t.Fatal(version, err)
+		}
+		s.DB.Close()
+	}
+}
+
+func TestCodingVisitConsumesOneBudgetAndCannotOverrideNewConfig(t *testing.T) {
+	s, _, _, one, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	cfg := poolSetup(t, s, one, "chat")
+	cfg.ProbeProfile = "coding"
+	cfg.RefreshMinutes = 1440
+	if err := s.SetPoolConfig(ctx, one, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CommitPoolCatalog(ctx, poolJob(t, s, one), []string{"m"}, now); err != nil {
+		t.Fatal(err)
+	}
+	poolPass(t, s, one, "m", "chat", now)
+	rate := 1.0
+	if err := s.SetTokenGatewaySettings(ctx, one, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(time.Hour).Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	job, ok, err := s.ReservePoolWork(ctx, one, "http://example.com", now)
+	if err != nil || !ok || job.Feature != "streaming" {
+		t.Fatal(job, ok, err)
+	}
+	if _, ok, err = s.ReservePoolWork(ctx, one, "http://example.com", now); err != nil || ok {
+		t.Fatal("uncommitted visit bypassed lease", ok, err)
+	}
+	cfg, err = s.PoolConfig(ctx, one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.TodayProbeRequests != 1 {
+		t.Fatal("capability visit not budgeted", cfg)
+	}
+	cfg.Enabled = false
+	if err = s.SetPoolConfig(ctx, one, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.CommitCodingProbe(ctx, job, "passed", "", nil, now); !errors.Is(err, ErrRouteConflict) {
+		t.Fatal("stale worker wrote after disable", err)
+	}
+	v, err := s.ProtocolEvidence(ctx, one, "m", "chat", "chat", "streaming")
+	if err != nil || v.Status != "unverified" {
+		t.Fatal(v, err)
+	}
+}
