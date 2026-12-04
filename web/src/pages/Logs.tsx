@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import {useSearchParams} from 'react-router-dom';
 import {Alert,Button,Card,Descriptions,Drawer,Empty,Input,Select,Space,Switch,Table,Tabs,Tag,Timeline,Tooltip,Typography} from 'antd';
 import {ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
@@ -33,11 +34,13 @@ function Collection(){
 }
 export default function Logs(){
  const[model,setModel]=useState('');const[switched,setSwitched]=useState(false);const[page,setPage]=useState(1);const[pageSize,setPageSize]=useState(20);const[keyId,setKeyId]=useState<number>();const[status,setStatus]=useState<string>();const[selected,setSelected]=useState<string>();
+ const[params,setParams]=useSearchParams();const tab=params.get('tab')||'requests';
+ const changeTab=(key:string)=>{const next=new URLSearchParams(params);next.set('tab',key);setParams(next,{replace:true});};
  const logs=useQuery({queryKey:['requests',page,pageSize,keyId,status,model,switched],queryFn:()=>api<RequestPage>('/requests?page='+page+'&pageSize='+pageSize+(keyId?'&keyId='+keyId:'')+(status?'&status='+status:'')+(model?'&model='+encodeURIComponent(model):'')+(switched?'&switched=true':'')),refetchInterval:10000});
  const keys=useQuery({queryKey:['downstream-keys'],queryFn:()=>api<KeyPolicy[]>('/downstream-keys')});
  const detail=useQuery({queryKey:['request-detail',selected],queryFn:()=>api<RequestDetail>('/requests/'+selected),enabled:!!selected,refetchInterval:q=>q.state.data?.request.status==='running'?3000:q.state.data?.request.upstreamBilling.status==='pending'?15000:false});
  return <><div className="page-heading"><div><div className="eyebrow">REQUEST ROUTING TRACE</div><h1>调用日志</h1><p>从入口到每一次尝试，查看具体账号、Key、切换原因与关键数据。</p></div><Button icon={<ReloadOutlined/>} loading={logs.isFetching} onClick={()=>logs.refetch()}>刷新</Button></div>
- <Tabs items={[{key:'requests',label:'转发请求',children:<>
+ <Tabs activeKey={tab} onChange={changeTab} items={[{key:'requests',label:'转发请求',children:<>
  <Alert type="info" showIcon title="一条请求，多次尝试" description="点开请求查看完整账号切换时间线和每一步候选排除原因。模型响应用量立即记录；Sub2API 实际费用与缓存明细通过低频分页按请求 ID 补全。上游美元账单与本地额度估算分开展示。"/>
  <Space wrap style={{margin:'16px 0'}}><Select allowClear placeholder="全部分发 Key" style={{width:220}} value={keyId} options={keys.data?.map(k=>({value:k.id,label:k.name}))} onChange={v=>{setKeyId(v);setPage(1)}}/><Select allowClear placeholder="全部状态" style={{width:170}} value={status} options={Object.entries(statuses).map(([value,[label]])=>({value,label}))} onChange={v=>{setStatus(v);setPage(1)}}/><Input.Search placeholder="精确模型名称" allowClear style={{width:220}} onSearch={v=>{setModel(v.trim());setPage(1)}}/><Space><Switch checked={switched} onChange={v=>{setSwitched(v);setPage(1)}}/>仅看已切换</Space></Space>
  {logs.error&&<Alert type="error" title={logs.error.message}/>}

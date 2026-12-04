@@ -1,0 +1,589 @@
+package persistence
+
+import (
+	"context"
+	"fmt"
+	"math/big"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"modelharbor/internal/domain"
+)
+
+// ConsumptionWindowDays bounds an on-demand aggregation. The provider ledger is
+// read page by page in the background; this page only queries local rows.
+const ConsumptionWindowDays = 31
+
+// ConsumptionTargetSeconds is the documented reconciliation target: one sweep
+// every five minutes, plus the per-page read gate.
+const ConsumptionTargetSeconds = 300
+
+type ConsumptionFilter struct {
+	Start     string
+	End       string
+	Model     string
+	SiteID    int64
+	AccountID int64
+	TokenID   int64
+	KeyID     int64
+}
+
+// Normalize validates an operator-supplied window against UTC days, which is
+// the timezone used for every provider usage query.
+func (f ConsumptionFilter) Normalize(now time.Time) (ConsumptionFilter, time.Time, error) {
+	utc := now.UTC()
+	today := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
+	start, err := time.Parse("2006-01-02", f.Start)
+	if err != nil {
+		return f, today, fmt.Errorf("invalid start day")
+	}
+	end, err := time.Parse("2006-01-02", f.End)
+	if err != nil {
+		return f, today, fmt.Errorf("invalid end day")
+	}
+	start, end = start.UTC(), end.UTC()
+	if start.After(end) {
+		return f, today, fmt.Errorf("start day is after end day")
+	}
+	if end.After(today) {
+		return f, today, fmt.Errorf("end day is in the future")
+	}
+	if int(end.Sub(start).Hours()/24)+1 > ConsumptionWindowDays {
+		return f, today, fmt.Errorf("window exceeds %d days", ConsumptionWindowDays)
+	}
+	if start.Before(today.AddDate(0, 0, -(ConsumptionWindowDays - 1))) {
+		return f, today, fmt.Errorf("window starts before the allowed range")
+	}
+	if f.SiteID < 0 || f.AccountID < 0 || f.TokenID < 0 || f.KeyID < 0 {
+		return f, today, fmt.Errorf("invalid identifier filter")
+	}
+	if len(f.Model) > 200 {
+		return f, today, fmt.Errorf("model filter is too long")
+	}
+	f.Start, f.End = start.Format("2006-01-02"), end.Format("2006-01-02")
+	return f, today, nil
+}
+
+// The select deliberately keeps provider JSON as the only amount source and
+// never joins a local price estimate into a provider amount.
+const consumptionSelect = `SELECT p.day,p.model,p.account_id,p.site_id,
+ COALESCE(a.token_id,0),COALESCE(r.key_id,0),
+ p.status,
+ COALESCE(json_extract(p.billing,'$.costSource'),''),
+ COALESCE(json_extract(p.billing,'$.actualCostUsd'),json_extract(p.billing,'$.ActualCostUSD')),
+ COALESCE(json_extract(p.billing,'$.listedCostUsd'),json_extract(p.billing,'$.ListedCostUSD')),
+ COALESCE(json_extract(p.billing,'$.quotaUnits'),json_extract(p.billing,'$.QuotaUnits')),
+ COALESCE(json_extract(p.billing,'$.input'),json_extract(p.billing,'$.Input')),
+ COALESCE(json_extract(p.billing,'$.output'),json_extract(p.billing,'$.Output')),
+ COALESCE(json_extract(p.billing,'$.cacheRead'),json_extract(p.billing,'$.CacheRead')),
+ COALESCE(json_extract(p.billing,'$.cacheCreation'),json_extract(p.billing,'$.CacheCreation')),
+ COALESCE(json_extract(p.billing,'$.matchedAt'),''),
+ p.request_id,p.sequence,
+ COALESCE(s.name,''),COALESCE(ac.name,''),COALESCE(t.name,''),
+ COALESCE(json_extract(k.policy,'$.name'),''),COALESCE(json_extract(k.policy,'$.prefix'),'')
+ FROM billing_pending p
+ LEFT JOIN proxy_requests r ON r.id=p.request_id
+ LEFT JOIN proxy_attempts a ON a.request_id=p.request_id AND a.sequence=p.sequence
+ LEFT JOIN sites s ON s.id=p.site_id
+ LEFT JOIN accounts ac ON ac.id=p.account_id
+ LEFT JOIN account_tokens t ON t.id=a.token_id
+ LEFT JOIN downstream_keys k ON k.id=r.key_id
+ WHERE `
+
+func (f ConsumptionFilter) where() (string, []any) {
+	parts := []string{"p.day>=?", "p.day<=?"}
+	args := []any{f.Start, f.End}
+	if f.SiteID != 0 {
+		parts = append(parts, "p.site_id=?")
+		args = append(args, f.SiteID)
+	}
+	if f.AccountID != 0 {
+		parts = append(parts, "p.account_id=?")
+		args = append(args, f.AccountID)
+	}
+	if f.TokenID != 0 {
+		parts = append(parts, "a.token_id=?")
+		args = append(args, f.TokenID)
+	}
+	if f.KeyID != 0 {
+		parts = append(parts, "r.key_id=?")
+		args = append(args, f.KeyID)
+	}
+	if f.Model != "" {
+		parts = append(parts, "p.model=?")
+		args = append(args, f.Model)
+	}
+	return strings.Join(parts, " AND "), args
+}
+
+type consumptionRow struct {
+	actual, listed                          *big.Rat
+	quota                                   *int64
+	input, output, cacheRead, cacheCreation *int64
+	day, model, status, costSource          string
+	matchedAt, requestID                    string
+	siteName, accountName, tokenName        string
+	keyName, keyPrefix                      string
+	siteID, accountID, tokenID, keyID       int64
+	sequence                                int
+}
+
+type consumptionAccumulator struct {
+	actual, listed                          *big.Rat
+	quota                                   int64
+	matched, quotaDerived, pending, unknown int
+	notApplicable                           int
+	input, output, cacheRead, cacheCreation int64
+	requests                                map[string]struct{}
+}
+
+// billable reports whether the row is a real provider log row with a known
+// amount. An explicit rejection may carry a zero amount but is not billable.
+func (row consumptionRow) billable() bool {
+	return row.status != "not_applicable" && row.actual != nil
+}
+
+func (a *consumptionAccumulator) apply(row consumptionRow) {
+	if row.status == "not_applicable" {
+		a.notApplicable++
+		return
+	}
+	if row.billable() {
+		a.matched++
+		a.actual = addRat(a.actual, row.actual)
+		a.listed = addRat(a.listed, row.listed)
+		if row.quota != nil {
+			a.quota += *row.quota
+		}
+		if row.costSource == "quota_derived" {
+			a.quotaDerived++
+		}
+		a.input += intValue(row.input)
+		a.output += intValue(row.output)
+		a.cacheRead += intValue(row.cacheRead)
+		a.cacheCreation += intValue(row.cacheCreation)
+		return
+	}
+	if row.status == "pending" {
+		a.pending++
+		return
+	}
+	// expired, unmatchable, detached and any future terminal state stay unknown;
+	// a missing provider amount is never counted as zero.
+	a.unknown++
+}
+
+func addRat(sum *big.Rat, v *big.Rat) *big.Rat {
+	if v == nil {
+		return sum
+	}
+	if sum == nil {
+		return new(big.Rat).Set(v)
+	}
+	return sum.Add(sum, v)
+}
+
+func intValue(v *int64) int64 {
+	if v == nil || *v < 0 {
+		return 0
+	}
+	return *v
+}
+
+// ratText keeps the provider's precision; display trimming happens in the UI.
+func ratText(v *big.Rat) *string {
+	if v == nil {
+		return nil
+	}
+	s := v.FloatString(18)
+	s = strings.TrimRight(strings.TrimRight(s, "0"), ".")
+	if s == "" || s == "-0" {
+		s = "0"
+	}
+	return &s
+}
+
+func decimalFrom(v any) *big.Rat {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case int64:
+		return new(big.Rat).SetInt64(x)
+	case float64:
+		if r, ok := new(big.Rat).SetString(strconv.FormatFloat(x, 'f', -1, 64)); ok {
+			return r
+		}
+	case string:
+		if r, ok := new(big.Rat).SetString(strings.TrimSpace(x)); ok && r.Sign() >= 0 {
+			return r
+		}
+	case []byte:
+		return decimalFrom(string(x))
+	}
+	return nil
+}
+
+func countFrom(v any) *int64 {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case int64:
+		if x < 0 {
+			return nil
+		}
+		return &x
+	case float64:
+		n := int64(x)
+		if n < 0 || float64(n) != x {
+			return nil
+		}
+		return &n
+	case string:
+		if n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64); err == nil && n >= 0 {
+			return &n
+		}
+	case []byte:
+		return countFrom(string(x))
+	}
+	return nil
+}
+
+func scanConsumptionRow(scan func(...any) error) (consumptionRow, error) {
+	var row consumptionRow
+	var actual, listed, quota, input, output, cacheRead, cacheCreation any
+	err := scan(&row.day, &row.model, &row.accountID, &row.siteID, &row.tokenID, &row.keyID,
+		&row.status, &row.costSource, &actual, &listed, &quota, &input, &output, &cacheRead, &cacheCreation,
+		&row.matchedAt, &row.requestID, &row.sequence, &row.siteName, &row.accountName, &row.tokenName, &row.keyName, &row.keyPrefix)
+	if err != nil {
+		return row, err
+	}
+	row.actual, row.listed = decimalFrom(actual), decimalFrom(listed)
+	row.quota, row.input, row.output = countFrom(quota), countFrom(input), countFrom(output)
+	row.cacheRead, row.cacheCreation = countFrom(cacheRead), countFrom(cacheCreation)
+	return row, nil
+}
+
+type consumptionGroup struct {
+	acc    *consumptionAccumulator
+	name   string
+	detail string
+}
+
+// ConsumptionReport aggregates the reconciled provider ledger over the window.
+// Every amount is summed as an exact rational, never as a float.
+func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now time.Time) (domain.ConsumptionReport, error) {
+	f, today, err := f.Normalize(now)
+	if err != nil {
+		return domain.ConsumptionReport{}, err
+	}
+	report := domain.ConsumptionReport{
+		Window:      domain.ConsumptionWindow{Start: f.Start, End: f.End, TimeZone: "UTC"},
+		Days:        []domain.ConsumptionDay{},
+		Models:      []domain.ConsumptionGroup{},
+		Sites:       []domain.ConsumptionGroup{},
+		Accounts:    []domain.ConsumptionGroup{},
+		Tokens:      []domain.ConsumptionGroup{},
+		Keys:        []domain.ConsumptionGroup{},
+		GeneratedAt: now.UTC().Format(time.RFC3339),
+	}
+	where, args := f.where()
+	rows, err := s.DB.QueryContext(ctx, consumptionSelect+where, args...)
+	if err != nil {
+		return report, err
+	}
+	defer rows.Close()
+
+	totals := &consumptionAccumulator{requests: map[string]struct{}{}}
+	days := map[string]*consumptionAccumulator{}
+	dayRequests := map[string]map[string]struct{}{}
+	sites, accounts, tokens, keys := map[int64]*consumptionGroup{}, map[int64]*consumptionGroup{}, map[int64]*consumptionGroup{}, map[int64]*consumptionGroup{}
+	models := map[string]*consumptionGroup{}
+	ensure := func(target map[int64]*consumptionGroup, id int64, name, detail, fallback string) *consumptionGroup {
+		entry := target[id]
+		if entry == nil {
+			if name == "" {
+				name = fallback
+			}
+			entry = &consumptionGroup{acc: &consumptionAccumulator{}, name: name, detail: detail}
+			target[id] = entry
+		}
+		return entry
+	}
+	for rows.Next() {
+		row, err := scanConsumptionRow(rows.Scan)
+		if err != nil {
+			return report, err
+		}
+		totals.apply(row)
+		if days[row.day] == nil {
+			days[row.day] = &consumptionAccumulator{}
+		}
+		days[row.day].apply(row)
+		if row.billable() {
+			totals.requests[row.requestID] = struct{}{}
+			if dayRequests[row.day] == nil {
+				dayRequests[row.day] = map[string]struct{}{}
+			}
+			dayRequests[row.day][row.requestID] = struct{}{}
+		}
+		siteLabel := "站点 #" + strconv.FormatInt(row.siteID, 10)
+		accountLabel := "账号 #" + strconv.FormatInt(row.accountID, 10)
+		tokenLabel := "上游 Key #" + strconv.FormatInt(row.tokenID, 10)
+		keyLabel := "分发 Key #" + strconv.FormatInt(row.keyID, 10)
+		ensure(sites, row.siteID, row.siteName, "", siteLabel).acc.apply(row)
+		ensure(accounts, row.accountID, row.accountName, row.siteName, accountLabel).acc.apply(row)
+		ensure(tokens, row.tokenID, row.tokenName, row.siteName+" / "+row.accountName, tokenLabel).acc.apply(row)
+		ensure(keys, row.keyID, row.keyName, row.keyPrefix, keyLabel).acc.apply(row)
+		if models[row.model] == nil {
+			models[row.model] = &consumptionGroup{acc: &consumptionAccumulator{}, name: row.model}
+		}
+		models[row.model].acc.apply(row)
+	}
+	if err = rows.Err(); err != nil {
+		return report, err
+	}
+
+	report.Totals = domain.ConsumptionTotals{
+		ActualUSD: ratText(totals.actual), ListedUSD: ratText(totals.listed),
+		Requests: len(totals.requests), Matched: totals.matched, QuotaDerived: totals.quotaDerived,
+		Pending: totals.pending, Unknown: totals.unknown, NotApplicable: totals.notApplicable,
+		Input: totals.input, Output: totals.output, CacheRead: totals.cacheRead, CacheCreation: totals.cacheCreation,
+	}
+	if totals.quota != 0 {
+		quota := totals.quota
+		report.Totals.QuotaUnits = &quota
+	}
+
+	// One row per day so the trend can show a gap instead of a zero.
+	start, _ := time.Parse("2006-01-02", f.Start)
+	end, _ := time.Parse("2006-01-02", f.End)
+	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
+		key := day.Format("2006-01-02")
+		item := domain.ConsumptionDay{Day: key}
+		if acc := days[key]; acc != nil {
+			item.ActualUSD, item.ListedUSD = ratText(acc.actual), ratText(acc.listed)
+			item.Requests, item.Matched, item.QuotaDerived = len(dayRequests[key]), acc.matched, acc.quotaDerived
+			item.Pending, item.Unknown, item.NotApplicable = acc.pending, acc.unknown, acc.notApplicable
+			item.Input, item.Output, item.CacheRead, item.CacheCreation = acc.input, acc.output, acc.cacheRead, acc.cacheCreation
+		}
+		switch {
+		case key == today.Format("2006-01-02"):
+			item.State = "today"
+		case item.Pending > 0 || item.Unknown > 0:
+			item.State = "partial"
+		case item.Matched == 0 && item.NotApplicable == 0:
+			item.State = "empty"
+		default:
+			item.State = "settled"
+		}
+		report.Days = append(report.Days, item)
+	}
+	report.Window.Days = len(report.Days)
+
+	report.Sites = buildConsumptionGroups("site", sites)
+	report.Accounts = buildConsumptionGroups("account", accounts)
+	report.Tokens = buildConsumptionGroups("token", tokens)
+	report.Keys = buildConsumptionGroups("key", keys)
+	report.Models = buildModelGroups(models)
+
+	freshness, err := s.consumptionFreshness(ctx, now)
+	if err != nil {
+		return report, err
+	}
+	report.Freshness = freshness
+	return report, nil
+}
+
+func buildConsumptionGroups(kind string, source map[int64]*consumptionGroup) []domain.ConsumptionGroup {
+	out := make([]domain.ConsumptionGroup, 0, len(source))
+	for id, entry := range source {
+		acc := entry.acc
+		item := domain.ConsumptionGroup{Kind: kind, Name: entry.name, Detail: entry.detail,
+			ActualUSD: ratText(acc.actual), ListedUSD: ratText(acc.listed),
+			Matched: acc.matched, QuotaDerived: acc.quotaDerived, Pending: acc.pending,
+			Unknown: acc.unknown, NotApplicable: acc.notApplicable,
+			Input: acc.input, Output: acc.output, CacheRead: acc.cacheRead, CacheCreation: acc.cacheCreation}
+		switch kind {
+		case "site":
+			item.ID, item.SiteID = id, id
+		case "account":
+			item.ID, item.AccountID = id, id
+		case "token":
+			item.ID, item.TokenID = id, id
+		case "key":
+			item.ID, item.KeyID = id, id
+		}
+		out = append(out, item)
+	}
+	sortGroups(out)
+	return out
+}
+
+// Model groups are keyed by the provider model name, not by a local id.
+func buildModelGroups(source map[string]*consumptionGroup) []domain.ConsumptionGroup {
+	out := make([]domain.ConsumptionGroup, 0, len(source))
+	for name, entry := range source {
+		acc := entry.acc
+		out = append(out, domain.ConsumptionGroup{Kind: "model", Name: name,
+			ActualUSD: ratText(acc.actual), ListedUSD: ratText(acc.listed),
+			Matched: acc.matched, QuotaDerived: acc.quotaDerived, Pending: acc.pending,
+			Unknown: acc.unknown, NotApplicable: acc.notApplicable,
+			Input: acc.input, Output: acc.output, CacheRead: acc.cacheRead, CacheCreation: acc.cacheCreation})
+	}
+	sortGroups(out)
+	return out
+}
+
+func sortGroups(items []domain.ConsumptionGroup) {
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i].ActualUSD, items[j].ActualUSD
+		if a != nil || b != nil {
+			ra, rb := new(big.Rat), new(big.Rat)
+			if a != nil {
+				ra, _ = new(big.Rat).SetString(*a)
+			}
+			if b != nil {
+				rb, _ = new(big.Rat).SetString(*b)
+			}
+			if c := ra.Cmp(rb); c != 0 {
+				return c > 0
+			}
+		}
+		if items[i].Matched != items[j].Matched {
+			return items[i].Matched > items[j].Matched
+		}
+		return items[i].Name < items[j].Name
+	})
+}
+
+func (s *Store) consumptionFreshness(ctx context.Context, now time.Time) (domain.ConsumptionFreshness, error) {
+	v := domain.ConsumptionFreshness{TargetSeconds: ConsumptionTargetSeconds}
+	var matched, collection, oldest, next int64
+	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(matched_at),0) FROM billing_pending WHERE status='matched'`).Scan(&matched); err != nil {
+		return v, err
+	}
+	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(MAX(last_at),0) FROM billing_tasks`).Scan(&collection); err != nil {
+		return v, err
+	}
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(MIN(queued_at),0) FROM billing_pending WHERE status='pending'`).Scan(&v.Pending, &oldest); err != nil {
+		return v, err
+	}
+	if err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(MIN(t.next_at),0) FROM billing_tasks t WHERE t.next_at>?
+ AND (t.active_until>? OR t.head_id>0 OR EXISTS(SELECT 1 FROM billing_pending p WHERE p.account_id=t.account_id AND p.model=t.model AND p.day=t.day AND p.status='pending'))`, now.Unix(), now.Unix()).Scan(&next); err != nil {
+		return v, err
+	}
+	// Paused gates for deleted accounts are stale scopes, not active pauses.
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM billing_gates g WHERE g.paused=1 AND g.scope LIKE 'account:%'
+ AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=CAST(substr(g.scope,9) AS INTEGER))`).Scan(&v.PausedAccounts); err != nil {
+		return v, err
+	}
+	stamp := func(n int64) string {
+		if n <= 0 {
+			return ""
+		}
+		return time.Unix(n, 0).UTC().Format(time.RFC3339)
+	}
+	v.LastMatchedAt, v.LastCollectionAt = stamp(matched), stamp(collection)
+	v.OldestPendingAt, v.NextAttemptAt = stamp(oldest), stamp(next)
+	return v, nil
+}
+
+// ConsumptionRecords returns individual reconciled rows for the drill-down.
+func (s *Store) ConsumptionRecords(ctx context.Context, f ConsumptionFilter, now time.Time, page, size int) (domain.ConsumptionRecordPage, error) {
+	out := domain.ConsumptionRecordPage{Items: []domain.ConsumptionRecord{}, Page: page, PageSize: size}
+	if page < 1 || page > 1000000 || size < 1 || size > 100 {
+		return out, fmt.Errorf("invalid pagination")
+	}
+	f, _, err := f.Normalize(now)
+	if err != nil {
+		return out, err
+	}
+	where, args := f.where()
+	if err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM billing_pending p
+ LEFT JOIN proxy_requests r ON r.id=p.request_id
+ LEFT JOIN proxy_attempts a ON a.request_id=p.request_id AND a.sequence=p.sequence
+ WHERE `+where, args...).Scan(&out.Total); err != nil {
+		return out, err
+	}
+	rows, err := s.DB.QueryContext(ctx, consumptionSelect+where+` ORDER BY p.day DESC,p.matched_at DESC,p.queued_at DESC,p.request_id DESC,p.sequence DESC LIMIT ? OFFSET ?`,
+		append(args, size, (page-1)*size)...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		row, err := scanConsumptionRow(rows.Scan)
+		if err != nil {
+			return out, err
+		}
+		out.Items = append(out.Items, domain.ConsumptionRecord{
+			RequestID: row.requestID, Day: row.day, MatchedAt: row.matchedAt, Model: row.model,
+			SiteName: row.siteName, AccountName: row.accountName, TokenName: row.tokenName, KeyName: row.keyName,
+			Status: row.status, CostSource: row.costSource,
+			ActualUSD: ratText(row.actual), ListedUSD: ratText(row.listed), QuotaUnits: row.quota,
+			Input: row.input, Output: row.output, CacheRead: row.cacheRead, CacheCreation: row.cacheCreation,
+			SiteID: row.siteID, AccountID: row.accountID, TokenID: row.tokenID, KeyID: row.keyID, Sequence: row.sequence,
+		})
+	}
+	return out, rows.Err()
+}
+
+// migrateConsumption adds the matched timestamp used for freshness reporting and
+// an index for day-range aggregation. Existing matched rows are backfilled from
+// their stored bill so no provider call is needed.
+func (s *Store) migrateConsumption() error {
+	if err := s.requireColumns("billing_pending", map[string]string{"matched_at": "INTEGER NOT NULL DEFAULT 0"}); err != nil {
+		return err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS billing_pending_day_idx ON billing_pending(day,status)`); err != nil {
+		return err
+	}
+	var applied int
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name='consumption_matched_at_v1'`).Scan(&applied); err != nil {
+		return err
+	}
+	if applied == 0 {
+		rows, err := tx.Query(`SELECT rowid,COALESCE(json_extract(billing,'$.matchedAt'),'') FROM billing_pending WHERE status='matched' AND matched_at=0`)
+		if err != nil {
+			return err
+		}
+		type item struct {
+			rowid int64
+			at    string
+		}
+		items := []item{}
+		for rows.Next() {
+			var v item
+			if err = rows.Scan(&v.rowid, &v.at); err != nil {
+				rows.Close()
+				return err
+			}
+			items = append(items, v)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return err
+		}
+		for _, v := range items {
+			at, err := time.Parse(time.RFC3339Nano, v.at)
+			if err != nil {
+				continue
+			}
+			if _, err = tx.Exec(`UPDATE billing_pending SET matched_at=? WHERE rowid=?`, at.Unix(), v.rowid); err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(`INSERT INTO schema_migrations(name) VALUES('consumption_matched_at_v1')`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}

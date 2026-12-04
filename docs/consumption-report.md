@@ -1,0 +1,90 @@
+# 金额数据（上游账单报表）
+
+「金额数据」页回答一个问题：**这段时间上游实际收了我们多少钱，账目是否已经补齐。**
+
+它只读本地已对账的账目，不发起任何上游请求；美元账单与本地记账单位的额度/预占是两套账，互不冲抵。
+
+## 数据来源
+
+| 来源 | 用途 |
+|---|---|
+| `billing_pending` | 每条上游日志行的对账状态与金额（`billing` JSON 列，`domain.UpstreamBilling`） |
+| `proxy_requests` / `proxy_attempts` | 关联下游请求、分发 Key、账号与上游 Key |
+| `sites` / `accounts` / `account_tokens` / `downstream_keys` | 展示名称；软删除后仍可显示历史行 |
+| `billing_tasks` / `billing_gates` | 采集心跳、下次查询时间与暂停状态（已删除账号留下的门不计入暂停数） |
+
+金额字段为上游 `actual_cost`（实际计费）与 `total_cost`（标准费用），由 `internal/platform/usage.go` 以十进制字符串读入，中途不经过 float。
+
+## 口径
+
+| 概念 | 含义 |
+|---|---|
+| 实际消费 `actualUsd` | 已对账账单的 `actual_cost` 之和；未取到金额时保持未知 |
+| 标准费用 `listedUsd` | 同上账单的 `total_cost` 之和，仅作对照 |
+| 已对账 `matched` | 拿到上游金额的日志行数（一次上游尝试算一行） |
+| 下游请求 `requests` | 上述行去重后的下游请求数 |
+| 待补账 `pending` | 本地已有请求、上游日志尚未入账 |
+| 无法对账 `unknown` | `expired`/`unmatchable`/`detached`，以及即使 `matched` 也缺金额的行 |
+| 无需对账 `notApplicable` | 上游明确判定不计费；按定义贡献 0，不计入金额合计，也不计入 `matched` |
+| `quotaDerived` | 其中由额度换算得到的行数，页面单独标注，避免被当成精确美元扣费 |
+
+三条硬规则：
+
+1. **未知不等于 0。** 一条金额都没有时 `actualUsd` 为 `null`，接口返回 `null`，页面显示 `—`；只有真实上游金额才会显示 `$0.00`。
+2. **不估算。** 不用本地价格表推算上游账单，也不把本地预占当作实际消费。
+3. **不写回。** 报表不修改额度、预占、预算或路由，仅展示。
+
+金额聚合使用 `math/big.Rat` 精确相加，输出 `FloatString(18)` 后再裁剪尾零，因此 `0.0002663967 + 0.0000000001` 得到 `0.0002663968` 而不是浮点近似值。极小的非零金额在 6 位小数下显示为 `<$0.000001`，不会退化成 `$0.00`。
+
+## 时间窗口
+
+- 日账按 **UTC 自然日** 划分，与上游 usage 查询口径一致；东八区自然日以本地 08:00 为界。
+- 默认范围为 UTC 今日；最长 31 天，且不早于今日前 30 天。
+- 服务端每 10 秒推进一次补账扫描，单个账号/模型/日的作用域目标为 **≤ 5 分钟**补全。分页之间至少间隔 1 分钟并带抖动，并受同源小时预算与上游限流约束，因此高峰期可能超过 5 分钟；页面以"最近补账时间""最久待补账""下次查询"如实展示，而不是承诺固定延迟。
+
+## API
+
+### `GET /api/v1/admin/consumption`
+
+| 参数 | 说明 |
+|---|---|
+| `start` / `end` | `YYYY-MM-DD`（UTC），默认今日；`start ≤ end`、不晚于今日、跨度 ≤ 31 天 |
+| `siteId` / `accountId` / `tokenId` / `keyId` | 正整数，按归属过滤 |
+| `model` | 上游模型名精确匹配 |
+
+返回 `ConsumptionReport`：`window`、`totals`、`freshness`、`days[]`、`models[]`、`sites[]`、`accounts[]`、`tokens[]`、`keys[]`、`generatedAt`。每日状态为 `settled`（已结清）、`partial`（存在待补账/无法对账）、`empty`（无记录）、`today`（今日，仍在变化）。
+
+错误：`invalid_range`（日期非法/越界）、`invalid_filter`（ID 非正整数）。
+
+### `GET /api/v1/admin/consumption/records`
+
+同上过滤参数，外加 `page`（默认 1）、`pageSize`（默认 20，最大 100），按 `day DESC, matched_at DESC, queued_at DESC, request_id DESC, sequence DESC` 排序。用于明细表与按请求核对。错误：`invalid_pagination`。
+
+两个接口都要求管理员令牌，且只访问本地数据库——`billing_reads` 不增加，这是回归测试的断言之一。
+
+## 页面
+
+- 页面默认打开 **近 7 天（UTC）**：UTC 今日在东八区清晨常常还是空的，默认按今日会让人以为页面没数据；预设仍可切回今日/昨日/近 30 天/自定义。
+- 顶部四张卡片：实际消费、标准费用、下游请求、数据覆盖。
+- 补账状态条：最近补账、采集心跳、最久待补账（分钟）、下次查询、目标延迟、暂停账号数。
+- 每日实际消费柱状图：缺口日期画斜纹而不是 0 高度，点击某天把范围切到当天。
+- 维度拆分：模型 / 站点 / 账号 / 上游 Key / 分发 Key，可按行继续筛选。
+- 模型与分发 Key 的下拉选项取自报表本身，因此上游已删除、但账目里仍有记录的对象仍可筛选；站点/账号下拉来自管理接口的完整配置列表。
+- 账单明细：分页表，含金额、标准费用、用量/缓存、对账状态与下游请求。
+- 前 30 秒自动刷新一次；页面的所有筛选都带进 API 参数，不依赖前端二次计算。
+
+## 迁移
+
+`migrateConsumption` 在 `Open` 中执行：
+
+- 新增 `billing_pending.matched_at INTEGER NOT NULL DEFAULT 0`，用于"最近补账时间"与明细排序；
+- 新增 `billing_pending(day,status)` 索引；
+- 以 `schema_migrations` 中的 `consumption_matched_at_v1` 为守卫，从 `billing.matchedAt` 回填旧行的 `matched_at`，只执行一次。
+
+补账匹配路径同时写入 `matched_at`，因此新数据无需回填。
+
+## 验证
+
+- `internal/persistence/consumption_test.go`：精确十进制求和（含 `quota_derived` 与极小值）、待补账不参与合计且金额保持 `null`、显式拒绝不计入已对账、维度与过滤、分页排序、补账新鲜度（心跳/暂停/下次查询）、窗口校验、`matched_at` 回填幂等。
+- `internal/httpapi/consumption_test.go`：未认证 401、非法范围/ID/分页 400、正常返回结构与名称、凭据不泄漏、读取不触发上游调用。
+- `web/tests/consumption.test.mjs`：金额格式化不丢精度、未知金额显示 `—`、极小值显示为界、覆盖度把待补账/无法对账算作未覆盖、UTC 预设、页面只调用本地管理接口。

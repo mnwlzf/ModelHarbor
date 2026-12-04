@@ -109,6 +109,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /routes/{id}/preview", s.preview)
 	admin.HandleFunc("GET /sync-jobs", s.jobs)
 	admin.HandleFunc("GET /billing-sync", s.billingStatus)
+	admin.HandleFunc("GET /consumption", s.consumption)
+	admin.HandleFunc("GET /consumption/records", s.consumptionRecords)
 	admin.HandleFunc("GET /accounts/{id}/billing-scopes", s.billingScopes)
 	admin.HandleFunc("POST /accounts/{id}/billing-resume", s.resumeBilling)
 	admin.HandleFunc("PUT /accounts/{id}/billing-options", s.billingOptions)

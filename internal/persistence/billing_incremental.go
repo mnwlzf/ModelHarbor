@@ -310,7 +310,7 @@ func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *di
 			if _, err = tx.ExecContext(ctx, `INSERT INTO billing_matches(account_id,external_id,request_id,sequence,account_epoch) VALUES(?,?,?,?,(SELECT management_epoch FROM accounts WHERE id=?))`, v.account, v.external, v.id, v.seq, v.account); err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE billing_pending SET status='matched',billing=? WHERE request_id=? AND sequence=?`, string(data), v.id, v.seq); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE billing_pending SET status='matched',billing=?,matched_at=? WHERE request_id=? AND sequence=?`, string(data), now.Unix(), v.id, v.seq); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, `DELETE FROM billing_ledger WHERE account_id=? AND external_id=?`, v.account, v.external); err != nil {
