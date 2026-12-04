@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 
@@ -509,10 +510,20 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		var capturedSnapshot persistence.ProtocolSnapshot
+		admittedEpoch, epochErr := e.Store.AccountEpoch(ctx, v.Channel.AccountID)
+		currentTokenSettings, settingsErr := e.Store.TokenGatewaySettings(ctx, v.Channel.TokenID)
+		if epochErr != nil || settingsErr != nil || !reflect.DeepEqual(currentTokenSettings, v.TokenSettings) {
+			e.Release(v)
+			request.ErrorCode = "upstream_source_changed"
+			continue
+		}
+		capturedSnapshot, snapshotErr := e.Store.ProtocolSnapshot(ctx, v.Channel.TokenID)
+		if snapshotErr != nil {
+			e.Release(v)
+			request.ErrorCode = "routing_unavailable"
+			break
+		}
 		if prepared.Continuation {
-			var snapshotErr error
-			capturedSnapshot, snapshotErr = e.Store.ProtocolSnapshot(ctx, v.Channel.TokenID)
 			if snapshotErr != nil || binding != nil && capturedSnapshot != binding.Snapshot {
 				e.Release(v)
 				request.ErrorCode = "continuation_state_unavailable"
@@ -586,6 +597,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		seq := request.AttemptCount + 1
 		attempt := domain.ProxyAttempt{RequestID: id, Sequence: seq, SiteID: site.ID, AccountID: account.ID, TokenID: token.ID, ChannelID: v.Channel.ID, SiteName: site.Name, AccountName: account.Name, TokenName: token.Name, UpstreamModel: v.Channel.UpstreamModel, Protocol: protocol, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Usage: domain.Usage{Source: "unknown"}, Decision: decision}
+		attempt.ManagementEpoch = admittedEpoch
 		request.AttemptCount = seq
 		attempt.UpstreamProtocol = v.UpstreamProtocol
 		request.ReservedMicro = nextReserve
@@ -631,6 +643,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return Relay(relayCtx, siteClient, w, strings.TrimRight(base, "/"), secret, protocol, model, attemptPayload, stream, v.UpstreamProtocol)
 		}()
+		attempt.DurationMs = time.Since(attemptStart).Milliseconds()
 		if e.Logger != nil {
 			e.Logger.Info("gateway.attempt_finished", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "status", result.Status, "error_code", result.Code, "diagnostic_code", result.DiagnosticCode, "upstream_http_status", result.HTTPStatus, "retry_authorized", result.Retry, "response_committed", result.Committed, "duration_ms", time.Since(attemptStart).Milliseconds(), "ttft_ms", result.TTFTMs, "response_bytes", result.Bytes, "usage_source", result.Usage.Source, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output, "client_request_id_present", result.UpstreamClientID != "", "upstream_request_id_present", result.UpstreamID != "")
 		}
@@ -639,7 +652,6 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		attempt.HTTPStatus = result.HTTPStatus
 		attempt.Reason = result.Code
 		attempt.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		attempt.DurationMs = time.Since(attemptStart).Milliseconds()
 		attempt.TTFTMs = result.TTFTMs
 		attempt.ResponseBytes = result.Bytes
 		attempt.UpstreamRequestID = result.UpstreamID
@@ -669,6 +681,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		logctx, logcancel := context.WithTimeout(context.Background(), 5*time.Second)
 		saveErr := e.Store.SaveAttempt(logctx, attempt)
+		e.observeBusiness(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol, Snapshot: capturedSnapshot, Results: requestToolResults(protocol, payload)}, result)
 		diagnostics.Log(ctx, slog.LevelInfo, "gateway.attempt_settled", "attempt", seq, "channel_id", v.Channel.ID, "cost_source", attempt.CostSource, "cost_micro", attempt.CostMicro, "remaining_reserved_micro", reserved, "outcome_unknown", unknown, "persisted", saveErr == nil, "cache_read_tokens", result.Usage.CacheRead, "cache_write_tokens", result.Usage.CacheWrite)
 		if result.Retry {
 			scope := fmt.Sprintf("token:%d", token.ID)

@@ -49,6 +49,7 @@ type ModelPoolCapabilities struct {
 	ToolRoundtrip      string `json:"toolRoundtrip"`
 	Reasoning          string `json:"reasoning"`
 	StreamingReasoning string `json:"streamingReasoning"`
+	ReasoningTools     string `json:"reasoningTools"`
 	Continuation       string `json:"continuation"`
 }
 

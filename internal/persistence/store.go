@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -31,8 +32,10 @@ func (s *Store) TokenSecret(ctx context.Context, id int64) (string, error) {
 }
 
 type Store struct {
-	DB    *sql.DB
-	Vault *secure.Vault
+	DB           *sql.DB
+	Vault        *secure.Vault
+	accountMu    sync.Mutex
+	accountLocks map[int64]*accountLock
 }
 
 func Open(path string, vault *secure.Vault) (*Store, error) {
@@ -54,13 +57,13 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateIncrementalBilling, s.migrateRouteLifecycle, s.migrateModelPool, s.migrateContinuation} {
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateAccountEpoch, s.migrateIncrementalBilling, s.migrateRouteLifecycle, s.migrateModelPool, s.migrateContinuation, s.migrateIdentitySequences, s.migrateProtocolRuntime} {
 		if err = migrate(); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
-	if _, err = s.DB.Exec("PRAGMA user_version=14"); err != nil {
+	if _, err = s.DB.Exec("PRAGMA user_version=16"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -72,7 +75,7 @@ func (s *Store) migrate() error {
 	if err := s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 14 {
+	if version > 16 {
 		return fmt.Errorf("database schema is newer than this application")
 	}
 	hasSites, err := s.tableExists("sites")
@@ -375,11 +378,20 @@ func (s *Store) CreateSite(ctx context.Context, v domain.Site) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO sites(name,platform,base_url,enabled,options) VALUES(?,?,?,?,?)`, v.Name, v.Platform, v.BaseURL, v.Enabled, string(raw))
+	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
-	return res.LastInsertId()
+	defer tx.Rollback()
+	id, err := nextIdentity(ctx, tx, "sites")
+	if err != nil {
+		return 0, err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO sites(id,name,platform,base_url,enabled,options) VALUES(?,?,?,?,?,?)`, id, v.Name, v.Platform, v.BaseURL, v.Enabled, string(raw))
+	if err != nil {
+		return 0, err
+	}
+	return id, tx.Commit()
 }
 
 func (s *Store) ToggleSite(ctx context.Context, id int64, enabled bool) error {
@@ -426,17 +438,21 @@ func (s *Store) Accounts(ctx context.Context, siteID int64) ([]domain.Account, e
 }
 
 func (s *Store) CreateAccount(ctx context.Context, v domain.Account, accessToken string) (int64, error) {
+	unlock, err := s.LockAccount(ctx, -v.SiteID)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
-	res, err := tx.ExecContext(ctx, `INSERT INTO accounts(site_id,name,enabled) VALUES(?,?,?)`, v.SiteID, v.Name, v.Enabled)
+	id, err := nextIdentity(ctx, tx, "accounts")
 	if err != nil {
 		return 0, err
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO accounts(id,site_id,name,enabled) VALUES(?,?,?,?)`, id, v.SiteID, v.Name, v.Enabled); err != nil {
 		return 0, err
 	}
 	if accessToken != "" {
@@ -499,12 +515,11 @@ func (s *Store) CreateAccountToken(ctx context.Context, accountID int64, name, k
 			return 0, err
 		}
 	}
-	res, err := tx.ExecContext(ctx, `INSERT INTO account_tokens(account_id,name,credential,enabled,is_default) VALUES(?,?, '',1,?)`, accountID, name, isDefault)
+	id, err := nextIdentity(ctx, tx, "account_tokens")
 	if err != nil {
 		return 0, err
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO account_tokens(id,account_id,name,credential,enabled,is_default) VALUES(?,?,?, '',1,?)`, id, accountID, name, isDefault); err != nil {
 		return 0, err
 	}
 	enc, err := s.Vault.Seal(key, fmt.Sprintf("token:%d", id))
@@ -641,6 +656,9 @@ func (s *Store) DeleteAccountToken(ctx context.Context, id int64) error {
 	}
 	if routed > 0 {
 		return ErrTokenRouted
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=?`, fmt.Sprintf("token:%d", id)); err != nil {
+		return err
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM account_tokens WHERE id=?`, id)
 	if err != nil {

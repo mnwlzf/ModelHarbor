@@ -2,11 +2,13 @@
 
 日期：2026-12-03
 
+2026-12-04范围修订：当前只开发Sub2API余额上游；New API与One API不在当前计划，代码中已有类型和兼容入口保留，未来重新立项。下文涉及New API的源码比较仅是参考，不构成当前适配或验收任务。
+
 状态：**用户已同意方向并授权开发。本文是完整目标设计，首轮实现范围及缺口见开发任务清单和实施记录，不能把本文所有目标视为已完成。** 已核验 Sub2API 实际按 Key 分组判定计费类型。全部示例数据、价格和模型名为虚拟值。
 
-已确认范围：**当前仅开发余额消耗型上游 Key。Sub2API / New API 是平台类型，不能由平台名推断 Key 是余额型或订阅型。** Sub2API 实际订阅类型由 Key 所属 group 的 `subscription_type` 决定；同一账号不同 Key 可使用不同 group。因此按单个 Key 核验和排除，不因订阅兄弟 Key 关闭整个账号。订阅型只预留边界，不实现套餐、周期额度、自动重置或临期调度。
+已确认范围：**当前仅开发余额消耗型上游 Key。当前平台仅Sub2API，Key计费类型仍须按实际分组核实；New API移出当前计划。** Sub2API 实际订阅类型由 Key 所属 group 的 `subscription_type` 决定；同一账号不同 Key 可使用不同 group。因此按单个 Key 核验和排除，不因订阅兄弟 Key 关闭整个账号。订阅型只预留边界，不实现套餐、周期额度、自动重置或临期调度。
 
-源码核验依据：`D:\code\sub2api\backend\internal\domain\constants.go` 定义 `standard` 为余额扣费、`subscription` 为限额模式；`backend\internal\handler\dto\types.go` 的 `APIKey.Group` 带 `subscription_type` 与 `rate_multiplier`。新增 `/v1/sub2api/billing` 仅提供 token 级倍率，不返回计费类型，不能把该端点缺失字段视为余额。ModelHarbor 自动核验必须先用管理凭证读取 `/api/v1/keys/{id}`，验证 ID 与完整 Key 精确一致后读取 group 类型；再可选读取调用 Key 的倍率接口。无法精确匹配则保持 unknown 并排除候选。New API 暂支持有期限的显式人工确认。
+源码核验依据：`D:\code\sub2api\backend\internal\domain\constants.go` 定义 `standard` 为余额扣费、`subscription` 为限额模式；`backend\internal\handler\dto\types.go` 的 `APIKey.Group` 带 `subscription_type` 与 `rate_multiplier`。新增 `/v1/sub2api/billing` 仅提供 token 级倍率，不返回计费类型，不能把该端点缺失字段视为余额。ModelHarbor 自动核验必须先用管理凭证读取 `/api/v1/keys/{id}`，验证 ID 与完整 Key 精确一致后读取 group 类型；再可选读取调用 Key 的倍率接口。无法精确匹配则保持 unknown 并排除候选。既有New API人工确认仅保留兼容，不在当前开发/验收范围。
 
 ## 1. 设计结论
 
@@ -493,7 +495,7 @@ K-work选A1后收到明确账号级429：
 | B 转发主链 | 同协议转发、请求/attempt、资源池名额、主备/轮询、严格超时取消 | 一次真实调用、同账号限流、错误范围和流生命周期通过 |
 | C 多策略 | 成本/稳定/均衡/分摊/主备及余额偏好、分层防Key数量偏置、预演对比 | 固定快照产生可复核排序/份额；增加Key不扩大站点总份额 |
 | D 成本预算闭环 | 价格/倍率有效快照、预算预占、终结/重启恢复、完整分页与对账 | 并发不超本地预算、未知费用显式、回补不重复统计 |
-| E 客户端与界面 | 三协议约定/受限转换、会话续接、Key/工作台/日志、真实平台联调 | 固定版本Claude Code/Codex/OpenAI客户端与两平台验收 |
+| E 客户端与界面 | 三协议约定/受限转换、会话续接、Key/工作台/日志、Sub2API联调 | 固定版本Claude Code/Codex/OpenAI客户端与Sub2API真实验收；New API不在范围 |
 
 必须覆盖的测试：
 

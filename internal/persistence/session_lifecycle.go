@@ -80,7 +80,14 @@ func (s *Store) PatchSessionCAS(ctx context.Context, id int64, access, oldRefres
 	if userID <= 0 {
 		return ErrManagementIdentity
 	}
-	return s.lifecycleCAS(ctx, id, access, oldRefresh, func(tx *sql.Tx, _ string) error {
+	return s.lifecycleCAS(ctx, id, access, oldRefresh, func(tx *sql.Tx, metadata string) error {
+		var state SessionLifecycle
+		if err := json.Unmarshal([]byte(metadata), &state); err != nil {
+			return err
+		}
+		if state.RefreshRecoveryRequired && !clear && (refresh == nil || *refresh == "" || *refresh == oldRefresh) {
+			return ErrManagementChanged
+		}
 		var bound sql.NullInt64
 		if err := tx.QueryRowContext(ctx, "SELECT upstream_user_id FROM account_sessions WHERE account_id=?", id).Scan(&bound); err != nil {
 			return err

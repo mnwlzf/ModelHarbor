@@ -117,6 +117,9 @@ func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, 
 		return err
 	}
 	defer tx.Rollback()
+	if err = checkBillingEpoch(ctx, tx, t); err != nil {
+		return err
+	}
 	if err = pruneBillingCache(ctx, tx, now); err != nil {
 		return err
 	}
@@ -222,7 +225,7 @@ func cacheBillingRecord(ctx context.Context, tx *sql.Tx, account int64, r domain
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO billing_ledger(account_id,external_id,request_id,model,record,occurred_at,expires_at)
- SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM billing_matches WHERE account_id=? AND external_id=?)
+ SELECT ?,?,?,?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM billing_matches WHERE account_id=? AND external_id=? AND account_epoch=COALESCE((SELECT management_epoch FROM accounts WHERE id=billing_matches.account_id),0))
  ON CONFLICT(account_id,external_id) DO UPDATE SET
  conflicted=CASE WHEN billing_ledger.request_id<>excluded.request_id OR billing_ledger.model<>excluded.model OR (billing_ledger.occurred_at<>0 AND billing_ledger.occurred_at<>excluded.occurred_at) THEN 1 ELSE billing_ledger.conflicted END,
  occurred_at=CASE WHEN billing_ledger.occurred_at=0 THEN excluded.occurred_at ELSE billing_ledger.occurred_at END,
@@ -258,11 +261,11 @@ func (s *Store) MatchCachedBilling(ctx context.Context, now time.Time) error {
 func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *diagnostics.Batch) error {
 	for {
 		rows, err := tx.QueryContext(ctx, `SELECT l.account_id,l.external_id,l.request_id,l.record,p.request_id,p.sequence
- FROM billing_ledger l JOIN billing_pending p ON p.account_id=l.account_id AND p.upstream_id=l.request_id AND p.model=l.model
+ FROM billing_ledger l JOIN billing_pending p ON p.account_id=l.account_id AND p.upstream_id=l.request_id AND p.model=l.model JOIN accounts a ON a.id=l.account_id AND a.management_epoch=p.account_epoch
  WHERE p.status='pending' AND l.expires_at>? AND l.conflicted=0
- AND (SELECT COUNT(*) FROM billing_pending b WHERE b.account_id=l.account_id AND b.upstream_id=l.request_id AND b.model=l.model)=1
+ AND (SELECT COUNT(*) FROM billing_pending b WHERE b.account_id=l.account_id AND b.account_epoch=p.account_epoch AND b.upstream_id=l.request_id AND b.model=l.model)=1
  AND (SELECT COUNT(*) FROM billing_ledger b WHERE b.account_id=l.account_id AND b.request_id=l.request_id AND b.model=l.model)=1
- AND NOT EXISTS(SELECT 1 FROM billing_matches b WHERE (b.account_id=l.account_id AND b.external_id=l.external_id) OR (b.request_id=p.request_id AND b.sequence=p.sequence))
+ AND NOT EXISTS(SELECT 1 FROM billing_matches b WHERE (b.account_id=l.account_id AND b.account_epoch=p.account_epoch AND b.external_id=l.external_id) OR (b.request_id=p.request_id AND b.sequence=p.sequence))
  ORDER BY l.expires_at,l.account_id,l.external_id LIMIT 100`, now.Unix())
 		if err != nil {
 			return err
@@ -304,7 +307,7 @@ func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *di
 			if err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, `INSERT INTO billing_matches(account_id,external_id,request_id,sequence) VALUES(?,?,?,?)`, v.account, v.external, v.id, v.seq); err != nil {
+			if _, err = tx.ExecContext(ctx, `INSERT INTO billing_matches(account_id,external_id,request_id,sequence,account_epoch) VALUES(?,?,?,?,(SELECT management_epoch FROM accounts WHERE id=?))`, v.account, v.external, v.id, v.seq, v.account); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE billing_pending SET status='matched',billing=? WHERE request_id=? AND sequence=?`, string(data), v.id, v.seq); err != nil {
@@ -320,7 +323,7 @@ func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *di
 
 func pruneBillingCache(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM billing_ledger WHERE expires_at<=? OR substr(request_id,1,7)<>'client:'
- OR EXISTS(SELECT 1 FROM billing_matches m WHERE m.account_id=billing_ledger.account_id AND m.external_id=billing_ledger.external_id)`, now.Unix()); err != nil {
+ OR EXISTS(SELECT 1 FROM billing_matches m WHERE m.account_id=billing_ledger.account_id AND m.external_id=billing_ledger.external_id AND m.account_epoch=COALESCE((SELECT management_epoch FROM accounts WHERE id=m.account_id),0))`, now.Unix()); err != nil {
 		return err
 	}
 	// Enforce count and byte bounds inside SQLite; never load the whole cache.

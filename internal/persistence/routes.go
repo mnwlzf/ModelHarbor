@@ -233,8 +233,12 @@ func (s *Store) saveRoute(ctx context.Context, r domain.Route, create bool) (int
 		return 0, err
 	}
 	for i, c := range r.Channels {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO route_channels(route_id,token_id,upstream_model,priority,disabled,position) VALUES(?,?,?,?,?,?)
- ON CONFLICT(route_id,token_id,upstream_model) DO UPDATE SET priority=excluded.priority,disabled=excluded.disabled,position=excluded.position,retired=0`, r.ID, c.TokenID, c.UpstreamModel, c.Priority, c.Disabled, i); err != nil {
+		cid, e := nextIdentity(ctx, tx, "route_channels")
+		if e != nil {
+			return 0, e
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO route_channels(id,route_id,token_id,upstream_model,priority,disabled,position) VALUES(?,?,?,?,?,?,?)
+ ON CONFLICT(route_id,token_id,upstream_model) DO UPDATE SET priority=excluded.priority,disabled=excluded.disabled,position=excluded.position,retired=0`, cid, r.ID, c.TokenID, c.UpstreamModel, c.Priority, c.Disabled, i); err != nil {
 			return 0, err
 		}
 	}

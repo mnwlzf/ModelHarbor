@@ -3,13 +3,13 @@ import {useState} from 'react';
 import {Alert,App,Button,Form,Input,Modal,Select,Space,Table,Tag} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,num,type UpstreamBilling,type BillingSyncAccount} from '../api';
-const labels:Record<string,string>={matched:'已按 ID 对账',pending:'待上游入账',paused:'已暂停',expired:'超出回补期限',unmatchable:'缺少关联 ID',not_queued:'等待排队',not_applicable:'无需对账'};
-const errors:Record<string,string>={management_credential_required:'缺少账号管理凭证',upstream_unauthorized:'管理凭证已失效',upstream_forbidden:'上游拒绝访问',upstream_rate_limited:'上游限流，等待冷却',upstream_unavailable:'上游暂不可用',upstream_response_read_failed:'上游日志读取超时或中断，等待退避重试',upstream_response_too_large:'上游日志页超过大小限制，请缩小分页',upstream_invalid_pagination:'分页结果不完整，等待重查',upstream_defense_or_invalid_response:'上游防护或响应格式异常',upstream_client_request_id_missing:'缺少 X-Client-Request-ID，无法精确对账',upstream_request_id_missing:'上游未返回请求 ID',reconciliation_window_expired:'已超过 7 天自动回补期'};
+const labels:Record<string,string>={matched:'已按 ID 对账',pending:'待上游入账',paused:'已暂停',expired:'超出回补期限',detached:'已隔离，保留历史',unmatchable:'缺少关联 ID',not_queued:'等待排队',not_applicable:'无需对账'};
+const errors:Record<string,string>={management_identity_changed:'管理身份已更换，旧补账已隔离',account_deleted:'账号已删除，保留历史费用',management_credential_required:'缺少账号管理凭证',upstream_unauthorized:'管理凭证已失效',upstream_forbidden:'上游拒绝访问',upstream_rate_limited:'上游限流，等待冷却',upstream_unavailable:'上游暂不可用',upstream_response_read_failed:'上游日志读取超时或中断，等待退避重试',upstream_response_too_large:'上游日志页超过大小限制，请缩小分页',upstream_invalid_pagination:'分页结果不完整，等待重查',upstream_defense_or_invalid_response:'上游防护或响应格式异常',upstream_client_request_id_missing:'缺少 X-Client-Request-ID，无法精确对账',upstream_request_id_missing:'上游未返回请求 ID',reconciliation_window_expired:'已超过 7 天自动回补期'};
 const usd=(v:string)=>v.includes('.')?v.replace(/0+$/,'').replace(/\.$/,''):v;
 const at=(v:string)=>v?new Date(v).toLocaleString():'—';
 export function BillAmount({billing}:{billing?:UpstreamBilling}){
  if(!billing)return <span>等待排队</span>;
- return <span>{billing.actualCostUsd!=null?'$'+usd(billing.actualCostUsd):<Tag color={billing.status==='paused'?'orange':'default'}>{labels[billing.status]||billing.status}</Tag>}{billing.costSource==='quota_derived'&&<Tag>额度换算</Tag>}<div className="muted">{billing.reconcileError&&(errors[billing.reconcileError]||billing.reconcileError)}</div></span>;
+ return <span>{billing.actualCostUsd!=null?'$'+usd(billing.actualCostUsd):<Tag color={billing.status==='matched'?'green':billing.status==='pending'?'blue':billing.status==='paused'||billing.status==='detached'?'orange':'default'}>{labels[billing.status]||billing.status}</Tag>}{billing.costSource==='quota_derived'&&<Tag>额度换算</Tag>}<div className="muted">{billing.reconcileError&&(errors[billing.reconcileError]||billing.reconcileError)}</div></span>;
 }
 export function BillUsage({billing}:{billing:UpstreamBilling}){
  return billing.status==='matched'?<span>普通输入 {num(billing.input)} / 输出 {num(billing.output)} / 缓存读 {num(billing.cacheRead)} / 缓存写 {num(billing.cacheCreation)}<div className="muted">Sub2API 日志实报 · {at(billing.matchedAt)}{billing.listedCostUsd!=null?' · 原价 $'+usd(billing.listedCostUsd):''}</div></span>:<span><BillAmount billing={billing}/>{billing.nextAttemptAt&&<div className="muted">最早下次查询：{at(billing.nextAttemptAt)}</div>}</span>;
@@ -19,7 +19,7 @@ export default function BillingPanel(){
  const[selected,setSelected]=useState<BillingSyncAccount>();const[form]=Form.useForm();const{message}=App.useApp();const client=useQueryClient();
  const options=useMutation({mutationFn:({id,pageSize}:{id:number;pageSize:number})=>api('/accounts/'+id+'/billing-options',{method:'PUT',body:JSON.stringify({pageSize})}),onSuccess:()=>{client.invalidateQueries({queryKey:['billing-sync']});message.success('分页大小已保存，预算与冷却保持生效');},onError:e=>message.error(e.message)});
  const resume=useMutation({mutationFn:(id:number)=>api('/accounts/'+id+'/billing-resume',{method:'POST',body:'{}'}),onSuccess:()=>{client.invalidateQueries({queryKey:['billing-sync']});message.success('已恢复排队；冷却与请求预算仍生效');},onError:e=>message.error(e.message)});
- const credential=useMutation({mutationFn:(v:{accessToken:string})=>api('/accounts/'+selected!.accountId+'/credential',{method:'PUT',body:JSON.stringify(v)}),onSuccess:()=>{form.resetFields();setSelected(undefined);message.success('管理凭证已加密保存，请在列表恢复排队');client.invalidateQueries({queryKey:['billing-sync']});},onError:e=>message.error(e.message)});
+ const credential=useMutation({mutationFn:(v:{accessToken:string})=>api('/accounts/'+selected!.accountId+'/credential',{method:'PUT',body:JSON.stringify(v)}),onSuccess:()=>{form.resetFields();setSelected(undefined);message.success('管理凭证已换绑，旧补账已隔离；请到账号管理重新同步并核验 Key');client.invalidateQueries({queryKey:['billing-sync']});},onError:e=>message.error(e.message)});
  return <Space orientation="vertical" size={16} style={{width:'100%'}}>
  <Alert type="info" showIcon title="低频增量采集，不重复调用模型" description="每5分钟启动一轮，轮内按时间和ID倒序逐页采集；时间、ID同时命中上轮检查点才结束。默认每页20条（可选50/100），页间至少1分钟加抖动，账号12次/小时、同源30次/小时。命中缓存后删除，最多保存24小时。展开账号查看每个模型/日期的页码和检查点；刷新本页只读本地状态。"/>
  <Alert type="warning" showIcon title="防护与错误会停止或延后采集" description="401/403/防护页暂停；429 遵守 Retry-After 且至少冷却 15 分钟。手动恢复不清空预算与冷却。美元实际费用暂不直接冲抵本地记账单位的额度。"/>
@@ -36,6 +36,6 @@ export default function BillingPanel(){
  {title:'操作',render:(_,v)=><Space><Button onClick={()=>{form.resetFields();setSelected(v)}}>管理凭证</Button><Button disabled={!v.paused} loading={resume.isPending} onClick={()=>resume.mutate(v.accountId)}>恢复排队</Button></Space>}
  ]}/>
  <Modal title={selected?.accountName+' · 更新管理凭证'} open={!!selected} onCancel={()=>{form.resetFields();setSelected(undefined)}} onOk={()=>form.submit()} confirmLoading={credential.isPending} destroyOnHidden>
- <Form form={form} layout="vertical" onFinish={v=>credential.mutate(v)}><Alert type="info" title="此处是账号登录 Access Token，不是模型调用 Key" description="凭证只用于上游用户日志读取，保存后不回显；失效时会暂停，不自动尝试其他账号或密钥。"/><Form.Item name="accessToken" label="账号管理 Access Token" rules={[{required:true},{max:8192}]}><Input.Password autoComplete="new-password"/></Form.Item></Form></Modal>
+ <Form form={form} layout="vertical" onFinish={v=>credential.mutate(v)}><Alert type="info" title="此处是账号登录 Access Token，不是模型调用 Key" description="手工更换凭证会清除旧上游 Key 映射与计费确认，隔离未完成补账；已匹配费用保留。更新后请到账号管理重新同步并核验计费，保存后不回显凭证。"/><Form.Item name="accessToken" label="账号管理 Access Token" rules={[{required:true},{max:8192}]}><Input.Password autoComplete="new-password"/></Form.Item></Form></Modal>
  </Space>;
 }

@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"path/filepath"
 	"testing"
@@ -75,6 +76,57 @@ func TestProtocolEvidenceIsFeatureKeyEndpointAndRevisionScoped(t *testing.T) {
 	}
 }
 
+func TestPassiveBusinessEvidenceRequiresMatchingToolResult(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	poolSetup(t, s, token, "chat")
+	snapshot, err := s.ProtocolSnapshot(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now); err != nil {
+		t.Fatal(err)
+	}
+	poolPass(t, s, token, "m", "chat", now)
+	call := BusinessObservation{TokenID: token, KeyID: 91, Model: "m", Client: "chat", Upstream: "chat", Snapshot: snapshot, Features: []string{"tools"}, Calls: []string{"call-1"}, Reasoning: true}
+	if err = s.SaveBusinessObservation(ctx, call, now); err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "tool_roundtrip")
+	if err != nil || e.Status != "unverified" {
+		t.Fatal("tool declaration/call must not prove roundtrip", e, err)
+	}
+	other := call
+	other.KeyID = 92
+	other.Results = []string{"call-1"}
+	other.Calls = nil
+	if err = s.SaveBusinessObservation(ctx, other, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	e, err = s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "tool_roundtrip")
+	if err != nil || e.Status != "unverified" {
+		t.Fatal("result from another downstream key accepted", e, err)
+	}
+	call.Results = []string{"call-1"}
+	call.Calls = nil
+	if err = s.SaveBusinessObservation(ctx, call, now.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	e, err = s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "tool_roundtrip")
+	if err != nil || e.Status != "passed" {
+		t.Fatal("matched call/result not observed", e, err)
+	}
+	e, err = s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "reasoning_tools")
+	if err != nil || e.Status != "passed" {
+		t.Fatal("reasoning tool closure not recorded", e, err)
+	}
+	var stored string
+	if err = s.DB.QueryRow(`SELECT call_hash FROM passive_tool_calls LIMIT 1`).Scan(&stored); err != sql.ErrNoRows || stored == "call-1" {
+		t.Fatal("raw tool identity persisted", stored, err)
+	}
+}
+
 func TestProtocolMigrationFrom12IsRepeatableAndKeepsOldBasicEvidence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "upgrade.db")
 	vault, _ := secure.New(make([]byte, 32))
@@ -120,7 +172,7 @@ func TestProtocolMigrationFrom12IsRepeatableAndKeepsOldBasicEvidence(t *testing.
 			t.Fatal("migration invented capability or enabled paid profile", status)
 		}
 		var version int
-		if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 14 {
+		if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 16 {
 			t.Fatal(version, err)
 		}
 		s.DB.Close()

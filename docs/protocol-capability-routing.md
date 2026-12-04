@@ -52,8 +52,8 @@
 
 - 明文思考仅在 Chat `reasoning_content`、无签名 Messages `thinking` 与 Responses `summary_text`之间受限转换；签名/加密思考和 Gemini thought 转换明确拒绝，reasoning_effort/thinking budget不改写。真实flash实测待完成。
 - Responses POST `store=true`需路由显式开启，并建立下游Key隔离的平台 response ID；后续请求复核route/Key/模型/来源权限，固定原Token和原生Responses，不跨来源重放。ready会话保留1小时、生成中5分钟，每Key最多1000条/全局10000条；满额显式失败。断流删除未完成映射，上游状态本身无法撤回，可能保留至上游TTL。WebSocket/background/conversation/files及encrypted reasoning仍拒绝。
-- 多模态、服务端原生工具、结构化输出、并行工具的专属验证，以及业务请求被动积累能力证据尚未实现。
-- 固定版本Claude Code/Codex/OpenAI客户端、真实Sub2API/New API与浏览器交互验收另列，不能用本地模拟通过代替。
+- 多模态、服务端原生工具、结构化输出、并行工具的专属验证尚未实现。业务请求被动证据和思考工具两阶段专项验证已有实现，规则见[账号隔离与路由闭环](account-isolation-routing-closure.md)；真实客户端和上游验证仍单列。
+- 固定版本Claude Code/Codex/OpenAI客户端、真实Sub2API与浏览器交互验收另列，不能用本地模拟通过代替；New API移出当前开发与验收范围。
 
 ## 本轮验证
 

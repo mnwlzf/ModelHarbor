@@ -41,6 +41,9 @@ func (w *Worker) Run(ctx context.Context) {
 	}
 }
 func (w *Worker) Tick(ctx context.Context, now time.Time) error {
+	if err := w.Store.PruneProtocolContexts(ctx, now); err != nil {
+		return err
+	}
 	if err := w.Store.ReconcileModelPools(ctx, now); err != nil {
 		return err
 	}
@@ -99,7 +102,7 @@ func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork
 	}
 	ctx = diagnostics.WithLogger(ctx, w.Logger, "token_id", id, "visit_id", job.VisitID, "site_id", site.ID, "model", job.Model, "upstream_protocol", job.Protocol, "client_protocol", job.ClientProtocol, "feature", job.Feature)
 	start := time.Now()
-	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.work_started", "config_version", job.Version, "catalog_version", job.CatalogVersion, "daily_probe_limit", job.Config.ProbeDailyLimit, "probe_profile", job.Config.ProbeProfile)
+	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.work_started", "config_version", job.Version, "catalog_version", job.CatalogVersion, "daily_probe_limit", job.Config.ProbeDailyLimit, "probe_profile", job.Config.ProbeProfile, "recovery", len(job.Recovery) > 0, "recovery_scope_count", len(job.Recovery))
 	defer func() {
 		level := slog.LevelDebug
 		if workErr != nil {
@@ -186,7 +189,7 @@ func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork
 		diagnostics.Log(ctx, slog.LevelWarn, "model_pool.work_discarded", "reason", "source_or_model_changed")
 		return nil
 	}
-	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.probe_completed", "status", status, "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs, "error_code", code, "persisted", err == nil, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output, "billing_ref", diagnostics.Ref(domain.Sub2APIBillingRequestID(result.UpstreamClientID)))
+	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.probe_completed", "status", status, "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs, "error_code", code, "persisted", err == nil, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output, "billing_ref", diagnostics.Ref(domain.Sub2APIBillingRequestID(result.UpstreamClientID)), "recovery", len(job.Recovery) > 0, "recovery_scope_count", len(job.Recovery))
 	if err == nil && status != "passed" {
 		return w.Store.PoolWorkFailed(ctx, job, code, now, result.RetryAfter)
 	}

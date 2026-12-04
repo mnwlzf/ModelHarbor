@@ -127,6 +127,7 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	if streamErr == nil && ctx.Err() == nil {
 		result.Status = "succeeded"
 		result.Code = ""
+		result.Observed = replyEvidence(translator.Response, true)
 		return result
 	}
 	if ctx.Err() == context.Canceled {

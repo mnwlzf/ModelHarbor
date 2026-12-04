@@ -160,6 +160,7 @@ type RequestAttemptSummary struct {
 }
 
 type ProxyAttempt struct {
+	ManagementEpoch         int64           `json:"managementEpoch"`
 	UpstreamProtocol        string          `json:"upstreamProtocol"`
 	RequestID               string          `json:"requestId"`
 	Sequence                int             `json:"sequence"`

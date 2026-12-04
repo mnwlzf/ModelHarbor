@@ -186,13 +186,25 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 		cfg.Channels = []domain.ChannelGatewaySettings{}
 		desired := map[int64]bool{}
 		for _, src := range pools[name] {
-			if _, err = tx.ExecContext(ctx, `INSERT INTO route_channels(route_id,token_id,upstream_model,priority,auto_managed) VALUES(?,?,?,0,1) ON CONFLICT(route_id,token_id,upstream_model) DO UPDATE SET retired=CASE WHEN auto_managed=1 THEN 0 ELSE retired END`, id, src.token, name); err != nil {
-				return err
-			}
 			var cid int64
 			var auto bool
-			if err = tx.QueryRowContext(ctx, `SELECT id,auto_managed FROM route_channels WHERE route_id=? AND token_id=? AND upstream_model=?`, id, src.token, name).Scan(&cid, &auto); err != nil {
+			err = tx.QueryRowContext(ctx, `SELECT id,auto_managed FROM route_channels WHERE route_id=? AND token_id=? AND upstream_model=?`, id, src.token, name).Scan(&cid, &auto)
+			if errors.Is(err, sql.ErrNoRows) {
+				cid, err = nextIdentity(ctx, tx, "route_channels")
+				if err != nil {
+					return err
+				}
+				_, err = tx.ExecContext(ctx, `INSERT INTO route_channels(id,route_id,token_id,upstream_model,priority,auto_managed) VALUES(?,?,?, ?,0,1)`, cid, id, src.token, name)
+				if err != nil {
+					return err
+				}
+				auto = true
+			} else if err != nil {
 				return err
+			} else if auto {
+				if _, err = tx.ExecContext(ctx, `UPDATE route_channels SET retired=0 WHERE id=?`, cid); err != nil {
+					return err
+				}
 			}
 			if !auto {
 				continue

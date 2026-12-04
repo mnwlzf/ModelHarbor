@@ -107,7 +107,7 @@ func TestManagementMigrationFromV4(t *testing.T) {
 	}
 	defer reopened.DB.Close()
 	var version int
-	if err = reopened.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 14 {
+	if err = reopened.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 16 {
 		t.Fatalf("version=%d err=%v", version, err)
 	}
 	state, err := reopened.ManagementState(context.Background(), a)
@@ -286,6 +286,10 @@ func TestManagementCredentialRotationClearsSnapshotAndRejectsOldWorker(t *testin
 	state, err := s.ManagementState(ctx, id)
 	if err != nil || state.Snapshot != nil {
 		t.Fatalf("rotation retained snapshot: %+v %v", state, err)
+	}
+	var bound int64
+	if err = s.DB.QueryRow(`SELECT upstream_id FROM account_tokens WHERE account_id=?`, id).Scan(&bound); err != nil || bound != 0 {
+		t.Fatalf("old upstream identity retained after credential rebind: %d %v", bound, err)
 	}
 	if err = s.SaveManagementSnapshot(ctx, id, snap, management); !errors.Is(err, ErrManagementChanged) {
 		t.Fatalf("stale sync accepted: %v", err)

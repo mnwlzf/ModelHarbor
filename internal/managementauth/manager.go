@@ -9,7 +9,6 @@ import (
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
-	"sync"
 	"time"
 )
 
@@ -24,27 +23,13 @@ const RefreshLead = 120 * time.Second
 type Manager struct {
 	Logger *slog.Logger
 	Store  *persistence.Store
-	mu     sync.Mutex
-	locks  map[int64]chan struct{}
 }
 
 func New(store *persistence.Store) *Manager {
-	return &Manager{Store: store, locks: map[int64]chan struct{}{}}
+	return &Manager{Store: store}
 }
 func (m *Manager) lock(ctx context.Context, id int64) (func(), error) {
-	m.mu.Lock()
-	ch := m.locks[id]
-	if ch == nil {
-		ch = make(chan struct{}, 1)
-		m.locks[id] = ch
-	}
-	m.mu.Unlock()
-	select {
-	case ch <- struct{}{}:
-		return func() { <-ch }, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
+	return m.Store.LockAccount(ctx, id)
 }
 func (m *Manager) load(ctx context.Context, id int64) (domain.Site, string, persistence.AccountSession, error) {
 	site, account, access, err := m.Store.AccountConnection(ctx, id)
@@ -65,7 +50,7 @@ func (m *Manager) load(ctx context.Context, id int64) (domain.Site, string, pers
 	return site, access, state, err
 }
 func due(s persistence.AccountSession, now time.Time) bool {
-	return s.HasRefreshToken && s.UpstreamUserID != nil && (s.TokenExpiresAt == nil || *s.TokenExpiresAt <= now.Add(RefreshLead).UnixMilli())
+	return !s.RefreshRecoveryRequired && s.HasRefreshToken && s.UpstreamUserID != nil && (s.TokenExpiresAt == nil || *s.TokenExpiresAt <= now.Add(RefreshLead).UnixMilli())
 }
 func backingOff(s persistence.AccountSession) bool {
 	return s.RefreshRetryAt != nil && *s.RefreshRetryAt > time.Now().UnixMilli()
@@ -113,7 +98,7 @@ func (m *Manager) do(ctx context.Context, id int64, fn func(domain.Site, string)
 		return err
 	}
 	state, _ = m.Store.AccountSession(ctx, id)
-	if !state.HasRefreshToken || state.UpstreamUserID == nil || attempted || backingOff(state) {
+	if state.RefreshRecoveryRequired || !state.HasRefreshToken || state.UpstreamUserID == nil || attempted || backingOff(state) {
 		diagnostics.Log(ctx, slog.LevelWarn, "management.reauthentication_required", "account_id", id, "has_refresh", state.HasRefreshToken, "refresh_attempted", attempted, "backoff", backingOff(state))
 		state.AccessState = "rejected"
 		if !state.HasRefreshToken {
@@ -170,7 +155,7 @@ func (m *Manager) refresh(ctx context.Context, id int64, site domain.Site, acces
 		}
 		diagnostics.Log(ctx, level, "management.refresh_finished", "account_id", id, "site_id", site.ID, "stage", stage, "succeeded", resultErr == nil, "error_class", diagnostics.ErrorClass(resultErr), "duration_ms", time.Since(start).Milliseconds(), "failures", state.RefreshFailCount, "retry_at", state.RefreshRetryAt)
 	}()
-	if !state.HasRefreshToken || state.UpstreamUserID == nil {
+	if state.RefreshRecoveryRequired || !state.HasRefreshToken || state.UpstreamUserID == nil {
 		return "", ErrReauthRequired
 	}
 	if backingOff(state) {
@@ -178,10 +163,13 @@ func (m *Manager) refresh(ctx context.Context, id int64, site domain.Site, acces
 	}
 	now := time.Now()
 	state.LastRefreshAttemptAt = now.UTC().Format(time.RFC3339Nano)
+	// Durable intent survives a crash after the provider consumes the token.
+	state.RefreshRecoveryRequired = true
 	if err := m.Store.SaveSessionLifecycleCAS(ctx, id, access, state.RefreshToken, state.SessionLifecycle); err != nil {
 		return "", err
 	}
 	fail := func(code string) error {
+		state.RefreshRecoveryRequired = false
 		state.RefreshFailCount++
 		if state.RefreshFailCount > 1000 {
 			state.RefreshFailCount = 1000
@@ -205,15 +193,18 @@ func (m *Manager) refresh(ctx context.Context, id int64, site domain.Site, acces
 	stage = "refresh_access"
 	next, err := platform.RefreshSub2APISession(ctx, site, state.RefreshToken)
 	if err != nil {
+		if errors.Is(err, platform.ErrSessionOutcomeUnknown) {
+			return "", ErrReauthRequired
+		}
 		return "", fail("refresh_failed")
 	}
 	stage = "verify_identity"
 	profile, err := platform.VerifySub2APISession(ctx, site, next.AccessToken)
 	if err != nil {
-		return "", fail("refresh_failed")
+		return "", ErrReauthRequired
 	}
 	if profile.ID != *state.UpstreamUserID {
-		return "", fail("refresh_identity_changed")
+		return "", ErrReauthRequired
 	}
 	expiry := time.Now().Add(time.Duration(next.ExpiresIn) * time.Second).UnixMilli()
 	stage = "commit_session"

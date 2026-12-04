@@ -22,6 +22,7 @@ import (
 )
 
 type RelayResult struct {
+	Observed         observedReply
 	DiagnosticCode   string
 	Committed        bool
 	Status           string
@@ -269,6 +270,12 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	}
 	result.Status = "succeeded"
 	result.Code = ""
+	var canonical protocolpkg.Obj
+	if json.Unmarshal(body, &canonical) == nil {
+		if reply, e := protocolpkg.DecodeResponse(protocol, canonical); e == nil {
+			result.Observed = replyEvidence(reply, false)
+		}
+	}
 	return result
 }
 
@@ -315,6 +322,10 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	failure := "missing_terminal"
 	event := []string{}
 	var received int64
+	// Feature parsing is observational: unsupported extensions must not change
+	// native forwarding. Bound its retained content independently from the wire.
+	observer := protocolpkg.NewStream(protocol, protocol, publicModel)
+	observationOK := true
 	defer func() {
 		level := slog.LevelDebug
 		if result.Status != "succeeded" {
@@ -339,6 +350,19 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			}
 		}
 		data := strings.Join(dataLines, "\n")
+		if observationOK && len(dataLines) > 0 {
+			if _, err := observer.Push(data, eventType); err != nil {
+				observationOK = false
+			}
+			observedBytes := len(observer.Response.Text) + len(observer.Response.Reasoning)
+			for _, call := range observer.Response.Calls {
+				observedBytes += len(call.Arguments) + len(call.ID) + len(call.Name)
+			}
+			if observedBytes > 65536 || len(observer.Response.Calls) > 64 {
+				observationOK = false
+				observer.Response = protocolpkg.Response{}
+			}
+		}
 		stage = "parse_event"
 		if len(dataLines) > 0 {
 			frames++
@@ -473,6 +497,11 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	if terminal && recognized && !streamError && scanner.Err() == nil && ctx.Err() == nil && received <= 128*1024*1024 {
 		result.Status = "succeeded"
 		result.Code = ""
+		if observationOK {
+			if _, err := observer.End(); err == nil {
+				result.Observed = replyEvidence(observer.Response, true)
+			}
+		}
 		return result
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {

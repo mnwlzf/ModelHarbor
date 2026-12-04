@@ -118,7 +118,11 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 			w.Auth = managementauth.New(w.Store)
 		}
 		var page platform.Sub2APIUsagePage
+		var commitErr error
 		err = w.Auth.DoOnce(pageCtx, t.AccountID, func(site domain.Site, access string) error {
+			if e := w.Store.CheckBillingIdentity(pageCtx, t); e != nil {
+				return e
+			}
 			client := platform.SiteClient(site, w.Client)
 			defer client.CloseIdleConnections()
 			var fetchErr error
@@ -127,9 +131,20 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 			if errors.As(fetchErr, &usageErr) && usageErr.Code == "upstream_unauthorized" {
 				return platform.ErrManagementUnauthorized
 			}
-			return fetchErr
+			if fetchErr != nil {
+				return fetchErr
+			}
+			commitErr = w.Store.ApplyBillingPage(pageCtx, t, page.Records, page.Total, now)
+			return commitErr
 		})
 		if err != nil {
+			if errors.Is(err, persistence.ErrManagementChanged) {
+				continue
+			}
+			if commitErr != nil {
+				diagnostics.Log(pageCtx, slog.LevelError, "billing.page_commit_failed", "records", len(page.Records), "total", page.Total, "error_class", diagnostics.ErrorClass(commitErr))
+				return commitErr
+			}
 			failure := &platform.UsageFetchError{Code: "upstream_unavailable", Retry: 5 * time.Minute}
 			_ = errors.As(err, &failure)
 			if errors.Is(err, managementauth.ErrRefreshedDeferred) {
@@ -148,12 +163,6 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 				w.Logger.Warn("billing.page_failed", "read_id", readID, "account_id", t.AccountID, "model", t.Model, "day", t.Day, "page", t.Page, "error_code", failure.Code, "retry_after_seconds", int64(failure.Retry.Seconds()), "paused", failure.Pause, "elapsed_ms", time.Since(started).Milliseconds())
 			}
 			continue
-		}
-		if err = w.Store.ApplyBillingPage(pageCtx, t, page.Records, page.Total, now); err != nil {
-			if w.Logger != nil {
-				w.Logger.Error("billing.page_commit_failed", "read_id", readID, "account_id", t.AccountID, "model", t.Model, "day", t.Day, "page", t.Page, "records", len(page.Records), "total", page.Total, "error_class", diagnostics.ErrorClass(err))
-			}
-			return err
 		}
 		if w.Logger == nil {
 			continue

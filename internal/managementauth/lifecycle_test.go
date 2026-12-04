@@ -23,7 +23,7 @@ func TestLifecycleFallbackBackoffAndSuccess(t *testing.T) {
 		if r.URL.Path == "/api/v1/auth/refresh" {
 			refreshes.Add(1)
 			if fail.Load() {
-				w.WriteHeader(503)
+				w.WriteHeader(429)
 				return
 			}
 			w.Write([]byte(`{"code":0,"data":{"access_token":"new-access","refresh_token":"new-refresh","expires_in":3600,"token_type":"Bearer"}}`))

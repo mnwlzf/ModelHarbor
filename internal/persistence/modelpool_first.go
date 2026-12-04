@@ -61,6 +61,11 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	if status != "pending" || expires <= now.Unix() || credential != w.SealedKey || w.SealedKey == "" || !active || !w.Config.Enabled || lease > now.Unix() || next > now.Unix() {
 		return w, false, nil
 	}
+	if reason, e := upstreamStatusReason(ctx, tx, token, now); e != nil {
+		return w, false, e
+	} else if reason != "" {
+		return w, false, nil
+	}
 	var gate, originLease int64
 	err = tx.QueryRowContext(ctx, `SELECT next_at,lease_until FROM model_pool_first_gates WHERE origin=?`, origin).Scan(&gate, &originLease)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -119,6 +124,11 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 		}
 		if w.Model == "" {
 			return finish()
+		}
+		if _, blocked, e := recoveryScopes(ctx, tx, w, now); e != nil {
+			return w, false, e
+		} else if blocked {
+			return w, false, nil
 		}
 		kind = "first_probe"
 		if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_first_attempts(token_id,model,protocol) VALUES(?,?,?)`, token, w.Model, w.Protocol); err != nil {

@@ -3,6 +3,7 @@ package platform
 import (
 	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+	"modelharbor/internal/jsonsafe"
 )
 
 // KeyPatch is a partial Sub2API key update. Nil fields are omitted so unrelated
@@ -23,6 +25,23 @@ type KeyPatch struct {
 	Status    *string
 	Quota     *float64
 	ExpiresAt *string
+}
+
+// VerifySub2APIKeyIdentity checks the actual secret immediately before a write;
+// numeric key IDs alone are not an ownership proof after management rebinding.
+func VerifySub2APIKeyIdentity(ctx context.Context, site domain.Site, access string, id int64, secret string) error {
+	raw, err := sub2apiKeyRequest(ctx, site, access, http.MethodGet, "/api/v1/keys/"+strconv.FormatInt(id, 10), nil)
+	if err != nil {
+		return err
+	}
+	var key struct {
+		ID  int64  `json:"id"`
+		Key string `json:"key"`
+	}
+	if jsonsafe.Unmarshal(raw, &key) != nil || key.ID != id || secret == "" || subtle.ConstantTimeCompare([]byte(key.Key), []byte(secret)) != 1 {
+		return errors.New("upstream key identity mismatch")
+	}
+	return nil
 }
 
 func (p KeyPatch) validate() error {

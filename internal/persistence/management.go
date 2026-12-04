@@ -142,6 +142,11 @@ func (s *Store) UpdateSiteDetails(ctx context.Context, id int64, name, base stri
 }
 
 func (s *Store) UpdateAccountDetails(ctx context.Context, id int64, name string, management *string) error {
+	unlock, err := s.LockAccount(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -150,6 +155,11 @@ func (s *Store) UpdateAccountDetails(ctx context.Context, id int64, name string,
 	var encrypted string
 	if err = tx.QueryRowContext(ctx, `SELECT credential FROM accounts WHERE id=?`, id).Scan(&encrypted); err != nil {
 		return err
+	}
+	if name == "" {
+		if err = tx.QueryRowContext(ctx, `SELECT name FROM accounts WHERE id=?`, id).Scan(&name); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE accounts SET name=? WHERE id=?`, name, id); err != nil {
 		return err
@@ -167,13 +177,23 @@ func (s *Store) UpdateAccountDetails(ctx context.Context, id int64, name string,
 			if err != nil {
 				return err
 			}
-			if _, err = tx.ExecContext(ctx, `UPDATE accounts SET credential=? WHERE id=?`, encrypted, id); err != nil {
+			if _, err = tx.ExecContext(ctx, `UPDATE accounts SET credential=?,management_epoch=management_epoch+1 WHERE id=?`, encrypted, id); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE account_management SET snapshot='',last_attempt_at='',last_error='' WHERE account_id=?`, id); err != nil {
 				return err
 			}
 			if _, err = tx.ExecContext(ctx, `DELETE FROM account_sessions WHERE account_id=?`, id); err != nil {
+				return err
+			}
+			// A new management identity must never inherit the old user's key IDs.
+			if _, err = tx.ExecContext(ctx, `UPDATE account_tokens SET upstream_id=0 WHERE account_id=?`, id); err != nil {
+				return err
+			}
+			if _, err = tx.ExecContext(ctx, `UPDATE token_gateway_settings SET settings=json_set(settings,'$.billingMode','unknown','$.billingSource','management_identity_changed') WHERE token_id IN (SELECT id FROM account_tokens WHERE account_id=?)`, id); err != nil {
+				return err
+			}
+			if err = detachAccountBilling(ctx, tx, id, "management_identity_changed"); err != nil {
 				return err
 			}
 		}
@@ -281,12 +301,11 @@ func (s *Store) SaveManagementSnapshot(ctx context.Context, id int64, snapshot d
 			for suffix := 1; names[name]; suffix++ {
 				name = fmt.Sprintf("%s (同步 %d)", base, suffix)
 			}
-			res, e := tx.ExecContext(ctx, `INSERT INTO account_tokens(account_id,name,credential,enabled,is_default,upstream_id) VALUES(?,?,'',1,0,?)`, id, name, key.ID)
+			tokenID, e := nextIdentity(ctx, tx, "account_tokens")
 			if e != nil {
 				return e
 			}
-			tokenID, e := res.LastInsertId()
-			if e != nil {
+			if _, e = tx.ExecContext(ctx, `INSERT INTO account_tokens(id,account_id,name,credential,enabled,is_default,upstream_id) VALUES(?,?,?,'',1,0,?)`, tokenID, id, name, key.ID); e != nil {
 				return e
 			}
 			cipher, e := s.Vault.Seal(key.Secret, fmt.Sprintf("token:%d", tokenID))

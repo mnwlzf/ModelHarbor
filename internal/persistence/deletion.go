@@ -23,12 +23,33 @@ type DeletionSummary struct {
 // that referenced them. Empty managed pools retain their identity and enabled
 // preference so verified replacement sources can rejoin. No upstream API is called.
 func (s *Store) DeleteAccountCascade(ctx context.Context, accountID int64) (DeletionSummary, error) {
+	unlock, err := s.LockAccount(ctx, accountID)
+	if err != nil {
+		return DeletionSummary{}, err
+	}
+	defer unlock()
 	return s.deleteCascade(ctx, `id=?`, []any{accountID}, "")
 }
 
 // DeleteSiteCascade removes a site with all of its accounts and keys, then
 // rebuilds the affected routes the same way.
 func (s *Store) DeleteSiteCascade(ctx context.Context, siteID int64) (DeletionSummary, error) {
+	unlock, err := s.LockAccount(ctx, -siteID)
+	if err != nil {
+		return DeletionSummary{}, err
+	}
+	defer unlock()
+	accounts, err := s.Accounts(ctx, siteID)
+	if err != nil {
+		return DeletionSummary{}, err
+	}
+	for _, account := range accounts {
+		unlock, e := s.LockAccount(ctx, account.ID)
+		if e != nil {
+			return DeletionSummary{}, e
+		}
+		defer unlock()
+	}
 	return s.deleteCascade(ctx, `site_id=?`, []any{siteID}, `site`)
 }
 
@@ -53,6 +74,32 @@ func (s *Store) deleteCascade(ctx context.Context, accountWhere string, args []a
 	}
 	accountIDs := `SELECT id FROM accounts WHERE ` + accountWhere
 	tokenIDs := `SELECT id FROM account_tokens WHERE account_id IN (` + accountIDs + `)`
+	accountRows, err := tx.QueryContext(ctx, accountIDs, args...)
+	if err != nil {
+		return summary, err
+	}
+	ids := []int64{}
+	for accountRows.Next() {
+		var id int64
+		if err = accountRows.Scan(&id); err != nil {
+			accountRows.Close()
+			return summary, err
+		}
+		ids = append(ids, id)
+	}
+	err = accountRows.Err()
+	accountRows.Close()
+	if err != nil {
+		return summary, err
+	}
+	for _, id := range ids {
+		if err = detachAccountBilling(ctx, tx, id, "account_deleted"); err != nil {
+			return summary, err
+		}
+		if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=?`, fmt.Sprintf("account:%d", id)); err != nil {
+			return summary, err
+		}
+	}
 
 	type channelRef struct {
 		id      int64
@@ -80,6 +127,9 @@ func (s *Store) deleteCascade(ctx context.Context, accountWhere string, args []a
 	removedByRoute := map[int64][]int64{}
 	for _, ref := range refs {
 		removedByRoute[ref.routeID] = append(removedByRoute[ref.routeID], ref.id)
+		if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=?`, fmt.Sprintf("channel:%d", ref.id)); err != nil {
+			return summary, err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM route_channels WHERE token_id IN (`+tokenIDs+`)`, args...); err != nil {
 		return summary, err
@@ -112,9 +162,7 @@ func (s *Store) deleteCascade(ctx context.Context, accountWhere string, args []a
 				return summary, err
 			}
 		}
-		if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_cooldown_resets WHERE route_id=? OR channel_id IN (`+placeholders(len(removed))+`)`, append([]any{routeID}, anySlice(removed)...)...); err != nil {
-			return summary, err
-		}
+		// Preserve immutable reset audit rows with their original IDs.
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope IN (SELECT 'token:'||id FROM account_tokens WHERE account_id IN (`+accountIDs+`))`, args...); err != nil {
 		return summary, err
@@ -123,7 +171,6 @@ func (s *Store) deleteCascade(ctx context.Context, accountWhere string, args []a
 	for _, stmt := range []string{
 		`DELETE FROM billing_options WHERE account_id IN (` + accountIDs + `)`,
 		`DELETE FROM billing_tasks WHERE account_id IN (` + accountIDs + `)`,
-		`DELETE FROM billing_reads WHERE account_id IN (` + accountIDs + `)`,
 	} {
 		if _, err = tx.ExecContext(ctx, stmt, args...); err != nil {
 			return summary, err

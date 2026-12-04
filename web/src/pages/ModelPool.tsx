@@ -14,7 +14,7 @@ export default function ModelPool({tokenId,onDirtyChange}:{tokenId:number;onDirt
  const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`,{method:'PUT',body:JSON.stringify({...v,enableNew:true})}),onSuccess:data=>{client.setQueryData(key,data);setEdit(false);client.invalidateQueries({queryKey:['routes']});client.invalidateQueries({queryKey:['model-pools']});message.success('模型池配置已保存');},onError:e=>message.error(e.message)});
  const cfg=q.data?.config;
  return <Card title="此 Key 的自动维护与探测" size="small" extra={<Button size="small" onClick={()=>q.refetch()} disabled={editing} loading={q.isFetching}>刷新状态</Button>}>
-  <Alert type="warning" showIcon title="基础对话通过不代表编程工具或完整客户端兼容；真实验证会消耗余额" description="基础探测最多输出 32 Token；编程验证每项独立请求、最多输出 256 Token，工具调用与回传分次执行。所有请求共用同源约 1 分钟间隔、每小时 30 次和每日次数上限。默认不增加验证项目；思考和状态续接仍未验收。"/>
+  <Alert type="warning" showIcon title="基础对话通过不代表编程工具或完整客户端兼容；真实验证会消耗余额" description="开启真实探测后也会在冷却结束后执行受限恢复验证，成功后才重新参与路由。基础探测最多输出 32 Token；编程验证每项最多输出 256 Token，工具调用与回传分次执行。常规复测、恢复和高级验证共用同源分钟间隔、每小时30次及每日次数上限；新导入Key的首次探测使用独立一次性队列。真实客户端验收仍待完成。"/>
   <Alert type="info" showIcon title="新发现模型默认启用" description="目录刷新保留手动禁用名单；新模型无需额外启用开关。只有开启自动维护与真实探测，才会按所选协议、间隔和次数上限执行付费探测；进入模型池仍需满足有效探测等条件。"/>
   {q.error&&<Alert type="error" title={q.error.message}/>}
   {cfg&&<>
@@ -29,7 +29,7 @@ export default function ModelPool({tokenId,onDirtyChange}:{tokenId:number;onDirt
     <Space wrap><Form.Item name="enabled" label="自动维护模型池" valuePropName="checked"><Switch/></Form.Item><Form.Item name="autoProbe" label="真实探测（消耗余额）" valuePropName="checked"><Switch/></Form.Item></Space>
     <Form.Item name="protocols" label="需要验证的协议" rules={[{required:true,type:'array',min:1}]}><Select mode="multiple" options={protocolOptions}/></Form.Item>
     <Form.Item name="probeProfile" label="验证范围" extra="编程验证逐项验证流式、工具调用、工具回传和流式工具；不会一次并发发送。"><Select options={[{value:'basic',label:'基础对话（保留现有低成本探测）'},{value:'coding',label:'编程工具验证（增加付费请求）'}]}/></Form.Item>
-    <Form.Item name="probeReasoning" label="额外验证可见思考与流式思考（增加付费请求）" valuePropName="checked" extra="仅编程验证生效。每条非Gemini协议链额外两次请求；实际返回明文思考才通过，不代表签名或加密思考支持。"><Switch/></Form.Item>
+    <Form.Item name="probeReasoning" label="额外验证可见思考、流式思考与思考工具闭环（增加付费请求）" valuePropName="checked" extra="仅编程验证生效。每条非Gemini协议链额外四次请求，含工具生成与回传两次独立访问；实际返回明文思考并完成闭环才通过。仅固定测试上下文加密暂存30分钟，成功即清理，不保存业务思考正文。"><Switch/></Form.Item>
     <Form.Item name="probeContinuation" label="额外验证 Responses 会话续接（增加付费请求）" valuePropName="checked" extra="仅编程验证、原生 Responses 生效。分两次访问验证记忆与续接，计入同源限速和每日次数；通过后仍须在模型入口开启会话续接。"><Switch/></Form.Item>
     <Form.Item name="probeClientProtocols" label="额外验证的客户端协议" extra="仅编程验证使用。留空只验证原生链路；选择后增加客户端→上游→客户端的转换链验证，按所选上游协议逐项消耗次数。"><Select mode="multiple" allowClear options={protocolOptions}/></Form.Item>
     <div className="form-two"><Form.Item name="refreshMinutes" label="目录刷新间隔（分钟）" rules={[{required:true}]}><InputNumber min={5} max={1440} precision={0}/></Form.Item><Form.Item name="probeDailyLimit" label="每日真实探测次数上限" rules={[{required:true}]}><InputNumber min={1} max={100} precision={0}/></Form.Item></div>

@@ -13,20 +13,21 @@ import (
 )
 
 type PoolSourceSummary struct {
-	SiteID       int64  `json:"siteId"`
-	AccountID    int64  `json:"accountId"`
-	TokenID      int64  `json:"tokenId"`
-	TokenName    string `json:"tokenName"`
-	SiteName     string `json:"siteName"`
-	AccountName  string `json:"accountName"`
-	Active       bool   `json:"active"`
-	HasKey       bool   `json:"hasKey"`
-	Enabled      bool   `json:"enabled"`
-	AutoProbe    bool   `json:"autoProbe"`
-	BillingReady bool   `json:"billingReady"`
-	ModelCount   int    `json:"modelCount"`
-	LastRefresh  string `json:"lastRefresh"`
-	LastError    string `json:"lastError"`
+	SiteID        int64  `json:"siteId"`
+	AccountID     int64  `json:"accountId"`
+	TokenID       int64  `json:"tokenId"`
+	TokenName     string `json:"tokenName"`
+	SiteName      string `json:"siteName"`
+	AccountName   string `json:"accountName"`
+	Active        bool   `json:"active"`
+	HasKey        bool   `json:"hasKey"`
+	Enabled       bool   `json:"enabled"`
+	AutoProbe     bool   `json:"autoProbe"`
+	BillingReady  bool   `json:"billingReady"`
+	RuntimeReason string `json:"runtimeReason"`
+	ModelCount    int    `json:"modelCount"`
+	LastRefresh   string `json:"lastRefresh"`
+	LastError     string `json:"lastError"`
 }
 type PoolSourceModel struct {
 	TokenID   int64                   `json:"tokenId"`
@@ -113,6 +114,13 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 	rows.Close()
 	if err != nil {
 		return out, err
+	}
+	for i := range out.Sources {
+		reason, e := upstreamStatusReason(ctx, tx, out.Sources[i].TokenID, now)
+		if e != nil {
+			return out, e
+		}
+		out.Sources[i].RuntimeReason = reason
 	}
 	const names = `WITH names AS (SELECT name FROM token_models UNION SELECT name FROM routes WHERE managed=1 AND deleted_at='') `
 	if err = tx.QueryRowContext(ctx, names+`SELECT COUNT(*) FROM names WHERE instr(lower(name),lower(?))>0`, search).Scan(&out.Total); err != nil {
@@ -284,6 +292,19 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 			}
 			ready := false
 			for k := range source.Protocols {
+				if src.RuntimeReason != "" {
+					source.Protocols[k].RouteState = src.RuntimeReason
+				} else if source.Protocols[k].RouteState == "ready" {
+					scopes, blocked, e := recoveryScopes(ctx, tx, PoolWork{TokenID: source.TokenID, Model: m.Name}, now)
+					if e != nil {
+						return out, e
+					}
+					if blocked {
+						source.Protocols[k].RouteState = "upstream_cooldown"
+					} else if cfg.Enabled && cfg.AutoProbe && len(scopes) > 0 {
+						source.Protocols[k].RouteState = "upstream_recovery_pending"
+					}
+				}
 				attachPoolCapabilities(&source.Protocols[k], view, now)
 				p := source.Protocols[k]
 				switch p.RouteState {

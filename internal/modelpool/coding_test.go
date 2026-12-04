@@ -151,12 +151,21 @@ func TestCodingProbesAreGatedAndVerifyConvertedToolRoundtrip(t *testing.T) {
 	_, secret, err := store.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "client", FollowModelPool: true, MaxRpm: 30, MaxInflight: 2})
 	must(err)
 	engine := gateway.New(store)
+	// Scheduler fixtures above advance a synthetic clock. Make this one prior
+	// proof older than the real request; newer evidence must never be overwritten.
+	if _, err = store.DB.Exec(`UPDATE protocol_evidence SET tested_at=? WHERE token_id=? AND model='m' AND client_protocol='messages' AND upstream_protocol='chat' AND feature='streaming_tools'`, time.Now().Add(-time.Second).Unix(), token); err != nil {
+		t.Fatal(err)
+	}
 	r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"m","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"test"}],"tools":[{"name":"modelharbor_echo","input_schema":{"type":"object","properties":{"value":{"type":"string"}}}}]}`))
 	r.Header.Set("Authorization", "Bearer "+secret)
 	w := httptest.NewRecorder()
 	engine.ServeHTTP(w, r)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "tool_use") {
 		t.Fatal("verified conversion did not route", w.Code, w.Body.String())
+	}
+	observed, err := store.ProtocolEvidence(ctx, token, "m", "messages", "chat", "streaming_tools")
+	if err != nil || observed.Source != "business_request" || observed.Status != "passed" {
+		t.Fatal("real gateway request did not contribute observed capability", observed, err)
 	}
 }
 

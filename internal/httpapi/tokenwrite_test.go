@@ -176,6 +176,10 @@ func httpHandlerFor(rec *keyWriteRecorder) http.HandlerFunc {
 				"total": 1, "page": 1, "page_size": 100, "pages": 1,
 			}})
 		case strings.HasPrefix(path, "/api/v1/keys/"):
+			if r.Method == http.MethodGet {
+				writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"id": 77, "key": "sk-local-secret"}})
+				return
+			}
 			rec.add(r.Method + " " + path)
 			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{}})
 		default:

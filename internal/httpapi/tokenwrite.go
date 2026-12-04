@@ -39,6 +39,20 @@ func (s *Server) pushTokenChange(ctx context.Context, tokenID int64, patch platf
 		s.Auth = managementauth.New(s.Store)
 	}
 	err = s.Auth.Do(ctx, account.ID, func(managementSite domain.Site, access string) error {
+		currentID, e := s.Store.TokenUpstreamID(ctx, tokenID)
+		if e != nil {
+			return e
+		}
+		if currentID != upstreamID {
+			return persistence.ErrManagementChanged
+		}
+		secret, e := s.Store.TokenSecret(ctx, tokenID)
+		if e != nil {
+			return e
+		}
+		if e = platform.VerifySub2APIKeyIdentity(ctx, managementSite, access, upstreamID, secret); e != nil {
+			return e
+		}
 		return platform.UpdateSub2APIKey(ctx, managementSite, access, upstreamID, patch)
 	})
 	if err != nil {
@@ -66,6 +80,20 @@ func (s *Server) pushTokenDelete(ctx context.Context, tokenID int64) (bool, erro
 		s.Auth = managementauth.New(s.Store)
 	}
 	err = s.Auth.Do(ctx, account.ID, func(managementSite domain.Site, access string) error {
+		currentID, e := s.Store.TokenUpstreamID(ctx, tokenID)
+		if e != nil {
+			return e
+		}
+		if currentID != upstreamID {
+			return persistence.ErrManagementChanged
+		}
+		secret, e := s.Store.TokenSecret(ctx, tokenID)
+		if e != nil {
+			return e
+		}
+		if e = platform.VerifySub2APIKeyIdentity(ctx, managementSite, access, upstreamID, secret); e != nil {
+			return e
+		}
 		return platform.DeleteSub2APIKey(ctx, managementSite, access, upstreamID)
 	})
 	if err != nil {

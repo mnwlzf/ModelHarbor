@@ -113,7 +113,7 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 					matchCount = 1
 				}
 				for q, want := range map[string]int{
-					"PRAGMA user_version":                                    14,
+					"PRAGMA user_version":                                    16,
 					"SELECT COUNT(*) FROM billing_matches":                   matchCount,
 					"SELECT COUNT(*) FROM billing_ledger":                    1,
 					"SELECT COUNT(*) FROM billing_reads":                     1,

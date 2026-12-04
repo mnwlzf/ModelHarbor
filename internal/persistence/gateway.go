@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -408,6 +410,9 @@ func (s *Store) RecordAttemptStart(ctx context.Context, request domain.ProxyRequ
 		return err
 	}
 	defer tx.Rollback()
+	if err = checkBillingEpoch(ctx, tx, BillingTask{AccountID: attempt.AccountID, AccountEpoch: attempt.ManagementEpoch}); err != nil {
+		return err
+	}
 	var keyID, old int64
 	var status string
 	if err = tx.QueryRowContext(ctx, "SELECT key_id,reserved_micro,status FROM proxy_requests WHERE id=?", request.ID).Scan(&keyID, &old, &status); err != nil {
@@ -733,6 +738,29 @@ func (s *Store) SetCooldown(ctx context.Context, scope, reason string, until tim
 		return err
 	}
 	defer tx.Rollback()
+	kind, rawID, ok := strings.Cut(scope, ":")
+	id, parseErr := strconv.ParseInt(rawID, 10, 64)
+	if !ok || parseErr != nil || id <= 0 {
+		return ErrRouteChannel
+	}
+	table := ""
+	switch kind {
+	case "account":
+		table = "accounts"
+	case "token":
+		table = "account_tokens"
+	case "channel":
+		table = "route_channels"
+	default:
+		return ErrRouteChannel
+	}
+	var exists int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE id=?`, id).Scan(&exists); err != nil {
+		return err
+	}
+	if exists == 0 {
+		return tx.Commit()
+	}
 	var previous string
 	err = tx.QueryRowContext(ctx, "SELECT until_at FROM gateway_cooldowns WHERE scope=?", scope).Scan(&previous)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

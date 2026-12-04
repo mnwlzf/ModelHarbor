@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"modelharbor/internal/domain"
 	"slices"
 	"time"
@@ -50,7 +51,7 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 				features = append([]string{"basic"}, features...)
 			}
 			if w.Config.ProbeReasoning && client != "gemini" && v.protocol != "gemini" {
-				features = append(features, "reasoning", "streaming_reasoning")
+				features = append(features, "reasoning", "streaming_reasoning", "reasoning_tools")
 			}
 			if w.Config.ProbeContinuation && client == "responses" && v.protocol == "responses" {
 				features = append(features, "continuation")
@@ -64,16 +65,20 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 					continue
 				}
 				tested, _ := time.Parse(time.RFC3339, e.TestedAt)
-				if !tested.IsZero() && now.Before(tested.Add(30*time.Minute)) {
+				if !tested.IsZero() && now.Before(tested.Add(30*time.Minute)) && !(feature == "reasoning_tools" && e.Status == "retry" && e.ErrorCode == "") {
 					break
 				}
-				if feature == "tool_roundtrip" {
+				if feature == "tool_roundtrip" || feature == "reasoning_tools" {
+					kind := "tools"
+					if feature == "reasoning_tools" {
+						kind = "reasoning_tools_start"
+					}
 					var count int
-					if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>?`, w.TokenID, v.model, v.protocol, client, w.SealedKey, snapshot.Endpoint, now.Unix()).Scan(&count); err != nil {
+					if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>? AND kind=?`, w.TokenID, v.model, v.protocol, client, w.SealedKey, snapshot.Endpoint, now.Unix(), kind).Scan(&count); err != nil {
 						return err
 					}
 					if count == 0 {
-						feature = "tools"
+						feature = kind
 					}
 				}
 				if feature == "continuation" {
@@ -94,11 +99,23 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 	return nil
 }
 
-type ProbeToolTurn struct{ ID, Name, Arguments string }
+type ProbeToolTurn struct{ ID, Name, Arguments, Reasoning string }
 
 func (s *Store) ProbeToolTurn(ctx context.Context, w PoolWork, now time.Time) (ProbeToolTurn, error) {
 	var v ProbeToolTurn
-	err := s.DB.QueryRowContext(ctx, `SELECT call_id,name,arguments FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, w.SealedKey, w.ProtocolSnapshot.Endpoint, now.Unix()).Scan(&v.ID, &v.Name, &v.Arguments)
+	kind := "tools"
+	if w.Feature == "reasoning_tools" {
+		kind = "reasoning_tools_start"
+	}
+	var encrypted string
+	err := s.DB.QueryRowContext(ctx, `SELECT call_id,name,arguments,context FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>? AND kind=?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, w.SealedKey, w.ProtocolSnapshot.Endpoint, now.Unix(), kind).Scan(&v.ID, &v.Name, &v.Arguments, &encrypted)
+	if err == nil && encrypted != "" {
+		var raw string
+		raw, err = s.Vault.Open(encrypted, fmt.Sprintf("probe-reasoning:%d", w.TokenID))
+		if err == nil {
+			err = json.Unmarshal([]byte(raw), &v.Reasoning)
+		}
+	}
 	return v, err
 }
 
@@ -128,8 +145,15 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 		if err != nil {
 			return err
 		}
+		encrypted, e := marshalProbeReasoning(s, w.TokenID, turn.Reasoning)
+		if e != nil {
+			return e
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE protocol_probe_turns SET kind=?,context=? WHERE token_id=? AND model=? AND protocol=? AND client_protocol=?`, w.Feature, encrypted, w.TokenID, w.Model, w.Protocol, w.ClientProtocol); err != nil {
+			return err
+		}
 	}
-	if w.Feature == "tool_roundtrip" || status != "passed" {
+	if w.Feature == "tool_roundtrip" || w.Feature == "reasoning_tools" || status != "passed" {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol); err != nil {
 			return err
 		}
@@ -140,7 +164,14 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID); err != nil {
 		return err
 	}
-	if err = saveProtocolEvidence(ctx, tx, w.TokenID, w.Model, w.ClientProtocol, w.Protocol, w.Feature, status, code, "coding_probe", w.ProtocolSnapshot, now, time.Duration(w.Config.ProbeValidityHours)*time.Hour); err != nil {
+	feature := w.Feature
+	if feature == "reasoning_tools_start" {
+		feature = "reasoning_tools"
+		if status == "passed" {
+			status = "retry"
+		}
+	}
+	if err = saveProtocolEvidence(ctx, tx, w.TokenID, w.Model, w.ClientProtocol, w.Protocol, feature, status, code, "coding_probe", w.ProtocolSnapshot, now, time.Duration(w.Config.ProbeValidityHours)*time.Hour); err != nil {
 		return err
 	}
 	if len(observations) > 0 {
@@ -148,7 +179,7 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE protocol_evidence SET observation=? WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND tested_at=?`, string(raw), w.TokenID, w.Model, w.ClientProtocol, w.Protocol, w.Feature, now.Unix()); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE protocol_evidence SET observation=? WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND tested_at=?`, string(raw), w.TokenID, w.Model, w.ClientProtocol, w.Protocol, feature, now.Unix()); err != nil {
 			return err
 		}
 	}

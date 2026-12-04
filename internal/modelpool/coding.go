@@ -107,8 +107,11 @@ func codingPayload(w persistence.PoolWork, turn *persistence.ProbeToolTurn) (map
 		if turn == nil {
 			r.ToolChoice = protocolpkg.Obj{"type": "function", "function": protocolpkg.Obj{"name": "modelharbor_echo"}}
 		} else {
-			r.Messages = append(r.Messages, protocolpkg.Message{Role: "assistant", Calls: []protocolpkg.ToolCall{{ID: turn.ID, Name: turn.Name, Arguments: turn.Arguments}}}, protocolpkg.Message{Role: "tool", ToolID: turn.ID, Text: probeMarker})
+			r.Messages = append(r.Messages, protocolpkg.Message{Role: "assistant", Reasoning: turn.Reasoning, Calls: []protocolpkg.ToolCall{{ID: turn.ID, Name: turn.Name, Arguments: turn.Arguments}}}, protocolpkg.Message{Role: "tool", ToolID: turn.ID, Text: probeMarker})
 		}
+	}
+	if w.Feature == "reasoning_tools_start" || w.Feature == "reasoning_tools" {
+		r.Messages[0].Text = "Think briefly about 19 * 23, then call modelharbor_echo with value harbor-ok. After its result, reply exactly harbor-ok."
 	}
 	o, err := protocolpkg.EncodeRequest(w.ClientProtocol, r)
 	if err != nil {
@@ -175,7 +178,7 @@ func parseProbeReply(body []byte, p string, stream bool) (protocolpkg.Response, 
 
 func (w *Worker) codingProbe(ctx context.Context, job persistence.PoolWork, base, key string, client *http.Client, now time.Time) error {
 	var turn *persistence.ProbeToolTurn
-	if job.Feature == "tool_roundtrip" {
+	if job.Feature == "tool_roundtrip" || job.Feature == "reasoning_tools" {
 		v, err := w.Store.ProbeToolTurn(ctx, job, now)
 		if err != nil {
 			return w.Store.CommitCodingProbe(ctx, job, "retry", "probe_tool_context_expired", nil, now)
@@ -204,18 +207,18 @@ func (w *Worker) codingProbe(ctx context.Context, job persistence.PoolWork, base
 		reply, parseErr := parseProbeReply(capture.body.Bytes(), job.ClientProtocol, stream)
 		status, code = "failed", "probe_feature_not_observed"
 		if parseErr == nil && reply.Finish != "length" {
-			if job.Feature == "tools" || job.Feature == "streaming_tools" {
+			if job.Feature == "tools" || job.Feature == "streaming_tools" || job.Feature == "reasoning_tools_start" {
 				if len(reply.Calls) == 1 {
 					c := reply.Calls[0]
 					var args map[string]any
-					if domain.ValidCorrelationID(c.ID) && c.Name == "modelharbor_echo" && json.Unmarshal([]byte(c.Arguments), &args) == nil && len(args) == 1 && args["value"] == probeMarker {
+					if domain.ValidCorrelationID(c.ID) && c.Name == "modelharbor_echo" && json.Unmarshal([]byte(c.Arguments), &args) == nil && len(args) == 1 && args["value"] == probeMarker && len(reply.Reasoning) <= 8192 && (job.Feature != "reasoning_tools_start" || len(reply.Reasoning) > 0) {
 						status, code = "passed", ""
-						if job.Feature == "tools" {
-							nextTurn = &persistence.ProbeToolTurn{ID: c.ID, Name: c.Name, Arguments: `{"value":"harbor-ok"}`}
+						if job.Feature == "tools" || job.Feature == "reasoning_tools_start" {
+							nextTurn = &persistence.ProbeToolTurn{ID: c.ID, Name: c.Name, Arguments: `{"value":"harbor-ok"}`, Reasoning: reply.Reasoning}
 						}
 					}
 				}
-			} else if len(reply.Calls) == 0 && strings.Contains(reply.Text, probeMarker) && ((job.Feature != "reasoning" && job.Feature != "streaming_reasoning") || reply.Reasoning != "") {
+			} else if len(reply.Calls) == 0 && strings.Contains(reply.Text, probeMarker) && ((job.Feature != "reasoning" && job.Feature != "streaming_reasoning" && job.Feature != "reasoning_tools") || reply.Reasoning != "") {
 				status, code = "passed", ""
 			}
 		}

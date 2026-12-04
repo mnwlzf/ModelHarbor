@@ -196,6 +196,15 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			v.Reason = "continuation_source_mismatch"
 		}
 		if v.Reason == "eligible" {
+			reason, err := e.Store.UpstreamStatusReason(ctx, c.TokenID, time.Now())
+			if err != nil {
+				return d, err
+			}
+			if reason != "" {
+				v.Reason = reason
+			}
+		}
+		if v.Reason == "eligible" {
 			model, err := e.Store.ModelSetting(ctx, c.TokenID, c.UpstreamModel)
 			if errors.Is(err, sql.ErrNoRows) {
 				v.Reason = "model_not_confirmed"
@@ -256,7 +265,14 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			if err != nil {
 				return d, err
 			}
-			if fresh(until) {
+			recoveryPending := false
+			if until != "" && !fresh(until) {
+				recoveryPending, err = e.Store.AutomaticRecovery(ctx, c.TokenID, c.UpstreamModel, v.UpstreamProtocol)
+				if err != nil {
+					return d, err
+				}
+			}
+			if fresh(until) || recoveryPending {
 				v.Cooldowns = append(v.Cooldowns, domain.GatewayCooldown{Scope: scope, Until: until, Reason: reason})
 				// The candidate remains blocked until every applicable scope expires.
 				previous, _ := time.Parse(time.RFC3339Nano, v.CooldownUntil)
@@ -266,6 +282,9 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 				}
 				if v.Reason == "eligible" {
 					v.Reason = reason
+					if recoveryPending {
+						v.Reason = "upstream_recovery_pending"
+					}
 				}
 			}
 		}

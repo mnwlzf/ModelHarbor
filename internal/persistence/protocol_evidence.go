@@ -169,7 +169,7 @@ func attachPoolCapabilities(p *domain.ModelPoolProbe, view evidenceView, now tim
 	} else if (p.Status == "passed" || p.Status == "retry") && now.Before(until) && p.RouteState != "probe_required" {
 		p.Capabilities.Basic = "passed"
 	}
-	for feature, target := range map[string]*string{"streaming": &p.Capabilities.Streaming, "tools": &p.Capabilities.Tools, "streaming_tools": &p.Capabilities.StreamingTools, "tool_roundtrip": &p.Capabilities.ToolRoundtrip, "reasoning": &p.Capabilities.Reasoning, "streaming_reasoning": &p.Capabilities.StreamingReasoning, "continuation": &p.Capabilities.Continuation} {
+	for feature, target := range map[string]*string{"streaming": &p.Capabilities.Streaming, "tools": &p.Capabilities.Tools, "streaming_tools": &p.Capabilities.StreamingTools, "tool_roundtrip": &p.Capabilities.ToolRoundtrip, "reasoning": &p.Capabilities.Reasoning, "streaming_reasoning": &p.Capabilities.StreamingReasoning, "reasoning_tools": &p.Capabilities.ReasoningTools, "continuation": &p.Capabilities.Continuation} {
 		v := view.get(p.Model, p.Protocol, p.Protocol, feature)
 		*target = v.Status
 		if v.TestedAt != "" {
@@ -180,7 +180,7 @@ func attachPoolCapabilities(p *domain.ModelPoolProbe, view evidenceView, now tim
 		if client == p.Protocol {
 			continue
 		}
-		for _, feature := range []string{"basic", "streaming", "tools", "tool_roundtrip", "streaming_tools", "reasoning", "streaming_reasoning"} {
+		for _, feature := range []string{"basic", "streaming", "tools", "tool_roundtrip", "streaming_tools", "reasoning", "streaming_reasoning", "reasoning_tools"} {
 			v := view.get(p.Model, client, p.Protocol, feature)
 			if v.TestedAt != "" {
 				p.Compatibility = append(p.Compatibility, v)

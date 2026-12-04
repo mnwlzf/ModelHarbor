@@ -300,13 +300,20 @@ func TestSharedOriginGateAndHourlyCeiling(t *testing.T) {
 		t.Fatal("origin gate bypass", ok, err)
 	}
 	for i := 1; i < 30; i++ {
-		other.AccountID = int64(100 + i)
+		var siteID int64
+		if err = s.DB.QueryRow(`SELECT site_id FROM accounts WHERE id=?`, account).Scan(&siteID); err != nil {
+			t.Fatal(err)
+		}
+		other.AccountID, err = s.CreateAccount(ctx, domain.Account{SiteID: siteID, Name: fmt.Sprintf("budget-account-%d", i), Enabled: true}, "management-secret")
+		if err != nil {
+			t.Fatal(err)
+		}
 		ok, err = s.ReserveBillingRead(ctx, other, now.Add(time.Duration(i)*time.Minute), 0)
 		if err != nil || !ok {
 			t.Fatal(i, ok, err)
 		}
 	}
-	other.AccountID = 999
+	other.AccountID = account
 	if ok, err = s.ReserveBillingRead(ctx, other, now.Add(31*time.Minute), 0); err != nil || ok {
 		t.Fatal("origin hourly budget bypass", ok, err)
 	}

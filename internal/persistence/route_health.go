@@ -30,8 +30,17 @@ func (s *Store) ResetRouteCooldown(ctx context.Context, routeID, version, channe
 		return ErrRouteChannel
 	}
 	until, err := time.Parse(time.RFC3339Nano, expected.Until)
-	if err != nil || !until.After(time.Now()) {
+	if err != nil {
 		return ErrCooldownConflict
+	}
+	if !until.After(time.Now()) {
+		var pending bool
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT json_extract(config,'$.enabled') AND json_extract(config,'$.autoProbe') FROM model_pool_config WHERE token_id=?),0)`, token).Scan(&pending); err != nil {
+			return err
+		}
+		if !pending {
+			return ErrCooldownConflict
+		}
 	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=? AND until_at=? AND reason=?`, expected.Scope, expected.Until, expected.Reason)
 	if err != nil {

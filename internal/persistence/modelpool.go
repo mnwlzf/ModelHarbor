@@ -227,6 +227,7 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 }
 
 type PoolWork struct {
+	Recovery                []domain.GatewayCooldown
 	TokenID                 int64
 	Version, CatalogVersion int64
 	SealedKey, Origin       string
@@ -285,6 +286,11 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	if firstPending != 0 {
 		return w, false, nil
 	}
+	if reason, e := upstreamStatusReason(ctx, tx, token, now); e != nil {
+		return w, false, e
+	} else if reason != "" {
+		return w, false, nil
+	}
 	var gate int64
 	err = tx.QueryRowContext(ctx, `SELECT next_at FROM model_pool_gates WHERE origin=?`, origin).Scan(&gate)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -296,6 +302,13 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	var reads int
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('catalog','probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&reads); err != nil {
 		return w, false, err
+	}
+	var retained int
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_origin_reads WHERE origin=? AND at>?`, origin, now.Add(-time.Hour).Unix()).Scan(&retained); err != nil {
+		return w, false, err
+	}
+	if retained > reads {
+		reads = retained
 	}
 	if reads >= 30 {
 		return w, false, nil
@@ -362,8 +375,25 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 				w = advanced
 			}
 		}
+		recovery := w
+		recovery.Model, recovery.Protocol, recovery.Feature = "", "", ""
+		if err = reserveRecovery(ctx, tx, &recovery, now); err != nil {
+			return w, false, err
+		}
+		if len(recovery.Recovery) > 0 {
+			w = recovery
+		}
 		if w.Model == "" {
 			return w, false, nil
+		}
+		if len(w.Recovery) == 0 {
+			_, blocked, e := recoveryScopes(ctx, tx, w, now)
+			if e != nil {
+				return w, false, e
+			}
+			if blocked {
+				return w, false, nil
+			}
 		}
 		kind, count = "probe", 1
 	}
@@ -377,6 +407,12 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	}
 	w.VisitID, err = res.LastInsertId()
 	if err != nil {
+		return w, false, err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_origin_reads(origin,at,request_count) VALUES(?,?,?)`, origin, now.Unix(), count); err != nil {
+		return w, false, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM model_pool_origin_reads WHERE at<?`, now.Add(-48*time.Hour).Unix()); err != nil {
 		return w, false, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=?,lease_visit=? WHERE token_id=?`, now.Add(5*time.Minute).Unix(), w.VisitID, token); err != nil {
@@ -484,6 +520,9 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	}
 	defer tx.Rollback()
 	if err = poolCurrent(ctx, tx, w); err != nil {
+		return err
+	}
+	if err = finishRecovery(ctx, tx, w, status, now); err != nil {
 		return err
 	}
 	var active bool

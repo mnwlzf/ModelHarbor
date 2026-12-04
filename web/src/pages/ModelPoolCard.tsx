@@ -30,7 +30,7 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
     return <section className="model-pool-source-card" key={source.tokenId}>
      <div className="model-pool-source-heading"><div><strong>{info?.siteName||'站点已移除'} / {info?.accountName||'—'}</strong><span>{info?.tokenName||`Key #${source.tokenId}`} · {source.available?'目录已列出':'目录未列出'}</span></div><Link to={url}>管理此 Key</Link></div>
      <div className="model-pool-probe-list">{source.protocols.map(p=><div className="model-pool-probe" key={p.protocol}>
-      <div className="model-pool-probe-title"><strong>{protocolName(p.protocol)}</strong><Tag color={p.routeState==='ready'?'green':p.routeState==='probe_failed'||p.routeState==='name_conflict'?'orange':'default'}>{sourceStates[p.routeState]||p.routeState}</Tag></div>
+      <div className="model-pool-probe-title"><strong>{protocolName(p.protocol)}</strong><Tag color={p.routeState==='ready'?'green':p.routeState==='probe_failed'||p.routeState==='name_conflict'?'orange':'default'}>{sourceStates[p.routeState]||reasonText(p.routeState)}</Tag></div>
       <ProtocolCapabilities probe={p}/>
       <dl><div><dt>最近探测</dt><dd>{stamp(p.testedAt)}</dd></div><div><dt>有效至</dt><dd>{stamp(p.validUntil)}</dd></div><div><dt>HTTP / 用时</dt><dd>{p.testedAt?`${p.httpStatus||'—'} / ${p.durationMs} ms`:'—'}</dd></div><div><dt>用量（入 / 出）</dt><dd>{p.testedAt?`${num(p.input)} / ${num(p.output)}`:'—'}</dd></div></dl>
       {p.errorCode&&<p className="pool-probe-error">{reasonText(p.errorCode)}</p>}

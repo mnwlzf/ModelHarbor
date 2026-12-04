@@ -68,7 +68,15 @@ func TestSharedManagerSingleRefreshAndBudgetDeferred(t *testing.T) {
 	errs := make(chan error, 2)
 	for i := 0; i < 2; i++ {
 		wg.Add(1)
-		go func() { defer wg.Done(); errs <- manager.Do(ctx, accountID, call) }()
+		go func(index int) {
+			defer wg.Done()
+			selected := manager
+			if index == 1 {
+				selected = New(store)
+				selected.Logger = manager.Logger
+			}
+			errs <- selected.Do(ctx, accountID, call)
+		}(i)
 	}
 	wg.Wait()
 	close(errs)

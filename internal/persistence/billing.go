@@ -108,9 +108,21 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 			zero := "0.000000000000"
 			b = domain.UpstreamBilling{Status: status, ActualCostUSD: &zero, CostSource: "explicit_rejection"}
 		}
+		var epoch int64
+		if e := tx.QueryRowContext(ctx, `SELECT management_epoch FROM accounts WHERE id=?`, v.account).Scan(&epoch); e != nil {
+			if errors.Is(e, sql.ErrNoRows) {
+				continue
+			}
+			return e
+		}
+		if epoch != v.a.ManagementEpoch && status == "pending" {
+			status = "detached"
+			b.Status = status
+			b.ReconcileError = "management_identity_changed"
+		}
 		raw, _ := json.Marshal(b)
 		day := started.UTC().Format("2006-01-02")
-		if _, err = tx.ExecContext(ctx, `INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, v.a.RequestID, v.a.Sequence, v.account, v.site, v.origin, billingID, v.a.UpstreamModel, day, now.Unix(), status, string(raw)); err != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing,account_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, v.a.RequestID, v.a.Sequence, v.account, v.site, v.origin, billingID, v.a.UpstreamModel, day, now.Unix(), status, string(raw), v.a.ManagementEpoch); err != nil {
 			return err
 		}
 		if status == "pending" {
@@ -136,6 +148,7 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 }
 
 type BillingTask struct {
+	AccountEpoch                       int64
 	CheckpointTime, CheckpointID       int64
 	HeadTime, HeadID, TailTime, TailID int64
 	CursorVersion                      int64
@@ -152,7 +165,7 @@ type BillingTask struct {
 
 func (s *Store) DueBillingTasks(ctx context.Context, now time.Time) ([]BillingTask, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT t.account_id,p.site_id,p.origin,s.base_url,t.model,t.day,t.page,t.page_size,t.total,t.highest_id,t.scan_count,t.next_at,t.recent,
- t.checkpoint_time,t.checkpoint_id,t.head_time,t.head_id,t.tail_time,t.tail_id,t.cursor_version,t.approximate,t.lookback
+ t.checkpoint_time,t.checkpoint_id,t.head_time,t.head_id,t.tail_time,t.tail_id,t.cursor_version,t.approximate,t.lookback,a.management_epoch
  FROM billing_tasks t JOIN billing_pending p ON p.account_id=t.account_id AND p.model=t.model AND (p.day=t.day OR p.day=date(t.day,'-1 day'))
  JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id
  WHERE (p.status='pending' OR t.active_until>? OR t.head_id>0) AND t.next_at<=? AND s.enabled=1 AND a.enabled=1 GROUP BY t.account_id,t.model,t.day
@@ -165,7 +178,7 @@ func (s *Store) DueBillingTasks(ctx context.Context, now time.Time) ([]BillingTa
 	for rows.Next() {
 		var v BillingTask
 		if err = rows.Scan(&v.AccountID, &v.SiteID, &v.Origin, &v.BaseURL, &v.Model, &v.Day, &v.Page, &v.PageSize, &v.Total, &v.HighestID, &v.ScanCount, &v.NextAt, &v.Recent,
-			&v.CheckpointTime, &v.CheckpointID, &v.HeadTime, &v.HeadID, &v.TailTime, &v.TailID, &v.CursorVersion, &v.Approximate, &v.Lookback); err != nil {
+			&v.CheckpointTime, &v.CheckpointID, &v.HeadTime, &v.HeadID, &v.TailTime, &v.TailID, &v.CursorVersion, &v.Approximate, &v.Lookback, &v.AccountEpoch); err != nil {
 			return nil, err
 		}
 		items = append(items, v)
@@ -181,6 +194,12 @@ func (s *Store) ReserveBillingRead(ctx context.Context, t BillingTask, now time.
 		return false, err
 	}
 	defer tx.Rollback()
+	if err = checkBillingEpoch(ctx, tx, t); err != nil {
+		if errors.Is(err, ErrManagementChanged) || errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
 	scopes := []string{"origin:" + t.Origin, fmt.Sprintf("account:%d", t.AccountID)}
 	for _, scope := range scopes {
 		if _, err = tx.ExecContext(ctx, "INSERT INTO billing_gates(scope) VALUES(?) ON CONFLICT DO NOTHING", scope); err != nil {
@@ -254,6 +273,12 @@ func (s *Store) BillingReadFailed(ctx context.Context, t BillingTask, now time.T
 		return err
 	}
 	defer tx.Rollback()
+	if err = checkBillingEpoch(ctx, tx, t); err != nil {
+		if errors.Is(err, ErrManagementChanged) || errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	}
 	var failures int
 	_ = tx.QueryRowContext(ctx, "SELECT failures FROM billing_gates WHERE scope=?", scope).Scan(&failures)
 	if retry < time.Minute {
@@ -316,7 +341,7 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 			d.Request.Billing.CostSource = "actual_cost"
 		} else {
 			for _, a := range d.Attempts {
-				if a.Billing.Status == "paused" || a.Billing.Status == "unmatchable" || a.Billing.Status == "expired" || a.Billing.Status == "not_applicable" {
+				if a.Billing.Status == "detached" || a.Billing.Status == "paused" || a.Billing.Status == "unmatchable" || a.Billing.Status == "expired" || a.Billing.Status == "not_applicable" {
 					d.Request.Billing.Status = a.Billing.Status
 					d.Request.Billing.ReconcileError = a.Billing.ReconcileError
 					break
@@ -335,6 +360,15 @@ func (s *Store) AttemptBilling(ctx context.Context, id string, seq int) (domain.
 		e := s.DB.QueryRowContext(ctx, `SELECT s.platform FROM proxy_attempts p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE p.request_id=? AND p.sequence=?`, id, seq).Scan(&platform)
 		if e == nil && platform != "sub2api" {
 			return domain.UpstreamBilling{Status: "not_applicable", ReconcileError: "platform_ledger_not_supported"}, nil
+		}
+		if errors.Is(e, sql.ErrNoRows) {
+			var count int
+			if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM proxy_attempts WHERE request_id=? AND sequence=?`, id, seq).Scan(&count); err != nil {
+				return domain.UpstreamBilling{}, err
+			}
+			if count == 1 {
+				return domain.UpstreamBilling{Status: "detached", ReconcileError: "account_deleted"}, nil
+			}
 		}
 		return domain.UpstreamBilling{Status: "not_queued"}, nil
 	}
@@ -505,11 +539,7 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 }
 
 func (s *Store) SetAccountManagementCredential(ctx context.Context, id int64, plain string) error {
-	var name string
-	if err := s.DB.QueryRowContext(ctx, "SELECT name FROM accounts WHERE id=?", id).Scan(&name); err != nil {
-		return err
-	}
-	return s.UpdateAccountDetails(ctx, id, name, &plain)
+	return s.UpdateAccountDetails(ctx, id, "", &plain)
 }
 
 func (s *Store) SetBillingPageSize(ctx context.Context, id int64, size int) error {

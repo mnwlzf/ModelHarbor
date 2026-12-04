@@ -14,6 +14,7 @@ import (
 )
 
 var ErrManagementUnauthorized = errors.New("management session unauthorized")
+var ErrSessionOutcomeUnknown = errors.New("session request outcome unknown")
 
 type SessionProfile struct {
 	ID       int64    `json:"id"`
@@ -53,28 +54,31 @@ func sessionRequest(ctx context.Context, site domain.Site, path, token string, b
 	defer client.CloseIdleConnections()
 	res, err := diagnosticDo(client, req, managementOperation(path))
 	if err != nil {
-		return errors.New("session request unavailable")
+		return ErrSessionOutcomeUnknown
 	}
 	defer res.Body.Close()
 	if res.StatusCode == 401 {
 		return ErrManagementUnauthorized
 	}
 	if res.StatusCode != 200 {
+		if res.StatusCode >= 500 {
+			return ErrSessionOutcomeUnknown
+		}
 		return errors.New("session request rejected")
 	}
 	raw, err = io.ReadAll(io.LimitReader(res.Body, 1024*1024+1))
 	if err != nil || len(raw) > 1024*1024 {
-		return errors.New("invalid session response size")
+		return ErrSessionOutcomeUnknown
 	}
 	var envelope struct {
 		Code *int            `json:"code"`
 		Data json.RawMessage `json:"data"`
 	}
 	if jsonsafe.Unmarshal(raw, &envelope) != nil || envelope.Code == nil || *envelope.Code != 0 || len(envelope.Data) == 0 || string(envelope.Data) == "null" {
-		return errors.New("invalid session response")
+		return ErrSessionOutcomeUnknown
 	}
 	if jsonsafe.Unmarshal(envelope.Data, out) != nil {
-		return errors.New("invalid session data")
+		return ErrSessionOutcomeUnknown
 	}
 	return nil
 }
@@ -103,7 +107,7 @@ func RefreshSub2APISession(ctx context.Context, site domain.Site, refresh string
 		return v, err
 	}
 	if !ValidSessionSecret(v.AccessToken) || !ValidSessionSecret(v.RefreshToken) || v.ExpiresIn < 1 || v.ExpiresIn > 365*86400 || !strings.EqualFold(v.TokenType, "Bearer") {
-		return RefreshedSession{}, errors.New("invalid refreshed session")
+		return RefreshedSession{}, ErrSessionOutcomeUnknown
 	}
 	return v, nil
 }

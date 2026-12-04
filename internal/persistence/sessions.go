@@ -22,12 +22,13 @@ type AccountSession struct {
 }
 
 type SessionLifecycle struct {
-	LastRefreshAt        string `json:"lastRefreshAt"`
-	LastRefreshAttemptAt string `json:"lastRefreshAttemptAt"`
-	LastRefreshError     string `json:"lastRefreshError"`
-	RefreshRetryAt       *int64 `json:"refreshRetryAt"`
-	RefreshFailCount     int    `json:"refreshFailCount"`
-	AccessState          string `json:"accessState"`
+	RefreshRecoveryRequired bool   `json:"refreshRecoveryRequired"`
+	LastRefreshAt           string `json:"lastRefreshAt"`
+	LastRefreshAttemptAt    string `json:"lastRefreshAttemptAt"`
+	LastRefreshError        string `json:"lastRefreshError"`
+	RefreshRetryAt          *int64 `json:"refreshRetryAt"`
+	RefreshFailCount        int    `json:"refreshFailCount"`
+	AccessState             string `json:"accessState"`
 }
 
 func (v *AccountSession) Describe(now time.Time) {
@@ -35,6 +36,9 @@ func (v *AccountSession) Describe(now time.Time) {
 		v.AccessState = "unknown"
 	}
 	switch {
+	case v.RefreshRecoveryRequired:
+		v.Status = "reauth_required"
+		v.StatusMessage = "续期结果未能安全保存，请重新验证并补录会话；不会重复使用可能已轮换的 Refresh Token"
 	case v.AccessState == "rejected":
 		v.Status = "reauth_required"
 		v.StatusMessage = "当前管理请求被拒绝，请检查会话或重新验证凭证"
@@ -113,6 +117,11 @@ func (s *Store) AccountSession(ctx context.Context, id int64) (v AccountSession,
 var ErrSessionAccountDuplicate = errors.New("upstream session account already connected")
 
 func (s *Store) CreateSessionAccount(ctx context.Context, siteID int64, name, access, refresh string, expiry *int64, userID *int64) (int64, error) {
+	unlock, err := s.LockAccount(ctx, -siteID)
+	if err != nil {
+		return 0, err
+	}
+	defer unlock()
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
@@ -128,12 +137,11 @@ func (s *Store) CreateSessionAccount(ctx context.Context, siteID int64, name, ac
 	if duplicate > 0 {
 		return 0, ErrSessionAccountDuplicate
 	}
-	res, err := tx.ExecContext(ctx, "INSERT INTO accounts(site_id,name,enabled) VALUES(?,?,1)", siteID, name)
+	id, err := nextIdentity(ctx, tx, "accounts")
 	if err != nil {
 		return 0, err
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO accounts(id,site_id,name,enabled) VALUES(?,?,?,1)", id, siteID, name); err != nil {
 		return 0, err
 	}
 	accessCipher, err := s.Vault.Seal(access, fmt.Sprintf("account:%d", id))
