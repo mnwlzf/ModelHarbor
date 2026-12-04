@@ -61,16 +61,22 @@ func TestTokenWritesMirrorToUpstream(t *testing.T) {
 		t.Fatalf("upstream id not bound: %d", upstreamID)
 	}
 
-	// Disable: upstream status change plus local toggle.
+	// Enable/disable stays local: no upstream request may be sent.
 	w := request(h, "PATCH", "/api/v1/admin/tokens/"+itoa(token), `{"enabled":false}`, true)
 	if w.Code != 200 {
 		t.Fatalf("toggle=%d %s", w.Code, w.Body.String())
 	}
-	var res struct {
-		UpstreamSynced bool `json:"upstreamSynced"`
+	var toggle struct {
+		LocalOnly bool `json:"localOnly"`
 	}
-	if json.Unmarshal(w.Body.Bytes(), &res) != nil || !res.UpstreamSynced {
-		t.Fatalf("upstream not synced: %s", w.Body.String())
+	if json.Unmarshal(w.Body.Bytes(), &toggle) != nil || !toggle.LocalOnly {
+		t.Fatalf("toggle should be local only: %s", w.Body.String())
+	}
+	if calls := strings.Join(rec.snapshot(), "|"); strings.Contains(calls, "PUT /api/v1/keys/77") {
+		t.Fatalf("toggle must not touch upstream: %v", calls)
+	}
+	if items, _ := store.AccountTokens(ctx, account); len(items) != 1 || items[0].Enabled {
+		t.Fatalf("local disable failed: %+v", items)
 	}
 
 	// Edit name and quota upstream, then locally.

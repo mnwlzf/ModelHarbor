@@ -164,6 +164,7 @@ func (s *Server) managementError(w http.ResponseWriter, err error) {
 
 // deleteAccount reserves the same guard as manual/scheduled management sync,
 // preventing either operation from starting while the other owns the account.
+// It also removes the account's keys and rebuilds the affected routes.
 func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {
@@ -174,18 +175,52 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.syncing.Delete(id)
-	if err := s.Store.DeleteEmptyAccount(r.Context(), id); err != nil {
-		switch {
-		case errors.Is(err, persistence.ErrAccountHasKeys):
-			problem(w, http.StatusConflict, "account_has_keys", "账号下仍有调用 Key，请先处理调用 Key 及其路由引用后再删除账号")
-		case errors.Is(err, sql.ErrNoRows):
+	summary, err := s.Store.DeleteAccountCascade(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			problem(w, http.StatusNotFound, "account_not_found", "账号不存在")
-		default:
-			s.internal(w, err)
+			return
 		}
+		s.internal(w, err)
 		return
 	}
-	write(w, http.StatusOK, map[string]bool{"ok": true})
+	write(w, http.StatusOK, map[string]any{"ok": true, "deleted": summary})
+}
+
+// deleteSite removes a site with all accounts and keys, then rebuilds routes.
+func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	// Refuse while any account of this site is being synced.
+	accounts, err := s.Store.Accounts(r.Context(), id)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	busy := []int64{}
+	for _, account := range accounts {
+		if _, loaded := s.syncing.LoadOrStore(account.ID, true); loaded {
+			busy = append(busy, account.ID)
+			continue
+		}
+		defer s.syncing.Delete(account.ID)
+	}
+	if len(busy) > 0 {
+		problem(w, http.StatusConflict, "busy", "该站点下有账号正在同步或处理中，请稍后重试")
+		return
+	}
+	summary, err := s.Store.DeleteSiteCascade(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			problem(w, http.StatusNotFound, "site_not_found", "站点不存在")
+			return
+		}
+		s.internal(w, err)
+		return
+	}
+	write(w, http.StatusOK, map[string]any{"ok": true, "deleted": summary})
 }
 
 func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {

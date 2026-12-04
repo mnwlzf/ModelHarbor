@@ -63,6 +63,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /sites", s.createSite)
 	admin.HandleFunc("POST /sites/detect", s.detectSite)
 	admin.HandleFunc("PATCH /sites/{id}", s.toggleSite)
+	admin.HandleFunc("DELETE /sites/{id}", s.deleteSite)
 	admin.HandleFunc("GET /sites/{id}/accounts", s.accounts)
 	admin.HandleFunc("POST /sites/{id}/accounts", s.createAccount)
 	admin.HandleFunc("POST /sites/{id}/accounts/verify", s.verifySessionAccount)
@@ -398,16 +399,9 @@ func (s *Server) toggleAccountToken(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_status", "请提供启停状态")
 		return
 	}
-	status := "inactive"
-	if *in.Enabled {
-		status = "active"
-	}
-	synced, e := s.pushTokenChange(r.Context(), id, platform.KeyPatch{Status: &status})
-	if e != nil {
-		s.tokenWriteError(w, e)
-		return
-	}
-	if e = s.Store.ToggleAccountToken(r.Context(), id, *in.Enabled); e != nil {
+	// Enable/disable is a local scheduling switch only; the upstream key is
+	// intentionally left untouched so a local pause never changes provider state.
+	if e := s.Store.ToggleAccountToken(r.Context(), id, *in.Enabled); e != nil {
 		if errors.Is(e, sql.ErrNoRows) {
 			problem(w, 404, "account_token_not_found", "账号 Key 不存在")
 			return
@@ -415,8 +409,7 @@ func (s *Server) toggleAccountToken(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
-	s.refreshSnapshotAsync(r.Context(), id)
-	write(w, 200, tokenWriteResult(synced))
+	write(w, 200, map[string]any{"ok": true, "localOnly": true})
 }
 
 func (s *Server) models(w http.ResponseWriter, r *http.Request) {
