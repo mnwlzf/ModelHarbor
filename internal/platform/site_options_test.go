@@ -81,7 +81,7 @@ func TestDetectSitePublicMarkers(t *testing.T) {
 		w.WriteHeader(404)
 	}))
 	defer s.Close()
-	if got := DetectSite(context.Background(), domain.Site{BaseURL: s.URL}); got != "sub2api" {
+	if got := DetectSite(context.Background(), domain.Site{BaseURL: s.URL}); got.Platform != "sub2api" {
 		t.Fatal(got)
 	}
 }
