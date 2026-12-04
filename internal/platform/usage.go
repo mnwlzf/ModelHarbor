@@ -60,7 +60,7 @@ func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, managemen
 	}
 	req.Header.Set("Authorization", "Bearer "+management)
 	req.Header.Set("Accept", "application/json")
-	response, err := client.Do(req)
+	response, err := diagnosticDo(client, req, "billing_page")
 	if err != nil {
 		return result, &UsageFetchError{Code: "upstream_unavailable", Retry: 5 * time.Minute}
 	}

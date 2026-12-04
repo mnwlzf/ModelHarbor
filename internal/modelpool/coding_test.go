@@ -1,9 +1,11 @@
 package modelpool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -99,6 +101,8 @@ func TestCodingProbesAreGatedAndVerifyConvertedToolRoundtrip(t *testing.T) {
 	cfg.RefreshMinutes = 1440
 	must(store.SetPoolConfig(ctx, token, cfg))
 	worker := New(store)
+	var diagnosticLogs bytes.Buffer
+	worker.Logger = slog.New(slog.NewJSONHandler(&diagnosticLogs, nil))
 	// Catalog + basic native + four native features + five for each conversion.
 	for i := 0; i < 16; i++ {
 		stamp := now.Add(time.Duration(i) * 2 * time.Minute)
@@ -111,6 +115,16 @@ func TestCodingProbesAreGatedAndVerifyConvertedToolRoundtrip(t *testing.T) {
 	}
 	if requests.Load() != 16 {
 		t.Fatal("missing or excess requests", requests.Load())
+	}
+	for _, event := range []string{"model_pool.work_started", "model_pool.catalog_completed", "model_pool.capability_probe_completed", "gateway.upstream_headers"} {
+		if !strings.Contains(diagnosticLogs.String(), event) {
+			t.Fatal("missing probe diagnostics", event)
+		}
+	}
+	for _, secret := range []string{"test-only", up.URL, "Call modelharbor_echo", "harbor-ok"} {
+		if strings.Contains(diagnosticLogs.String(), secret) {
+			t.Fatal("probe body or credential logged", secret)
+		}
 	}
 	status, err := store.PoolStatus(ctx, token)
 	must(err)

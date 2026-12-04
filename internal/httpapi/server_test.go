@@ -40,6 +40,37 @@ func post(h http.Handler, path, body string) *httptest.ResponseRecorder {
 	return request(h, http.MethodPost, path, body, true)
 }
 
+func TestHTTPAccessLogsCorrelateWithoutURLQueryOrResponseBody(t *testing.T) {
+	vault, _ := secure.New(bytes.Repeat([]byte{3}, 32))
+	store, err := persistence.Open(filepath.Join(t.TempDir(), "access.db"), vault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.DB.Close() })
+	var logs bytes.Buffer
+	h := (&Server{Store: store, TokenHash: secure.Hash("test-admin-token"), Logger: slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))}).Handler()
+	r := httptest.NewRequest("GET", "/healthz?api_key=private-query-secret", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	id := w.Header().Get("x-request-id")
+	if w.Code != 200 || !strings.HasPrefix(id, "req_") {
+		t.Fatal(w.Code, id)
+	}
+	var event map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		var row map[string]any
+		if json.Unmarshal([]byte(line), &row) == nil && row["msg"] == "http.request_finished" {
+			event = row
+		}
+	}
+	if event == nil || event["request_id"] != id || event["route"] != "GET /healthz" || event["http_status"] != float64(200) {
+		t.Fatal(event, logs.String())
+	}
+	if strings.Contains(logs.String(), "private-query-secret") || strings.Contains(logs.String(), "api_key=") {
+		t.Fatal("access log exposed URL query", logs.String())
+	}
+}
+
 // Keep the original package test helpers available to focused integration tests.
 func handler(t *testing.T) (http.Handler, *persistence.Store) {
 	t.Helper()

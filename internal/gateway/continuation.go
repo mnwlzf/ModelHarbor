@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 )
@@ -73,13 +75,15 @@ func observeResponse(ctx context.Context, body map[string]json.RawMessage, final
 	return nil
 }
 
-func (e *Engine) responseObserver(binding persistence.ResponseBinding) (responseObserver, func()) {
+func (e *Engine) responseObserver(binding persistence.ResponseBinding, trace context.Context) (responseObserver, func()) {
 	local := ""
 	upstream := ""
+	ready := false
 	hook := func(id string, tools []string, final bool) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		if upstream != "" && upstream != id {
+			diagnostics.Log(trace, slog.LevelWarn, "gateway.continuation_binding_failed", "reason", "upstream_state_changed")
 			return "", persistence.ErrContinuation
 		}
 		binding.UpstreamID, binding.ToolIDs = id, tools
@@ -88,24 +92,26 @@ func (e *Engine) responseObserver(binding persistence.ResponseBinding) (response
 			var err error
 			local, err = e.Store.SaveResponseBinding(ctx, binding, time.Now())
 			if err != nil {
+				diagnostics.Log(trace, slog.LevelWarn, "gateway.continuation_binding_failed", "reason", "binding_save_rejected", "error_class", diagnostics.ErrorClass(err))
 				return "", err
 			}
 			upstream = id
 		} else if final {
 			if err := e.Store.CompleteResponseBinding(ctx, local, binding, time.Now()); err != nil {
+				diagnostics.Log(trace, slog.LevelWarn, "gateway.continuation_binding_failed", "reason", "binding_complete_rejected", "error_class", diagnostics.ErrorClass(err))
 				return "", err
 			}
 		}
-		if e.Logger != nil {
-			e.Logger.Debug("gateway.continuation_binding_saved", "key_id", binding.KeyID, "route_id", binding.RouteID, "channel_id", binding.ChannelID, "token_id", binding.TokenID, "ready", final, "tool_count", len(tools), "context_bound", binding.InputBound)
-		}
+		ready = final
+		diagnostics.Log(trace, slog.LevelInfo, "gateway.continuation_binding_saved", "state_ref", diagnostics.Ref(local), "ready", final, "tool_count", len(tools), "context_bound", binding.InputBound)
 		return local, nil
 	}
 	cleanup := func() {
-		if local != "" {
+		if local != "" && !ready {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_ = e.Store.DeletePendingResponseBinding(ctx, local)
+			err := e.Store.DeletePendingResponseBinding(ctx, local)
+			diagnostics.Log(trace, slog.LevelWarn, "gateway.continuation_pending_cleanup", "state_ref", diagnostics.Ref(local), "persisted", err == nil, "error_class", diagnostics.ErrorClass(err))
 		}
 	}
 	return hook, cleanup

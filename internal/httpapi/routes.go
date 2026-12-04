@@ -3,6 +3,7 @@ package httpapi
 import (
 	"database/sql"
 	"errors"
+	"modelharbor/internal/diagnostics"
 	"net/http"
 	"strings"
 
@@ -58,11 +59,11 @@ func (s *Server) updateRoute(w http.ResponseWriter, r *http.Request) {
 		v.Channels = append(v.Channels, domain.Channel{TokenID: c.TokenID, UpstreamModel: strings.TrimSpace(c.UpstreamModel), Priority: c.Priority, Disabled: c.Disabled})
 	}
 	if err := s.Store.UpdateRoute(r.Context(), v); err != nil {
-		s.Logger.Warn("admin.route_update_rejected", "route_id", id, "loaded_version", in.Version, "error_class", routeErrorClass(err))
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.route_update_rejected", "route_id", id, "loaded_version", in.Version, "error_class", routeErrorClass(err))
 		s.routeWriteError(w, err)
 		return
 	}
-	s.Logger.Info("admin.route_updated", "route_id", id, "version", in.Version+1, "strategy", v.Strategy, "enabled", v.Enabled, "candidate_count", len(v.Channels))
+	s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("admin.route_updated", "route_id", id, "version", in.Version+1, "strategy", v.Strategy, "enabled", v.Enabled, "candidate_count", len(v.Channels))
 	write(w, 200, map[string]int64{"id": id, "version": in.Version + 1})
 }
 func (s *Server) changeRouteState(w http.ResponseWriter, r *http.Request) { s.routeState(w, r, false) }
@@ -84,14 +85,14 @@ func (s *Server) routeState(w http.ResponseWriter, r *http.Request, remove bool)
 		return
 	}
 	if err := s.Store.ChangeRouteState(r.Context(), id, in.Version, in.Enabled); err != nil {
-		s.Logger.Warn("admin.route_state_change_rejected", "route_id", id, "loaded_version", in.Version, "deleted", remove, "error_class", routeErrorClass(err))
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.route_state_change_rejected", "route_id", id, "loaded_version", in.Version, "deleted", remove, "error_class", routeErrorClass(err))
 		s.routeWriteError(w, err)
 		return
 	}
 	if remove {
-		s.Logger.Info("admin.route_archived", "route_id", id, "version", in.Version+1)
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("admin.route_archived", "route_id", id, "version", in.Version+1)
 	} else {
-		s.Logger.Info("admin.route_state_changed", "route_id", id, "version", in.Version+1, "enabled", *in.Enabled)
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("admin.route_state_changed", "route_id", id, "version", in.Version+1, "enabled", *in.Enabled)
 	}
 	write(w, 200, map[string]int64{"id": id, "version": in.Version + 1})
 }

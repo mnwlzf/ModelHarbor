@@ -3,10 +3,12 @@ package modelpool
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/persistence"
@@ -53,7 +55,7 @@ func (w *Worker) continuationProbe(ctx context.Context, job persistence.PoolWork
 				if err == persistence.ErrRouteConflict || err == persistence.ErrModelDisabled {
 					return nil
 				}
-				w.Logger.Info("model_pool.continuation_probe_started", "token_id", job.TokenID, "visit_id", job.VisitID, "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs)
+				diagnostics.Log(ctx, slog.LevelInfo, "model_pool.continuation_probe_started", "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs, "persisted", err == nil)
 				return err
 			}
 			if job.Feature == "continuation" && strings.TrimSpace(reply.Text) == state.Marker {
@@ -68,7 +70,7 @@ func (w *Worker) continuationProbe(ctx context.Context, job persistence.PoolWork
 	if err == persistence.ErrRouteConflict || err == persistence.ErrModelDisabled {
 		return nil
 	}
-	w.Logger.Info("model_pool.continuation_probe_completed", "token_id", job.TokenID, "visit_id", job.VisitID, "status", status, "error_class", code)
+	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.continuation_probe_completed", "status", status, "error_code", code, "persisted", err == nil, "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs)
 	if err == nil && status != "passed" {
 		return w.Store.PoolWorkFailed(ctx, job, code, now, result.RetryAfter)
 	}

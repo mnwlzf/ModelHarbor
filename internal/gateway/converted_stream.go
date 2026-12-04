@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
+	"modelharbor/internal/diagnostics"
 	protocolpkg "modelharbor/internal/protocol"
 	"net/http"
 	"strings"
@@ -32,11 +34,20 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	eventType := ""
 	data := []string{}
 	received := int64(0)
+	frames, stage := 0, "read"
+	defer func() {
+		level := slog.LevelDebug
+		if result.Status != "succeeded" {
+			level = slog.LevelWarn
+		}
+		diagnostics.Log(ctx, level, "gateway.stream_finished", "converted", true, "frames", frames, "received_bytes", received, "terminal", translator.Terminal, "read_error", diagnostics.ErrorClass(scanner.Err()), "stage", stage, "diagnostic_code", result.DiagnosticCode, "response_bytes", result.Bytes)
+	}()
 	write := func(lines []string) error {
 		for _, line := range lines {
 			if result.TTFTMs == nil {
 				v := time.Since(start).Milliseconds()
 				result.TTFTMs = &v
+				diagnostics.Log(ctx, slog.LevelInfo, "gateway.stream_first_event", "ttft_ms", v)
 			}
 			_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
 			n, err := io.WriteString(w, line)
@@ -55,6 +66,8 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 			return nil
 		}
 		body := strings.Join(data, "\n")
+		frames++
+		stage = "parse_event"
 		result.Usage = ParseUsage([]byte(body), from, result.Usage)
 		lines, err := translator.Push(body, eventType)
 		data = nil
@@ -62,7 +75,14 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 		if err != nil {
 			return fmt.Errorf("conversion: %w", err)
 		}
-		return write(lines)
+		stage = "write_event"
+		err = write(lines)
+		if err != nil {
+			diagnostics.Log(ctx, slog.LevelWarn, "gateway.stream_write_failed", "error_class", diagnostics.ErrorClass(err))
+		} else {
+			stage = "read"
+		}
+		return err
 	}
 	var streamErr error
 	for scanner.Scan() {

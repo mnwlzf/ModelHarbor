@@ -4,6 +4,8 @@ package managementauth
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
@@ -20,9 +22,10 @@ var ErrRefreshBackoff = errors.New("management refresh is in backoff")
 const RefreshLead = 120 * time.Second
 
 type Manager struct {
-	Store *persistence.Store
-	mu    sync.Mutex
-	locks map[int64]chan struct{}
+	Logger *slog.Logger
+	Store  *persistence.Store
+	mu     sync.Mutex
+	locks  map[int64]chan struct{}
 }
 
 func New(store *persistence.Store) *Manager {
@@ -74,6 +77,9 @@ func (m *Manager) DoOnce(ctx context.Context, id int64, fn func(domain.Site, str
 	return m.do(ctx, id, fn, false)
 }
 func (m *Manager) do(ctx context.Context, id int64, fn func(domain.Site, string) error, retry bool) error {
+	if diagnostics.Logger(ctx) == nil {
+		ctx = diagnostics.WithLogger(ctx, m.Logger, "account_id", id)
+	}
 	unlock, err := m.lock(ctx, id)
 	if err != nil {
 		return err
@@ -108,6 +114,7 @@ func (m *Manager) do(ctx context.Context, id int64, fn func(domain.Site, string)
 	}
 	state, _ = m.Store.AccountSession(ctx, id)
 	if !state.HasRefreshToken || state.UpstreamUserID == nil || attempted || backingOff(state) {
+		diagnostics.Log(ctx, slog.LevelWarn, "management.reauthentication_required", "account_id", id, "has_refresh", state.HasRefreshToken, "refresh_attempted", attempted, "backoff", backingOff(state))
 		state.AccessState = "rejected"
 		if !state.HasRefreshToken {
 			state.LastRefreshError = "reauth_required"
@@ -125,6 +132,7 @@ func (m *Manager) do(ctx context.Context, id int64, fn func(domain.Site, string)
 		return ErrReauthRequired
 	}
 	if !retry {
+		diagnostics.Log(ctx, slog.LevelInfo, "management.read_deferred_after_refresh", "account_id", id)
 		return ErrRefreshedDeferred
 	}
 	err = fn(site, next)
@@ -142,7 +150,26 @@ func (m *Manager) do(ctx context.Context, id int64, fn func(domain.Site, string)
 	}
 	return err
 }
-func (m *Manager) refresh(ctx context.Context, id int64, site domain.Site, access string, state persistence.AccountSession) (string, error) {
+func (m *Manager) refresh(ctx context.Context, id int64, site domain.Site, access string, state persistence.AccountSession) (nextAccess string, resultErr error) {
+	if diagnostics.Logger(ctx) == nil {
+		ctx = diagnostics.WithLogger(ctx, m.Logger)
+	}
+	if diagnostics.RequestID(ctx) == "" {
+		next, id, err := diagnostics.EnsureRequest(ctx)
+		if err != nil {
+			return "", err
+		}
+		ctx = diagnostics.Enrich(next, "request_id", id)
+	}
+	start, stage := time.Now(), "precheck"
+	diagnostics.Log(ctx, slog.LevelInfo, "management.refresh_started", "account_id", id, "site_id", site.ID)
+	defer func() {
+		level := slog.LevelInfo
+		if resultErr != nil {
+			level = slog.LevelWarn
+		}
+		diagnostics.Log(ctx, level, "management.refresh_finished", "account_id", id, "site_id", site.ID, "stage", stage, "succeeded", resultErr == nil, "error_class", diagnostics.ErrorClass(resultErr), "duration_ms", time.Since(start).Milliseconds(), "failures", state.RefreshFailCount, "retry_at", state.RefreshRetryAt)
+	}()
 	if !state.HasRefreshToken || state.UpstreamUserID == nil {
 		return "", ErrReauthRequired
 	}
@@ -175,10 +202,12 @@ func (m *Manager) refresh(ctx context.Context, id int64, site domain.Site, acces
 		}
 		return errors.New("management refresh failed")
 	}
+	stage = "refresh_access"
 	next, err := platform.RefreshSub2APISession(ctx, site, state.RefreshToken)
 	if err != nil {
 		return "", fail("refresh_failed")
 	}
+	stage = "verify_identity"
 	profile, err := platform.VerifySub2APISession(ctx, site, next.AccessToken)
 	if err != nil {
 		return "", fail("refresh_failed")
@@ -187,9 +216,11 @@ func (m *Manager) refresh(ctx context.Context, id int64, site domain.Site, acces
 		return "", fail("refresh_identity_changed")
 	}
 	expiry := time.Now().Add(time.Duration(next.ExpiresIn) * time.Second).UnixMilli()
+	stage = "commit_session"
 	if err = m.Store.RefreshSessionCAS(ctx, id, access, state.RefreshToken, next.AccessToken, next.RefreshToken, expiry, profile.ID); err != nil {
 		return "", err
 	}
+	stage = "resume_billing"
 	if err = m.Store.ResumeBillingAuthentication(ctx, id); err != nil {
 		return "", err
 	}

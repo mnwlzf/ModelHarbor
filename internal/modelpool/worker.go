@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/persistence"
@@ -57,7 +58,7 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 	}
 	return nil
 }
-func (w *Worker) work(ctx context.Context, id int64, now time.Time) error {
+func (w *Worker) work(ctx context.Context, id int64, now time.Time) (workErr error) {
 	site, _, token, key, err := w.Store.TokenCredential(ctx, id)
 	if err != nil {
 		return err
@@ -74,8 +75,23 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) error {
 	origin := strings.ToLower(u.Scheme + "://" + u.Host)
 	job, ok, err := w.Store.ReservePoolWork(ctx, id, origin, now)
 	if err != nil || !ok {
+		if err != nil {
+			w.Logger.Warn("model_pool.reservation_failed", "token_id", id, "error_class", diagnostics.ErrorClass(err))
+		} else {
+			w.Logger.Debug("model_pool.work_waiting", "token_id", id, "reason", "not_due_or_budget_gate")
+		}
 		return err
 	}
+	ctx = diagnostics.WithLogger(ctx, w.Logger, "token_id", id, "visit_id", job.VisitID, "site_id", site.ID, "model", job.Model, "upstream_protocol", job.Protocol, "client_protocol", job.ClientProtocol, "feature", job.Feature)
+	start := time.Now()
+	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.work_started", "config_version", job.Version, "catalog_version", job.CatalogVersion, "daily_probe_limit", job.Config.ProbeDailyLimit, "probe_profile", job.Config.ProbeProfile)
+	defer func() {
+		level := slog.LevelDebug
+		if workErr != nil {
+			level = slog.LevelWarn
+		}
+		diagnostics.Log(ctx, level, "model_pool.work_finished", "error_class", diagnostics.ErrorClass(workErr), "duration_ms", time.Since(start).Milliseconds())
+	}()
 	key, err = w.Store.Vault.Open(job.SealedKey, fmt.Sprintf("token:%d", id))
 	if err != nil {
 		return err
@@ -91,6 +107,7 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) error {
 		return err
 	}
 	if snapshot != job.ProtocolSnapshot || !site.Enabled || !token.Enabled {
+		diagnostics.Log(ctx, slog.LevelWarn, "model_pool.work_discarded", "reason", "source_changed_or_disabled")
 		return nil
 	}
 	timeout, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -98,18 +115,19 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) error {
 	if job.Model == "" {
 		names, e := platform.ModelsForSite(timeout, site, key)
 		if e != nil {
-			w.Logger.Warn("model_pool.catalog_failed", "token_id", id, "visit_id", job.VisitID, "error_class", "catalog_unavailable")
+			diagnostics.Log(ctx, slog.LevelWarn, "model_pool.catalog_failed", "error_class", diagnostics.ErrorClass(e), "duration_ms", time.Since(start).Milliseconds())
 			return w.Store.PoolWorkFailed(ctx, job, "catalog_unavailable", now)
 		}
 		e = w.Store.CommitPoolCatalog(ctx, job, names, now)
 		if e == persistence.ErrRouteConflict {
+			diagnostics.Log(ctx, slog.LevelWarn, "model_pool.work_discarded", "reason", "catalog_version_changed")
 			return nil
 		}
 		if e == persistence.ErrInvalidModels {
 			return w.Store.PoolWorkFailed(ctx, job, "catalog_invalid", now)
 		}
 		if e == nil {
-			w.Logger.Info("model_pool.catalog_completed", "token_id", id, "visit_id", job.VisitID, "model_count", len(names))
+			diagnostics.Log(ctx, slog.LevelInfo, "model_pool.catalog_completed", "model_count", len(names), "duration_ms", time.Since(start).Milliseconds())
 		}
 		return e
 	}
@@ -142,9 +160,10 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) error {
 	observation := domain.PoolObservation{HTTPStatus: result.HTTPStatus, DurationMs: time.Since(started).Milliseconds(), UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}
 	err = w.Store.CommitPoolProbe(ctx, job, status, code, result.Usage, now, observation)
 	if err == persistence.ErrRouteConflict || err == persistence.ErrModelDisabled {
+		diagnostics.Log(ctx, slog.LevelWarn, "model_pool.work_discarded", "reason", "source_or_model_changed")
 		return nil
 	}
-	w.Logger.Info("model_pool.probe_completed", "token_id", id, "visit_id", job.VisitID, "protocol", job.Protocol, "status", status, "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs, "error_class", code)
+	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.probe_completed", "status", status, "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs, "error_code", code, "persisted", err == nil, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output, "billing_ref", diagnostics.Ref(domain.Sub2APIBillingRequestID(result.UpstreamClientID)))
 	if err == nil && status != "passed" {
 		return w.Store.PoolWorkFailed(ctx, job, code, now, result.RetryAfter)
 	}

@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/jsonsafe"
 	protocolpkg "modelharbor/internal/protocol"
@@ -57,12 +59,21 @@ func NewHTTPClient() *http.Client {
 // Relay never copies caller authentication/cookies or raw error bodies upstream/downstream.
 // No retries after headers/content have been committed. Network outcome is unknown
 // unless an explicit HTTP rejection below authorizes another attempt.
-func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base, key, protocol, publicModel string, payload map[string]json.RawMessage, stream bool, upstream ...string) RelayResult {
+func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base, key, protocol, publicModel string, payload map[string]json.RawMessage, stream bool, upstream ...string) (result RelayResult) {
 	target := protocol
 	if len(upstream) > 0 {
 		target = upstream[0]
 	}
-	result := RelayResult{Status: "outcome_unknown", Code: "upstream_transport_unknown", Usage: domain.Usage{Source: "unknown"}}
+	result = RelayResult{Status: "outcome_unknown", Code: "upstream_transport_unknown", Usage: domain.Usage{Source: "unknown"}}
+	begin, phase := time.Now(), "prepare"
+	ctx = diagnostics.Enrich(ctx, "client_protocol", protocol, "upstream_protocol", target)
+	defer func() {
+		level := slog.LevelDebug
+		if result.Status != "succeeded" {
+			level = slog.LevelWarn
+		}
+		diagnostics.Log(ctx, level, "gateway.relay_finished", "phase", phase, "status", result.Status, "error_code", result.Code, "diagnostic_code", result.DiagnosticCode, "upstream_http_status", result.HTTPStatus, "committed", result.Committed, "duration_ms", time.Since(begin).Milliseconds(), "response_bytes", result.Bytes, "upstream_request_ref", diagnostics.Ref(result.UpstreamID), "billing_ref", diagnostics.Ref(domain.Sub2APIBillingRequestID(result.UpstreamClientID)), "usage_source", result.Usage.Source)
+	}()
 	endpoint := map[string]string{"chat": "/v1/chat/completions", "messages": "/v1/messages", "responses": "/v1/responses"}[target]
 	if target == "gemini" {
 		var model string
@@ -85,7 +96,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		result.Code = "invalid_request"
 		return result
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", base+endpoint, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(traceTransport(ctx), "POST", base+endpoint, bytes.NewReader(raw))
 	if err != nil {
 		return result
 	}
@@ -106,8 +117,11 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		req.Header.Set("Accept", "application/json")
 	}
 	start := time.Now()
+	phase = "transport"
+	diagnostics.Log(ctx, slog.LevelInfo, "gateway.upstream_started", "stream", stream, "request_bytes", len(raw), "endpoint_ref", diagnostics.Ref(base), "deadline_remaining_ms", deadlineRemaining(ctx))
 	response, err := client.Do(req)
 	if err != nil {
+		diagnostics.Log(ctx, slog.LevelWarn, "gateway.upstream_transport_failed", "error_class", diagnostics.ErrorClass(err), "context_error", diagnostics.ErrorClass(ctx.Err()), "duration_ms", time.Since(start).Milliseconds())
 		if errors.Is(ctx.Err(), context.Canceled) {
 			result.Status = "cancelled"
 			result.Code = "request_cancelled"
@@ -128,6 +142,8 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	}
 	result.UpstreamID = readID("X-Request-ID")
 	result.UpstreamClientID = readID("X-Client-Request-ID")
+	phase = "headers"
+	diagnostics.Log(ctx, slog.LevelInfo, "gateway.upstream_headers", "upstream_http_status", response.StatusCode, "headers_ms", ttft, "stream", stream, "is_sse", strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream"), "upstream_request_ref", diagnostics.Ref(result.UpstreamID), "billing_ref", diagnostics.Ref(domain.Sub2APIBillingRequestID(result.UpstreamClientID)))
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64*1024))
 		result.Status = "upstream_error"
@@ -159,17 +175,21 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		return result
 	}
 	if stream {
+		phase = "stream"
 		if target != protocol || target == "gemini" {
 			return relayConvertedStream(ctx, w, response, result, target, protocol, publicModel, start)
 		}
 		return relayStream(ctx, w, response, result, protocol, publicModel, start)
 	}
+	phase = "read_body"
 	body, err := io.ReadAll(io.LimitReader(response.Body, 32*1024*1024+1))
 	if err != nil || len(body) > 32*1024*1024 {
+		diagnostics.Log(ctx, slog.LevelWarn, "gateway.upstream_body_failed", "error_class", diagnostics.ErrorClass(err), "received_bytes", len(body), "limit_exceeded", len(body) > 32*1024*1024)
 		result.Code = "upstream_body_incomplete"
 		return result
 	}
 	var object map[string]json.RawMessage
+	phase = "validate_response"
 	if jsonsafe.Unmarshal(body, &object) != nil || object == nil {
 		result.Code = "upstream_invalid_json"
 		return result
@@ -217,6 +237,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		}
 	}
 	if target != protocol {
+		phase = "convert_response"
 		converted, err := protocolpkg.ConvertResponse(target, protocol, publicModel, body)
 		if err != nil {
 			result.Code = "upstream_response_conversion_failed"
@@ -234,6 +255,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		object["modelVersion"], _ = json.Marshal(publicModel)
 	}
 	body, _ = json.Marshal(object)
+	phase = "write_response"
 	w.Header().Set("Content-Type", "application/json")
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
 	w.WriteHeader(response.StatusCode)
@@ -288,8 +310,20 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	scanner := bufio.NewScanner(io.LimitReader(response.Body, 128*1024*1024+1))
 	scanner.Buffer(make([]byte, 4096), 1024*1024)
 	terminal, streamError, recognized := false, false, false
+	frames := 0
+	stage := "read"
+	failure := "missing_terminal"
 	event := []string{}
 	var received int64
+	defer func() {
+		level := slog.LevelDebug
+		if result.Status != "succeeded" {
+			level = slog.LevelWarn
+		} else {
+			failure = ""
+		}
+		diagnostics.Log(ctx, level, "gateway.stream_finished", "converted", false, "frames", frames, "received_bytes", received, "terminal", terminal, "recognized", recognized, "stream_error", streamError, "read_error", diagnostics.ErrorClass(scanner.Err()), "stage", stage, "failure_reason", failure, "response_bytes", result.Bytes)
+	}()
 	sendEvent := func() error {
 		if len(event) == 0 {
 			return nil
@@ -305,9 +339,14 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			}
 		}
 		data := strings.Join(dataLines, "\n")
+		stage = "parse_event"
+		if len(dataLines) > 0 {
+			frames++
+		}
 		if len(dataLines) > 0 && data != "[DONE]" {
 			var obj map[string]json.RawMessage
 			if err := jsonsafe.Unmarshal([]byte(data), &obj); err != nil || obj == nil {
+				failure = "invalid_event_json"
 				return errors.New("invalid stream event")
 			}
 			var typ string
@@ -329,9 +368,11 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 				if _, ok := ctx.Value(responseObserverKey{}).(responseObserver); ok {
 					var nested map[string]json.RawMessage
 					if json.Unmarshal(obj["response"], &nested) != nil {
+						failure = "invalid_stateful_response"
 						return fmt.Errorf("invalid stateful response")
 					}
 					if err := observeResponse(ctx, nested, typ == "response.completed" || typ == "response.incomplete"); err != nil {
+						failure = "continuation_state_unavailable"
 						return err
 					}
 					obj["response"], _ = json.Marshal(nested)
@@ -377,26 +418,36 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			terminal = true
 		}
 		if streamError {
+			failure = "upstream_error_event"
 			return errors.New("upstream stream error")
 		}
 		if result.TTFTMs == nil && len(dataLines) > 0 {
 			ms := time.Since(start).Milliseconds()
 			result.TTFTMs = &ms
+			diagnostics.Log(ctx, slog.LevelInfo, "gateway.stream_first_event", "ttft_ms", ms)
 		}
 		wire := strings.Join(event, "\n") + "\n\n"
 		_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
+		stage = "write_event"
 		n, err := io.WriteString(w, wire)
 		result.Bytes += int64(n)
 		if err == nil {
 			err = controller.Flush()
 		}
 		event = nil
+		if err != nil {
+			failure = "downstream_write_failed"
+			diagnostics.Log(ctx, slog.LevelWarn, "gateway.stream_write_failed", "error_class", diagnostics.ErrorClass(err))
+		} else {
+			stage = "read"
+		}
 		return err
 	}
 	for scanner.Scan() {
 		line := scanner.Text()
 		received += int64(len(line) + 1)
 		if received > 128*1024*1024 {
+			failure = "stream_size_limit"
 			break
 		}
 		if line == "" {

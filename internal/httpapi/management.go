@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/managementauth"
 	"modelharbor/internal/persistence"
@@ -20,7 +22,21 @@ var errSyncUnsupported = managementauth.ErrUnsupported
 
 // SyncManagement performs read-only upstream collection and atomically commits a
 // sanitized snapshot. Per-account exclusion also covers manual/automatic overlap.
-func (s *Server) SyncManagement(ctx context.Context, id int64) error {
+func (s *Server) SyncManagement(ctx context.Context, id int64) (resultErr error) {
+	ctx, operationID, idErr := diagnostics.EnsureRequest(ctx)
+	if idErr != nil {
+		return idErr
+	}
+	ctx = diagnostics.WithLogger(ctx, s.Logger, "request_id", operationID, "account_id", id)
+	start, stage := time.Now(), "account_lock"
+	diagnostics.Log(ctx, slog.LevelInfo, "management.sync_started")
+	defer func() {
+		level := slog.LevelInfo
+		if resultErr != nil {
+			level = slog.LevelWarn
+		}
+		diagnostics.Log(ctx, level, "management.sync_finished", "stage", stage, "succeeded", resultErr == nil, "error_class", diagnostics.ErrorClass(resultErr), "duration_ms", time.Since(start).Milliseconds())
+	}()
 	if _, loaded := s.syncing.LoadOrStore(id, true); loaded {
 		return errSyncBusy
 	}
@@ -31,13 +47,16 @@ func (s *Server) SyncManagement(ctx context.Context, id int64) error {
 		return errors.New("management authentication service unavailable")
 	}
 	err := s.Auth.Do(ctx, id, func(site domain.Site, credential string) error {
+		stage = "fetch_snapshot"
 		snapshot, err := platform.SyncSub2APIForSite(ctx, site, credential)
 		if err != nil {
 			return err
 		}
+		stage = "bind_identity"
 		if err = s.Store.BindSessionIdentity(ctx, id, snapshot.Profile.ID); err != nil {
 			return err
 		}
+		stage = "commit_snapshot"
 		return s.Store.SaveManagementSnapshot(ctx, id, snapshot, credential)
 	})
 	if err != nil {

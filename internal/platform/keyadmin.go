@@ -155,7 +155,7 @@ func sub2apiKeyRequest(ctx context.Context, site domain.Site, access, method, pa
 	}
 	client := ManagementClient(site)
 	defer client.CloseIdleConnections()
-	res, err := client.Do(req)
+	res, err := diagnosticDo(client, req, "key_management")
 	if err != nil {
 		return nil, errors.New("upstream key request failed or timed out")
 	}

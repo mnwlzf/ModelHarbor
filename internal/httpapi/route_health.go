@@ -3,6 +3,7 @@ package httpapi
 import (
 	"database/sql"
 	"errors"
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/protocol"
@@ -67,16 +68,16 @@ func (s *Server) resetRouteCooldown(w http.ResponseWriter, r *http.Request) {
 	err := s.Store.ResetRouteCooldown(r.Context(), id, in.Version, in.ChannelID, in.Cooldown)
 	switch {
 	case errors.Is(err, persistence.ErrCooldownConflict):
-		s.Logger.Warn("admin.cooldown_reset_rejected", "route_id", id, "channel_id", in.ChannelID, "version", in.Version, "error_class", "cooldown_changed")
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.cooldown_reset_rejected", "route_id", id, "channel_id", in.ChannelID, "version", in.Version, "error_class", "cooldown_changed")
 		problem(w, 409, "cooldown_changed", "冷却已变化或到期，请刷新后重试")
 	case errors.Is(err, sql.ErrNoRows):
-		s.Logger.Warn("admin.cooldown_reset_rejected", "route_id", id, "channel_id", in.ChannelID, "version", in.Version, "error_class", "channel_not_found")
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.cooldown_reset_rejected", "route_id", id, "channel_id", in.ChannelID, "version", in.Version, "error_class", "channel_not_found")
 		problem(w, 404, "channel_not_found", "路由或候选不存在")
 	case err != nil:
-		s.Logger.Warn("admin.cooldown_reset_rejected", "route_id", id, "channel_id", in.ChannelID, "version", in.Version, "scope_type", scopeType(in.Cooldown.Scope), "error_class", routeErrorClass(err))
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.cooldown_reset_rejected", "route_id", id, "channel_id", in.ChannelID, "version", in.Version, "scope_type", scopeType(in.Cooldown.Scope), "error_class", routeErrorClass(err))
 		s.routeWriteError(w, err)
 	default:
-		s.Logger.Info("admin.cooldown_reset", "route_id", id, "channel_id", in.ChannelID, "version", in.Version, "scope_type", scopeType(in.Cooldown.Scope), "reason", in.Cooldown.Reason, "original_until", in.Cooldown.Until)
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("admin.cooldown_reset", "route_id", id, "channel_id", in.ChannelID, "version", in.Version, "scope_type", scopeType(in.Cooldown.Scope), "reason", in.Cooldown.Reason, "original_until", in.Cooldown.Until)
 		write(w, 200, map[string]bool{"reset": true})
 	}
 }

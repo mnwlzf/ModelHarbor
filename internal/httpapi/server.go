@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/jsonsafe"
@@ -126,12 +127,18 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /routes/{id}/cooldown-reset", s.resetRouteCooldown)
 	admin.HandleFunc("GET /requests", s.proxyRequests)
 	admin.HandleFunc("GET /requests/{id}", s.proxyDetail)
-	mux.Handle("/api/v1/admin/", http.StripPrefix("/api/v1/admin", s.auth(admin)))
+	adminHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		admin.ServeHTTP(w, r)
+		if out, ok := w.(*diagnosticWriter); ok {
+			out.route = r.Pattern
+		}
+	})
+	mux.Handle("/api/v1/admin/", http.StripPrefix("/api/v1/admin", s.auth(adminHandler)))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { problem(w, 404, "not_found", "接口不存在") })
 	mux.Handle("/v1/", s.Gateway)
 	mux.Handle("/v1beta/", s.Gateway)
 	mux.Handle("/", spa())
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return s.accessLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -140,11 +147,15 @@ func (s *Server) Handler() http.Handler {
 				// Stack frames diagnose the code path; the panic value itself may
 				// contain caller/provider content and is deliberately omitted.
 				s.Logger.Error("http.request_panic", "request_id", w.Header().Get("x-request-id"), "stack", string(debug.Stack()))
+				if out, ok := w.(*diagnosticWriter); ok && out.status != 0 {
+					out.code = "internal_error"
+					return
+				}
 				problem(w, 500, "internal_error", "内部请求异常")
 			}
 		}()
 		mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 func (s *Server) auth(next http.Handler) http.Handler {
@@ -168,7 +179,7 @@ func (s *Server) internal(w http.ResponseWriter, err error) {
 		problem(w, 409, "duplicate_record", "同一归属下名称已存在，请使用其他名称")
 		return
 	}
-	s.Logger.Error("storage operation failed", "error", err)
+	s.Logger.Error("storage.operation_failed", "request_id", w.Header().Get("x-request-id"), "error_class", diagnostics.ErrorClass(err))
 	problem(w, 500, "storage_error", "操作未完成，请检查服务日志")
 }
 func (s *Server) sites(w http.ResponseWriter, r *http.Request) {
@@ -628,11 +639,11 @@ func (s *Server) createRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	id, e := s.Store.CreateRoute(r.Context(), v)
 	if e != nil {
-		s.Logger.Warn("admin.route_create_rejected", "strategy", v.Strategy, "candidate_count", len(v.Channels), "error_class", routeErrorClass(e))
+		s.Logger.Warn("admin.route_create_rejected", "request_id", diagnostics.RequestID(r.Context()), "strategy", v.Strategy, "candidate_count", len(v.Channels), "error_class", routeErrorClass(e))
 		s.routeWriteError(w, e)
 		return
 	}
-	s.Logger.Info("admin.route_created", "route_id", id, "version", 1, "strategy", v.Strategy, "candidate_count", len(v.Channels))
+	s.Logger.Info("admin.route_created", "request_id", diagnostics.RequestID(r.Context()), "route_id", id, "version", 1, "strategy", v.Strategy, "candidate_count", len(v.Channels))
 	write(w, 201, map[string]int64{"id": id, "version": 1})
 }
 func fmtChannel(id int64, model string) string { return strconv.FormatInt(id, 10) + ":" + model }
@@ -688,6 +699,9 @@ func write(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func problem(w http.ResponseWriter, status int, code, message string) {
+	if out, ok := w.(*diagnosticWriter); ok {
+		out.code = code
+	}
 	write(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
 }
 

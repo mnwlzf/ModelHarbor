@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"modelharbor/internal/diagnostics"
 	"net/http"
 	"strconv"
 	"strings"
@@ -59,5 +60,45 @@ func TestBillingPageLogsShowCursorProgressWithoutCredentialsOrPayload(t *testing
 	}
 	if calls != 2 {
 		t.Fatal("unexpected reads", calls)
+	}
+}
+
+func TestBillingMatchLogsOnlyAfterCommitAndLinkOriginalRequest(t *testing.T) {
+	var logs bytes.Buffer
+	s, w, _, _ := fixture(t, func(rw http.ResponseWriter, r *http.Request) {
+		rw.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(rw).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{record(1, "client:target-id")}, "total": 1, "page": 1, "page_size": 20}})
+	})
+	w.Logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	ctx, now := context.Background(), time.Date(2026, 12, 3, 9, 31, 0, 0, time.UTC)
+	if err := w.Tick(ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DB.Exec(`CREATE TRIGGER fail_cursor BEFORE UPDATE ON billing_tasks BEGIN SELECT RAISE(ABORT,'private-trigger-error'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Tick(ctx, now.Add(2*time.Minute)); err == nil {
+		t.Fatal("expected rollback")
+	}
+	if strings.Contains(logs.String(), "billing.request_matched") || strings.Contains(logs.String(), "private-trigger-error") {
+		t.Fatal("rolled back match or raw SQL error logged", logs.String())
+	}
+	var count int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM billing_matches`).Scan(&count); err != nil || count != 0 {
+		t.Fatal(count, err)
+	}
+	if _, err := s.DB.Exec(`DROP TRIGGER fail_cursor`); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Tick(ctx, now.Add(8*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "billing.request_matched") || !strings.Contains(logs.String(), `"request_id":"local-request"`) || !strings.Contains(logs.String(), diagnostics.Ref("client:target-id")) {
+		t.Fatal("match cannot be joined to request", logs.String())
+	}
+	for _, secret := range []string{"client:target-id", "management-secret", "invocation-secret", "provider-response-id"} {
+		if strings.Contains(logs.String(), secret) {
+			t.Fatal("raw secret or external ID logged", secret)
+		}
 	}
 }

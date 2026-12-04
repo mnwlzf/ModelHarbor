@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 )
 
@@ -40,6 +41,7 @@ func (s *Store) migrateBillingReconciliation() error {
 // SeedBillingPending never invokes the provider and is safe after restart.
 // Completed attempts are queued in batches; no replayed generation is involved.
 func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
+	trace := diagnostics.NewBatch(ctx, "billing.request_queued")
 	if _, err := s.DB.ExecContext(ctx, `UPDATE billing_pending SET status='expired',billing=json_set(billing,'$.status','expired','$.reconcileError','reconciliation_window_expired') WHERE status='pending' AND queued_at<?`, now.Add(-7*24*time.Hour).Unix()); err != nil {
 		return err
 	}
@@ -124,8 +126,13 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 				}
 			}
 		}
+		trace.Add("request_id", v.a.RequestID, "attempt", v.a.Sequence, "account_id", v.account, "site_id", v.site, "status", status, "reason", b.ReconcileError, "billing_ref", diagnostics.Ref(billingID))
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	trace.Flush()
+	return nil
 }
 
 type BillingTask struct {

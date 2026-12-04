@@ -43,7 +43,7 @@ func DetectSite(ctx context.Context, site domain.Site) SiteDetection {
 			return result
 		}
 		req.Header.Set("Accept", "application/json")
-		res, err := client.Do(req)
+		res, err := diagnosticDo(client, req, "site_detection")
 		if err != nil {
 			result.err = err
 			return result

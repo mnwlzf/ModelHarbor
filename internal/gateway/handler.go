@@ -6,21 +6,25 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
 	"strings"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/jsonsafe"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 	protocolpkg "modelharbor/internal/protocol"
 	"modelharbor/internal/requestauth"
-	"modelharbor/internal/secure"
 )
 
 func proxyError(w http.ResponseWriter, protocol string, status int, code string) {
+	if marked, ok := w.(interface{ SetDiagnosticCode(string) }); ok {
+		marked.SetDiagnosticCode(code)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if protocol == "gemini" {
@@ -57,12 +61,14 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isGemini {
 		protocol = "gemini"
 	}
-	id, idErr := secure.Token("req_")
+	requestCtx, id, idErr := diagnostics.EnsureRequest(r.Context())
 	if idErr != nil {
 		proxyError(w, protocol, 503, "request_id_unavailable")
 		return
 	}
 	w.Header().Set("x-request-id", id)
+	r = r.WithContext(diagnostics.WithLogger(requestCtx, e.Logger, "request_id", id))
+	diagnostics.Log(r.Context(), slog.LevelInfo, "gateway.request_received", "protocol", protocol, "content_length", r.ContentLength)
 	keyID := int64(0)
 	reject := func(status int, code string) {
 		if e.Logger != nil {
@@ -81,6 +87,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	keyID = policy.ID
+	r = r.WithContext(diagnostics.Enrich(r.Context(), "key_id", keyID))
 	if r.Method == "GET" && r.URL.Path == "/v1/models" {
 		e.models(w, r, policy)
 		return
@@ -128,6 +135,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		binding = &v
+		diagnostics.Log(r.Context(), slog.LevelInfo, "gateway.continuation_resolved", "state_ref", diagnostics.Ref(previous), "route_id", v.RouteID, "channel_id", v.ChannelID, "token_id", v.TokenID, "context_bound", v.InputBound)
 		payload["previous_response_id"], _ = json.Marshal(v.UpstreamID)
 	}
 	for _, name := range []string{"conversation", "file_id", "background"} {
@@ -236,6 +244,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(400, "invalid_conversation")
 		return
 	}
+	diagnostics.Log(r.Context(), slog.LevelDebug, "gateway.request_validated", "model", model, "protocol", protocol, "requirements", prepared.Requirements)
 	routes, err := e.Store.Routes(r.Context())
 	if err != nil {
 		reject(503, "storage_unavailable")
@@ -280,6 +289,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
 	ctx = withProtocolHeaders(ctx, protocol, r.Header)
+	ctx = diagnostics.Enrich(ctx, "route_id", route.ID, "route_version", route.Version)
 	// Conservative local estimate, not a fabricated upstream token count.
 	input := int64(len(raw))*2 + 4096
 	if binding != nil {
@@ -331,9 +341,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		cleanup, c := context.WithTimeout(context.Background(), 5*time.Second)
 		defer c()
-		if err := e.Store.FinishProxyRequest(cleanup, request, reserved, settled); err != nil {
+		finalizeErr := e.Store.FinishProxyRequest(cleanup, request, reserved, settled)
+		if err := finalizeErr; err != nil {
 			if e.Logger != nil {
-				e.Logger.Error("gateway.request_log_finalize_failed", "request_id", id, "route_id", route.ID, "status", request.Status, "error", err.Error())
+				e.Logger.Error("gateway.request_log_finalize_failed", "request_id", id, "route_id", route.ID, "status", request.Status, "error_class", diagnostics.ErrorClass(err))
 			}
 			// The prior durable reservation remains. Never release possibly consumed funds.
 			if !committed {
@@ -343,6 +354,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if e.Logger != nil {
 			e.Logger.Info("gateway.request_finished", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", request.KeyID, "model", request.Model, "protocol", request.Protocol, "status", request.Status, "error_code", request.ErrorCode, "http_status", request.HTTPStatus, "attempts", request.AttemptCount, "duration_ms", request.DurationMs, "cost_source", request.CostSource, "cost_micro", request.CostMicro, "reserved_micro", request.ReservedMicro, "usage_source", request.Usage.Source, "input_tokens", request.Usage.Input, "output_tokens", request.Usage.Output)
 		}
+		diagnostics.Log(ctx, slog.LevelDebug, "gateway.reservation_finalized", "persisted", finalizeErr == nil, "status", request.Status, "settled_micro", settled, "remaining_reserved_micro", reserved, "outcome_unknown", unknown)
 	}
 	defer finish()
 	excluded := map[int64]bool{}
@@ -380,7 +392,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			request.ErrorCode = "routing_unavailable"
 			if e.Logger != nil {
-				e.Logger.Error("gateway.failover_route_read_failed", "request_id", id, "route_id", route.ID, "error", err.Error())
+				e.Logger.Error("gateway.failover_route_read_failed", "request_id", id, "route_id", route.ID, "error_class", diagnostics.ErrorClass(err))
 			}
 			break
 		}
@@ -427,7 +439,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			request.ErrorCode = "routing_unavailable"
 			if e.Logger != nil {
-				e.Logger.Error("gateway.failover_plan_failed", "request_id", id, "route_id", route.ID, "error", err.Error())
+				e.Logger.Error("gateway.failover_plan_failed", "request_id", id, "route_id", route.ID, "error_class", diagnostics.ErrorClass(err))
 			}
 			break
 		}
@@ -459,6 +471,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		v := *candidate
+		diagnostics.Log(ctx, slog.LevelInfo, "gateway.candidate_selected", "attempt", request.AttemptCount+1, "site_id", v.Channel.SiteID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "channel_id", v.Channel.ID, "upstream_protocol", v.UpstreamProtocol, "conversion", v.Conversion, "pinned", v.Pinned, "priority", v.Channel.Priority, "reserve_micro", v.ReserveMicro)
 		if prepared.Continuation {
 			snapshot, snapshotErr := e.Store.ProtocolSnapshot(ctx, v.Channel.TokenID)
 			if snapshotErr != nil {
@@ -585,7 +598,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				request.ErrorCode = "attempt_log_unavailable"
 			}
 			if e.Logger != nil {
-				e.Logger.Error("gateway.attempt_admission_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "attempt", seq, "error_class", request.ErrorCode, "error", err.Error())
+				e.Logger.Error("gateway.attempt_admission_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "attempt", seq, "error_code", request.ErrorCode, "error_class", diagnostics.ErrorClass(err))
 			}
 			break
 		}
@@ -607,11 +620,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			defer e.Release(v)
 			siteClient := platform.SiteClient(site, client)
 			defer siteClient.CloseIdleConnections()
-			relayCtx := ctx
+			relayCtx := diagnostics.Enrich(ctx, "attempt", seq, "site_id", site.ID, "account_id", account.ID, "token_id", token.ID, "channel_id", v.Channel.ID)
 			if prepared.Continuation {
-				observer, cleanup := e.responseObserver(persistence.ResponseBinding{KeyID: policy.ID, RouteID: route.ID, ChannelID: v.Channel.ID, TokenID: token.ID, Model: v.Channel.UpstreamModel, Snapshot: responseSnapshot, InputBound: input + output})
+				observer, cleanup := e.responseObserver(persistence.ResponseBinding{KeyID: policy.ID, RouteID: route.ID, ChannelID: v.Channel.ID, TokenID: token.ID, Model: v.Channel.UpstreamModel, Snapshot: responseSnapshot, InputBound: input + output}, relayCtx)
 				defer cleanup()
-				relayCtx = context.WithValue(ctx, responseObserverKey{}, observer)
+				relayCtx = context.WithValue(relayCtx, responseObserverKey{}, observer)
 				if binding != nil {
 					relayCtx = context.WithValue(relayCtx, responseParentKey{}, binding.ID)
 				}
@@ -656,6 +669,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		logctx, logcancel := context.WithTimeout(context.Background(), 5*time.Second)
 		saveErr := e.Store.SaveAttempt(logctx, attempt)
+		diagnostics.Log(ctx, slog.LevelInfo, "gateway.attempt_settled", "attempt", seq, "channel_id", v.Channel.ID, "cost_source", attempt.CostSource, "cost_micro", attempt.CostMicro, "remaining_reserved_micro", reserved, "outcome_unknown", unknown, "persisted", saveErr == nil, "cache_read_tokens", result.Usage.CacheRead, "cache_write_tokens", result.Usage.CacheWrite)
 		if result.Retry {
 			scope := fmt.Sprintf("token:%d", token.ID)
 			until := time.Now().Add(time.Minute)
@@ -670,7 +684,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err := e.Store.SetCooldown(logctx, scope, result.Code, until); err != nil {
 				saveErr = err
 				if e.Logger != nil {
-					e.Logger.Error("gateway.cooldown_persist_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", strings.SplitN(scope, ":", 2)[0], "error", err.Error())
+					e.Logger.Error("gateway.cooldown_persist_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", strings.SplitN(scope, ":", 2)[0], "error_class", diagnostics.ErrorClass(err))
 				}
 			} else if e.Logger != nil {
 				e.Logger.Warn("gateway.cooldown_applied", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", strings.SplitN(scope, ":", 2)[0], "reason", result.Code, "requested_until", until.UTC().Format(time.RFC3339Nano))
@@ -680,7 +694,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err := e.Store.SetCooldown(logctx, fmt.Sprintf("channel:%d", v.Channel.ID), "upstream_temporary_failure", time.Now().Add(15*time.Second)); err != nil {
 				saveErr = err
 				if e.Logger != nil {
-					e.Logger.Error("gateway.cooldown_persist_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", "channel", "error", err.Error())
+					e.Logger.Error("gateway.cooldown_persist_failed", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", "channel", "error_class", diagnostics.ErrorClass(err))
 				}
 			} else if e.Logger != nil {
 				e.Logger.Warn("gateway.cooldown_applied", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "scope_type", "channel", "reason", "upstream_temporary_failure", "requested_until", time.Now().Add(15*time.Second).UTC().Format(time.RFC3339Nano))
@@ -688,7 +702,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if saveErr == nil && result.Status != "succeeded" && e.Logger != nil {
 			e.Logger.Warn("gateway.failover_decision", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "retry_authorized", result.Retry, "response_committed", result.Committed, "action", func() string {
-				if !result.Retry || result.Committed {
+				if !result.Retry || result.Committed || prepared.Continuation || n+1 >= maxAttempts {
 					return "stop"
 				}
 				return "continue"
@@ -705,7 +719,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if saveErr != nil {
 			request.ErrorCode = "attempt_log_persist_failed"
 			if e.Logger != nil {
-				e.Logger.Error("gateway.attempt_persist_failed", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "error", saveErr.Error())
+				e.Logger.Error("gateway.attempt_persist_failed", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "error_class", diagnostics.ErrorClass(saveErr))
 			}
 			break
 		}

@@ -168,7 +168,7 @@ func (c *managementClient) get(ctx context.Context, path string, out any) error 
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "application/json")
-	res, err := c.http.Do(req)
+	res, err := diagnosticDo(c.http, req, managementOperation(path))
 	if err != nil {
 		return fmt.Errorf("Sub2API 管理请求失败、超时或已取消")
 	}

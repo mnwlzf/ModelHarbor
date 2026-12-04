@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"syscall"
 	"time"
 
 	"modelharbor/internal/billing"
 	"modelharbor/internal/config"
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/httpapi"
 	"modelharbor/internal/managementauth"
 	"modelharbor/internal/modelpool"
@@ -32,18 +34,43 @@ func main() {
 		}
 	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	runID, err := secure.Token("run_")
+	if err != nil {
+		logger.Error("process.startup_failed", "stage", "run_id", "error_class", diagnostics.ErrorClass(err))
+		os.Exit(1)
+	}
+	logger = logger.With("run_id", runID)
+	if info, ok := debug.ReadBuildInfo(); ok {
+		revision, modified := "unknown", false
+		for _, setting := range info.Settings {
+			if setting.Key == "vcs.revision" {
+				revision = setting.Value
+			}
+			if setting.Key == "vcs.modified" {
+				modified = setting.Value == "true"
+			}
+		}
+		logger.Info("process.started", "go_version", info.GoVersion, "revision", revision, "modified", modified)
+	}
 	logger.Info("diagnostics.configured", "log_level", level.String(), "format", "json", "body_logging", false, "credential_logging", false)
 	if err := run(logger); err != nil {
-		logger.Error("startup failed", "error", err)
+		logger.Error("process.failed", "error_class", diagnostics.ErrorClass(err))
 		os.Exit(1)
 	}
 }
 
-func run(logger *slog.Logger) error {
+func run(logger *slog.Logger) (runErr error) {
+	stage := "load_configuration"
+	defer func() {
+		if runErr != nil {
+			logger.Error("process.stage_failed", "stage", stage, "error_class", diagnostics.ErrorClass(runErr))
+		}
+	}()
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
+	stage = "initialize_services"
 	bot, err := qqbot.New(cfg.NapCatURL, cfg.NapCatToken)
 	if err != nil {
 		return err
@@ -64,18 +91,23 @@ func run(logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	stage = "open_storage"
 	store, err := persistence.Open(dbPath, vault)
 	if err != nil {
 		return err
 	}
 	defer store.DB.Close()
+	stage = "recover_requests"
 	if err = store.RecoverProxyRequests(context.Background()); err != nil {
 		return err
 	}
 	// Validate both account management credentials and per-account keys at startup.
+	stage = "validate_credentials"
 	if err = store.ValidateCredentials(context.Background()); err != nil {
 		return err
 	}
+	logger.Info("process.storage_ready", "recovery_completed", true, "credentials_validated", true)
+	stage = "load_administrator"
 	token := cfg.AdminToken
 	if token == "" {
 		tokenPath := filepath.Join(cfg.DataDir, "admin.token")
@@ -98,13 +130,16 @@ func run(logger *slog.Logger) error {
 		logger.Info("administrator token stored locally", "path", tokenPath)
 	}
 	auth := managementauth.New(store)
+	auth.Logger = logger
 	api := &httpapi.Server{Store: store, TokenHash: secure.Hash(token), Logger: logger, QQBot: bot, Auth: auth}
 	server := &http.Server{Addr: cfg.Address, Handler: api.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
+	stage = "listen"
 	listener, err := net.Listen("tcp", cfg.Address)
 	if err != nil {
 		return err
 	}
 	logger.Info("ModelHarbor listening", "address", listener.Addr().String(), "dataDir", cfg.DataDir)
+	stage = "serve"
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	billingDone := make(chan struct{})
@@ -126,10 +161,13 @@ func run(logger *slog.Logger) error {
 	go func() {
 		defer close(shutdownDone)
 		<-ctx.Done()
+		logger.Info("process.shutdown_started")
 		shutdown, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
-			logger.Error("graceful shutdown failed", "error", err)
+			logger.Error("process.shutdown_failed", "error_class", diagnostics.ErrorClass(err))
+		} else {
+			logger.Info("process.shutdown_completed")
 		}
 	}()
 	err = server.Serve(listener)

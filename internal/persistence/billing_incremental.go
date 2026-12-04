@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 )
 
@@ -107,6 +108,7 @@ func positionBefore(at, id, otherAt, otherID int64) bool {
 // applyIncrementalBillingPage commits cache, matches and cursor together. The
 // committed checkpoint changes only after the previous boundary is reached.
 func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, records []domain.Sub2APIUsageRecord, total int, now time.Time) error {
+	trace := diagnostics.NewBatch(ctx, "billing.request_matched")
 	if t.Page < 1 || t.PageSize < 1 || t.PageSize > 100 || total < 0 || len(records) > t.PageSize || len(records) != min(t.PageSize, max(0, total-(t.Page-1)*t.PageSize)) {
 		return fmt.Errorf("invalid billing page")
 	}
@@ -148,7 +150,7 @@ func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, 
 	if len(records) > 0 && (tailID == 0 || positionBefore(lastTime, lastID, tailTime, tailID)) {
 		tailTime, tailID = lastTime, lastID
 	}
-	if err = matchBillingCache(ctx, tx, now); err != nil {
+	if err = matchBillingCache(ctx, tx, now, trace); err != nil {
 		return err
 	}
 	if err = pruneBillingCache(ctx, tx, now); err != nil {
@@ -202,7 +204,11 @@ func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, 
 	if _, err = tx.ExecContext(ctx, `UPDATE billing_gates SET failures=0,last_error='' WHERE scope IN (?,?)`, "origin:"+t.Origin, fmt.Sprintf("account:%d", t.AccountID)); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	trace.Flush()
+	return nil
 }
 
 func cacheBillingRecord(ctx context.Context, tx *sql.Tx, account int64, r domain.Sub2APIUsageRecord, at int64, now time.Time) error {
@@ -227,6 +233,7 @@ func cacheBillingRecord(ctx context.Context, tx *sql.Tx, account int64, r domain
 
 // MatchCachedBilling is local-only and remains available during provider pauses.
 func (s *Store) MatchCachedBilling(ctx context.Context, now time.Time) error {
+	trace := diagnostics.NewBatch(ctx, "billing.request_matched")
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -235,16 +242,20 @@ func (s *Store) MatchCachedBilling(ctx context.Context, now time.Time) error {
 	if _, err = tx.ExecContext(ctx, `DELETE FROM billing_ledger WHERE expires_at<=?`, now.Unix()); err != nil {
 		return err
 	}
-	if err = matchBillingCache(ctx, tx, now); err != nil {
+	if err = matchBillingCache(ctx, tx, now, trace); err != nil {
 		return err
 	}
 	if err = pruneBillingCache(ctx, tx, now); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	trace.Flush()
+	return nil
 }
 
-func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time) error {
+func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *diagnostics.Batch) error {
 	for {
 		rows, err := tx.QueryContext(ctx, `SELECT l.account_id,l.external_id,l.request_id,l.record,p.request_id,p.sequence
  FROM billing_ledger l JOIN billing_pending p ON p.account_id=l.account_id AND p.upstream_id=l.request_id AND p.model=l.model
@@ -302,6 +313,7 @@ func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time) error {
 			if _, err = tx.ExecContext(ctx, `DELETE FROM billing_ledger WHERE account_id=? AND external_id=?`, v.account, v.external); err != nil {
 				return err
 			}
+			trace.Add("request_id", v.id, "attempt", v.seq, "account_id", v.account, "billing_ref", diagnostics.Ref(v.upstream), "cost_source", b.CostSource, "cost_present", b.ActualCostUSD != nil, "input_tokens", b.Input, "output_tokens", b.Output, "cache_read_tokens", b.CacheRead, "cache_write_tokens", b.CacheCreation)
 		}
 	}
 }

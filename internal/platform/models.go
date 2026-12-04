@@ -55,7 +55,7 @@ func ModelsForSite(ctx context.Context, site domain.Site, key string) ([]string,
 	// Never forward bearer credentials across redirects, including same-host hops.
 	client := SiteClient(site, &http.Client{Timeout: 20 * time.Second})
 	defer client.CloseIdleConnections()
-	res, err := client.Do(req)
+	res, err := diagnosticDo(client, req, "models_catalog")
 	if err != nil {
 		return nil, fmt.Errorf("无法连接上游，请检查地址、网络与证书")
 	}

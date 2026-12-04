@@ -51,7 +51,7 @@ func sessionRequest(ctx context.Context, site domain.Site, path, token string, b
 	req.Header.Set("Content-Type", "application/json")
 	client := ManagementClient(site)
 	defer client.CloseIdleConnections()
-	res, err := client.Do(req)
+	res, err := diagnosticDo(client, req, managementOperation(path))
 	if err != nil {
 		return errors.New("session request unavailable")
 	}

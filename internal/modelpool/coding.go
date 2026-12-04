@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/persistence"
@@ -221,9 +223,10 @@ func (w *Worker) codingProbe(ctx context.Context, job persistence.PoolWork, base
 	observation := domain.ProtocolProbeObservation{PoolObservation: domain.PoolObservation{HTTPStatus: result.HTTPStatus, DurationMs: time.Since(started).Milliseconds(), UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}, Usage: result.Usage}
 	err = w.Store.CommitCodingProbe(ctx, job, status, code, nextTurn, now, observation)
 	if err == persistence.ErrRouteConflict || err == persistence.ErrModelDisabled {
+		diagnostics.Log(ctx, slog.LevelWarn, "model_pool.work_discarded", "reason", "capability_source_changed")
 		return nil
 	}
-	w.Logger.Info("model_pool.capability_probe_completed", "token_id", job.TokenID, "visit_id", job.VisitID, "protocol", job.Protocol, "client_protocol", job.ClientProtocol, "feature", job.Feature, "status", status, "http_status", result.HTTPStatus, "error_class", code)
+	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.capability_probe_completed", "status", status, "http_status", result.HTTPStatus, "error_code", code, "diagnostic_code", result.DiagnosticCode, "persisted", err == nil, "duration_ms", observation.DurationMs, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output)
 	if err == nil && status != "passed" {
 		return w.Store.PoolWorkFailed(ctx, job, code, now, result.RetryAfter)
 	}

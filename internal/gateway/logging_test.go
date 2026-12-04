@@ -21,14 +21,14 @@ func TestGatewayDiagnosticLogsCorrelateFailoverWithoutSecretsOrBodies(t *testing
 		}
 		success(w)
 	}, 2)
-	e.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	e.Logger = slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	const prompt = "private-user-prompt-should-not-be-logged"
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":20,"messages":[{"role":"user","content":"`+prompt+`"}]}`)
 	if w.Code != 200 {
 		t.Fatalf("%d %s", w.Code, w.Body.String())
 	}
 	output := logs.String()
-	for _, event := range []string{"gateway.request_admitted", "gateway.attempt_started", "gateway.attempt_finished", "gateway.cooldown_applied", "gateway.failover_decision", "gateway.request_finished"} {
+	for _, event := range []string{"gateway.request_received", "gateway.request_admitted", "gateway.candidate_selected", "gateway.upstream_started", "gateway.upstream_headers", "gateway.relay_finished", "gateway.attempt_started", "gateway.attempt_finished", "gateway.attempt_settled", "gateway.cooldown_applied", "gateway.failover_decision", "gateway.reservation_finalized", "gateway.request_finished"} {
 		if !strings.Contains(output, event) {
 			t.Fatalf("missing diagnostic event %s: %s", event, output)
 		}
@@ -36,10 +36,31 @@ func TestGatewayDiagnosticLogsCorrelateFailoverWithoutSecretsOrBodies(t *testing
 	if !strings.Contains(output, `"route_id":`+formatID(route.ID)) || !strings.Contains(output, `"request_id":"`+lastDetail(t, e).Request.ID+`"`) {
 		t.Fatalf("missing correlation ids: %s", output)
 	}
-	for _, secret := range []string{key, "upstream-secret-1", "upstream-secret-2", prompt, "Authorization", "private"} {
+	for _, secret := range []string{key, "upstream-secret-1", "upstream-secret-2", prompt, "Authorization", "private", "http://127.0.0.1"} {
 		if strings.Contains(output, secret) {
 			t.Fatalf("sensitive content in logs (%q): %s", secret, output)
 		}
+	}
+}
+
+func TestUpstreamIDsAreHashLinkedButNeverLoggedRaw(t *testing.T) {
+	var logs bytes.Buffer
+	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("x-request-id", "private-request-id")
+		w.Header().Set("x-client-request-id", "private-billing-id")
+		success(w)
+	}, 1)
+	e.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":20,"messages":[{"role":"user","content":"hello"}]}`); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	for _, secret := range []string{"private-request-id", "private-billing-id", key, "upstream-secret-1"} {
+		if strings.Contains(logs.String(), secret) {
+			t.Fatal("raw correlation or credential leaked", secret)
+		}
+	}
+	if !strings.Contains(logs.String(), "upstream_request_ref") || !strings.Contains(logs.String(), "billing_ref") {
+		t.Fatal("missing safe ID references", logs.String())
 	}
 }
 
@@ -58,8 +79,15 @@ func TestRejectedRequestHasGeneratedIDAndNoRawQueryOrAuth(t *testing.T) {
 		t.Fatal("untraceable rejection", w.Code, id)
 	}
 	var event map[string]any
-	if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
-		t.Fatal(err)
+	decoder := json.NewDecoder(strings.NewReader(logs.String()))
+	for decoder.More() {
+		var row map[string]any
+		if err := decoder.Decode(&row); err != nil {
+			t.Fatal(err)
+		}
+		if row["msg"] == "gateway.request_rejected" {
+			event = row
+		}
 	}
 	if event["request_id"] != id || event["error_code"] != "invalid_api_key" {
 		t.Fatal("missing rejection correlation", event)

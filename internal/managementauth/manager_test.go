@@ -1,9 +1,11 @@
 package managementauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
@@ -11,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -48,6 +51,8 @@ func TestSharedManagerSingleRefreshAndBudgetDeferred(t *testing.T) {
 		t.Fatal(err)
 	}
 	manager := New(store)
+	var diagnosticLogs bytes.Buffer
+	manager.Logger = slog.New(slog.NewJSONHandler(&diagnosticLogs, nil))
 	var calls atomic.Int32
 	call := func(_ domain.Site, access string) error {
 		calls.Add(1)
@@ -74,6 +79,14 @@ func TestSharedManagerSingleRefreshAndBudgetDeferred(t *testing.T) {
 	}
 	if refreshes.Load() != 1 || calls.Load() != 2 {
 		t.Fatal("refresh not shared", refreshes.Load(), calls.Load())
+	}
+	if !strings.Contains(diagnosticLogs.String(), "management.refresh_started") || !strings.Contains(diagnosticLogs.String(), "management.refresh_finished") {
+		t.Fatal("missing session lifecycle diagnostics", diagnosticLogs.String())
+	}
+	for _, secret := range []string{"old-access", "old-refresh", "new-access", "new-refresh", srv.URL} {
+		if strings.Contains(diagnosticLogs.String(), secret) {
+			t.Fatal("management secret logged", secret)
+		}
 	}
 	// A separate fresh account proves DoOnce does not consume a second read slot.
 	uid2 := int64(8)

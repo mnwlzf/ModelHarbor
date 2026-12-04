@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"modelharbor/internal/diagnostics"
 	"net/http"
 	"strconv"
 	"strings"
@@ -265,12 +266,12 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 		c.PriceSource = "manual_final"
 	}
 	if err = s.Store.SetRouteGatewaySettings(r.Context(), id, v); err != nil {
-		s.Logger.Warn("admin.route_settings_rejected", "route_id", id, "loaded_version", v.Version, "error_class", routeErrorClass(err))
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.route_settings_rejected", "route_id", id, "loaded_version", v.Version, "error_class", routeErrorClass(err))
 		s.routeWriteError(w, err)
 		return
 	}
 	v.Version++
-	s.Logger.Info("admin.route_settings_updated", "route_id", id, "version", v.Version, "strategy", v.Strategy, "candidate_count", len(v.Channels), "allow_conversion", v.AllowConversion, "max_attempts", v.MaxAttempts, "timeout_seconds", v.TimeoutSeconds)
+	s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("admin.route_settings_updated", "route_id", id, "version", v.Version, "strategy", v.Strategy, "candidate_count", len(v.Channels), "allow_conversion", v.AllowConversion, "allow_continuation", v.AllowContinuation, "max_context_tokens", v.MaxContextTokens, "max_attempts", v.MaxAttempts, "timeout_seconds", v.TimeoutSeconds)
 	write(w, 200, v)
 }
 func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {

@@ -43,7 +43,7 @@ func InspectSub2APIBillingForSite(ctx context.Context, site domain.Site, managem
 			return nil, fmt.Errorf("billing request invalid")
 		}
 		req.Header.Set("Authorization", "Bearer "+credential)
-		resp, err := client.Do(req)
+		resp, err := diagnosticDo(client, req, "billing_inspection")
 		if err != nil {
 			return nil, fmt.Errorf("billing request unavailable")
 		}

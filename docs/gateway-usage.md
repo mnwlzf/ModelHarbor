@@ -63,11 +63,15 @@ GET /v1/models 只显示下游 Key 有权使用且配置具备能力的模型。
 
 ## 日志看什么
 
-测试环境建议保留应用标准输出的JSON日志。每条转发日志以`request_id`关联，依次查找`gateway.request_admitted`、`gateway.no_eligible_candidate`或`gateway.attempt_started`、`gateway.attempt_finished`、`gateway.cooldown_applied`及`gateway.request_finished`。检查`route_version`、`channel_id/account_id/token_id`、客户端/上游协议、`error_code`、上游HTTP状态、是否允许重试/已提交响应、耗时、usage来源和预留结算。账单读取用`billing.page_started`与`billing.page_committed`按账号/模型/UTC日期/页码关联；关注`head_id/tail_id/checkpoint_id/next_page/completed_rounds/pending_count/matched_count/next_at`。失败检查`billing.page_failed`的错误码和退避秒数，落库错误看`billing.page_commit_failed`。管理路由编辑与冷却解除分别记录`admin.route_*`和`admin.cooldown_reset*`事件。所有字段是结构化键值，按事件名筛选并保留完整时间戳。
+测试环境建议保留应用标准输出的JSON日志。`http.request_finished`覆盖HTTP结束状态；`request_id`在管理API、拒绝入口和推理转发贯穿。每次尝试依序查看`gateway.candidate_selected`、`gateway.attempt_started`、`gateway.upstream_started`、`gateway.upstream_headers`、`gateway.relay_finished`、`gateway.attempt_finished`、`gateway.attempt_settled`及`gateway.request_finished`。`gateway.relay_finished.phase`区分transport、headers、正文读取、响应校验、转换、客户端写入和流式阶段；`gateway.transport_*`在DEBUG显示DNS/TCP/TLS/连接复用/写请求耗时；`gateway.stream_finished`列出帧数、累计大小、终止帧、失败阶段和安全错误类。关注`request_id/route_id/route_version/attempt/channel_id/account_id/token_id`及客户端/上游协议，结合HTTP状态、TTFT、上下文/流限制、响应提交、usage、费用、成本预留和冷却判断自动切换是否合理。只有未提交前明确的401/403/429允许切换；5xx、超时、未知结果/流中断和Responses续接都不能盲目重放。
 
-应用不会把认证头、管理员/模型密钥、管理会话凭证、请求正文/工具参数、模型输出、原始上游错误正文或完整URL写入这些日志。客户端/上游请求关联ID只记录“是否存在”，精确值仍在经过管理员鉴权的请求详情中。对外排查可发送相关时间窗口的日志事件、请求ID和脱敏请求详情，不要发送认证文件、环境变量或原始数据库。
+计费后台每页有单独`read_id`，事件顺序为`billing.read_reserved/page_started`、`platform.http_started/http_headers`、`billing.page_failed`或`billing.page_committed`。相同request_id/logical attempt和usage读取行通过哈希`billing_ref`连接；`billing.request_matched`在账单关联和游标事务提交后才打印，含本地请求ID/尝试号与账单引用摘要。按`account_id/model/day/page`筛选，检查`checkpoint_time/checkpoint_id/head/tail/next_page/completed_rounds/pending_count/matched_count/next_at`。回滚不会留下“已匹配”日志。
 
-默认`MODELHARBOR_LOG_LEVEL=INFO`，记录关键业务阶段；测试时可设为`DEBUG`，增加逐次候选排除与访问门等待信息。也支持`WARN`/`ERROR`；非法级别会拒绝启动，不把输入原文输出。即使校验/认证失败，推理入口也返回本平台生成的`x-request-id`用于查日志；这类请求可能尚未进入数据库列表。`diagnostic_code`补充转换失败类别（例如`upstream_response_conversion_unsupported_reasoning`），不记录思考正文，也不改变原有客户端错误码。
+能力探测用`token_id/visit_id/model/client_protocol/upstream_protocol/feature`串联`model_pool.work_started`、`platform.http_*`及`catalog/probe/continuation_probe_*`。同源门等待用DEBUG的`work_waiting`；重点核对失败类别、HTTP码、预算租约、配置/目录版本和usage。管理同步查`management.sync_*`，认证轮换查`management.refresh_*`；进程启动摘要含代码版本、结束含阶段和错误分类。错误原文、堆栈以外的调用内容及URL不写日志；panic只保留本地栈。
+
+应用不会把认证头、管理员/模型密钥、管理会话凭证、请求正文/工具参数/思考正文、模型输出、上游原始错误正文、完整URL/查询或原始客户端地址写入这些日志。上游关联ID用带前缀的短SHA-256引用跨worker匹配，精确值仍只在经过管理员鉴权的请求详情中。对外排查可发送相关时间窗口的日志事件、请求ID和脱敏请求详情，不要发送认证文件、环境变量或原始数据库。
+
+默认`MODELHARBOR_LOG_LEVEL=INFO`，记录主要业务阶段；测试时可设为`DEBUG`，增加候选排除、同源等待和底层网络阶段。也支持`WARN`/`ERROR`；非法级别会拒绝启动，不把输入原文输出。经过服务中间件的请求都有本平台`x-request-id`，忽略/覆盖调用者提供的同名ID；早期路由或ID生成失败时不保证有ID。浏览器获取静态文件走低噪声DEBUG。`diagnostic_code`补充转换失败类别（例如`upstream_response_conversion_unsupported_reasoning`），不记录思考正文，也不改变原有客户端错误码。
 
 使用仓库`compose.yaml`时，日志驱动默认`json-file`，每份20MiB、最多5份，可通过`MODELHARBOR_LOG_MAX_SIZE`/`MODELHARBOR_LOG_MAX_FILES`调整。日志输出到标准输出/标准错误，不写数据库，也不会自动打包数据库或凭证。实际Compose配置若独立维护，需同步上述环境变量与logging字段。
 

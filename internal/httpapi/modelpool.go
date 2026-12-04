@@ -3,6 +3,7 @@ package httpapi
 import (
 	"database/sql"
 	"errors"
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"net/http"
@@ -61,7 +62,7 @@ func (s *Server) modelPool(w http.ResponseWriter, r *http.Request) {
 			s.internal(w, err)
 			return
 		}
-		s.Logger.Info("model_pool.config_updated", "token_id", id, "enabled", cfg.Enabled, "auto_probe", cfg.AutoProbe, "daily_probe_limit", cfg.ProbeDailyLimit, "version", cfg.Version+1)
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("model_pool.config_updated", "token_id", id, "enabled", cfg.Enabled, "auto_probe", cfg.AutoProbe, "probe_profile", cfg.ProbeProfile, "probe_reasoning", cfg.ProbeReasoning, "probe_continuation", cfg.ProbeContinuation, "protocols", cfg.Protocols, "client_protocols", cfg.ProbeClientProtocols, "daily_probe_limit", cfg.ProbeDailyLimit, "version", cfg.Version+1)
 	}
 	v, err := s.Store.PoolStatus(r.Context(), id)
 	if errors.Is(err, sql.ErrNoRows) {
