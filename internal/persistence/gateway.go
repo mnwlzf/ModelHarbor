@@ -583,6 +583,19 @@ func (s *Store) RecentAccepted(ctx context.Context, keyID int64, since string) (
 	return items, rows.Err()
 }
 
+// CountRecentAccepted counts the same RPM window without materialising rows.
+// Reading every started_at into Go made the per-request cost grow with the
+// configured RPM limit.
+func (s *Store) CountRecentAccepted(ctx context.Context, keyID int64, since string) (int, error) {
+	canonical, err := canonicalRequestTime(since)
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	err = s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM proxy_requests WHERE key_id=? AND started_at>=?", keyID, canonical).Scan(&n)
+	return n, err
+}
+
 type RequestFilter struct {
 	Model, From, To string
 	Switched        bool
@@ -701,6 +714,40 @@ func (s *Store) ProxyRequestDetail(ctx context.Context, id string) (domain.Reque
 	err = s.AttachBilling(ctx, &v)
 	return v, err
 }
+
+// AttemptStat is the minimal projection routing needs. The full attempt payload
+// embeds the whole decision snapshot, so unmarshalling it per candidate per
+// request cost megabytes of JSON allocation for four numbers.
+type AttemptStat struct {
+	Protocol      string
+	UpstreamModel string
+	Status        string
+	HTTPStatus    int
+	TTFTMs        *int64
+}
+
+func (s *Store) ChannelHistoryStats(ctx context.Context, id int64) ([]AttemptStat, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT COALESCE(json_extract(data,'$.protocol'),''),COALESCE(json_extract(data,'$.upstreamModel'),''),status,COALESCE(json_extract(data,'$.httpStatus'),0),json_extract(data,'$.ttftMs') FROM proxy_attempts WHERE channel_id=? AND status<>'running' ORDER BY rowid DESC LIMIT 100`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AttemptStat{}
+	for rows.Next() {
+		var v AttemptStat
+		var ttft sql.NullInt64
+		if err = rows.Scan(&v.Protocol, &v.UpstreamModel, &v.Status, &v.HTTPStatus, &ttft); err != nil {
+			return nil, err
+		}
+		if ttft.Valid {
+			n := ttft.Int64
+			v.TTFTMs = &n
+		}
+		items = append(items, v)
+	}
+	return items, rows.Err()
+}
+
 func (s *Store) ChannelHistory(ctx context.Context, id int64) ([]domain.ProxyAttempt, error) {
 	rows, err := s.DB.QueryContext(ctx, "SELECT data FROM proxy_attempts WHERE channel_id=? AND status<>'running' ORDER BY rowid DESC LIMIT 100", id)
 	if err != nil {

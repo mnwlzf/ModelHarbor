@@ -1,7 +1,6 @@
 package gateway
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -183,9 +182,9 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		return relayStream(ctx, w, response, result, protocol, publicModel, start)
 	}
 	phase = "read_body"
-	body, err := io.ReadAll(io.LimitReader(response.Body, 32*1024*1024+1))
-	if err != nil || len(body) > 32*1024*1024 {
-		diagnostics.Log(ctx, slog.LevelWarn, "gateway.upstream_body_failed", "error_class", diagnostics.ErrorClass(err), "received_bytes", len(body), "limit_exceeded", len(body) > 32*1024*1024)
+	body, err := io.ReadAll(io.LimitReader(response.Body, nonStreamBodyMaxBytes+1))
+	if err != nil || int64(len(body)) > nonStreamBodyMaxBytes {
+		diagnostics.Log(ctx, slog.LevelWarn, "gateway.upstream_body_failed", "error_class", diagnostics.ErrorClass(err), "received_bytes", len(body), "limit_exceeded", int64(len(body)) > nonStreamBodyMaxBytes)
 		result.Code = "upstream_body_incomplete"
 		return result
 	}
@@ -200,10 +199,10 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		return result
 	}
 	validEnvelope := false
+	var chatObj protocolpkg.Obj
 	switch target {
 	case "chat":
-		var chat protocolpkg.Obj
-		validEnvelope = jsonsafe.Unmarshal(body, &chat) == nil && protocolpkg.ValidChatResponse(chat)
+		validEnvelope = jsonsafe.Unmarshal(body, &chatObj) == nil && protocolpkg.ValidChatResponse(chatObj)
 	case "messages":
 		var typ string
 		var content []json.RawMessage
@@ -218,6 +217,12 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		validEnvelope = json.Unmarshal(object["candidates"], &candidates) == nil && len(candidates) > 0
 	}
 	if !validEnvelope {
+		// Truncated tool arguments (usually a too-small max_tokens) are a
+		// request-budget problem, not a malformed upstream response.
+		if target == "chat" && chatObj != nil && protocolpkg.InvalidToolArguments(chatObj) {
+			result.Code = "upstream_invalid_tool_arguments"
+			return result
+		}
 		result.Code = "upstream_invalid_envelope"
 		return result
 	}
@@ -314,8 +319,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	w.WriteHeader(response.StatusCode)
 	result.Committed = true
 	controller := http.NewResponseController(w)
-	scanner := bufio.NewScanner(io.LimitReader(response.Body, 128*1024*1024+1))
-	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	scanner := newSSEScanner(io.LimitReader(response.Body, streamMaxBytes+1))
 	terminal, streamError, recognized := false, false, false
 	frames := 0
 	stage := "read"
@@ -368,8 +372,9 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			frames++
 		}
 		if len(dataLines) > 0 && data != "[DONE]" {
+			raw := []byte(data)
 			var obj map[string]json.RawMessage
-			if err := jsonsafe.Unmarshal([]byte(data), &obj); err != nil || obj == nil {
+			if json.Unmarshal(raw, &obj) != nil || obj == nil {
 				failure = "invalid_event_json"
 				return errors.New("invalid stream event")
 			}
@@ -387,7 +392,11 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			if protocol == "responses" && (typ == "response.created" || typ == "response.completed" || typ == "response.incomplete") {
 				recognized = true
 			}
-			result.Usage = ParseUsage([]byte(data), protocol, result.Usage)
+			// Usage only ever appears in a few events; a byte scan is far cheaper
+			// than re-parsing the event body for every chunk.
+			if bytes.Contains(raw, sseUsageKey) || bytes.Contains(raw, sseGeminiUsageKey) {
+				result.Usage = parseUsageObject(obj, protocol, result.Usage)
+			}
 			if protocol == "responses" && obj["response"] != nil {
 				if _, ok := ctx.Value(responseObserverKey{}).(responseObserver); ok {
 					var nested map[string]json.RawMessage
@@ -470,7 +479,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	for scanner.Scan() {
 		line := scanner.Text()
 		received += int64(len(line) + 1)
-		if received > 128*1024*1024 {
+		if received > streamMaxBytes {
 			failure = "stream_size_limit"
 			break
 		}
@@ -494,7 +503,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			streamError = true
 		}
 	}
-	if terminal && recognized && !streamError && scanner.Err() == nil && ctx.Err() == nil && received <= 128*1024*1024 {
+	if terminal && recognized && !streamError && scanner.Err() == nil && ctx.Err() == nil && received <= streamMaxBytes {
 		result.Status = "succeeded"
 		result.Code = ""
 		if observationOK {
@@ -504,17 +513,30 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 		}
 		return result
 	}
+	if scanErr := scanner.Err(); scanErr != nil {
+		result.Code = streamFailureCode(scanErr, result.Code)
+		if errors.Is(scanErr, ErrSSETransportLimit) {
+			failure = "sse_transport_limit"
+		}
+	}
 	if errors.Is(ctx.Err(), context.Canceled) {
 		result.Status = "cancelled"
 		result.Code = "request_cancelled"
 	} else {
 		// Emit only a sanitized protocol error; never disclose upstream error text.
-		wire := "data: {\"error\":{\"code\":\"upstream_stream_incomplete\",\"message\":\"Upstream stream ended unexpectedly\"}}\n\n"
+		code := result.Code
+		if code == "" {
+			code = "upstream_stream_incomplete"
+		}
+		raw, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": "Upstream stream ended unexpectedly"}})
+		wire := "data: " + string(raw) + "\n\n"
 		if protocol == "messages" {
-			wire = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Upstream stream ended unexpectedly\"}}\n\n"
+			body, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": "Upstream stream ended unexpectedly"}})
+			wire = "event: error\ndata: " + string(body) + "\n\n"
 		}
 		if protocol == "responses" {
-			wire = "event: error\ndata: {\"type\":\"error\",\"code\":\"upstream_stream_incomplete\",\"message\":\"Upstream stream ended unexpectedly\"}\n\n"
+			body, _ := json.Marshal(map[string]any{"type": "error", "code": code, "message": "Upstream stream ended unexpectedly"})
+			wire = "event: error\ndata: " + string(body) + "\n\n"
 		}
 		_, _ = io.WriteString(w, wire)
 		_ = controller.Flush()
@@ -525,6 +547,15 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 func ParseUsage(raw []byte, protocol string, previous domain.Usage) domain.Usage {
 	var object map[string]json.RawMessage
 	if json.Unmarshal(raw, &object) != nil {
+		return previous
+	}
+	return parseUsageObject(object, protocol, previous)
+}
+
+// parseUsageObject reuses an already decoded event so the streaming path does
+// not parse the same bytes three times per chunk.
+func parseUsageObject(object map[string]json.RawMessage, protocol string, previous domain.Usage) domain.Usage {
+	if object == nil {
 		return previous
 	}
 	if protocol == "gemini" {

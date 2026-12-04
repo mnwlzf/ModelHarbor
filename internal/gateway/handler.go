@@ -97,7 +97,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(404, "unsupported_endpoint")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8*1024*1024)
+	// Agent sessions send large prompt histories; the reference implementation
+	// allows 32 MiB for text endpoints, which this matches.
+	r.Body = http.MaxBytesReader(w, r.Body, 32*1024*1024)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
 		reject(413, "request_too_large")
@@ -300,18 +302,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(400, "continuation_context_limit")
 		return
 	}
-	decision, err := e.Plan(ctx, policy, route, cfg, protocol, input, output, nil, prepared)
-	if err != nil {
-		if e.Logger != nil {
-			e.Logger.Error("gateway.route_plan_failed", "request_id", id, "route_id", route.ID, "route_version", route.Version, "model", model, "protocol", protocol)
-		}
-		reject(503, "routing_unavailable")
-		return
-	}
-	if binding != nil {
-		pinResponseDecision(&decision, *binding)
-	}
-	request := domain.ProxyRequest{ID: id, KeyID: policy.ID, KeyName: policy.Name, RouteID: route.ID, Model: model, Protocol: protocol, Stream: stream, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Usage: domain.Usage{Source: "unknown"}, KeySnapshot: policy, RouteSnapshot: cfg, Decision: decision}
+	// The first plan is produced inside the attempt loop: computing it twice only
+	// doubled the per-candidate queries and the first result was discarded.
+	request := domain.ProxyRequest{ID: id, KeyID: policy.ID, KeyName: policy.Name, RouteID: route.ID, Model: model, Protocol: protocol, Stream: stream, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Usage: domain.Usage{Source: "unknown"}, KeySnapshot: policy, RouteSnapshot: cfg}
 	// Admit before opening any upstream connection, including requests with no candidates.
 	if err = e.Admit(ctx, policy, request); err != nil {
 		reject(429, "key_limit_or_budget_exceeded")
@@ -319,12 +312,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer e.ReleaseKey(policy.ID)
 	w.Header().Set("x-request-id", id)
-	if e.Logger != nil {
-		e.Logger.Info("gateway.request_admitted", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", policy.ID, "model", model, "protocol", protocol, "stream", stream, "continuation", prepared.Continuation, "strategy", decision.Strategy, "candidate_count", len(decision.Candidates), "eligible_count", eligibleCount(decision.Candidates))
-	}
 	started := time.Now()
 	settled, reserved, totalReserve := int64(0), int64(0), int64(0)
 	unknown := false
+	explicitOnly := true
 	committed := false
 	request.Status = "no_candidate"
 	request.HTTPStatus = 503
@@ -337,6 +328,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			n := settled
 			request.CostMicro = &n
 			request.CostSource = "configured_token_prices"
+			if explicitOnly && request.AttemptCount > 0 {
+				request.CostSource = "explicit_rejection"
+			}
 		} else {
 			request.CostSource = "unknown"
 		}
@@ -359,10 +353,6 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	defer finish()
 	excluded := map[int64]bool{}
-	client := e.Client
-	if client == nil {
-		client = NewHTTPClient()
-	}
 	maxAttempts := cfg.MaxAttempts
 	if prepared.Continuation {
 		maxAttempts = 1
@@ -436,11 +426,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.HasKey = current.HasKey
 			c.ModelDisabled = current.ModelDisabled
 		}
-		decision, err = e.Plan(ctx, policy, route, cfg, protocol, input, output, excluded, prepared)
-		if err != nil {
+		decision, planErr := e.Plan(ctx, policy, route, cfg, protocol, input, output, excluded, prepared)
+		if planErr != nil {
 			request.ErrorCode = "routing_unavailable"
 			if e.Logger != nil {
-				e.Logger.Error("gateway.failover_plan_failed", "request_id", id, "route_id", route.ID, "error_class", diagnostics.ErrorClass(err))
+				e.Logger.Error("gateway.failover_plan_failed", "request_id", id, "route_id", route.ID, "error_class", diagnostics.ErrorClass(planErr))
 			}
 			break
 		}
@@ -448,6 +438,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pinResponseDecision(&decision, *binding)
 		}
 		request.Decision = decision
+		if n == 0 && e.Logger != nil {
+			e.Logger.Info("gateway.request_admitted", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", policy.ID, "model", model, "protocol", protocol, "stream", stream, "continuation", prepared.Continuation, "strategy", decision.Strategy, "candidate_count", len(decision.Candidates), "eligible_count", eligibleCount(decision.Candidates))
+		}
 		if e.Logger != nil {
 			e.Logger.Debug("gateway.route_decision", "request_id", id, "route_id", route.ID, "route_version", route.Version, "strategy", decision.Strategy, "candidates", candidateDiagnostics(decision.Candidates))
 		}
@@ -469,6 +462,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if e.Logger != nil {
 				e.Logger.Warn("gateway.no_eligible_candidate", "request_id", id, "route_id", route.ID, "route_version", route.Version, "attempt", request.AttemptCount, "strategy", decision.Strategy, "candidates", candidateDiagnostics(decision.Candidates))
 			}
+			// Keep the status consistent with the reported code: an unverified
+			// capability is a client-visible 400, not a generic outage.
+			request.HTTPStatus = downstreamStatus(request.ErrorCode, request.HTTPStatus)
 			break
 		}
 		v := *candidate
@@ -560,6 +556,18 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		attemptPayload := platform.ApplyParamOverride(converted, site.SiteOptions)
+		// Providers that only accept text/thinking/tool blocks reject replayed
+		// server-tool blocks with 400, which would break the whole conversation.
+		// Anthropic-native models keep them (their signature restores pages).
+		if stripped, stripErr := protocolpkg.StripServerToolHistory(attemptPayload, v.UpstreamProtocol, v.Channel.UpstreamModel); stripErr != nil {
+			e.Release(v)
+			request.Status = "rejected"
+			request.HTTPStatus = 400
+			request.ErrorCode = "invalid_conversation"
+			break
+		} else if stripped {
+			diagnostics.Log(ctx, slog.LevelInfo, "gateway.server_tool_history_stripped", "attempt", request.AttemptCount+1, "channel_id", v.Channel.ID, "upstream_model", v.Channel.UpstreamModel, "upstream_protocol", v.UpstreamProtocol)
+		}
 		if v.UpstreamProtocol == "responses" && !prepared.Continuation {
 			attemptPayload["store"] = json.RawMessage("false")
 			delete(attemptPayload, "previous_response_id")
@@ -630,8 +638,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		request.ErrorCode = "upstream_execution_interrupted"
 		result := func() RelayResult {
 			defer e.Release(v)
-			siteClient := platform.SiteClient(site, client)
-			defer siteClient.CloseIdleConnections()
+			siteClient := e.SiteClientFor(site)
 			relayCtx := diagnostics.Enrich(ctx, "attempt", seq, "site_id", site.ID, "account_id", account.ID, "token_id", token.ID, "channel_id", v.Channel.ID)
 			if prepared.Continuation {
 				observer, cleanup := e.responseObserver(persistence.ResponseBinding{KeyID: policy.ID, RouteID: route.ID, ChannelID: v.Channel.ID, TokenID: token.ID, Model: v.Channel.UpstreamModel, Snapshot: responseSnapshot, InputBound: input + output}, relayCtx)
@@ -659,11 +666,14 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		attempt.Usage = result.Usage
 		attempt.CostMicro = ActualCost(v.Settings, result.Usage)
 		attempt.CostSource = "unknown"
-		// Explicit auth/rate rejections are known not to have generated tokens.
-		if result.Retry {
+		// A rejected request never generated tokens: release the reservation
+		// instead of keeping it as an unknown charge that blocks the budget.
+		if explicitNoCost(result) {
 			zero := int64(0)
 			attempt.CostMicro = &zero
 			attempt.CostSource = "explicit_rejection"
+		} else {
+			explicitOnly = false
 		}
 		if attempt.CostMicro != nil {
 			if *attempt.CostMicro > math.MaxInt64-settled {
@@ -727,7 +737,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		request.ErrorCode = result.Code
 		request.Usage = result.Usage
 		if result.Status != "succeeded" {
-			request.HTTPStatus = 502
+			// Persist the same status the client receives, so logs, request
+			// records and responses cannot disagree.
+			request.HTTPStatus = downstreamStatus(result.Code, result.HTTPStatus)
 		}
 		if saveErr != nil {
 			request.ErrorCode = "attempt_log_persist_failed"
@@ -745,9 +757,57 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !committed {
+		if request.HTTPStatus < 400 || request.HTTPStatus > 599 {
+			request.HTTPStatus = downstreamStatus(request.ErrorCode, request.HTTPStatus)
+		}
+		if request.HTTPStatus == 429 {
+			w.Header().Set("Retry-After", "30")
+		}
 		reject(request.HTTPStatus, request.ErrorCode)
 		committed = true
 	}
+}
+
+// explicitNoCost reports attempts the upstream rejected before producing any
+// token. Keeping their reservation as unknown cost permanently consumed budget.
+func explicitNoCost(r RelayResult) bool {
+	if r.Committed {
+		return false
+	}
+	switch r.Code {
+	case "upstream_auth_rejected", "upstream_rate_limited", "upstream_request_rejected", "invalid_request":
+		return true
+	}
+	return r.HTTPStatus >= 400 && r.HTTPStatus < 500 && r.HTTPStatus != 408 && r.HTTPStatus != 499
+}
+
+// downstreamStatus keeps upstream semantics instead of collapsing every failure
+// into 502, so clients can distinguish bad requests from throttling and outages.
+func downstreamStatus(code string, upstream int) int {
+	switch code {
+	case "upstream_request_rejected", "invalid_request", "invalid_json", "invalid_model",
+		"invalid_stream", "invalid_output_limit", "invalid_output_limit_field",
+		"max_tokens_required", "invalid_conversation", "invalid_store",
+		"stateful_feature_not_supported", "non_token_feature_not_supported",
+		"protocol_conversion_unsupported", "continuation_state_unavailable",
+		"continuation_not_enabled", "continuation_context_limit", "request_capability_unverified":
+		return http.StatusBadRequest
+	case "upstream_rate_limited", "key_rpm_limit", "key_concurrency_limit",
+		"upstream_concurrency_full", "key_limit_or_budget_exceeded":
+		return http.StatusTooManyRequests
+	case "upstream_auth_rejected", "upstream_http_error", "upstream_invalid_json",
+		"upstream_invalid_envelope", "upstream_invalid_tool_arguments", "upstream_error_envelope",
+		"upstream_response_failed", "upstream_body_incomplete", "upstream_not_sse",
+		"upstream_stream_incomplete", "upstream_response_conversion_failed":
+		return http.StatusBadGateway
+	case "no_eligible_upstream", "routing_unavailable", "storage_unavailable",
+		"invalid_route_configuration", "attempt_log_unavailable", "request_log_finalize_failed":
+		return http.StatusServiceUnavailable
+	}
+	if upstream >= 400 && upstream <= 599 {
+		return upstream
+	}
+	return http.StatusBadGateway
 }
 
 func candidateDiagnostics(candidates []domain.GatewayCandidate) []map[string]any {
@@ -768,6 +828,15 @@ func eligibleCount(candidates []domain.GatewayCandidate) int {
 	return n
 }
 
+// schemaContainers hold type definitions, not request semantics. Walking into
+// them made a tool schema that merely declares a `file_id` or `image` property
+// look like an actual stateful or multimodal request.
+var schemaContainers = map[string]bool{
+	"properties": true, "parameters": true, "input_schema": true, "inputSchema": true,
+	"schema": true, "json_schema": true, "response_schema": true, "responseSchema": true,
+	"$defs": true, "definitions": true, "functionDeclarations": true,
+}
+
 func textCostOnly(raw []byte) bool {
 	var value any
 	if json.Unmarshal(raw, &value) != nil {
@@ -779,11 +848,14 @@ func textCostOnly(raw []byte) bool {
 		case map[string]any:
 			if t, ok := x["type"].(string); ok {
 				switch t {
-				case "image", "image_url", "input_image", "audio", "input_audio", "file", "input_file", "computer", "web_search", "web_search_preview", "file_search", "code_interpreter":
+				case "image", "image_url", "input_image", "audio", "input_audio", "file", "input_file", "computer", "file_search", "code_interpreter":
 					return false
 				}
 			}
 			for k, v := range x {
+				if schemaContainers[k] {
+					continue
+				}
 				if k == "file_id" || k == "image_url" || k == "audio" || k == "video" || k == "modalities" {
 					return false
 				}
@@ -800,12 +872,21 @@ func textCostOnly(raw []byte) bool {
 						if !ok {
 							return false
 						}
-						if typ, _ := obj["type"].(string); typ != "function" && typ != "custom" {
+						typ, _ := obj["type"].(string)
+						// Provider-executed tools (web search, read url, ...) are
+						// forwarded verbatim: they add no local token accounting.
+						if protocolpkg.IsServerToolType(typ) {
+							continue
+						}
+						if typ != "function" && typ != "custom" {
 							if obj["functionDeclarations"] == nil && !(obj["name"] != nil && obj["input_schema"] != nil && obj["type"] == nil) {
 								return false
 							}
 						}
 					}
+					// Tool definitions describe schemas; their property names must
+					// not be mistaken for media actually present in the request.
+					continue
 				}
 				if !walk(v) {
 					return false
@@ -833,25 +914,67 @@ func (e *Engine) models(w http.ResponseWriter, r *http.Request, p domain.KeyPoli
 		if !route.Enabled || !p.RouteAllowed(route) {
 			continue
 		}
-		cfg := *route.Gateway
-		seen := false
-		for _, protocol := range []string{"chat", "messages", "responses", "gemini"} {
-			d, err := e.Plan(r.Context(), p, route, cfg, protocol, 1, 1, nil)
-			if err != nil {
-				continue
-			}
-			for _, v := range d.Candidates {
-				if v.Eligible || v.Reason == "upstream_auth_rejected" || v.Reason == "upstream_rate_limited" || v.Reason == "upstream_concurrency_full" || v.Reason == "upstream_temporary_failure" {
-					seen = true
-				}
-			}
-		}
-		if seen {
+		// Visibility only needs one statically eligible protocol path. Running a
+		// full Plan for all four protocols multiplied the query count by 4×C.
+		if e.modelVisible(r.Context(), p, route, *route.Gateway) {
 			data = append(data, map[string]any{"id": route.Name, "object": "model", "owned_by": "modelharbor"})
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+}
+
+// modelVisible answers "may this key call this model at all" without loading
+// attempt history, cooldowns, concurrency or site options.
+func (e *Engine) modelVisible(ctx context.Context, p domain.KeyPolicy, route domain.Route, cfg domain.RouteGatewaySettings) bool {
+	if !p.Enabled || p.Revoked || p.ExpiresAt != "" && !fresh(p.ExpiresAt) {
+		return false
+	}
+	settings := map[int64]domain.ChannelGatewaySettings{}
+	for _, v := range cfg.Channels {
+		settings[v.ChannelID] = v
+	}
+	for _, c := range route.Channels {
+		if c.Disabled || !c.SiteEnabled || !c.AccountEnabled || !c.TokenEnabled || !c.HasKey || c.ModelDisabled {
+			continue
+		}
+		if restricted(p.SiteIDs, c.SiteID) || restricted(p.AccountIDs, c.AccountID) || restricted(p.TokenIDs, c.TokenID) {
+			continue
+		}
+		s, ok := settings[c.ID]
+		if !ok {
+			continue
+		}
+		ts, err := e.Store.TokenGatewaySettings(ctx, c.TokenID)
+		if err != nil || ts.BillingMode != "balance" || !fresh(ts.ValidUntil) {
+			continue
+		}
+		if p.MinRate != nil || p.MaxRate != nil {
+			if ts.EffectiveRate == nil {
+				continue
+			}
+			if p.MinRate != nil && *ts.EffectiveRate < *p.MinRate {
+				continue
+			}
+			if p.MaxRate != nil && *ts.EffectiveRate > *p.MaxRate {
+				continue
+			}
+		}
+		model, err := e.Store.ModelSetting(ctx, c.TokenID, c.UpstreamModel)
+		if err != nil || !model.Enabled || !model.Available {
+			continue
+		}
+		for _, client := range []string{"chat", "messages", "responses", "gemini"} {
+			upstream, _, err := e.candidateProtocol(ctx, c, s, client, cfg.AllowConversion, nil)
+			if err != nil {
+				continue
+			}
+			if upstream != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func hasStateReference(raw []byte) bool {
@@ -864,6 +987,9 @@ func hasStateReference(raw []byte) bool {
 		switch x := v.(type) {
 		case map[string]any:
 			for k, item := range x {
+				if schemaContainers[k] {
+					continue
+				}
 				if k == "file_id" || k == "item_reference" || k == "previous_response_id" || k == "conversation_id" || k == "encrypted_content" {
 					if item != nil {
 						return true

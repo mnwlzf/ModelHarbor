@@ -66,3 +66,44 @@ func ValidChatResponse(o Obj) bool {
 	}
 	return true
 }
+
+// InvalidToolArguments reports whether a chat envelope is only rejected because
+// at least one tool call carries arguments that are not a complete JSON object.
+// That happens when max_tokens truncates the arguments mid-string; it is a
+// request-budget problem rather than a malformed upstream response, so callers
+// should surface a precise code instead of a generic envelope error.
+func InvalidToolArguments(o Obj) bool {
+	choices, ok := items(o["choices"])
+	if !ok || len(choices) == 0 {
+		return false
+	}
+	broken := false
+	for _, v := range choices {
+		c, ok := obj(v)
+		if !ok {
+			return false
+		}
+		m, ok := obj(c["message"])
+		if !ok {
+			return false
+		}
+		calls, ok := items(m["tool_calls"])
+		if !ok {
+			continue
+		}
+		for _, item := range calls {
+			t, ok := obj(item)
+			if !ok {
+				return false
+			}
+			f, ok := obj(t["function"])
+			if !ok || !nonblank(f["name"]) {
+				return false
+			}
+			if !arguments(f["arguments"]) {
+				broken = true
+			}
+		}
+	}
+	return broken
+}

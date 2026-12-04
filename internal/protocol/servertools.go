@@ -1,0 +1,154 @@
+package protocol
+
+import (
+	"encoding/json"
+	"strings"
+)
+
+// Server-side tool declarations. The provider executes these on its own
+// infrastructure, so the gateway forwards the declaration verbatim instead of
+// rejecting it as a non-token feature. They add no local token accounting and
+// only affect the provider's own bill.
+var serverToolTypes = map[string]bool{
+	"web_search": true, "web_search_preview": true, "web_search_preview_2025_03_11": true,
+	"web_search_20250305": true, "web_search_2025_03_05": true,
+	"google_search": true, "deepseek_web_search": true, "deepseek_read_url": true,
+	"url_context": true,
+}
+
+// IsServerToolType reports whether a tools[].type value is a provider-executed
+// tool rather than a client function.
+func IsServerToolType(t string) bool { return serverToolTypes[strings.ToLower(strings.TrimSpace(t))] }
+
+// ServerToolBlockTypes are content blocks a provider may return for its own
+// tools. They are not client functions and carry no local execution.
+var serverToolBlockTypes = map[string]bool{
+	"server_tool_use": true, "web_search_tool_result": true, "web_fetch_tool_result": true,
+	"web_search_tool_result_error": true, "web_fetch_tool_result_error": true,
+	"web_search_call": true,
+}
+
+// PassbackRequired reports whether an upstream model rejects provider tool
+// blocks replayed inside conversation history. DeepSeek/Kimi/GLM style
+// Anthropic-compatible endpoints only accept text/thinking/image/tool_use/
+// tool_result and answer 400 "invalid value: server_tool_use" otherwise.
+// Anthropic's own models keep the blocks because they carry the encrypted
+// `signature` that restores fetched pages on later turns.
+func PassbackRequired(model string) bool {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if model == "" {
+		return true
+	}
+	for _, prefix := range []string{"claude", "anthropic/", "anthropic."} {
+		if strings.HasPrefix(model, prefix) {
+			return false
+		}
+	}
+	return true
+}
+
+// StripServerToolHistory removes provider tool blocks from replayed history so
+// an upstream that cannot accept them does not reject the whole request.
+// It returns true when the payload changed. Anthropic-native models keep the
+// blocks, including their signatures.
+func StripServerToolHistory(payload map[string]json.RawMessage, protocol, upstreamModel string) (bool, error) {
+	if payload == nil || !PassbackRequired(upstreamModel) {
+		return false, nil
+	}
+	switch protocol {
+	case "messages":
+		return stripMessageBlocks(payload)
+	case "responses":
+		return stripResponseItems(payload)
+	}
+	return false, nil
+}
+
+func stripMessageBlocks(payload map[string]json.RawMessage) (bool, error) {
+	raw, ok := payload["messages"]
+	if !ok {
+		return false, nil
+	}
+	var messages []map[string]json.RawMessage
+	if json.Unmarshal(raw, &messages) != nil {
+		return false, nil
+	}
+	changed := false
+	for _, message := range messages {
+		content, exists := message["content"]
+		if !exists {
+			continue
+		}
+		var blocks []map[string]json.RawMessage
+		if json.Unmarshal(content, &blocks) != nil {
+			continue // plain string content
+		}
+		kept := make([]map[string]json.RawMessage, 0, len(blocks))
+		for _, block := range blocks {
+			var kind string
+			_ = json.Unmarshal(block["type"], &kind)
+			if serverToolBlockTypes[strings.ToLower(kind)] {
+				changed = true
+				continue
+			}
+			kept = append(kept, block)
+		}
+		if !changed {
+			continue
+		}
+		if len(kept) == 0 {
+			kept = append(kept, map[string]json.RawMessage{
+				"type": json.RawMessage(`"text"`),
+				"text": json.RawMessage(`"[provider search results omitted]"`),
+			})
+		}
+		encoded, err := json.Marshal(kept)
+		if err != nil {
+			return false, err
+		}
+		message["content"] = encoded
+	}
+	if !changed {
+		return false, nil
+	}
+	encoded, err := json.Marshal(messages)
+	if err != nil {
+		return false, err
+	}
+	payload["messages"] = encoded
+	return true, nil
+}
+
+func stripResponseItems(payload map[string]json.RawMessage) (bool, error) {
+	raw, ok := payload["input"]
+	if !ok {
+		return false, nil
+	}
+	var items []map[string]json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return false, nil
+	}
+	kept := make([]map[string]json.RawMessage, 0, len(items))
+	changed := false
+	for _, item := range items {
+		var kind string
+		_ = json.Unmarshal(item["type"], &kind)
+		if serverToolBlockTypes[strings.ToLower(kind)] {
+			changed = true
+			continue
+		}
+		kept = append(kept, item)
+	}
+	if !changed {
+		return false, nil
+	}
+	if len(kept) == 0 {
+		return false, nil
+	}
+	encoded, err := json.Marshal(kept)
+	if err != nil {
+		return false, err
+	}
+	payload["input"] = encoded
+	return true, nil
+}

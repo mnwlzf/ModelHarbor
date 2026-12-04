@@ -54,12 +54,21 @@
 
 GET /v1/models 只显示下游 Key 有权使用且配置具备能力的模型。Bearer 或 x-api-key 可用于代理；与管理员令牌独立，不能互换。
 
-首版支持同协议文本、函数/自定义工具及基础 SSE；不进行跨协议转换。多模态、文件 ID、图像/音频与付费内建工具暂拒绝，避免误算费用。Responses 使用 store=false，暂拒绝 previous_response_id、conversation、item_reference、encrypted_content 与后台任务。客户端如依赖这些功能，需要等待账号绑定或适配工作。
+首版支持同协议文本、函数/自定义工具及基础 SSE；不进行跨协议转换。图像/音频/文件与图片型内建工具（`file_search`、`code_interpreter`、`computer`）仍拒绝，避免误算费用。Responses 使用 store=false，暂拒绝 previous_response_id、conversation、item_reference、encrypted_content 与后台任务。客户端如依赖这些功能，需要等待账号绑定或适配工作。
+
+### 服务端工具（联网搜索等）
+
+`web_search`、`web_search_preview`、`web_search_20250305`、`google_search`、`deepseek_web_search`、`deepseek_read_url`、`url_context` 这类**由上游执行**的工具声明会**原样透传**给上游，不再按“非 token 特性”整单拒绝：它们不产生本地 token 计量，费用由上游自己的计费口径承担，本地账单仍只按 token 计算。上游若不支持，会返回它自己的 4xx，网关如实映射（不吞掉、不改写）。
+
+响应侧放行并提供方工具块：`server_tool_use`、`web_search_tool_result`、`web_fetch_tool_result`（含加密 `signature`）。
+
+历史回放时按上游能力处理：`claude*` 模型保留这些块（`signature` 用于还原网页）；其他厂商（DeepSeek/Kimi/GLM 等 Anthropic 兼容端点，只接受 text/thinking/tool_use/tool_result）会在转发前剥离服务端工具块，并在内容为空时补一条占位文本，避免上游整单 400 打断会话。剥离只影响本次转发内容，不改动客户端请求记录。
+
 
 只有明确上游 401/403/429 且尚未提交响应，才自动在授权候选内重选；最多尝试 1–10 次。401/403 冷却上游 Key，429 冷却整个账号并遵守 Retry-After（上限 1 小时）。
 5xx、网络异常、无效响应和流中断不盲目重放，并对后续独立请求设置通道短冷却（15 秒）；一旦提交任何响应头/内容就不切换。不能假定已经被上游接受的生成请求可安全重试。
 
-请求上限 8 MiB，非流响应上限 32 MiB，SSE 总读取上限 128 MiB，单行 1 MiB。全程由路由超时限制；上游响应头及每次读取有 60 秒等待限制，下游每次写入有 30 秒限制。
+请求上限 32 MiB，非流响应上限 64 MiB，SSE 总读取上限 512 MiB，单行上限 256 MiB、单事件默认同上且最多 4096 行。这些上限是为 agent 场景的大上下文与整块工具参数/内联媒体留出的余量，缓冲按需增长，未触及上限时不预占内存；可用 `MODELHARBOR_SSE_MAX_LINE_BYTES`、`MODELHARBOR_SSE_EVENT_MAX_BYTES`、`MODELHARBOR_SSE_EVENT_MAX_LINES` 覆盖（单行与事件字节最低 1 MiB）。超限返回 `upstream_stream_line_too_large`，与「上游流中断」区分。全程由路由超时限制；上游响应头及每次读取有 60 秒等待限制，下游每次写入有 30 秒限制。
 
 ## 日志看什么
 

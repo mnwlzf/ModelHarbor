@@ -1,7 +1,7 @@
 package gateway
 
 import (
-	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,8 +29,7 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	result.Committed = true
 	controller := http.NewResponseController(w)
 	translator := protocolpkg.NewStream(from, to, model)
-	scanner := bufio.NewScanner(io.LimitReader(response.Body, 128*1024*1024+1))
-	scanner.Buffer(make([]byte, 4096), 1024*1024)
+	scanner := newSSEScanner(io.LimitReader(response.Body, streamMaxBytes+1))
 	eventType := ""
 	data := []string{}
 	received := int64(0)
@@ -68,7 +67,9 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 		body := strings.Join(data, "\n")
 		frames++
 		stage = "parse_event"
-		result.Usage = ParseUsage([]byte(body), from, result.Usage)
+		if raw := []byte(body); bytes.Contains(raw, sseUsageKey) || bytes.Contains(raw, sseGeminiUsageKey) {
+			result.Usage = ParseUsage(raw, from, result.Usage)
+		}
 		lines, err := translator.Push(body, eventType)
 		data = nil
 		eventType = ""
@@ -88,7 +89,7 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	for scanner.Scan() {
 		line := scanner.Text()
 		received += int64(len(line) + 1)
-		if received > 128*1024*1024 {
+		if received > streamMaxBytes {
 			streamErr = fmt.Errorf("stream too large")
 			break
 		}
@@ -113,6 +114,9 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	}
 	if streamErr == nil {
 		streamErr = scanner.Err()
+		if streamErr != nil {
+			result.Code = streamFailureCode(streamErr, result.Code)
+		}
 	}
 	if streamErr == nil && ctx.Err() == nil {
 		lines, err := translator.End()

@@ -212,6 +212,20 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 							return bad()
 						}
 					}
+				case "server_tool_use":
+					// Provider-executed tool call: assistant-side, opaque input.
+					if m["role"] != "assistant" || !nonblank(b["name"]) {
+						return bad()
+					}
+					if _, ok := obj(b["input"]); !ok {
+						return bad()
+					}
+				case "web_search_tool_result", "web_fetch_tool_result":
+					// Provider-owned result blocks; their payload (including any
+					// encrypted signature) is forwarded untouched.
+					if !nonblank(b["tool_use_id"]) {
+						return bad()
+					}
 				default:
 					return bad()
 				}
@@ -364,10 +378,21 @@ func validateTools(p string, v any) error {
 		case "chat":
 			f, ok := obj(t["function"])
 			valid = ok && t["type"] == "function" && check(f, "parameters")
+			if !valid {
+				// Provider-executed tools are forwarded verbatim; the provider
+				// owns their schema and execution.
+				valid = IsServerToolType(str(t["type"]))
+			}
 		case "messages":
 			valid = (t["type"] == nil || t["type"] == "custom") && check(t, "input_schema")
+			if !valid {
+				valid = IsServerToolType(str(t["type"]))
+			}
 		case "responses":
 			valid = t["type"] == "function" && check(t, "parameters")
+			if !valid {
+				valid = IsServerToolType(str(t["type"]))
+			}
 		case "gemini":
 			decl, ok := items(t["functionDeclarations"])
 			valid = ok

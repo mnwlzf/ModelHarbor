@@ -10,11 +10,13 @@ import (
 	"math/big"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
+	"modelharbor/internal/platform"
 	protocolpkg "modelharbor/internal/protocol"
 )
 
@@ -27,6 +29,57 @@ type Engine struct {
 	accountInflight map[int64]int
 	tokenInflight   map[int64]int
 	rotation        map[string]int
+	clients         sync.Map
+}
+
+type siteClientEntry struct {
+	fingerprint string
+	client      *http.Client
+}
+
+// SiteClientFor reuses one transport per site. Cloning a transport and closing
+// its idle connections on every attempt forced a fresh TCP+TLS handshake into
+// each request's time to first token.
+func (e *Engine) SiteClientFor(site domain.Site) *http.Client {
+	fingerprint := siteClientFingerprint(site)
+	if cached, ok := e.clients.Load(site.ID); ok {
+		if entry, ok := cached.(siteClientEntry); ok && entry.fingerprint == fingerprint {
+			return entry.client
+		}
+	}
+	base := e.Client
+	if base == nil {
+		base = NewHTTPClient()
+	}
+	client := platform.SiteClient(site, base)
+	e.clients.Store(site.ID, siteClientEntry{fingerprint: fingerprint, client: client})
+	return client
+}
+
+func siteClientFingerprint(site domain.Site) string {
+	var b strings.Builder
+	b.WriteString(site.BaseURL)
+	b.WriteByte('|')
+	b.WriteString(site.ProxyURL)
+	for _, endpoint := range site.APIEndpoints {
+		b.WriteByte('|')
+		b.WriteString(endpoint.URL)
+		if endpoint.Enabled {
+			b.WriteString("#1")
+		} else {
+			b.WriteString("#0")
+		}
+	}
+	for _, header := range site.CustomHeaders {
+		b.WriteByte('|')
+		b.WriteString(header.Key)
+		b.WriteByte('=')
+		b.WriteString(header.Value)
+	}
+	if site.CustomHeadersOverrideRequestHeaders {
+		b.WriteString("|override")
+	}
+	return b.String()
 }
 
 func New(store *persistence.Store) *Engine {
@@ -138,6 +191,10 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 	for _, v := range cfg.Channels {
 		settings[v.ChannelID] = v
 	}
+	// Candidates sharing an account or site reuse one lookup per plan instead of
+	// re-querying the same limits and options for every candidate.
+	accountCaps := map[int64]int{}
+	siteOptions := map[int64]domain.SiteOptions{}
 	for _, c := range route.Channels {
 		ts, err := e.Store.TokenGatewaySettings(ctx, c.TokenID)
 		if err != nil {
@@ -225,7 +282,7 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		if v.Reason == "eligible" && p.BudgetMicro != nil && v.ReserveMicro == nil {
 			v.Reason = "budget_requires_known_price"
 		}
-		history, err := e.Store.ChannelHistory(ctx, c.ID)
+		history, err := e.Store.ChannelHistoryStats(ctx, c.ID)
 		if err != nil {
 			return d, err
 		}
@@ -292,9 +349,13 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		accountLoad, keyLoad := e.accountInflight[c.AccountID], e.tokenInflight[c.TokenID]
 		e.mu.Unlock()
 		v.Inflight = keyLoad
-		accountCap, err := e.Store.AccountConcurrencyLimit(ctx, c.AccountID)
-		if err != nil {
-			return d, err
+		accountCap, cached := accountCaps[c.AccountID]
+		if !cached {
+			accountCap, err = e.Store.AccountConcurrencyLimit(ctx, c.AccountID)
+			if err != nil {
+				return d, err
+			}
+			accountCaps[c.AccountID] = accountCap
 		}
 		keyCap := ts.MaxKeyInflight
 		if v.Reason == "eligible" && ((accountCap > 0 && accountLoad >= accountCap) || (keyCap > 0 && keyLoad >= keyCap)) {
@@ -316,11 +377,15 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			latency = 1 / (1 + v.AverageTTFTMs/1000)
 		}
 		v.Score = .5*math.Pow(v.SuccessRate, 3) + .25*costScore + .10*latency + .15*math.Max(0, 1-load)
-		siteOptions, optionsErr := e.Store.SiteOptions(ctx, c.SiteID)
-		if optionsErr != nil {
-			return d, optionsErr
+		options, cached := siteOptions[c.SiteID]
+		if !cached {
+			options, err = e.Store.SiteOptions(ctx, c.SiteID)
+			if err != nil {
+				return d, err
+			}
+			siteOptions[c.SiteID] = options
 		}
-		v.Settings.Weight *= siteOptions.GlobalWeight
+		v.Settings.Weight *= options.GlobalWeight
 		v.Eligible = v.Reason == "eligible"
 		d.Candidates = append(d.Candidates, v)
 	}
@@ -458,25 +523,35 @@ func (e *Engine) Select(d domain.GatewayDecision, advance bool) *domain.GatewayC
 	return &v
 }
 
+// Admit reserves the downstream key slot. Database work stays outside the
+// engine lock: holding it across SQLite round-trips serialised every request in
+// the process (including unrelated keys and routes).
 func (e *Engine) Admit(ctx context.Context, p domain.KeyPolicy, r domain.ProxyRequest) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if p.MaxInflight > 0 && e.keyInflight[p.ID] >= p.MaxInflight {
-		return fmt.Errorf("key_concurrency_limit")
-	}
 	if p.MaxRpm > 0 {
-		recent, err := e.Store.RecentAccepted(ctx, p.ID, time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano))
+		since := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
+		recent, err := e.Store.CountRecentAccepted(ctx, p.ID, since)
 		if err != nil {
 			return err
 		}
-		if len(recent) >= p.MaxRpm {
+		if recent >= p.MaxRpm {
 			return fmt.Errorf("key_rpm_limit")
 		}
 	}
-	if err := e.Store.BeginProxyRequest(ctx, r); err != nil {
-		return err
+	e.mu.Lock()
+	if p.MaxInflight > 0 && e.keyInflight[p.ID] >= p.MaxInflight {
+		e.mu.Unlock()
+		return fmt.Errorf("key_concurrency_limit")
 	}
 	e.keyInflight[p.ID]++
+	e.mu.Unlock()
+	if err := e.Store.BeginProxyRequest(ctx, r); err != nil {
+		e.mu.Lock()
+		if e.keyInflight[p.ID] > 0 {
+			e.keyInflight[p.ID]--
+		}
+		e.mu.Unlock()
+		return err
+	}
 	return nil
 }
 func (e *Engine) ReleaseKey(id int64) {
