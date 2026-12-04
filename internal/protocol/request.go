@@ -9,12 +9,14 @@ import (
 // The projection never replaces the native body. Translated bodies are prepared
 // separately, before selecting or opening an upstream connection.
 type PreparedRequest struct {
-	Protocol     string
-	Requirements Requirements
-	native       map[string]json.RawMessage
-	bodies       map[string]map[string]json.RawMessage
-	errors       map[string]error
-	preview      bool
+	Protocol        string
+	Requirements    Requirements
+	native          map[string]json.RawMessage
+	bodies          map[string]map[string]json.RawMessage
+	errors          map[string]error
+	preview         bool
+	Continuation    bool
+	OpaqueReasoning bool
 }
 
 // RequirementPreview checks declared capabilities only. It cannot validate
@@ -41,10 +43,17 @@ func clonePayload(in map[string]json.RawMessage) map[string]json.RawMessage {
 }
 
 func PrepareRequest(p string, payload map[string]json.RawMessage) (*PreparedRequest, error) {
-	if err := ValidateRequest(p, payload); err != nil {
+	return prepareRequest(p, payload, nil, false)
+}
+func PrepareContinuation(payload map[string]json.RawMessage, toolIDs []string) (*PreparedRequest, error) {
+	return prepareRequest("responses", payload, toolIDs, true)
+}
+func prepareRequest(p string, payload map[string]json.RawMessage, toolIDs []string, stateful bool) (*PreparedRequest, error) {
+	if err := validateRequest(p, payload, toolIDs); err != nil {
 		return nil, err
 	}
 	r := &PreparedRequest{Protocol: p, native: clonePayload(payload), bodies: map[string]map[string]json.RawMessage{}, errors: map[string]error{}}
+	r.Continuation = stateful
 	var o Obj
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -54,6 +63,7 @@ func PrepareRequest(p string, payload map[string]json.RawMessage) (*PreparedRequ
 		return nil, err
 	}
 	r.Requirements.Streaming = o["stream"] == true
+	r.OpaqueReasoning = HasOpaqueReasoning(o)
 	r.Requirements.Tools = len(list(o["tools"])) > 0 || o["functions"] != nil
 	// Examine only protocol-owned fields, never arbitrary JSON Schema property
 	// names or user-supplied tool output that happen to contain these strings.
@@ -111,14 +121,17 @@ func PrepareRequest(p string, payload map[string]json.RawMessage) (*PreparedRequ
 }
 
 func (r *PreparedRequest) CanSend(target string) error {
+	if r.Continuation && target != "responses" {
+		return fmt.Errorf("continuation requires native responses")
+	}
 	if !Supported(target) {
 		return fmt.Errorf("unsupported target protocol")
 	}
 	if target == r.Protocol {
 		return nil
 	}
-	if r.Requirements.Reasoning {
-		return fmt.Errorf("reasoning requires a verified native path")
+	if r.OpaqueReasoning || r.Requirements.Reasoning && (r.Protocol == "gemini" || target == "gemini") {
+		return fmt.Errorf("reasoning requires native Gemini protocol")
 	}
 	if r.preview {
 		return nil

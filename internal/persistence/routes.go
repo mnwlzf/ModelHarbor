@@ -35,7 +35,7 @@ type routeQuery interface {
 }
 
 func routeSettings(ctx context.Context, q routeQuery, r domain.Route) (domain.RouteGatewaySettings, error) {
-	v := domain.RouteGatewaySettings{Version: r.Version, Strategy: r.Strategy, MaxAttempts: 3, TimeoutSeconds: 180, Channels: []domain.ChannelGatewaySettings{}}
+	v := domain.RouteGatewaySettings{Version: r.Version, Strategy: r.Strategy, MaxAttempts: 3, TimeoutSeconds: 180, MaxContextTokens: 20000000, Channels: []domain.ChannelGatewaySettings{}}
 	var raw string
 	err := q.QueryRowContext(ctx, `SELECT settings FROM route_gateway_settings WHERE route_id=?`, r.ID).Scan(&raw)
 	if err == nil {
@@ -250,7 +250,7 @@ func (s *Store) saveRoute(ctx context.Context, r domain.Route, create bool) (int
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return 0, err
 	} else {
-		cfg = domain.RouteGatewaySettings{MaxAttempts: 3, TimeoutSeconds: 180}
+		cfg = domain.RouteGatewaySettings{MaxAttempts: 3, TimeoutSeconds: 180, MaxContextTokens: 20000000}
 	}
 	settings := map[int64]domain.ChannelGatewaySettings{}
 	for _, c := range cfg.Channels {

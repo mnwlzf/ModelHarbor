@@ -39,6 +39,7 @@ func (s *Store) migrateModelPool() error {
 		`CREATE TABLE IF NOT EXISTS protocol_evidence(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,client_protocol TEXT NOT NULL,upstream_protocol TEXT NOT NULL,feature TEXT NOT NULL,status TEXT NOT NULL,tested_at INTEGER NOT NULL,valid_until INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '',source TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,version INTEGER NOT NULL,observation TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(token_id,model,client_protocol,upstream_protocol,feature))`,
 		`INSERT OR IGNORE INTO schema_migrations(name) VALUES('protocol_evidence_v1')`,
 		`CREATE TABLE IF NOT EXISTS protocol_probe_turns(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,protocol TEXT NOT NULL,client_protocol TEXT NOT NULL,call_id TEXT NOT NULL,name TEXT NOT NULL,arguments TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(token_id,model,protocol,client_protocol))`,
+		`CREATE TABLE IF NOT EXISTS protocol_probe_states(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,upstream_id TEXT NOT NULL,marker TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(token_id,model))`,
 	} {
 		if _, err = tx.Exec(q); err != nil {
 			return err
@@ -436,6 +437,9 @@ func (s *Store) CommitPoolCatalog(ctx context.Context, w PoolWork, names []strin
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_states WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=?,last_refresh=?,last_error='',catalog_version=catalog_version+1,lease_until=0 WHERE token_id=?`, now.Add(time.Duration(w.Config.RefreshMinutes)*time.Minute).Unix(), now.Unix(), w.TokenID); err != nil {

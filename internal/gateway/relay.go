@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -209,6 +210,12 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	}
 	// Usage from an invalid envelope is not evidence that a request cost zero.
 	result.Usage = ParseUsage(body, target, result.Usage)
+	if target == "responses" && protocol == "responses" {
+		if err := observeResponse(ctx, object, true); err != nil {
+			result.Code = "continuation_state_unavailable"
+			return result
+		}
+	}
 	if target != protocol {
 		converted, err := protocolpkg.ConvertResponse(target, protocol, publicModel, body)
 		if err != nil {
@@ -317,13 +324,31 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			if protocol == "responses" && (typ == "response.created" || typ == "response.completed" || typ == "response.incomplete") {
 				recognized = true
 			}
+			result.Usage = ParseUsage([]byte(data), protocol, result.Usage)
+			if protocol == "responses" && obj["response"] != nil {
+				if _, ok := ctx.Value(responseObserverKey{}).(responseObserver); ok {
+					var nested map[string]json.RawMessage
+					if json.Unmarshal(obj["response"], &nested) != nil {
+						return fmt.Errorf("invalid stateful response")
+					}
+					if err := observeResponse(ctx, nested, typ == "response.completed" || typ == "response.incomplete"); err != nil {
+						return err
+					}
+					obj["response"], _ = json.Marshal(nested)
+					raw, _ := json.Marshal(obj)
+					event = []string{}
+					if eventType != "" {
+						event = append(event, "event: "+eventType)
+					}
+					event = append(event, "data: "+string(raw))
+				}
+			}
 			if typ == "error" || typ == "response.failed" || obj["error"] != nil {
 				streamError = true
 			}
 			if protocol == "messages" && typ == "message_stop" || protocol == "responses" && (typ == "response.completed" || typ == "response.incomplete") {
 				terminal = true
 			}
-			result.Usage = ParseUsage([]byte(data), protocol, result.Usage)
 			rewrittenModel := false
 			if _, ok := obj["model"]; ok {
 				obj["model"], _ = json.Marshal(publicModel)

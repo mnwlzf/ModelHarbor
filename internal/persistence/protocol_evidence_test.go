@@ -120,7 +120,7 @@ func TestProtocolMigrationFrom12IsRepeatableAndKeepsOldBasicEvidence(t *testing.
 			t.Fatal("migration invented capability or enabled paid profile", status)
 		}
 		var version int
-		if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 13 {
+		if err = s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil || version != 14 {
 			t.Fatal(version, err)
 		}
 		s.DB.Close()

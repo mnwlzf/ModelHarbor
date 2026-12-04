@@ -20,6 +20,12 @@ func requestFeatures(r protocolpkg.Requirements) []string {
 	}
 	if r.Reasoning {
 		out = append(out, "reasoning")
+		if r.Streaming {
+			out = append(out, "streaming_reasoning")
+		}
+		if r.Tools {
+			out = append(out, "reasoning_tools")
+		}
 	}
 	return out
 }
@@ -47,6 +53,10 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 	}
 	reason := "protocol_not_supported"
 	for _, upstream := range protocols {
+		if request != nil && request.Continuation && upstream != "responses" {
+			reason = "native_protocol_required"
+			continue
+		}
 		if request != nil {
 			if err := request.CanSend(upstream); err != nil {
 				reason = "protocol_conversion_unsupported"
@@ -79,6 +89,15 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 				}
 				if r.Reasoning {
 					features = append(features, "reasoning")
+					if r.Streaming {
+						features = append(features, "streaming_reasoning")
+					}
+					if r.Tools {
+						features = append(features, "reasoning_tools")
+					}
+				}
+				if request.Continuation {
+					features = append(features, "continuation")
 				}
 			}
 			verified := true

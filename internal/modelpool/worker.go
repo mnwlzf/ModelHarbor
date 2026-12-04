@@ -120,6 +120,9 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) error {
 	payload := probePayload(job.Model, job.Protocol)
 	client := platform.SiteClient(site, gateway.NewHTTPClient())
 	defer client.CloseIdleConnections()
+	if job.Feature == "continuation" || job.Feature == "continuation_start" {
+		return w.continuationProbe(timeout, job, base, key, client, now)
+	}
 	if job.Feature != "" {
 		return w.codingProbe(timeout, job, base, key, client, now)
 	}

@@ -38,7 +38,7 @@ func conversionMessageFields(p string, o Obj) error {
 	case "chat":
 		for _, v := range list(o["messages"]) {
 			m := object(v)
-			if err := conversionFields(m, "role", "content", "tool_calls", "tool_call_id"); err != nil {
+			if err := conversionFields(m, "role", "content", "tool_calls", "tool_call_id", "reasoning_content"); err != nil {
 				return err
 			}
 			if err := plainConversionBlocks(m["content"]); err != nil {
@@ -67,6 +67,8 @@ func conversionMessageFields(p string, o Obj) error {
 				b := object(v)
 				var err error
 				switch str(b["type"]) {
+				case "thinking":
+					err = conversionFields(b, "type", "thinking")
 				case "text":
 					err = conversionFields(b, "type", "text")
 				case "tool_use":
@@ -87,6 +89,8 @@ func conversionMessageFields(p string, o Obj) error {
 			m := object(v)
 			var err error
 			switch str(m["type"]) {
+			case "reasoning":
+				_, err = plainReasoningItem(m)
 			case "", "message":
 				err = conversionFields(m, "type", "role", "content")
 				if err == nil {

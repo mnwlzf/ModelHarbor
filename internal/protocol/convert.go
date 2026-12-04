@@ -28,6 +28,7 @@ func Supported(p string) bool {
 type ToolCall struct{ ID, Name, Arguments string }
 type Message struct {
 	Role, Text, ToolID string
+	Reasoning          string
 	Calls              []ToolCall
 }
 type Request struct {
@@ -137,7 +138,7 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 				r.System += text
 				continue
 			}
-			msg := Message{Role: role, Text: text, ToolID: str(m["tool_call_id"])}
+			msg := Message{Role: role, Text: text, ToolID: str(m["tool_call_id"]), Reasoning: str(m["reasoning_content"])}
 			for _, t := range list(m["tool_calls"]) {
 				c := object(t)
 				f := object(c["function"])
@@ -176,6 +177,11 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 					switch str(c["type"]) {
 					case "text":
 						msg.Text += str(c["text"])
+					case "thinking":
+						if c["signature"] != nil {
+							return r, fmt.Errorf("signed reasoning requires native protocol")
+						}
+						msg.Reasoning += str(c["thinking"])
 					case "tool_use":
 						msg.Calls = append(msg.Calls, ToolCall{ID: str(c["id"]), Name: str(c["name"]), Arguments: raw(c["input"])})
 					case "tool_result":
@@ -196,7 +202,7 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 					}
 				}
 			}
-			if msg.Text != "" || len(msg.Calls) > 0 {
+			if msg.Text != "" || msg.Reasoning != "" || len(msg.Calls) > 0 {
 				r.Messages = append(r.Messages, msg)
 			}
 		}
@@ -220,14 +226,22 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 		}
 	case "responses":
 		r.System = str(o["instructions"])
+		pendingReasoning := ""
 		if s, ok := o["input"].(string); ok {
 			r.Messages = append(r.Messages, Message{Role: "user", Text: s})
 		} else {
 			for _, v := range list(o["input"]) {
 				m := object(v)
 				switch str(m["type"]) {
+				case "reasoning":
+					thought, e := plainReasoningItem(m)
+					if e != nil {
+						return r, e
+					}
+					pendingReasoning += thought
 				case "function_call":
-					r.Messages = append(r.Messages, Message{Role: "assistant", Calls: []ToolCall{{ID: str(m["call_id"]), Name: str(m["name"]), Arguments: str(m["arguments"])}}})
+					r.Messages = append(r.Messages, Message{Role: "assistant", Reasoning: pendingReasoning, Calls: []ToolCall{{ID: str(m["call_id"]), Name: str(m["name"]), Arguments: str(m["arguments"])}}})
+					pendingReasoning = ""
 				case "function_call_output":
 					s, ok := m["output"].(string)
 					if !ok {
@@ -243,13 +257,23 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 					if role == "system" || role == "developer" {
 						r.System += "\n" + s
 					} else if role == "user" || role == "assistant" {
-						r.Messages = append(r.Messages, Message{Role: role, Text: s})
+						msg := Message{Role: role, Text: s}
+						if role == "assistant" {
+							msg.Reasoning = pendingReasoning
+							pendingReasoning = ""
+						} else if pendingReasoning != "" {
+							return r, fmt.Errorf("reasoning must precede an assistant turn")
+						}
+						r.Messages = append(r.Messages, msg)
 					} else {
 						return r, fmt.Errorf("unsupported role")
 					}
 				default:
 					return r, fmt.Errorf("unsupported Responses input item")
 				}
+			}
+			if pendingReasoning != "" {
+				return r, fmt.Errorf("orphan reasoning history")
 			}
 		}
 		for _, v := range list(o["tools"]) {
@@ -390,6 +414,13 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 }
 
 func EncodeRequest(p string, r Request) (Obj, error) {
+	if p == "gemini" {
+		for _, m := range r.Messages {
+			if m.Reasoning != "" {
+				return nil, fmt.Errorf("reasoning conversion to Gemini is not supported")
+			}
+		}
+	}
 	o := Obj{"model": r.Model, "stream": r.Stream}
 	tools := []any{}
 	for _, t := range r.Tools {
@@ -405,6 +436,9 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 		}
 		for _, m := range r.Messages {
 			x := Obj{"role": m.Role, "content": m.Text}
+			if m.Reasoning != "" {
+				x["reasoning_content"] = m.Reasoning
+			}
 			if m.Role == "tool" {
 				x["tool_call_id"] = m.ToolID
 			}
@@ -432,6 +466,9 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 				role = "user"
 				blocks = append(blocks, Obj{"type": "tool_result", "tool_use_id": m.ToolID, "content": m.Text})
 			} else {
+				if m.Reasoning != "" {
+					blocks = append(blocks, Obj{"type": "thinking", "thinking": m.Reasoning})
+				}
 				if m.Text != "" {
 					blocks = append(blocks, Obj{"type": "text", "text": m.Text})
 				}
@@ -476,6 +513,9 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 		}
 		input := []any{}
 		for _, m := range r.Messages {
+			if m.Reasoning != "" {
+				input = append(input, reasoningItem(m.Reasoning))
+			}
 			if m.Role == "tool" {
 				input = append(input, Obj{"type": "function_call_output", "call_id": m.ToolID, "output": m.Text})
 				continue
@@ -640,6 +680,7 @@ func ConvertRequest(from, to string, payload map[string]json.RawMessage) (map[st
 
 type Response struct {
 	ID, Model, Text, Finish    string
+	Reasoning                  string
 	Calls                      []ToolCall
 	Input, Output, Read, Write *int64
 }
@@ -662,8 +703,18 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 		}
 		c := object(choices[0])
 		m := object(c["message"])
-		if m["refusal"] != nil || str(m["reasoning_content"]) != "" {
-			return r, fmt.Errorf("refusal/reasoning cannot be translated")
+		if m["refusal"] != nil {
+			return r, fmt.Errorf("refusal cannot be translated")
+		}
+		if m["reasoning_content"] != nil {
+			v, ok := m["reasoning_content"].(string)
+			if !ok {
+				return r, fmt.Errorf("invalid reasoning content")
+			}
+			r.Reasoning = v
+		}
+		if m["reasoning_signature"] != nil {
+			return r, fmt.Errorf("signed reasoning requires native protocol")
 		}
 		var err error
 		r.Text, err = textContent(m["content"])
@@ -693,6 +744,18 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 			switch str(c["type"]) {
 			case "text":
 				r.Text += str(c["text"])
+			case "thinking":
+				if c["signature"] != nil {
+					return r, fmt.Errorf("signed reasoning requires native protocol")
+				}
+				if err := conversionFields(c, "type", "thinking"); err != nil {
+					return r, err
+				}
+				v, ok := c["thinking"].(string)
+				if !ok {
+					return r, fmt.Errorf("invalid thinking block")
+				}
+				r.Reasoning += v
 			case "tool_use":
 				r.Calls = append(r.Calls, ToolCall{ID: str(c["id"]), Name: str(c["name"]), Arguments: raw(c["input"])})
 			default:
@@ -730,9 +793,11 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 			case "function_call":
 				r.Calls = append(r.Calls, ToolCall{ID: str(item["call_id"]), Name: str(item["name"]), Arguments: str(item["arguments"])})
 			case "reasoning":
-				if len(list(item["summary"])) > 0 {
-					return r, fmt.Errorf("reasoning content cannot be translated")
+				thought, e := plainReasoningItem(item)
+				if e != nil {
+					return r, e
 				}
+				r.Reasoning += thought
 			default:
 				return r, fmt.Errorf("unsupported response item")
 			}
@@ -868,12 +933,18 @@ func usage(p string, r Response) Obj {
 	return u
 }
 func EncodeResponse(p string, r Response) (Obj, error) {
+	if p == "gemini" && r.Reasoning != "" {
+		return nil, fmt.Errorf("reasoning conversion to Gemini is not supported")
+	}
 	if r.Write != nil && *r.Write > 0 && p != "messages" {
 		return nil, fmt.Errorf("cache creation usage cannot be represented by target")
 	}
 	switch p {
 	case "chat":
 		m := Obj{"role": "assistant", "content": r.Text}
+		if r.Reasoning != "" {
+			m["reasoning_content"] = r.Reasoning
+		}
 		calls := []any{}
 		for _, c := range r.Calls {
 			calls = append(calls, Obj{"id": c.ID, "type": "function", "function": Obj{"name": c.Name, "arguments": c.Arguments}})
@@ -884,6 +955,9 @@ func EncodeResponse(p string, r Response) (Obj, error) {
 		return Obj{"id": r.ID, "object": "chat.completion", "model": r.Model, "choices": []any{Obj{"index": 0, "message": m, "finish_reason": r.Finish}}, "usage": usage(p, r)}, nil
 	case "messages":
 		blocks := []any{}
+		if r.Reasoning != "" {
+			blocks = append(blocks, Obj{"type": "thinking", "thinking": r.Reasoning})
+		}
 		if r.Text != "" {
 			blocks = append(blocks, Obj{"type": "text", "text": r.Text})
 		}
@@ -902,6 +976,11 @@ func EncodeResponse(p string, r Response) (Obj, error) {
 		return Obj{"id": r.ID, "type": "message", "role": "assistant", "model": r.Model, "content": blocks, "stop_reason": reason, "stop_sequence": nil, "usage": usage(p, r)}, nil
 	case "responses":
 		output := []any{}
+		if r.Reasoning != "" {
+			item := reasoningItem(r.Reasoning)
+			item["id"] = "rs_" + r.ID
+			output = append(output, item)
+		}
 		if r.Text != "" {
 			output = append(output, Obj{"id": "msg_" + r.ID, "type": "message", "role": "assistant", "status": "completed", "content": []any{Obj{"type": "output_text", "text": r.Text, "annotations": []any{}}}})
 		}

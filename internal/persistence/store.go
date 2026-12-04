@@ -54,13 +54,13 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateIncrementalBilling, s.migrateRouteLifecycle, s.migrateModelPool} {
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateIncrementalBilling, s.migrateRouteLifecycle, s.migrateModelPool, s.migrateContinuation} {
 		if err = migrate(); err != nil {
 			db.Close()
 			return nil, err
 		}
 	}
-	if _, err = s.DB.Exec("PRAGMA user_version=13"); err != nil {
+	if _, err = s.DB.Exec("PRAGMA user_version=14"); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -72,7 +72,7 @@ func (s *Store) migrate() error {
 	if err := s.DB.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		return err
 	}
-	if version > 13 {
+	if version > 14 {
 		return fmt.Errorf("database schema is newer than this application")
 	}
 	hasSites, err := s.tableExists("sites")
@@ -712,6 +712,9 @@ func (s *Store) RefreshTokenModels(ctx context.Context, tokenID int64, names []s
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, tokenID, tokenID); err != nil {
+		return nil, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_states WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, tokenID, tokenID); err != nil {
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET catalog_version=catalog_version+1,lease_until=0 WHERE token_id=?`, tokenID); err != nil {

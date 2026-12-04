@@ -97,10 +97,10 @@ func TestRouteSchema10UpgradeAndFutureSchemaGuard(t *testing.T) {
 		t.Fatal("legacy mapping/config lost", got)
 	}
 	var version int
-	if err = upgraded.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 13 {
+	if err = upgraded.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 14 {
 		t.Fatal("schema guard not advanced", version, err)
 	}
-	if _, err = upgraded.DB.Exec("PRAGMA user_version=14"); err != nil {
+	if _, err = upgraded.DB.Exec("PRAGMA user_version=15"); err != nil {
 		t.Fatal(err)
 	}
 	if newer, err := Open(path, s.Vault); err == nil {

@@ -17,6 +17,7 @@ type Stream struct {
 	stopped           map[int]bool
 	Terminal          bool
 	closed            bool
+	reasoningOpen     bool
 }
 
 func NewStream(from, to, model string) *Stream {
@@ -229,8 +230,19 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 				return nil, fmt.Errorf("multiple choices cannot be translated")
 			}
 			d := object(c["delta"])
-			if str(d["reasoning_content"]) != "" || str(d["refusal"]) != "" {
-				return nil, fmt.Errorf("reasoning/refusal cannot be translated")
+			if str(d["refusal"]) != "" || d["reasoning_signature"] != nil {
+				return nil, fmt.Errorf("signed reasoning/refusal cannot be translated")
+			}
+			if v := d["reasoning_content"]; v != nil {
+				delta, ok := v.(string)
+				if !ok {
+					return nil, fmt.Errorf("invalid reasoning delta")
+				}
+				chunks, err := s.reasoning(delta)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, chunks...)
 			}
 			out = append(out, s.text(str(d["content"]))...)
 			for _, v := range list(d["tool_calls"]) {
@@ -259,6 +271,19 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 		case "content_block_start":
 			c := object(o["content_block"])
 			switch str(c["type"]) {
+			case "thinking":
+				if c["signature"] != nil {
+					return nil, fmt.Errorf("signed reasoning requires native protocol")
+				}
+				thinking, ok := c["thinking"].(string)
+				if !ok {
+					return nil, fmt.Errorf("invalid thinking block")
+				}
+				chunks, err := s.reasoning(thinking)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, chunks...)
 			case "text":
 				out = append(out, s.text(str(c["text"]))...)
 			case "tool_use":
@@ -273,6 +298,18 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 		case "content_block_delta":
 			d := object(o["delta"])
 			switch str(d["type"]) {
+			case "thinking_delta":
+				thinking, ok := d["thinking"].(string)
+				if !ok {
+					return nil, fmt.Errorf("invalid thinking delta")
+				}
+				chunks, err := s.reasoning(thinking)
+				if err != nil {
+					return nil, err
+				}
+				out = append(out, chunks...)
+			case "signature_delta":
+				return nil, fmt.Errorf("signed reasoning requires native protocol")
 			case "text_delta":
 				out = append(out, s.text(str(d["text"]))...)
 			case "input_json_delta":
@@ -314,7 +351,11 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 					return nil, err
 				}
 				out = append(out, chunks...)
-			case "message", "reasoning":
+			case "reasoning":
+				if _, err := plainReasoningItem(item); err != nil {
+					return nil, err
+				}
+			case "message":
 			default:
 				return nil, fmt.Errorf("unsupported response output")
 			}
@@ -324,7 +365,17 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 				return nil, err
 			}
 			out = append(out, chunks...)
-		case "response.reasoning_summary_text.delta", "response.refusal.delta":
+		case "response.reasoning_summary_text.delta":
+			delta, ok := o["delta"].(string)
+			if !ok {
+				return nil, fmt.Errorf("invalid reasoning summary delta")
+			}
+			chunks, err := s.reasoning(delta)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, chunks...)
+		case "response.refusal.delta":
 			return nil, fmt.Errorf("unsupported streamed response content")
 		case "response.completed", "response.incomplete":
 			final, err := DecodeResponse("responses", object(o["response"]))
@@ -333,6 +384,14 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 			}
 			s.takeUsage("responses", object(o["response"]))
 			s.Response.Finish = final.Finish
+			if !strings.HasPrefix(final.Reasoning, s.Response.Reasoning) {
+				return nil, fmt.Errorf("stream final reasoning disagrees")
+			}
+			chunks, reasonErr := s.reasoning(strings.TrimPrefix(final.Reasoning, s.Response.Reasoning))
+			if reasonErr != nil {
+				return nil, reasonErr
+			}
+			out = append(out, chunks...)
 			if !strings.HasPrefix(final.Text, s.Response.Text) {
 				return nil, fmt.Errorf("stream final text disagrees")
 			}
@@ -435,6 +494,14 @@ func (s *Stream) End() ([]string, error) {
 			out = append(out, wire("response.output_text.done", Obj{"type": "response.output_text.done", "item_id": "msg_" + r.ID, "output_index": idx, "content_index": 0, "text": r.Text}), wire("response.content_part.done", Obj{"type": "response.content_part.done", "item_id": "msg_" + r.ID, "output_index": idx, "content_index": 0, "part": part}), wire("response.output_item.done", Obj{"type": "response.output_item.done", "output_index": idx, "item": item}))
 		}
 		ordered := make([]any, s.nextIndex)
+		if s.reasoningOpen {
+			idx := s.outIndex["reasoning"]
+			item := reasoningItem(r.Reasoning)
+			item["id"] = "rs_" + r.ID
+			ordered[idx] = item
+			part := Obj{"type": "summary_text", "text": r.Reasoning}
+			out = append(out, wire("response.reasoning_summary_text.done", Obj{"type": "response.reasoning_summary_text.done", "item_id": "rs_" + r.ID, "output_index": idx, "summary_index": 0, "text": r.Reasoning}), wire("response.reasoning_summary_part.done", Obj{"type": "response.reasoning_summary_part.done", "item_id": "rs_" + r.ID, "output_index": idx, "summary_index": 0, "part": part}), wire("response.output_item.done", Obj{"type": "response.output_item.done", "output_index": idx, "item": item}))
+		}
 		if s.textOpen {
 			ordered[s.outIndex["text"]] = Obj{"id": "msg_" + r.ID, "type": "message", "role": "assistant", "status": "completed", "content": []any{Obj{"type": "output_text", "text": r.Text, "annotations": []any{}}}}
 		}

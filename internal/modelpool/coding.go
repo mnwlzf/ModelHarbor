@@ -95,8 +95,11 @@ func (r *probeResponse) Write(p []byte) (int, error) {
 }
 
 func codingPayload(w persistence.PoolWork, turn *persistence.ProbeToolTurn) (map[string]json.RawMessage, error) {
-	r := protocolpkg.Request{Model: w.Model, Max: 256, Stream: w.Feature == "streaming" || w.Feature == "streaming_tools", Messages: []protocolpkg.Message{{Role: "user", Text: "Reply exactly " + probeMarker + "."}}}
-	if w.Feature != "streaming" && w.Feature != "basic" {
+	r := protocolpkg.Request{Model: w.Model, Max: 256, Stream: w.Feature == "streaming" || w.Feature == "streaming_tools" || w.Feature == "streaming_reasoning", Messages: []protocolpkg.Message{{Role: "user", Text: "Reply exactly " + probeMarker + "."}}}
+	if w.Feature == "reasoning" || w.Feature == "streaming_reasoning" {
+		r.Messages[0].Text = "Determine whether 19 * 23 equals 437. End your answer with harbor-ok."
+	}
+	if w.Feature != "streaming" && w.Feature != "basic" && w.Feature != "reasoning" && w.Feature != "streaming_reasoning" {
 		r.Messages[0].Text = "Call modelharbor_echo with value harbor-ok. After the tool result, reply with its value only."
 		r.Tools = []protocolpkg.Obj{{"name": "modelharbor_echo", "description": "Echo a fixed test value", "parameters": protocolpkg.Obj{"type": "object", "properties": protocolpkg.Obj{"value": protocolpkg.Obj{"type": "string", "enum": []string{probeMarker}}}, "required": []string{"value"}, "additionalProperties": false}}}
 		if turn == nil {
@@ -182,7 +185,7 @@ func (w *Worker) codingProbe(ctx context.Context, job persistence.PoolWork, base
 		return err
 	}
 	capture := &probeResponse{header: make(http.Header)}
-	stream := job.Feature == "streaming" || job.Feature == "streaming_tools"
+	stream := job.Feature == "streaming" || job.Feature == "streaming_tools" || job.Feature == "streaming_reasoning"
 	prepared, err := protocolpkg.PrepareRequest(job.ClientProtocol, payload)
 	if err != nil {
 		return err
@@ -210,7 +213,7 @@ func (w *Worker) codingProbe(ctx context.Context, job persistence.PoolWork, base
 						}
 					}
 				}
-			} else if len(reply.Calls) == 0 && strings.Contains(reply.Text, probeMarker) {
+			} else if len(reply.Calls) == 0 && strings.Contains(reply.Text, probeMarker) && ((job.Feature != "reasoning" && job.Feature != "streaming_reasoning") || reply.Reasoning != "") {
 				status, code = "passed", ""
 			}
 		}

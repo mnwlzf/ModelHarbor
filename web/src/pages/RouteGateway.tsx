@@ -3,9 +3,9 @@ import {Alert,App,Button,Card,Form,Input,InputNumber,Select,Space,Table,Tag,Swit
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,money,protocolOptions,reasonText,strategies,type Route,type KeyPolicy,type GatewayDecision,type RouteGatewaySettings,type GatewayCandidate} from '../api';
 export function DecisionTable({decision,selectedId}:{decision?:GatewayDecision;selectedId?:number}){
- const capabilityNames:Record<string,string>={basic:'基础对话',streaming:'流式',tools:'工具调用',tool_roundtrip:'工具闭环',streaming_tools:'流式工具',reasoning:'思考'};
+ const capabilityNames:Record<string,string>={basic:'基础对话',streaming:'流式',tools:'工具调用',tool_roundtrip:'工具闭环',streaming_tools:'流式工具',reasoning:'思考内容',streaming_reasoning:'流式思考',reasoning_tools:'思考工具闭环',continuation:'会话续接'};
  return <>{!!decision?.requiredCapabilities?.length&&<Space wrap style={{marginBottom:8}}><span className="muted">本次需要</span>{decision.requiredCapabilities.map(v=><Tag key={v}>{capabilityNames[v]||v}</Tag>)}</Space>}<Table<GatewayCandidate> rowKey={v=>v.channel.id!} rowClassName={v=>v.channel.id===selectedId?'route-predicted-row':''} size="small" pagination={false} dataSource={decision?.candidates||[]} scroll={{x:1100}} columns={[
- {title:'优先级 / 顺序',render:(_,v)=><>{v.channel.priority}<div className="muted">第 {(v.channel.position??0)+1} 位{v.channel.id===selectedId?' · 预计选择':''}</div></>},
+ {title:'优先级 / 顺序',render:(_,v)=><>{v.channel.priority}<div className="muted">第 {(v.channel.position??0)+1} 位{v.pinned?' · 会话来源固定':v.channel.id===selectedId?' · 预计选择':''}</div></>},
  {title:'站点 / 账号 / Key',render:(_,v)=><>{v.channel.siteName} / {v.channel.accountName}<div className="muted">{v.channel.tokenName} · {v.channel.upstreamModel}</div></>},
  {title:'资格 / 原因',render:(_,v)=><><Tag color={v.eligible?'green':'default'}>{v.eligible?'可参与':'排除'}</Tag>{reasonText(v.reason)}</>},
  {title:'上游协议 / 权重',render:(_,v)=><>{v.upstreamProtocol||'—'} {v.upstreamProtocol&&<Tag color={v.conversion?'orange':'blue'}>{v.conversion?'兼容转换':'原生优先'}</Tag>}<div className="muted">权重 {v.settings.weight}</div></>},{title:'实际倍率',render:(_,v)=>v.tokenSettings.effectiveRate??'未知'},
@@ -28,11 +28,12 @@ export default function RouteGateway({route,onDirtyChange,showPreview=true}:{rou
  return api<RouteGatewaySettings>('/routes/'+route.id+'/gateway',{method:'PUT',body:JSON.stringify({...v,channels})});},onSuccess:v=>{setDirty(false);client.setQueryData(['route-gateway',route.id],v);client.invalidateQueries({queryKey:['routes']});client.invalidateQueries({queryKey:['decision']});setDecision(undefined);message.success('调度配置已保存');},onError:e=>{if(e.message.includes('其他页面'))setConflict(true);message.error(e.message)}});
  const preview=useMutation({mutationFn:(v:unknown)=>api<{decision:GatewayDecision;selected:GatewayCandidate|null}>('/routes/'+route.id+'/gateway-preview',{method:'POST',body:JSON.stringify(v)}),onSuccess:v=>{setDecision(v.decision);setSelected(v.selected)},onError:e=>message.error(e.message)});
  return <Space orientation="vertical" size={20} style={{width:'100%'}}>
- <Alert showIcon type="info" title="余额调度 · 协议适配" description="所有策略先按优先级分层，再在当前可用层调度。均衡与轮询按站点 → 账号 → Key 分配，避免 Key 数量多的站点天然获得更多请求；可启用文本、函数工具的跨协议转换；不支持的语义明确拒绝。"/>
+ <Alert showIcon type="info" title="余额调度 · 协议适配" description="所有策略先按优先级分层，再在当前可用层调度。均衡与轮询按站点 → 账号 → Key 分配；原生协议优先。跨协议需有对应验证证据；状态会话始终绑定原站点、账号及Key。"/>
  {conflict&&<Alert type="warning" showIcon title="保存冲突，草稿已保留" action={<Button size="small" onClick={reload}>加载最新版本</Button>}/>}
  {dirty&&<Alert type="info" title="有未保存的修改；下方预演仍使用服务端已保存配置。"/>}
  {q.error&&<Alert type="error" title={q.error.message}/>}
- <Form form={form} disabled={save.isPending} layout="vertical" onValuesChange={()=>setDirty(true)} onFinish={v=>save.mutate(v)}><Form.Item name="version" hidden><InputNumber/></Form.Item><Form.Item name="allowConversion" label="允许跨协议转换（文本 / 函数工具）" valuePropName="checked"><Switch/></Form.Item>
+ <Form form={form} disabled={save.isPending} layout="vertical" onValuesChange={()=>setDirty(true)} onFinish={v=>save.mutate(v)}><Form.Item name="version" hidden><InputNumber/></Form.Item><Space wrap><Form.Item name="allowConversion" label="允许已验证的跨协议转换" valuePropName="checked"><Switch/></Form.Item><Form.Item name="allowContinuation" label="允许 Responses 会话续接（仅原生来源）" valuePropName="checked"><Switch/></Form.Item></Space>
+ <Form.Item name="maxContextTokens" label="会话续接上下文预算（Token）" extra="跨轮累计的保守估算；超过预算后明确拒绝，不切换到其他Key。"><InputNumber min={100000} max={20000000} step={100000} style={{width:'100%'}}/></Form.Item>
  <div className="form-two"><Form.Item label="默认调度策略" name="strategy" rules={[{required:true}]}><Select options={strategies}/></Form.Item><Form.Item label="最多尝试次数（含首次）" name="maxAttempts" rules={[{required:true}]}><InputNumber min={1} max={10}/></Form.Item></div>
  <Form.Item label="整个请求最长时间（秒）" name="timeoutSeconds" rules={[{required:true}]}><InputNumber min={10} max={1800}/></Form.Item>
  <Form.List name="channels">{fields=>fields.map(({key,name,...rest})=>{const id=form.getFieldValue(['channels',name,'channelId']);const c=draftRoute.channels.find(c=>c.id===id);return <Card key={key} size="small" style={{marginBottom:16}} title={c?c.siteName+' / '+c.accountName+' / '+c.tokenName:'候选 #'+id} extra={<Tag>{c?.upstreamModel}</Tag>}>

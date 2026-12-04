@@ -192,6 +192,9 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		case p.MaxRate != nil && rate != nil && *rate > *p.MaxRate:
 			v.Reason = "effective_rate_above_maximum"
 		}
+		if v.Reason == "eligible" && request != nil && request.Continuation && (!cfg.AllowContinuation || v.Conversion || v.UpstreamProtocol != "responses") {
+			v.Reason = "continuation_source_mismatch"
+		}
 		if v.Reason == "eligible" {
 			model, err := e.Store.ModelSetting(ctx, c.TokenID, c.UpstreamModel)
 			if errors.Is(err, sql.ErrNoRows) {

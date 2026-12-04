@@ -51,12 +51,14 @@ type ChannelGatewaySettings struct {
 }
 
 type RouteGatewaySettings struct {
-	Version         int64                    `json:"version"`
-	AllowConversion bool                     `json:"allowConversion"`
-	Strategy        string                   `json:"strategy"`
-	MaxAttempts     int                      `json:"maxAttempts"`
-	TimeoutSeconds  int                      `json:"timeoutSeconds"`
-	Channels        []ChannelGatewaySettings `json:"channels"`
+	Version           int64                    `json:"version"`
+	AllowConversion   bool                     `json:"allowConversion"`
+	AllowContinuation bool                     `json:"allowContinuation"`
+	MaxContextTokens  int64                    `json:"maxContextTokens"`
+	Strategy          string                   `json:"strategy"`
+	MaxAttempts       int                      `json:"maxAttempts"`
+	TimeoutSeconds    int                      `json:"timeoutSeconds"`
+	Channels          []ChannelGatewaySettings `json:"channels"`
 }
 
 type GatewayCandidate struct {
@@ -66,6 +68,7 @@ type GatewayCandidate struct {
 	// candidates are preferred before priority/cost ordering because a lower
 	// fidelity path must never win merely due to its price.
 	Conversion    bool                   `json:"conversion"`
+	Pinned        bool                   `json:"pinned"`
 	Channel       Channel                `json:"channel"`
 	Settings      ChannelGatewaySettings `json:"settings"`
 	TokenSettings TokenGatewaySettings   `json:"tokenSettings"`

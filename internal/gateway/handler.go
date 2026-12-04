@@ -115,19 +115,55 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Server-side state must not be sent to an arbitrary different account.
-	for _, name := range []string{"previous_response_id", "conversation", "file_id", "background"} {
+	var binding *persistence.ResponseBinding
+	if value := payload["previous_response_id"]; value != nil && string(value) != "null" {
+		var previous string
+		if protocol != "responses" || json.Unmarshal(value, &previous) != nil || !strings.HasPrefix(previous, "resp_mh_") || !domain.ValidCorrelationID(previous) {
+			reject(400, "continuation_state_unavailable")
+			return
+		}
+		v, err := e.Store.ResponseBinding(r.Context(), previous, policy.ID, time.Now())
+		if err != nil {
+			reject(400, "continuation_state_unavailable")
+			return
+		}
+		binding = &v
+		payload["previous_response_id"], _ = json.Marshal(v.UpstreamID)
+	}
+	for _, name := range []string{"conversation", "file_id", "background"} {
 		if value := payload[name]; value != nil && string(value) != "null" && string(value) != "false" {
 			reject(400, "stateful_feature_not_supported")
 			return
 		}
 	}
-	if hasStateReference(raw) {
+	stateCheck := map[string]json.RawMessage{}
+	for k, v := range payload {
+		if k != "previous_response_id" {
+			stateCheck[k] = v
+		}
+	}
+	stateRaw, _ := json.Marshal(stateCheck)
+	if hasStateReference(stateRaw) {
 		reject(400, "stateful_feature_not_supported")
 		return
 	}
 	if protocol == "responses" {
-		// Responses IDs remain upstream-specific; first release is explicitly stateless.
-		payload["store"] = json.RawMessage("false")
+		if val := payload["store"]; val != nil && string(val) != "null" {
+			var enabled bool
+			if json.Unmarshal(val, &enabled) != nil {
+				reject(400, "invalid_store")
+				return
+			}
+		}
+		// Stateless remains the default. Persistence requires a route opt-in and
+		// later turns must resolve a Key-scoped platform response ID.
+		if binding == nil {
+			if val := payload["store"]; val == nil || string(val) == "null" {
+				payload["store"] = json.RawMessage("false")
+			}
+		} else {
+			payload["store"] = json.RawMessage("true")
+		}
 	}
 	output := int64(0)
 	found := false
@@ -189,7 +225,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reject(400, "non_token_feature_not_supported")
 		return
 	}
-	prepared, prepareErr := protocolpkg.PrepareRequest(protocol, payload)
+	var prepared *protocolpkg.PreparedRequest
+	var prepareErr error
+	if binding != nil {
+		prepared, prepareErr = protocolpkg.PrepareContinuation(payload, binding.ToolIDs)
+	} else {
+		prepared, prepareErr = protocolpkg.PrepareRequest(protocol, payload)
+	}
 	if prepareErr != nil {
 		reject(400, "invalid_conversation")
 		return
@@ -211,15 +253,42 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := *route.Gateway
+	var storeState bool
+	_ = json.Unmarshal(payload["store"], &storeState)
+	if protocol == "responses" && (storeState || binding != nil) {
+		if !cfg.AllowContinuation {
+			reject(400, "continuation_not_enabled")
+			return
+		}
+		prepared.Continuation = true
+		if binding != nil && binding.RouteID != route.ID {
+			reject(400, "continuation_state_unavailable")
+			return
+		}
+	}
+	if prepared.Continuation && !cfg.AllowContinuation {
+		reject(400, "continuation_not_enabled")
+		return
+	}
 	if cfg.MaxAttempts < 1 || cfg.MaxAttempts > 10 || cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 1800 || !StrategyValid(cfg.Strategy) {
 		reject(503, "invalid_route_configuration")
 		return
+	}
+	if cfg.MaxContextTokens < 1 || cfg.MaxContextTokens > 20000000 {
+		cfg.MaxContextTokens = 20000000
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(cfg.TimeoutSeconds)*time.Second)
 	defer cancel()
 	ctx = withProtocolHeaders(ctx, protocol, r.Header)
 	// Conservative local estimate, not a fabricated upstream token count.
 	input := int64(len(raw))*2 + 4096
+	if binding != nil {
+		input += binding.InputBound
+	}
+	if prepared.Continuation && input+output > cfg.MaxContextTokens {
+		reject(400, "continuation_context_limit")
+		return
+	}
 	decision, err := e.Plan(ctx, policy, route, cfg, protocol, input, output, nil, prepared)
 	if err != nil {
 		if e.Logger != nil {
@@ -227,6 +296,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		reject(503, "routing_unavailable")
 		return
+	}
+	if binding != nil {
+		pinResponseDecision(&decision, *binding)
 	}
 	request := domain.ProxyRequest{ID: id, KeyID: policy.ID, KeyName: policy.Name, RouteID: route.ID, Model: model, Protocol: protocol, Stream: stream, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Usage: domain.Usage{Source: "unknown"}, KeySnapshot: policy, RouteSnapshot: cfg, Decision: decision}
 	// Admit before opening any upstream connection, including requests with no candidates.
@@ -237,7 +309,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer e.ReleaseKey(policy.ID)
 	w.Header().Set("x-request-id", id)
 	if e.Logger != nil {
-		e.Logger.Info("gateway.request_admitted", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", policy.ID, "model", model, "protocol", protocol, "stream", stream, "strategy", decision.Strategy, "candidate_count", len(decision.Candidates), "eligible_count", eligibleCount(decision.Candidates))
+		e.Logger.Info("gateway.request_admitted", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", policy.ID, "model", model, "protocol", protocol, "stream", stream, "continuation", prepared.Continuation, "strategy", decision.Strategy, "candidate_count", len(decision.Candidates), "eligible_count", eligibleCount(decision.Candidates))
 	}
 	started := time.Now()
 	settled, reserved, totalReserve := int64(0), int64(0), int64(0)
@@ -278,7 +350,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if client == nil {
 		client = NewHTTPClient()
 	}
-	for n := 0; n < cfg.MaxAttempts; n++ {
+	maxAttempts := cfg.MaxAttempts
+	if prepared.Continuation {
+		maxAttempts = 1
+	}
+	for n := 0; n < maxAttempts; n++ {
 		if ctx.Err() != nil {
 			request.Status = "cancelled"
 			request.ErrorCode = "request_cancelled"
@@ -312,6 +388,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		routeFound := false
 		for _, v := range refreshed {
 			if v.ID == route.ID {
+				if prepared.Continuation && (v.Gateway == nil || !v.Gateway.AllowContinuation) {
+					request.ErrorCode = "continuation_not_enabled"
+					break
+				}
 				routeFound = true
 				route.Enabled = v.Enabled
 				for _, c := range v.Channels {
@@ -322,6 +402,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if !routeFound {
 			route.Enabled = false
+		}
+		if request.ErrorCode == "continuation_not_enabled" {
+			break
 		}
 		// Pin model mappings, priority, pricing and strategy to the admission
 		// snapshot. Immediate safety disables/removals can only narrow this pool;
@@ -348,6 +431,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
+		if binding != nil {
+			pinResponseDecision(&decision, *binding)
+		}
 		request.Decision = decision
 		if e.Logger != nil {
 			e.Logger.Debug("gateway.route_decision", "request_id", id, "route_id", route.ID, "route_version", route.Version, "strategy", decision.Strategy, "candidates", candidateDiagnostics(decision.Candidates))
@@ -373,6 +459,17 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		v := *candidate
+		if prepared.Continuation {
+			snapshot, snapshotErr := e.Store.ProtocolSnapshot(ctx, v.Channel.TokenID)
+			if snapshotErr != nil {
+				request.ErrorCode = "continuation_state_unavailable"
+				break
+			}
+			if binding != nil && snapshot != binding.Snapshot {
+				request.ErrorCode = "continuation_state_unavailable"
+				break
+			}
+		}
 		converted, conversionErr := prepared.Body(v.UpstreamProtocol)
 		if conversionErr != nil {
 			request.Status = "rejected"
@@ -399,6 +496,16 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		var capturedSnapshot persistence.ProtocolSnapshot
+		if prepared.Continuation {
+			var snapshotErr error
+			capturedSnapshot, snapshotErr = e.Store.ProtocolSnapshot(ctx, v.Channel.TokenID)
+			if snapshotErr != nil || binding != nil && capturedSnapshot != binding.Snapshot {
+				e.Release(v)
+				request.ErrorCode = "continuation_state_unavailable"
+				break
+			}
+		}
 		site, account, token, secret, err := e.Store.TokenCredential(ctx, v.Channel.TokenID)
 		if err != nil || !site.Enabled || !account.Enabled || !token.Enabled || secret == "" {
 			e.Release(v)
@@ -406,6 +513,19 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				e.Logger.Warn("gateway.candidate_credential_unavailable", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "credential_read_failed", err != nil, "site_enabled", site.Enabled, "account_enabled", account.Enabled, "key_enabled", token.Enabled, "has_credential", secret != "")
 			}
 			continue
+		}
+		if prepared.Continuation {
+			freshSettings, settingsErr := e.Store.RouteGatewaySettings(ctx, route)
+			if settingsErr != nil || !freshSettings.AllowContinuation {
+				e.Release(v)
+				request.ErrorCode = "continuation_not_enabled"
+				break
+			}
+			if freshSettings.MaxContextTokens > 0 && input+output > freshSettings.MaxContextTokens {
+				e.Release(v)
+				request.ErrorCode = "continuation_context_limit"
+				break
+			}
 		}
 		base, endpointErr := platform.InferenceBase(site)
 		if endpointErr != nil {
@@ -416,6 +536,26 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		attemptPayload := platform.ApplyParamOverride(converted, site.SiteOptions)
+		if v.UpstreamProtocol == "responses" && !prepared.Continuation {
+			attemptPayload["store"] = json.RawMessage("false")
+			delete(attemptPayload, "previous_response_id")
+		}
+		var responseSnapshot persistence.ProtocolSnapshot
+		if prepared.Continuation {
+			responseSnapshot, err = e.Store.ProtocolSnapshot(ctx, token.ID)
+			if err != nil || responseSnapshot != capturedSnapshot || binding != nil && responseSnapshot != binding.Snapshot {
+				e.Release(v)
+				request.ErrorCode = "continuation_state_unavailable"
+				break
+			}
+			// Source parameters cannot turn persistence off or change pinned history.
+			attemptPayload["store"] = json.RawMessage("true")
+			if binding != nil {
+				attemptPayload["previous_response_id"], _ = json.Marshal(binding.UpstreamID)
+			} else {
+				delete(attemptPayload, "previous_response_id")
+			}
+		}
 		reserve := int64(0)
 		if v.ReserveMicro != nil {
 			reserve = *v.ReserveMicro
@@ -467,7 +607,16 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			defer e.Release(v)
 			siteClient := platform.SiteClient(site, client)
 			defer siteClient.CloseIdleConnections()
-			return Relay(ctx, siteClient, w, strings.TrimRight(base, "/"), secret, protocol, model, attemptPayload, stream, v.UpstreamProtocol)
+			relayCtx := ctx
+			if prepared.Continuation {
+				observer, cleanup := e.responseObserver(persistence.ResponseBinding{KeyID: policy.ID, RouteID: route.ID, ChannelID: v.Channel.ID, TokenID: token.ID, Model: v.Channel.UpstreamModel, Snapshot: responseSnapshot, InputBound: input + output})
+				defer cleanup()
+				relayCtx = context.WithValue(ctx, responseObserverKey{}, observer)
+				if binding != nil {
+					relayCtx = context.WithValue(relayCtx, responseParentKey{}, binding.ID)
+				}
+			}
+			return Relay(relayCtx, siteClient, w, strings.TrimRight(base, "/"), secret, protocol, model, attemptPayload, stream, v.UpstreamProtocol)
 		}()
 		if e.Logger != nil {
 			e.Logger.Info("gateway.attempt_finished", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "status", result.Status, "error_code", result.Code, "diagnostic_code", result.DiagnosticCode, "upstream_http_status", result.HTTPStatus, "retry_authorized", result.Retry, "response_committed", result.Committed, "duration_ms", time.Since(attemptStart).Milliseconds(), "ttft_ms", result.TTFTMs, "response_bytes", result.Bytes, "usage_source", result.Usage.Source, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output, "client_request_id_present", result.UpstreamClientID != "", "upstream_request_id_present", result.UpstreamID != "")
@@ -577,7 +726,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func candidateDiagnostics(candidates []domain.GatewayCandidate) []map[string]any {
 	items := make([]map[string]any, 0, len(candidates))
 	for _, c := range candidates {
-		items = append(items, map[string]any{"channel_id": c.Channel.ID, "account_id": c.Channel.AccountID, "token_id": c.Channel.TokenID, "priority": c.Channel.Priority, "upstream_protocol": c.UpstreamProtocol, "conversion": c.Conversion, "eligible": c.Eligible, "reason": c.Reason, "cooldown_until": c.CooldownUntil, "score": c.Score, "samples": c.Samples})
+		items = append(items, map[string]any{"channel_id": c.Channel.ID, "account_id": c.Channel.AccountID, "token_id": c.Channel.TokenID, "priority": c.Channel.Priority, "upstream_protocol": c.UpstreamProtocol, "conversion": c.Conversion, "pinned": c.Pinned, "eligible": c.Eligible, "reason": c.Reason, "cooldown_until": c.CooldownUntil, "score": c.Score, "samples": c.Samples})
 	}
 	return items
 }

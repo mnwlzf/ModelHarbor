@@ -49,6 +49,12 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 			if client != v.protocol {
 				features = append([]string{"basic"}, features...)
 			}
+			if w.Config.ProbeReasoning && client != "gemini" && v.protocol != "gemini" {
+				features = append(features, "reasoning", "streaming_reasoning")
+			}
+			if w.Config.ProbeContinuation && client == "responses" && v.protocol == "responses" {
+				features = append(features, "continuation")
+			}
 			for _, feature := range features {
 				e, err := protocolEvidence(ctx, tx, w.TokenID, v.model, client, v.protocol, feature, snapshot, now)
 				if err != nil {
@@ -68,6 +74,15 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 					}
 					if count == 0 {
 						feature = "tools"
+					}
+				}
+				if feature == "continuation" {
+					var count int
+					if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_states WHERE token_id=? AND model=? AND credential=? AND endpoint=? AND expires_at>?`, w.TokenID, v.model, w.SealedKey, snapshot.Endpoint, now.Unix()).Scan(&count); err != nil {
+						return err
+					}
+					if count == 0 {
+						feature = "continuation_start"
 					}
 				}
 				w.Model, w.Protocol, w.Feature = v.model, v.protocol, feature
@@ -102,6 +117,11 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 	}
 	if snapshot != w.ProtocolSnapshot {
 		return ErrRouteConflict
+	}
+	if w.Feature == "continuation" {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_states WHERE token_id=? AND model=?`, w.TokenID, w.Model); err != nil {
+			return err
+		}
 	}
 	if turn != nil && status == "passed" {
 		_, err = tx.ExecContext(ctx, `INSERT INTO protocol_probe_turns(token_id,model,protocol,client_protocol,call_id,name,arguments,credential,endpoint,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(token_id,model,protocol,client_protocol) DO UPDATE SET call_id=excluded.call_id,name=excluded.name,arguments=excluded.arguments,credential=excluded.credential,endpoint=excluded.endpoint,expires_at=excluded.expires_at`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, turn.ID, turn.Name, turn.Arguments, w.SealedKey, snapshot.Endpoint, now.Add(30*time.Minute).Unix())

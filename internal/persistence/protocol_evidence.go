@@ -13,7 +13,7 @@ import (
 	"modelharbor/internal/domain"
 )
 
-const ProtocolEvidenceVersion = 1
+const ProtocolEvidenceVersion = 2
 
 // Snapshot is private routing metadata, never part of an HTTP response or log.
 type ProtocolSnapshot struct{ Credential, Endpoint string }
@@ -36,7 +36,7 @@ func (s *Store) ProtocolSnapshot(ctx context.Context, token int64) (ProtocolSnap
 }
 
 func validFeature(f string) bool {
-	return f == "basic" || f == "streaming" || f == "tools" || f == "streaming_tools" || f == "tool_roundtrip" || f == "reasoning" || f == "continuation"
+	return f == "basic" || f == "streaming" || f == "tools" || f == "streaming_tools" || f == "tool_roundtrip" || f == "reasoning" || f == "streaming_reasoning" || f == "reasoning_tools" || f == "continuation"
 }
 
 // SaveProtocolEvidence stores only the observed feature, not a whole-protocol
@@ -162,14 +162,14 @@ func (s *Store) attachPoolCapabilities(ctx context.Context, token int64, probes 
 func attachPoolCapabilities(p *domain.ModelPoolProbe, view evidenceView, now time.Time) {
 	p.Compatibility = []domain.ProtocolEvidence{}
 	p.Evidence = []domain.ProtocolEvidence{}
-	p.Capabilities = domain.ModelPoolCapabilities{Basic: "unverified", Streaming: "unverified", Tools: "unverified", StreamingTools: "unverified", ToolRoundtrip: "unverified", Reasoning: "unverified", Continuation: "unverified"}
+	p.Capabilities = domain.ModelPoolCapabilities{Basic: "unverified", Streaming: "unverified", Tools: "unverified", StreamingTools: "unverified", ToolRoundtrip: "unverified", Reasoning: "unverified", StreamingReasoning: "unverified", Continuation: "unverified"}
 	until, _ := time.Parse(time.RFC3339, p.ValidUntil)
 	if p.Status == "failed" {
 		p.Capabilities.Basic = "failed"
 	} else if (p.Status == "passed" || p.Status == "retry") && now.Before(until) && p.RouteState != "probe_required" {
 		p.Capabilities.Basic = "passed"
 	}
-	for feature, target := range map[string]*string{"streaming": &p.Capabilities.Streaming, "tools": &p.Capabilities.Tools, "streaming_tools": &p.Capabilities.StreamingTools, "tool_roundtrip": &p.Capabilities.ToolRoundtrip, "reasoning": &p.Capabilities.Reasoning, "continuation": &p.Capabilities.Continuation} {
+	for feature, target := range map[string]*string{"streaming": &p.Capabilities.Streaming, "tools": &p.Capabilities.Tools, "streaming_tools": &p.Capabilities.StreamingTools, "tool_roundtrip": &p.Capabilities.ToolRoundtrip, "reasoning": &p.Capabilities.Reasoning, "streaming_reasoning": &p.Capabilities.StreamingReasoning, "continuation": &p.Capabilities.Continuation} {
 		v := view.get(p.Model, p.Protocol, p.Protocol, feature)
 		*target = v.Status
 		if v.TestedAt != "" {
@@ -180,7 +180,7 @@ func attachPoolCapabilities(p *domain.ModelPoolProbe, view evidenceView, now tim
 		if client == p.Protocol {
 			continue
 		}
-		for _, feature := range []string{"basic", "streaming", "tools", "tool_roundtrip", "streaming_tools"} {
+		for _, feature := range []string{"basic", "streaming", "tools", "tool_roundtrip", "streaming_tools", "reasoning", "streaming_reasoning"} {
 			v := view.get(p.Model, client, p.Protocol, feature)
 			if v.TestedAt != "" {
 				p.Compatibility = append(p.Compatibility, v)

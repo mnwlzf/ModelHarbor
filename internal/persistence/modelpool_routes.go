@@ -22,6 +22,12 @@ func (s *Store) ReconcileModelPools(ctx context.Context, now time.Time) error {
 	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE expires_at<=?`, now.Unix()); err != nil {
 		return err
 	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM response_bindings WHERE expires_at<=?`, now.Unix()); err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_states WHERE expires_at<=?`, now.Unix()); err != nil {
+		return err
+	}
 	err = reconcileModelPools(ctx, tx, now)
 	if err != nil {
 		return err

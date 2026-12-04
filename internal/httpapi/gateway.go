@@ -219,6 +219,13 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &v) {
 		return
 	}
+	if v.MaxContextTokens < 0 || v.MaxContextTokens > 20000000 {
+		problem(w, 400, "invalid_context_limit", "续接上下文上限须为0至2000万Token")
+		return
+	}
+	if v.MaxContextTokens == 0 {
+		v.MaxContextTokens = 20000000
+	}
 	if v.Version < 1 {
 		problem(w, 400, "route_version_required", "请先加载路由配置后再保存")
 		return
@@ -357,9 +364,10 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 		Protocol           string  `json:"protocol"`
 		Input              int64   `json:"input"`
 		Output             int64   `json:"output"`
-		ExcludedChannelIDs []int64 `json:"excludedChannelIds"`
 		Stream             bool    `json:"stream"`
 		Tools              bool    `json:"tools"`
+		Reasoning          bool    `json:"reasoning"`
+		ExcludedChannelIDs []int64 `json:"excludedChannelIds"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -397,7 +405,7 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 				excluded[id] = true
 			}
 			cfg := *route.Gateway
-			prepared := protocolpkg.RequirementPreview(in.Protocol, protocolpkg.Requirements{Streaming: in.Stream, Tools: in.Tools})
+			prepared := protocolpkg.RequirementPreview(in.Protocol, protocolpkg.Requirements{Streaming: in.Stream, Tools: in.Tools, Reasoning: in.Reasoning})
 			decision, err := s.Gateway.Plan(r.Context(), p, route, cfg, in.Protocol, in.Input, in.Output, excluded, prepared)
 			if err != nil {
 				s.internal(w, err)

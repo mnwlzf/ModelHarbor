@@ -1,9 +1,9 @@
 import {Space,Tag,Tooltip} from 'antd';
 import {num,protocolOptions,reasonText,type ModelPoolProbe} from '../api';
 
-const names:Record<string,string>={basic:'基础对话',streaming:'流式',tools:'工具调用',toolRoundtrip:'工具闭环',streamingTools:'流式工具',reasoning:'思考',continuation:'状态续接'};
+const names:Record<string,string>={basic:'基础对话',streaming:'流式',tools:'工具调用',toolRoundtrip:'工具闭环',streamingTools:'流式工具',reasoning:'思考内容',streamingReasoning:'流式思考',continuation:'状态续接'};
 const statusName:Record<string,string>={passed:'已验证',failed:'未通过',retry:'暂时失败',expired:'已过期',unverified:'未验证'};
-const featureNames:Record<string,string>={basic:'基础对话',streaming:'流式',tools:'工具调用',tool_roundtrip:'工具闭环',streaming_tools:'流式工具'};
+const featureNames:Record<string,string>={basic:'基础对话',streaming:'流式',tools:'工具调用',tool_roundtrip:'工具闭环',streaming_tools:'流式工具',reasoning:'可见思考',streaming_reasoning:'流式思考',reasoning_tools:'思考工具闭环',continuation:'会话续接'};
 const protocolName=(p:string)=>protocolOptions.find(v=>v.value===p)?.label||p;
 
 export default function ProtocolCapabilities({probe,compact=false}:{probe:ModelPoolProbe;compact?:boolean}){

@@ -183,7 +183,7 @@ func TestStreamMissingTerminalAndUnrepresentableFieldsFail(t *testing.T) {
 	if _, err = DecodeRequest("chat", body); err == nil {
 		t.Fatal("silently dropped response_format")
 	}
-	if _, err = DecodeResponse("messages", Obj{"content": []any{Obj{"type": "thinking", "thinking": "secret"}}}); err == nil {
-		t.Fatal("silently dropped reasoning")
+	if _, err = DecodeResponse("messages", Obj{"content": []any{Obj{"type": "thinking", "thinking": "secret", "signature": "signed"}}}); err == nil {
+		t.Fatal("accepted signed reasoning conversion")
 	}
 }

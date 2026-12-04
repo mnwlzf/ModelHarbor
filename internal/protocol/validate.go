@@ -10,6 +10,9 @@ import (
 // ValidateRequest checks the shared text/function conversation contract without
 // removing valid provider-specific options from same-protocol passthrough.
 func ValidateRequest(p string, payload map[string]json.RawMessage) error {
+	return validateRequest(p, payload, nil)
+}
+func validateRequest(p string, payload map[string]json.RawMessage, toolIDs []string) error {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
@@ -18,7 +21,7 @@ func ValidateRequest(p string, payload map[string]json.RawMessage) error {
 	if err = jsonsafe.Unmarshal(raw, &o); err != nil {
 		return err
 	}
-	return validateConversation(p, o)
+	return validateConversation(p, o, toolIDs...)
 }
 func nonblank(v any) bool       { s, ok := v.(string); return ok && strings.TrimSpace(s) != "" }
 func obj(v any) (Obj, bool)     { m, ok := v.(map[string]any); return m, ok && m != nil }
@@ -59,16 +62,23 @@ func arguments(v any) bool {
 	var a Obj
 	return jsonsafe.Unmarshal([]byte(s), &a) == nil && a != nil
 }
-func validateConversation(p string, o Obj) error {
+func validateConversation(p string, o Obj, priorTools ...string) error {
 	bad := func() error { return fmt.Errorf("invalid %s conversation", p) }
 	seen, pending := map[string]bool{}, map[string]bool{}
+	prior := map[string]bool{}
+	for _, id := range priorTools {
+		seen[id] = true
+		pending[id] = true
+		prior[id] = true
+	}
 	add := func(id any) bool {
 		s, ok := id.(string)
-		if !ok || !nonblank(s) || seen[s] {
+		if !ok || !nonblank(s) || seen[s] && !prior[s] {
 			return false
 		}
 		seen[s] = true
 		pending[s] = true
+		delete(prior, s)
 		return true
 	}
 	consume := func(id any) bool {
@@ -77,6 +87,7 @@ func validateConversation(p string, o Obj) error {
 			return false
 		}
 		delete(pending, s)
+		delete(prior, s)
 		return true
 	}
 	switch p {
@@ -91,6 +102,14 @@ func validateConversation(p string, o Obj) error {
 				return bad()
 			}
 			role := str(m["role"])
+			if value, exists := m["reasoning_content"]; exists && value != nil {
+				if role != "assistant" {
+					return bad()
+				}
+				if _, ok := value.(string); !ok {
+					return bad()
+				}
+			}
 			switch role {
 			case "user", "system", "developer":
 				if !text(m["content"], "text") {
@@ -126,7 +145,7 @@ func validateConversation(p string, o Obj) error {
 				if content, exists := m["content"]; exists && content != nil && !text(content, "text") {
 					return bad()
 				}
-				if !text(m["content"], "text") && !hasCalls && !nonblank(m["refusal"]) {
+				if !text(m["content"], "text") && !hasCalls && !nonblank(m["refusal"]) && !nonblank(m["reasoning_content"]) {
 					return bad()
 				}
 			case "tool":
@@ -163,6 +182,13 @@ func validateConversation(p string, o Obj) error {
 					return bad()
 				}
 				switch b["type"] {
+				case "thinking":
+					if m["role"] != "assistant" || b["signature"] != nil {
+						return bad()
+					}
+					if _, ok := b["thinking"].(string); !ok {
+						return bad()
+					}
 				case "text":
 					if _, ok := b["text"].(string); !ok {
 						return bad()
@@ -208,6 +234,10 @@ func validateConversation(p string, o Obj) error {
 				return bad()
 			}
 			switch m["type"] {
+			case "reasoning":
+				if _, err := plainReasoningItem(m); err != nil {
+					return bad()
+				}
 			case nil, "", "message":
 				switch m["role"] {
 				case "user", "assistant", "system", "developer":

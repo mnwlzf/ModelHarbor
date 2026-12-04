@@ -6,6 +6,8 @@ type ModelPoolConfig struct {
 	AutoProbe bool  `json:"autoProbe"`
 	// Advanced probes are an explicit opt-in and share the existing visit budget.
 	ProbeProfile         string   `json:"probeProfile"` // empty/basic, coding
+	ProbeReasoning       bool     `json:"probeReasoning"`
+	ProbeContinuation    bool     `json:"probeContinuation"`
 	ProbeClientProtocols []string `json:"probeClientProtocols"`
 	EnableNew            bool     `json:"enableNew"`
 	RefreshMinutes       int      `json:"refreshMinutes"`
@@ -40,13 +42,14 @@ type ModelPoolProbe struct {
 // short text request proves only basic conversation; it does not prove a
 // streaming or tool round-trip path.
 type ModelPoolCapabilities struct {
-	Basic          string `json:"basic"` // passed, failed, unverified
-	Streaming      string `json:"streaming"`
-	Tools          string `json:"tools"`
-	StreamingTools string `json:"streamingTools"`
-	ToolRoundtrip  string `json:"toolRoundtrip"`
-	Reasoning      string `json:"reasoning"`
-	Continuation   string `json:"continuation"`
+	Basic              string `json:"basic"` // passed, failed, unverified
+	Streaming          string `json:"streaming"`
+	Tools              string `json:"tools"`
+	StreamingTools     string `json:"streamingTools"`
+	ToolRoundtrip      string `json:"toolRoundtrip"`
+	Reasoning          string `json:"reasoning"`
+	StreamingReasoning string `json:"streamingReasoning"`
+	Continuation       string `json:"continuation"`
 }
 
 type ProtocolEvidence struct {

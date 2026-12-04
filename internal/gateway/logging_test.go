@@ -71,7 +71,7 @@ func TestRejectedRequestHasGeneratedIDAndNoRawQueryOrAuth(t *testing.T) {
 	}
 }
 
-func TestConversionDiagnosticIdentifiesReasoningWithoutChangingPublicError(t *testing.T) {
+func TestVisibleReasoningConversionNeverLogsBody(t *testing.T) {
 	for _, stream := range []bool{false, true} {
 		t.Run(strconv.FormatBool(stream), func(t *testing.T) {
 			e, key, route, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
@@ -97,14 +97,8 @@ func TestConversionDiagnosticIdentifiesReasoningWithoutChangingPublicError(t *te
 			e.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 			w := invoke(e, key, "/v1/messages", `{"model":"public","stream":`+strconv.FormatBool(stream)+`,"max_tokens":32,"messages":[{"role":"user","content":"private-prompt"}]}`)
 			d := lastDetail(t, e)
-			want := "upstream_response_conversion_failed"
-			diagnostic := "upstream_response_conversion_unsupported_reasoning"
-			if stream {
-				want = "upstream_stream_conversion_failed"
-				diagnostic = "upstream_stream_conversion_unsupported_reasoning"
-			}
-			if len(d.Attempts) != 1 || d.Request.ErrorCode != want || !strings.Contains(logs.String(), diagnostic) {
-				t.Fatalf("incorrect classification: %d %s %s", w.Code, want, logs.String())
+			if len(d.Attempts) != 1 || d.Request.Status != "succeeded" || w.Code != 200 || !strings.Contains(w.Body.String(), "private-reasoning") {
+				t.Fatalf("reasoning was lost: %d %s", w.Code, w.Body.String())
 			}
 			for _, secret := range []string{"private-reasoning", "private-prompt", "upstream-private-id", key, "upstream-secret-1"} {
 				if strings.Contains(logs.String(), secret) {
