@@ -165,7 +165,7 @@ func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork
 	client := platform.SiteClient(site, gateway.NewHTTPClient())
 	defer client.CloseIdleConnections()
 	if job.Feature == "continuation" || job.Feature == "continuation_start" {
-		return w.continuationProbe(timeout, job, base, key, client, now)
+		return w.continuationProbe(timeout, site, job, base, key, client, now)
 	}
 	if job.Feature != "" {
 		return w.codingProbe(timeout, job, base, key, client, now)

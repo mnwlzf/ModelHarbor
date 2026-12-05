@@ -58,6 +58,284 @@ func textContent(v any) (string, error) {
 	}
 	return out, nil
 }
+
+// toolChoice is the protocol-neutral form of a tool choice. Request.ToolChoice
+// stays `any` because callers such as the model pool hand in Chat-shaped JSON,
+// so encoders funnel it through normalizeToolChoice and reject a constraint the
+// target cannot express instead of degrading it to "auto".
+type toolChoice struct {
+	mode  string   // "", "auto", "none", "required", "function", "validated", "restricted"
+	names []string // function names for "function" and "restricted"
+}
+
+func toolChoiceFields(o Obj, allowed ...string) error {
+	for k := range o {
+		known := false
+		for _, name := range allowed {
+			if k == name {
+				known = true
+				break
+			}
+		}
+		if !known {
+			return fmt.Errorf("tool choice field cannot be translated: %s", k)
+		}
+	}
+	return nil
+}
+
+func namedToolChoice(v any, allowed ...string) (toolChoice, error) {
+	s, ok := v.(string)
+	if !ok {
+		return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", raw(v))
+	}
+	for _, name := range allowed {
+		if s == name {
+			return toolChoice{mode: s}, nil
+		}
+	}
+	return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", s)
+}
+
+func chatToolChoice(v any) (toolChoice, error) {
+	if v == nil {
+		return toolChoice{}, nil
+	}
+	if _, ok := v.(string); ok {
+		return namedToolChoice(v, "auto", "none", "required")
+	}
+	tc, ok := v.(map[string]any)
+	if !ok {
+		return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", raw(v))
+	}
+	if err := toolChoiceFields(tc, "type", "function"); err != nil {
+		return toolChoice{}, err
+	}
+	if str(tc["type"]) != "function" {
+		return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", raw(v))
+	}
+	f := object(tc["function"])
+	if err := toolChoiceFields(f, "name"); err != nil {
+		return toolChoice{}, err
+	}
+	name := str(f["name"])
+	if name == "" {
+		return toolChoice{}, fmt.Errorf("tool choice function name is required")
+	}
+	return toolChoice{mode: "function", names: []string{name}}, nil
+}
+
+func messagesToolChoice(v any) (toolChoice, error) {
+	if v == nil {
+		return toolChoice{}, nil
+	}
+	tc, ok := v.(map[string]any)
+	if !ok {
+		return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", raw(v))
+	}
+	if err := toolChoiceFields(tc, "type", "name"); err != nil {
+		return toolChoice{}, err
+	}
+	switch str(tc["type"]) {
+	case "auto":
+		return toolChoice{mode: "auto"}, nil
+	case "none":
+		return toolChoice{mode: "none"}, nil
+	case "any":
+		return toolChoice{mode: "required"}, nil
+	case "tool":
+		name := str(tc["name"])
+		if name == "" {
+			return toolChoice{}, fmt.Errorf("tool choice function name is required")
+		}
+		return toolChoice{mode: "function", names: []string{name}}, nil
+	}
+	return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", raw(v))
+}
+
+func responsesToolChoice(v any) (toolChoice, error) {
+	if v == nil {
+		return toolChoice{}, nil
+	}
+	if _, ok := v.(string); ok {
+		return namedToolChoice(v, "auto", "none", "required")
+	}
+	tc, ok := v.(map[string]any)
+	if !ok {
+		return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", raw(v))
+	}
+	if err := toolChoiceFields(tc, "type", "name"); err != nil {
+		return toolChoice{}, err
+	}
+	if str(tc["type"]) != "function" {
+		return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", raw(v))
+	}
+	name := str(tc["name"])
+	if name == "" {
+		return toolChoice{}, fmt.Errorf("tool choice function name is required")
+	}
+	return toolChoice{mode: "function", names: []string{name}}, nil
+}
+
+// geminiToolChoice normalizes toolConfig.functionCallingConfig. VALIDATED is a
+// Gemini-only constraint and must never collapse into AUTO, so it keeps its own
+// mode and fails closed when the target cannot express it.
+func geminiToolChoice(v any) (toolChoice, error) {
+	if v == nil {
+		return toolChoice{}, nil
+	}
+	cfg, ok := v.(map[string]any)
+	if !ok {
+		return toolChoice{}, fmt.Errorf("invalid Gemini tool configuration")
+	}
+	for k := range cfg {
+		if k != "functionCallingConfig" {
+			return toolChoice{}, fmt.Errorf("Gemini tool setting cannot be translated: %s", k)
+		}
+	}
+	fc := object(cfg["functionCallingConfig"])
+	for k := range fc {
+		if k != "mode" && k != "allowedFunctionNames" {
+			return toolChoice{}, fmt.Errorf("Gemini tool setting cannot be translated: %s", k)
+		}
+	}
+	names := []string{}
+	if v, exists := fc["allowedFunctionNames"]; exists && v != nil {
+		a, ok := v.([]any)
+		if !ok {
+			return toolChoice{}, fmt.Errorf("invalid Gemini allowed function names")
+		}
+		for _, v := range a {
+			name := str(v)
+			if name == "" {
+				return toolChoice{}, fmt.Errorf("invalid Gemini allowed function names")
+			}
+			names = append(names, name)
+		}
+	}
+	mode := str(fc["mode"])
+	if len(names) > 0 && mode != "ANY" {
+		return toolChoice{}, fmt.Errorf("Gemini allowed function names require ANY mode")
+	}
+	switch mode {
+	case "":
+		return toolChoice{}, nil
+	case "AUTO":
+		return toolChoice{mode: "auto"}, nil
+	case "NONE":
+		return toolChoice{mode: "none"}, nil
+	case "VALIDATED":
+		return toolChoice{mode: "validated"}, nil
+	case "ANY":
+		switch len(names) {
+		case 0:
+			return toolChoice{mode: "required"}, nil
+		case 1:
+			return toolChoice{mode: "function", names: names}, nil
+		}
+		return toolChoice{mode: "restricted", names: names}, nil
+	}
+	return toolChoice{}, fmt.Errorf("unsupported Gemini function calling mode: %s", mode)
+}
+
+// normalizeToolChoice accepts the canonical shapes an encoder can receive: nil,
+// a plain mode string, a Chat/Responses-shaped object, or a decoded toolChoice.
+func normalizeToolChoice(v any) (toolChoice, error) {
+	switch tc := v.(type) {
+	case nil:
+		return toolChoice{}, nil
+	case toolChoice:
+		return tc, nil
+	case string:
+		switch tc {
+		case "auto", "none", "required":
+			return toolChoice{mode: tc}, nil
+		}
+		return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", tc)
+	case map[string]any:
+		switch str(tc["type"]) {
+		case "function":
+			if err := toolChoiceFields(tc, "type", "function", "name"); err != nil {
+				return toolChoice{}, err
+			}
+			if f, exists := tc["function"]; exists {
+				if err := toolChoiceFields(object(f), "name"); err != nil {
+					return toolChoice{}, err
+				}
+			}
+			name := str(object(tc["function"])["name"])
+			if name == "" {
+				name = str(tc["name"])
+			}
+			if name == "" {
+				return toolChoice{}, fmt.Errorf("tool choice function name is required")
+			}
+			return toolChoice{mode: "function", names: []string{name}}, nil
+		case "validated":
+			return toolChoice{mode: "validated"}, nil
+		}
+	}
+	return toolChoice{}, fmt.Errorf("unsupported tool choice: %s", raw(v))
+}
+
+// encodeToolChoice renders a normalized choice for the target protocol. For
+// Gemini the returned value is the complete toolConfig; for the other protocols
+// it is the tool_choice value. A nil result means tool use is unconstrained.
+func encodeToolChoice(p string, tc toolChoice) (any, error) {
+	switch tc.mode {
+	case "":
+		return nil, nil
+	case "auto", "none":
+		switch p {
+		case "chat", "responses":
+			return tc.mode, nil
+		case "messages":
+			return Obj{"type": tc.mode}, nil
+		case "gemini":
+			mode := "AUTO"
+			if tc.mode == "none" {
+				mode = "NONE"
+			}
+			return Obj{"functionCallingConfig": Obj{"mode": mode}}, nil
+		}
+	case "required":
+		switch p {
+		case "chat", "responses":
+			return "required", nil
+		case "messages":
+			return Obj{"type": "any"}, nil
+		case "gemini":
+			return Obj{"functionCallingConfig": Obj{"mode": "ANY"}}, nil
+		}
+	case "function":
+		if len(tc.names) != 1 {
+			return nil, fmt.Errorf("unsupported tool choice")
+		}
+		name := tc.names[0]
+		switch p {
+		case "chat":
+			return Obj{"type": "function", "function": Obj{"name": name}}, nil
+		case "messages":
+			return Obj{"type": "tool", "name": name}, nil
+		case "responses":
+			return Obj{"type": "function", "name": name}, nil
+		case "gemini":
+			return Obj{"functionCallingConfig": Obj{"mode": "ANY", "allowedFunctionNames": []string{name}}}, nil
+		}
+	case "restricted":
+		if p == "gemini" {
+			return Obj{"functionCallingConfig": Obj{"mode": "ANY", "allowedFunctionNames": tc.names}}, nil
+		}
+		return nil, fmt.Errorf("tool choice restricted to multiple functions cannot be represented by target")
+	case "validated":
+		if p == "gemini" {
+			return Obj{"functionCallingConfig": Obj{"mode": "VALIDATED"}}, nil
+		}
+		return nil, fmt.Errorf("validated tool choice cannot be represented by target")
+	}
+	return nil, fmt.Errorf("unsupported tool choice")
+}
+
 func DecodeRequest(p string, o Obj) (Request, error) {
 	r := Request{Model: str(o["model"]), Stream: o["stream"] == true, Max: 4096}
 	if !Supported(p) {
@@ -85,6 +363,11 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 	for _, tool := range list(o["tools"]) {
 		t := object(tool)
 		if t["functionDeclarations"] != nil {
+			for k := range t {
+				if k != "functionDeclarations" {
+					return r, fmt.Errorf("tool field cannot be translated: %s", k)
+				}
+			}
 			for _, d := range list(t["functionDeclarations"]) {
 				for k := range object(d) {
 					if k != "name" && k != "description" && k != "parameters" {
@@ -92,22 +375,33 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 					}
 				}
 			}
-		} else {
-			f := t
-			if p == "chat" {
-				f = object(t["function"])
-			}
-			for k := range f {
-				if k != "type" && k != "function" && k != "name" && k != "description" && k != "parameters" && k != "input_schema" && k != "strict" {
+			continue
+		}
+		// Validate the tool envelope itself: an unknown outer key such as
+		// cache_control would otherwise be dropped while its function is kept.
+		for k := range t {
+			switch p {
+			case "chat":
+				if k != "type" && k != "function" {
 					return r, fmt.Errorf("tool field cannot be translated: %s", k)
 				}
+			case "messages":
+				if k != "type" && k != "name" && k != "description" && k != "input_schema" {
+					return r, fmt.Errorf("tool field cannot be translated: %s", k)
+				}
+			case "responses":
+				if k != "type" && k != "name" && k != "description" && k != "parameters" && k != "strict" {
+					return r, fmt.Errorf("tool field cannot be translated: %s", k)
+				}
+			case "gemini":
+				return r, fmt.Errorf("tool field cannot be translated: %s", k)
 			}
 		}
-	}
-	if p == "messages" {
-		for k := range object(o["tool_choice"]) {
-			if k != "type" && k != "name" {
-				return r, fmt.Errorf("tool choice field cannot be translated: %s", k)
+		if p == "chat" {
+			for k := range object(t["function"]) {
+				if k != "name" && k != "description" && k != "parameters" && k != "strict" {
+					return r, fmt.Errorf("tool field cannot be translated: %s", k)
+				}
 			}
 		}
 	}
@@ -156,7 +450,13 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 			}
 			r.Tools = append(r.Tools, object(t["function"]))
 		}
-		r.ToolChoice = o["tool_choice"]
+		tc, e := chatToolChoice(o["tool_choice"])
+		if e != nil {
+			return r, e
+		}
+		if tc.mode != "" {
+			r.ToolChoice = tc
+		}
 	case "messages":
 		r.System, err = textContent(o["system"])
 		if err != nil {
@@ -213,16 +513,12 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 			}
 			r.Tools = append(r.Tools, Obj{"name": t["name"], "description": t["description"], "parameters": t["input_schema"]})
 		}
-		tc := object(o["tool_choice"])
-		switch str(tc["type"]) {
-		case "auto":
-			r.ToolChoice = "auto"
-		case "any":
-			r.ToolChoice = "required"
-		case "none":
-			r.ToolChoice = "none"
-		case "tool":
-			r.ToolChoice = Obj{"type": "function", "function": Obj{"name": tc["name"]}}
+		tc, e := messagesToolChoice(o["tool_choice"])
+		if e != nil {
+			return r, e
+		}
+		if tc.mode != "" {
+			r.ToolChoice = tc
 		}
 	case "responses":
 		r.System = str(o["instructions"])
@@ -283,14 +579,12 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 			}
 			r.Tools = append(r.Tools, Obj{"name": t["name"], "description": t["description"], "parameters": t["parameters"], "strict": t["strict"]})
 		}
-		switch tc := o["tool_choice"].(type) {
-		case string:
+		tc, e := responsesToolChoice(o["tool_choice"])
+		if e != nil {
+			return r, e
+		}
+		if tc.mode != "" {
 			r.ToolChoice = tc
-		case map[string]any:
-			if str(tc["type"]) != "function" {
-				return r, fmt.Errorf("unsupported tool choice")
-			}
-			r.ToolChoice = Obj{"type": "function", "function": Obj{"name": tc["name"]}}
 		}
 	case "gemini":
 		if sys := object(o["systemInstruction"]); len(sys) > 0 {
@@ -302,7 +596,9 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 				r.System += str(x["text"])
 			}
 		}
-		callNames := map[string]string{}
+		// Parallel calls may reuse a name, so each name keeps its call ids in
+		// issue order and a response without an id consumes the oldest one.
+		callIDs := map[string][]string{}
 		serial := 0
 		for _, v := range list(o["contents"]) {
 			m := object(v)
@@ -329,16 +625,28 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 						id = fmt.Sprintf("call_%d", serial)
 					}
 					name := str(c["name"])
-					callNames[name] = id
+					callIDs[name] = append(callIDs[name], id)
 					msg.Calls = append(msg.Calls, ToolCall{ID: id, Name: name, Arguments: raw(c["args"])})
 				} else if f, ok := part["functionResponse"]; ok {
 					c := object(f)
+					name := str(c["name"])
 					id := str(c["id"])
 					if id == "" {
-						id = callNames[str(c["name"])]
-					}
-					if id == "" {
-						return r, fmt.Errorf("tool response has no matching call")
+						queue := callIDs[name]
+						if len(queue) == 0 {
+							return r, fmt.Errorf("tool response has no matching call")
+						}
+						id = queue[0]
+						callIDs[name] = queue[1:]
+					} else if queue := callIDs[name]; len(queue) > 0 {
+						// An explicit id also consumes its queued call so a later
+						// name-only response cannot be matched to it twice.
+						for i, queued := range queue {
+							if queued == id {
+								callIDs[name] = append(queue[:i:i], queue[i+1:]...)
+								break
+							}
+						}
 					}
 					r.Messages = append(r.Messages, Message{Role: "tool", ToolID: id, Text: raw(c["response"])})
 				} else {
@@ -372,22 +680,12 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 				r.Tools = append(r.Tools, object(d))
 			}
 		}
-		fc := object(object(o["toolConfig"])["functionCallingConfig"])
-		switch str(fc["mode"]) {
-		case "AUTO":
-			r.ToolChoice = "auto"
-		case "NONE":
-			r.ToolChoice = "none"
-		case "ANY":
-			names := list(fc["allowedFunctionNames"])
-			if len(names) > 1 {
-				return r, fmt.Errorf("multiple allowed functions cannot be translated")
-			}
-			if len(names) == 1 {
-				r.ToolChoice = Obj{"type": "function", "function": Obj{"name": names[0]}}
-			} else {
-				r.ToolChoice = "required"
-			}
+		tc, e := geminiToolChoice(o["toolConfig"])
+		if e != nil {
+			return r, e
+		}
+		if tc.mode != "" {
+			r.ToolChoice = tc
 		}
 	}
 	for _, name := range []string{"stop", "stop_sequences"} {
@@ -422,6 +720,10 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 		}
 	}
 	o := Obj{"model": r.Model, "stream": r.Stream}
+	choice, err := normalizeToolChoice(r.ToolChoice)
+	if err != nil {
+		return nil, err
+	}
 	tools := []any{}
 	for _, t := range r.Tools {
 		if t["strict"] == true && p != "chat" && p != "responses" {
@@ -456,7 +758,11 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 		for _, t := range r.Tools {
 			tools = append(tools, Obj{"type": "function", "function": t})
 		}
-		o["tool_choice"] = r.ToolChoice
+		if v, e := encodeToolChoice("chat", choice); e != nil {
+			return nil, e
+		} else if v != nil {
+			o["tool_choice"] = v
+		}
 	case "messages":
 		messages := []any{}
 		for _, m := range r.Messages {
@@ -495,17 +801,10 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 		for _, t := range r.Tools {
 			tools = append(tools, Obj{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]})
 		}
-		if r.ToolChoice != nil {
-			switch v := r.ToolChoice.(type) {
-			case string:
-				typ := v
-				if v == "required" {
-					typ = "any"
-				}
-				o["tool_choice"] = Obj{"type": typ}
-			default:
-				o["tool_choice"] = Obj{"type": "tool", "name": object(object(v)["function"])["name"]}
-			}
+		if v, e := encodeToolChoice("messages", choice); e != nil {
+			return nil, e
+		} else if v != nil {
+			o["tool_choice"] = v
 		}
 	case "responses":
 		if len(r.Stop) > 0 {
@@ -536,13 +835,10 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 		for _, t := range r.Tools {
 			tools = append(tools, Obj{"type": "function", "name": t["name"], "description": t["description"], "parameters": t["parameters"], "strict": t["strict"]})
 		}
-		if r.ToolChoice != nil {
-			switch v := r.ToolChoice.(type) {
-			case string:
-				o["tool_choice"] = v
-			default:
-				o["tool_choice"] = Obj{"type": "function", "name": object(object(v)["function"])["name"]}
-			}
+		if v, e := encodeToolChoice("responses", choice); e != nil {
+			return nil, e
+		} else if v != nil {
+			o["tool_choice"] = v
 		}
 	case "gemini":
 		delete(o, "model")
@@ -602,23 +898,10 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 		for _, t := range r.Tools {
 			tools = append(tools, Obj{"name": t["name"], "description": t["description"], "parameters": t["parameters"]})
 		}
-		if r.ToolChoice != nil {
-			mode := "AUTO"
-			fc := Obj{}
-			switch v := r.ToolChoice.(type) {
-			case string:
-				if v == "required" {
-					mode = "ANY"
-				}
-				if v == "none" {
-					mode = "NONE"
-				}
-			default:
-				mode = "ANY"
-				fc["allowedFunctionNames"] = []any{object(object(v)["function"])["name"]}
-			}
-			fc["mode"] = mode
-			o["toolConfig"] = Obj{"functionCallingConfig": fc}
+		if v, e := encodeToolChoice("gemini", choice); e != nil {
+			return nil, e
+		} else if v != nil {
+			o["toolConfig"] = v
 		}
 	default:
 		return nil, fmt.Errorf("unsupported target protocol")
@@ -888,6 +1171,10 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 	}
 	return r, nil
 }
+
+// usage renders provider usage. Only Messages can report a separate cache
+// creation count, so the other protocols fold it into their input count instead
+// of failing after the body has already been streamed to the client.
 func usage(p string, r Response) Obj {
 	u := Obj{}
 	set := func(k string, n *int64) {
@@ -895,22 +1182,24 @@ func usage(p string, r Response) Obj {
 			u[k] = *n
 		}
 	}
-	sum := func(a, b *int64) *int64 {
+	sum := func(a *int64, rest ...*int64) *int64 {
 		if a == nil {
 			return nil
 		}
 		v := *a
-		if b != nil {
-			v += *b
+		for _, b := range rest {
+			if b != nil {
+				v += *b
+			}
 		}
 		return &v
 	}
 	switch p {
 	case "chat":
-		set("prompt_tokens", sum(r.Input, r.Read))
+		set("prompt_tokens", sum(r.Input, r.Read, r.Write))
 		set("completion_tokens", r.Output)
 		if r.Input != nil && r.Output != nil {
-			v := *sum(r.Input, r.Read) + *r.Output
+			v := *sum(r.Input, r.Read, r.Write) + *r.Output
 			u["total_tokens"] = v
 		}
 		if r.Read != nil {
@@ -922,20 +1211,20 @@ func usage(p string, r Response) Obj {
 		set("cache_read_input_tokens", r.Read)
 		set("cache_creation_input_tokens", r.Write)
 	case "responses":
-		set("input_tokens", sum(r.Input, r.Read))
+		set("input_tokens", sum(r.Input, r.Read, r.Write))
 		set("output_tokens", r.Output)
 		if r.Input != nil && r.Output != nil {
-			u["total_tokens"] = *sum(r.Input, r.Read) + *r.Output
+			u["total_tokens"] = *sum(r.Input, r.Read, r.Write) + *r.Output
 		}
 		if r.Read != nil {
 			u["input_tokens_details"] = Obj{"cached_tokens": *r.Read}
 		}
 	case "gemini":
-		set("promptTokenCount", sum(r.Input, r.Read))
+		set("promptTokenCount", sum(r.Input, r.Read, r.Write))
 		set("candidatesTokenCount", r.Output)
 		set("cachedContentTokenCount", r.Read)
 		if r.Input != nil && r.Output != nil {
-			u["totalTokenCount"] = *sum(r.Input, r.Read) + *r.Output
+			u["totalTokenCount"] = *sum(r.Input, r.Read, r.Write) + *r.Output
 		}
 	}
 	return u
@@ -943,9 +1232,6 @@ func usage(p string, r Response) Obj {
 func EncodeResponse(p string, r Response) (Obj, error) {
 	if p == "gemini" && r.Reasoning != "" {
 		return nil, fmt.Errorf("reasoning conversion to Gemini is not supported")
-	}
-	if r.Write != nil && *r.Write > 0 && p != "messages" {
-		return nil, fmt.Errorf("cache creation usage cannot be represented by target")
 	}
 	switch p {
 	case "chat":

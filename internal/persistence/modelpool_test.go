@@ -440,6 +440,57 @@ func TestModelPoolOverviewShowsExistingCatalogAndExplainsReadiness(t *testing.T)
 	}
 }
 
+func TestPoolStatusBlocksOnBillingAndCooldown(t *testing.T) {
+	s, _, _, one, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	poolSetup(t, s, one, "chat")
+	if err := s.CommitPoolCatalog(ctx, poolJob(t, s, one), []string{"shared"}, now); err != nil {
+		t.Fatal(err)
+	}
+	poolPass(t, s, one, "shared", "chat", now)
+	// A passed probe is not enough to be usable: the key still cannot charge or
+	// is cooling down, and the status must say so instead of "ready".
+	state := func() string {
+		t.Helper()
+		status, err := s.PoolStatus(ctx, one)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range status.Probes {
+			if p.Model == "shared" && p.Protocol == "chat" {
+				return p.RouteState
+			}
+		}
+		t.Fatalf("probe missing from status: %+v", status.Probes)
+		return ""
+	}
+	if got := state(); got != "billing_required" {
+		t.Fatalf("unverified billing shown usable: %s", got)
+	}
+	rate := 1.0
+	if err := s.SetTokenGatewaySettings(ctx, one, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(time.Hour).Format(time.RFC3339)}); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(); got != "ready" {
+		t.Fatalf("billing-ready key not ready: %s", got)
+	}
+	if err := s.SetCooldown(ctx, "token:"+strconv.FormatInt(one, 10), "upstream_rate_limited", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(); got != "upstream_cooldown" {
+		t.Fatalf("cooling key shown usable: %s", got)
+	}
+	// An expired cooldown keeps the key out of service until the paid recovery
+	// probe proves it, which is a different state from an active cooldown.
+	if _, err := s.DB.Exec(`UPDATE gateway_cooldowns SET until_at=? WHERE scope=?`, now.Add(-time.Minute).UTC().Format(time.RFC3339Nano), "token:"+strconv.FormatInt(one, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if got := state(); got != "upstream_recovery_pending" {
+		t.Fatalf("expired cooldown shown usable before re-probe: %s", got)
+	}
+}
+
 func TestModelPoolOverviewSeparatesAvailabilityFromRoutingPermissions(t *testing.T) {
 	s, siteID, accountID, one, two := modelStore(t)
 	ctx := context.Background()

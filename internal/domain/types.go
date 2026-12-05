@@ -42,8 +42,16 @@ type AccountToken struct {
 	GroupPlatform string   `json:"groupPlatform"`
 	GroupRate     *float64 `json:"groupRate"`
 	UpstreamID    int64    `json:"upstreamId"`
-	UpdatedAt     string   `json:"updatedAt"`
-	CreatedAt     string   `json:"createdAt"`
+	// Upstream facts come from the last management snapshot only; they are never
+	// fetched live, and an empty UpstreamStatus means "not synced yet" rather
+	// than "healthy".
+	UpstreamStatus    string   `json:"upstreamStatus"`
+	UpstreamExpiresAt string   `json:"upstreamExpiresAt"`
+	Quota             *float64 `json:"quota"`
+	QuotaUsed         *float64 `json:"quotaUsed"`
+	UpstreamSyncedAt  string   `json:"upstreamSyncedAt"`
+	UpdatedAt         string   `json:"updatedAt"`
+	CreatedAt         string   `json:"createdAt"`
 }
 
 type Channel struct {

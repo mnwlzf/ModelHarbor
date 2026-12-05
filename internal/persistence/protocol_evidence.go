@@ -50,7 +50,20 @@ func (s *Store) ProtocolSnapshot(ctx context.Context, token int64) (ProtocolSnap
 }
 
 func validFeature(f string) bool {
-	return f == "basic" || f == "streaming" || f == "tools" || f == "streaming_tools" || f == "tool_roundtrip" || f == "reasoning" || f == "streaming_reasoning" || f == "reasoning_tools" || f == "continuation"
+	return f == "basic" || f == "streaming" || f == "tools" || f == "streaming_tools" || f == "tool_roundtrip" || f == "reasoning" || f == "streaming_reasoning" || f == "reasoning_tools" || f == "continuation" || f == "multimodal" || f == "web_search"
+}
+
+// protocolValidity is the configured evidence lifetime for one Key, clamped to
+// the accepted range so a corrupt option cannot pin evidence forever.
+func protocolValidity(ctx context.Context, db queryRower, token int64) (time.Duration, error) {
+	var hours int
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE((SELECT json_extract(config,'$.probeValidityHours') FROM model_pool_config WHERE token_id=?),24)`, token).Scan(&hours); err != nil {
+		return 0, err
+	}
+	if hours < 1 || hours > 168 {
+		hours = 24
+	}
+	return time.Duration(hours) * time.Hour, nil
 }
 
 // SaveProtocolEvidence stores only the observed feature, not a whole-protocol
@@ -176,14 +189,16 @@ func (s *Store) attachPoolCapabilities(ctx context.Context, token int64, probes 
 func attachPoolCapabilities(p *domain.ModelPoolProbe, view evidenceView, now time.Time) {
 	p.Compatibility = []domain.ProtocolEvidence{}
 	p.Evidence = []domain.ProtocolEvidence{}
-	p.Capabilities = domain.ModelPoolCapabilities{Basic: "unverified", Streaming: "unverified", Tools: "unverified", StreamingTools: "unverified", ToolRoundtrip: "unverified", Reasoning: "unverified", StreamingReasoning: "unverified", Continuation: "unverified"}
+	p.Capabilities = domain.ModelPoolCapabilities{Basic: "unverified", Streaming: "unverified", Tools: "unverified", StreamingTools: "unverified", ToolRoundtrip: "unverified", Reasoning: "unverified", StreamingReasoning: "unverified", Continuation: "unverified", Multimodal: "unverified", WebSearch: "unverified"}
 	until, _ := time.Parse(time.RFC3339, p.ValidUntil)
 	if p.Status == "failed" {
 		p.Capabilities.Basic = "failed"
 	} else if (p.Status == "passed" || p.Status == "retry") && now.Before(until) && p.RouteState != "probe_required" {
 		p.Capabilities.Basic = "passed"
 	}
-	for feature, target := range map[string]*string{"streaming": &p.Capabilities.Streaming, "tools": &p.Capabilities.Tools, "streaming_tools": &p.Capabilities.StreamingTools, "tool_roundtrip": &p.Capabilities.ToolRoundtrip, "reasoning": &p.Capabilities.Reasoning, "streaming_reasoning": &p.Capabilities.StreamingReasoning, "reasoning_tools": &p.Capabilities.ReasoningTools, "continuation": &p.Capabilities.Continuation} {
+	// multimodal and web_search have no probe of their own: their status only
+	// ever comes from real traffic, so an unverified value is the normal state.
+	for feature, target := range map[string]*string{"streaming": &p.Capabilities.Streaming, "tools": &p.Capabilities.Tools, "streaming_tools": &p.Capabilities.StreamingTools, "tool_roundtrip": &p.Capabilities.ToolRoundtrip, "reasoning": &p.Capabilities.Reasoning, "streaming_reasoning": &p.Capabilities.StreamingReasoning, "reasoning_tools": &p.Capabilities.ReasoningTools, "continuation": &p.Capabilities.Continuation, "multimodal": &p.Capabilities.Multimodal, "web_search": &p.Capabilities.WebSearch} {
 		v := view.get(p.Model, p.Protocol, p.Protocol, feature)
 		*target = v.Status
 		if v.TestedAt != "" {
@@ -194,7 +209,7 @@ func attachPoolCapabilities(p *domain.ModelPoolProbe, view evidenceView, now tim
 		if client == p.Protocol {
 			continue
 		}
-		for _, feature := range []string{"basic", "streaming", "tools", "tool_roundtrip", "streaming_tools", "reasoning", "streaming_reasoning", "reasoning_tools"} {
+		for _, feature := range []string{"basic", "streaming", "tools", "tool_roundtrip", "streaming_tools", "reasoning", "streaming_reasoning", "reasoning_tools", "multimodal", "web_search"} {
 			v := view.get(p.Model, client, p.Protocol, feature)
 			if v.TestedAt != "" {
 				p.Compatibility = append(p.Compatibility, v)

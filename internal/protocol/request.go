@@ -27,11 +27,17 @@ func RequirementPreview(p string, r Requirements) *PreparedRequest {
 
 // Requirements contains only feature flags; it is safe to persist in a route
 // decision without storing prompts, tool arguments or reasoning text.
+//
+// Multimodal and WebSearch are soft dimensions: the prober deliberately sends
+// text only, so these flags are proven or refuted by real traffic instead of a
+// synthetic probe and must never become a gate that nothing can ever pass.
 type Requirements struct {
 	Streaming     bool `json:"streaming"`
 	Tools         bool `json:"tools"`
 	ToolRoundtrip bool `json:"toolRoundtrip"`
 	Reasoning     bool `json:"reasoning"`
+	Multimodal    bool `json:"multimodal"`
+	WebSearch     bool `json:"webSearch"`
 }
 
 func clonePayload(in map[string]json.RawMessage) map[string]json.RawMessage {
@@ -122,7 +128,68 @@ func prepareRequest(p string, payload map[string]json.RawMessage, toolIDs []stri
 	if cfg := object(o["generationConfig"]); cfg["thinkingConfig"] != nil {
 		r.Requirements.Reasoning = true
 	}
+	detectSoftRequirements(p, o, &r.Requirements)
 	return r, nil
+}
+
+// multimodalPartTypes are input part types defined by the protocols themselves.
+// They describe media actually present in the request; a tool schema that merely
+// declares a property with one of these names is not an input.
+var multimodalPartTypes = map[string]bool{
+	"image_url": true, "input_image": true, "image": true,
+	"document": true, "file": true, "input_file": true,
+}
+
+// detectSoftRequirements fills the two dimensions that no probe can cover.
+// Only protocol-owned fields are inspected, exactly like the Tools/Reasoning
+// detection above: hosted tool declarations, the Chat Completions
+// web_search_options block, and protocol-defined media content parts. Arbitrary
+// JSON Schema property names and user text are never scanned.
+func detectSoftRequirements(p string, o Obj, r *Requirements) {
+	// Chat Completions asks for provider-hosted search through a top-level
+	// option; Messages and Responses declare it as a hosted tool.
+	if p == "chat" && o["web_search_options"] != nil {
+		r.WebSearch = true
+	}
+	for _, value := range list(o["tools"]) {
+		switch str(object(value)["type"]) {
+		case "web_search", "web_search_preview":
+			r.WebSearch = true
+		}
+	}
+	switch p {
+	case "chat", "messages":
+		for _, value := range list(o["messages"]) {
+			for _, value := range list(object(value)["content"]) {
+				if multimodalPartTypes[str(object(value)["type"])] {
+					r.Multimodal = true
+				}
+			}
+		}
+	case "responses":
+		for _, value := range list(o["input"]) {
+			item := object(value)
+			if multimodalPartTypes[str(item["type"])] {
+				r.Multimodal = true
+			}
+			// Media may be the item itself or a part of a message item.
+			for _, value := range list(item["content"]) {
+				if multimodalPartTypes[str(object(value)["type"])] {
+					r.Multimodal = true
+				}
+			}
+		}
+	case "gemini":
+		// Gemini carries media as base64 or file references inside parts.
+		for _, value := range list(o["contents"]) {
+			for _, value := range list(object(value)["parts"]) {
+				part := object(value)
+				if part["inlineData"] != nil || part["fileData"] != nil {
+					r.Multimodal = true
+				}
+			}
+		}
+	}
 }
 
 func (r *PreparedRequest) CanSend(target string) error {

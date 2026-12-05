@@ -17,6 +17,13 @@ import KeyGroupCreator from './KeyGroupCreator';
 type CreateKind = 'site' | 'account' | 'key';
 type KeyRow = AccountToken & { account: Account };
 
+// Upstream facts come from the last management snapshot. An empty status means
+// "not synced yet", which must not read as healthy.
+const upstreamStates: Record<string, { label: string; color?: string }> = { active: { label: '启用', color: 'green' }, disabled: { label: '停用', color: 'red' }, expired: { label: '已到期', color: 'red' }, exhausted: { label: '额度耗尽', color: 'orange' } };
+const upstreamState = (value: string) => upstreamStates[value] || (value ? { label: value } : { label: '未同步' });
+const quotaText = (key: AccountToken) => key.quota == null ? (key.upstreamSyncedAt ? '不限' : '—') : `$${(key.quotaUsed ?? 0).toFixed(2)} / $${key.quota.toFixed(2)}`;
+const expiryText = (key: AccountToken) => key.upstreamExpiresAt ? new Date(key.upstreamExpiresAt).toLocaleString() : key.upstreamSyncedAt ? '长期有效' : '—';
+
 export default function Sites() {
   const [params, setParams] = useSearchParams();
   const siteId = Number(params.get('siteId'));
@@ -117,12 +124,15 @@ export default function Sites() {
           { title: 'Key 数量', dataIndex: 'keyCount' },
           { title: '状态', render: (_, a) => <Switch checked={a.enabled} checkedChildren="启用" unCheckedChildren="禁用" loading={toggle.isPending} onChange={enabled => toggle.mutate({ path: `/accounts/${a.id}`, enabled })} /> },
           { title: '操作', key: 'ops', fixed: 'right', width: 296, className: 'table-action-cell', render: (_, a) => <Space size={10} wrap={false}><Button type="link" onClick={() => { navigate(new URLSearchParams({ siteId: String(siteId), segment: 'keys' })); setAccountFilter(a.id); }}>查看 Key</Button><Button type="link" onClick={() => setManagementAccount(a)}>同步与设置</Button><Button type="link" onClick={() => setEditing(a)}>编辑</Button><Button type="link" danger={a.enabled} disabled={toggle.isPending} onClick={()=>toggle.mutate({path:`/accounts/${a.id}`,enabled:!a.enabled})}>{a.enabled?'禁用':'启用'}</Button><Tooltip title="删除本地账号及其 Key，并从路由中移除对应候选"><span><Popconfirm title="删除此账号？" description={`将删除该账号及 ${a.keyCount} 个调用 Key，并从路由中移除对应候选；空自动路由会保留，等待新来源探测通过后恢复。不会删除上游账号与 Key。`} okText="删除账号" cancelText="取消" onConfirm={()=>removeAccount.mutate(a.id)}><Button type="link" danger disabled={removeAccount.isPending}>删除</Button></Popconfirm></span></Tooltip></Space> },
-        ]} /> : <Table<KeyRow> rowKey="id" loading={keys.isPending} dataSource={keys.data?.filter(k => (!accountFilter || k.account.id === accountFilter) && matches(k.name + ' ' + k.account.name, k.enabled))} scroll={{ x: 1368 }} columns={[
+        ]} /> : <Table<KeyRow> rowKey="id" loading={keys.isPending} dataSource={keys.data?.filter(k => (!accountFilter || k.account.id === accountFilter) && matches(k.name + ' ' + k.account.name, k.enabled))} scroll={{ x: 1790 }} columns={[
           { title: '令牌名称', width: 190, render: (_, k) => k.name },
           { title: '令牌值', width: 200, render: (_, k) => <Tooltip title="上游调用密钥只写不回显，仅显示掩码"><span className="token-secret-hint">{k.secretHint || '未配置'}</span></Tooltip> },
           { title: '来源站点', dataIndex: 'siteName', width: 120, ellipsis: true },
           { title: '账号', width: 130, render: (_, k) => k.account.name },
           { title: '分组', width: 260, render: (_, k) => k.groupName ? <Space size={6} wrap={false}><span className="token-group-name">{k.groupName}</span>{k.groupPlatform && <Tag>{k.groupPlatform}</Tag>}{k.groupRate !== null && <Tag color="blue">×{k.groupRate}</Tag>}</Space> : <span className="muted">未同步</span> },
+          { title: '上游状态', width: 110, render: (_, k) => { const state = upstreamState(k.upstreamStatus); return <Tooltip title={k.upstreamSyncedAt ? `上游快照同步于 ${new Date(k.upstreamSyncedAt).toLocaleString()}` : '尚未同步上游账号，状态未知'}><Tag color={state.color}>{state.label}</Tag></Tooltip>; } },
+          { title: '额度', width: 160, render: (_, k) => <span className={k.quota == null ? 'muted' : undefined}>{quotaText(k)}</span> },
+          { title: '有效期', width: 170, render: (_, k) => <span className="muted">{expiryText(k)}</span> },
           { title: '状态', width: 96, render: (_, k) => <Tooltip title="仅在本系统启用或禁用该 Key 参与调度；不会修改上游 Sub2API 中的 Key 状态"><Switch checked={k.enabled} loading={toggle.isPending} checkedChildren="启用" unCheckedChildren="禁用" onChange={enabled => toggle.mutate({ path: `/tokens/${k.id}`, enabled })} /></Tooltip> },
           { title: '更新时间', width: 172, render: (_, k) => <span className="muted">{k.updatedAt ? new Date(k.updatedAt).toLocaleString() : '—'}</span> },
           { title: '操作', key: 'ops', fixed: 'right', width: 240, className: 'table-action-cell', render: (_, k) => <Space size={10} wrap={false}><Button type="link" onClick={() => openKey(k,'models')}>模型</Button><Button type="link" onClick={() => openKey(k,'pool')}>维护 / 探测</Button><Button type="link" onClick={() => setKeyEditing(k)}>编辑</Button><Popconfirm title="删除此调用 Key？" description="会先删除上游 Sub2API 中的该 Key，再删除本地记录；仍被路由引用时不允许删除。" okText="删除" cancelText="取消" onConfirm={() => removeKey.mutate(k.id)}><Button type="link" danger disabled={removeKey.isPending}>删除</Button></Popconfirm></Space> },

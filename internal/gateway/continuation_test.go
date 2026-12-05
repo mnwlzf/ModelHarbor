@@ -333,7 +333,7 @@ func TestResponseBindingsSurviveRestartAndEnforceCapacity(t *testing.T) {
 	if _, err = s.ResponseBinding(ctx, id, p.ID+100, now); err == nil {
 		t.Fatal("restart lost key isolation")
 	}
-	_, err = s.DB.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<999) INSERT INTO response_bindings SELECT id||n,key_id,route_id,channel_id,token_id,model,upstream_id,credential,endpoint,tool_ids,input_bound,expires_at,created_at,ready FROM response_bindings CROSS JOIN seq WHERE id=?`, id)
+	_, err = s.DB.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<999) INSERT INTO response_bindings SELECT id||n,key_id,route_id,channel_id,token_id,model,upstream_id,credential,endpoint,tool_ids,input_bound,expires_at,created_at,ready,base_url FROM response_bindings CROSS JOIN seq WHERE id=?`, id)
 	if err != nil {
 		t.Fatal(err)
 	}

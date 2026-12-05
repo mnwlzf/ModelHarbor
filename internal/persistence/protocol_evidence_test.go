@@ -112,8 +112,12 @@ func TestPassiveBusinessEvidenceRequiresMatchingToolResult(t *testing.T) {
 	if err != nil || e.Status != "unverified" {
 		t.Fatal("result from another downstream key accepted", e, err)
 	}
+	// A round-trip is only proven when the second turn really answered, so this
+	// request replays the same tool result together with a reply that carries
+	// text and visible thinking.
 	call.Results = []string{"call-1"}
 	call.Calls = nil
+	call.Features = []string{"basic", "reasoning"}
 	if err = s.SaveBusinessObservation(ctx, call, now.Add(2*time.Second)); err != nil {
 		t.Fatal(err)
 	}

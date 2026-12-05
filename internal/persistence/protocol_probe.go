@@ -4,14 +4,34 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"modelharbor/internal/domain"
 	"slices"
 	"time"
 )
 
-// Every feature is one gated visit, including the follow-up tool turn. No
-// feature runs outside the configured daily/hourly/origin request budgets.
+// reserveCodingFeature selects at most one gated capability visit per
+// reservation, including the follow-up tool turn. No feature runs outside the
+// configured daily/hourly/origin request budgets.
+//
+// Selection happens in two rounds.
+//
+// Round one keeps the original precedence: only features that were never tested,
+// expired, failed, or are waiting for their retry slot are candidates. A
+// capability that is genuinely unknown or broken must never queue behind the
+// re-verification of a capability that already passed, otherwise a large
+// all-passing evidence set could delay a real regression indefinitely.
+//
+// Round two runs only when round one produced no candidate at all. It re-tests
+// `passed` evidence whose validity is at least half spent
+// (now >= tested_at + (valid_until-tested_at)/2), longest-untested first. That
+// turns expiry from a cliff into a rolling re-check: a capability that silently
+// degrades is noticed while the previous evidence is still valid, so routing and
+// the UI are not forced to discover the regression through a failed real
+// request. A re-check consumes the same visit budget as any other probe, skips
+// features whose prerequisite just failed, and never retries a feature that is
+// already inside its retry cooldown.
 func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time) error {
 	snapshot, err := protocolSnapshot(ctx, tx, w.TokenID)
 	if err != nil {
@@ -38,6 +58,13 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 	if err != nil {
 		return err
 	}
+	// refresh is the most overdue half-life re-check seen in round one. It is
+	// only used when round one finds nothing to test.
+	type refresh struct {
+		model, protocol, client, feature string
+		tested                           int64
+	}
+	var overdue refresh
 	for _, v := range items {
 		clients := []string{v.protocol}
 		for _, client := range w.Config.ProbeClientProtocols {
@@ -69,34 +96,22 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 					return err
 				}
 				if e.Status == "passed" {
+					// Round one never re-tests a pass; the candidate is remembered
+					// for round two only once half of its lifetime is gone.
+					if tested, ok := refreshCandidate(e, now); ok && !probeCooldown(feature, e, now) {
+						if overdue.model == "" || tested < overdue.tested {
+							overdue = refresh{model: v.model, protocol: v.protocol, client: client, feature: feature, tested: tested}
+						}
+					}
 					continue
 				}
-				tested, _ := time.Parse(time.RFC3339, e.TestedAt)
-				if !tested.IsZero() && now.Before(tested.Add(30*time.Minute)) && !(feature == "reasoning_tools" && e.Status == "retry" && e.ErrorCode == "") {
+				if probeCooldown(feature, e, now) {
 					blocked[feature] = true
 					continue
 				}
-				if feature == "tool_roundtrip" || feature == "reasoning_tools" {
-					kind := "tools"
-					if feature == "reasoning_tools" {
-						kind = "reasoning_tools_start"
-					}
-					var count int
-					if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>? AND kind=?`, w.TokenID, v.model, v.protocol, client, w.SealedKey, snapshot.Endpoint, now.Unix(), kind).Scan(&count); err != nil {
-						return err
-					}
-					if count == 0 {
-						feature = kind
-					}
-				}
-				if feature == "continuation" {
-					var count int
-					if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_states WHERE token_id=? AND model=? AND credential=? AND endpoint=? AND expires_at>?`, w.TokenID, v.model, w.SealedKey, snapshot.Endpoint, now.Unix()).Scan(&count); err != nil {
-						return err
-					}
-					if count == 0 {
-						feature = "continuation_start"
-					}
+				feature, err = probeChainFeature(ctx, tx, w.TokenID, w.SealedKey, snapshot.Endpoint, v.model, v.protocol, client, feature, now)
+				if err != nil {
+					return err
 				}
 				w.Model, w.Protocol, w.Feature = v.model, v.protocol, feature
 				w.ClientProtocol = client
@@ -104,7 +119,71 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 			}
 		}
 	}
+	if overdue.model == "" {
+		return nil
+	}
+	feature, err := probeChainFeature(ctx, tx, w.TokenID, w.SealedKey, snapshot.Endpoint, overdue.model, overdue.protocol, overdue.client, overdue.feature, now)
+	if err != nil {
+		return err
+	}
+	w.Model, w.Protocol, w.Feature = overdue.model, overdue.protocol, feature
+	w.ClientProtocol = overdue.client
 	return nil
+}
+
+// refreshCandidate reports whether a still-valid `passed` evidence has spent at
+// least half of its lifetime, and returns the time it was tested so callers can
+// prefer the longest-untested capability.
+func refreshCandidate(e domain.ProtocolEvidence, now time.Time) (int64, bool) {
+	tested, err := time.Parse(time.RFC3339, e.TestedAt)
+	if err != nil || tested.IsZero() {
+		return 0, false
+	}
+	valid, err := time.Parse(time.RFC3339, e.ValidUntil)
+	if err != nil || !valid.After(tested) || now.Before(tested.Add(valid.Sub(tested)/2)) {
+		return 0, false
+	}
+	return tested.Unix(), true
+}
+
+// probeCooldown keeps a feature quiet for half an hour after it was last
+// attempted, so one broken capability cannot burn the whole visit budget. A
+// reasoning_tools retry without an error code is the expected second half of a
+// two-visit chain and must be allowed to run immediately.
+func probeCooldown(feature string, e domain.ProtocolEvidence, now time.Time) bool {
+	tested, err := time.Parse(time.RFC3339, e.TestedAt)
+	if err != nil || tested.IsZero() || !now.Before(tested.Add(30*time.Minute)) {
+		return false
+	}
+	return !(feature == "reasoning_tools" && e.Status == "retry" && e.ErrorCode == "")
+}
+
+// probeChainFeature continues a two-visit capability instead of restarting it
+// when the stored context is still available; otherwise it starts a new chain.
+func probeChainFeature(ctx context.Context, tx *sql.Tx, token int64, credential, endpoint, model, protocol, client, feature string, now time.Time) (string, error) {
+	if feature == "tool_roundtrip" || feature == "reasoning_tools" {
+		kind := "tools"
+		if feature == "reasoning_tools" {
+			kind = "reasoning_tools_start"
+		}
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>? AND kind=?`, token, model, protocol, client, credential, endpoint, now.Unix(), kind).Scan(&count); err != nil {
+			return "", err
+		}
+		if count == 0 {
+			return kind, nil
+		}
+	}
+	if feature == "continuation" {
+		var count int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_states WHERE token_id=? AND model=? AND credential=? AND endpoint=? AND expires_at>?`, token, model, credential, endpoint, now.Unix()).Scan(&count); err != nil {
+			return "", err
+		}
+		if count == 0 {
+			return "continuation_start", nil
+		}
+	}
+	return feature, nil
 }
 
 type ProbeToolTurn struct{ ID, Name, Arguments, Reasoning string }
@@ -179,6 +258,24 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 			status = "retry"
 		}
 	}
+	// A failed attempt must not revoke evidence that is still valid. The attempt
+	// may have failed for a transient reason (an upstream blip, a rate limit, a
+	// sibling host answering), and until valid_until the earlier pass is still
+	// the best proof that the capability works. Writing `failed` would flip
+	// routing and the UI to broken before the evidence actually expired, so a
+	// downgrade is recorded as `retry`: saveProtocolEvidence keeps the stored
+	// valid_until for a retry on the same credential/endpoint/revision, which
+	// keeps the capability usable while still advancing attempt bookkeeping (and
+	// therefore the retry cooldown).
+	if status == "failed" {
+		kept, err := retainedPassedEvidence(ctx, tx, w.TokenID, w.Model, w.ClientProtocol, w.Protocol, feature, w.ProtocolSnapshot, now)
+		if err != nil {
+			return err
+		}
+		if kept {
+			status = "retry"
+		}
+	}
 	if err = saveProtocolEvidence(ctx, tx, w.TokenID, w.Model, w.ClientProtocol, w.Protocol, feature, status, code, "coding_probe", w.ProtocolSnapshot, now, time.Duration(w.Config.ProbeValidityHours)*time.Hour); err != nil {
 		return err
 	}
@@ -192,6 +289,28 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 		}
 	}
 	return tx.Commit()
+}
+
+// retainedPassedEvidence reports whether the stored evidence for exactly this
+// capability is still an unexpired pass for the same credential, endpoint and
+// evidence revision. A row written for a different endpoint (or an older
+// scoring revision) proves nothing about the current target and must not shadow
+// a failure.
+func retainedPassedEvidence(ctx context.Context, tx *sql.Tx, token int64, model, client, upstream, feature string, snapshot ProtocolSnapshot, now time.Time) (bool, error) {
+	var status, credential, endpoint string
+	var valid int64
+	var version int
+	err := tx.QueryRowContext(ctx, `SELECT status,valid_until,credential,endpoint,version FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=?`, token, model, client, upstream, feature).Scan(&status, &valid, &credential, &endpoint, &version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if credential != snapshot.Credential || endpoint != snapshot.Endpoint || version != ProtocolEvidenceVersion {
+		return false, nil
+	}
+	return (status == "passed" || status == "retry") && valid > now.Unix(), nil
 }
 
 // probePrerequisites lists the only dependencies between advanced capabilities.

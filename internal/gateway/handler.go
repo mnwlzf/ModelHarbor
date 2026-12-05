@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,6 +92,12 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(diagnostics.Enrich(r.Context(), "key_id", keyID))
 	if r.Method == "GET" && r.URL.Path == "/v1/models" {
 		e.models(w, r, policy)
+		return
+	}
+	// Gemini SDKs list models through /v1beta/models before calling
+	// generateContent; without this route a Gemini client cannot start.
+	if r.Method == "GET" && r.URL.Path == "/v1beta/models" {
+		e.geminiModels(w, r, policy)
 		return
 	}
 	if protocol == "" || r.Method != "POST" {
@@ -574,9 +581,26 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		base, endpointErr := platform.InferenceBase(site)
+		// The pinned response id only exists on the host that produced it;
+		// rotating to a sibling endpoint would turn every follow-up into a
+		// "response not found" from the upstream.
+		pinnedBase := prepared.Continuation && binding != nil && binding.BaseURL != ""
+		var base string
+		var endpointErr error
+		if pinnedBase {
+			base, endpointErr = continuationBase(site, binding.BaseURL)
+		} else {
+			base, endpointErr = platform.InferenceBase(site)
+		}
 		if endpointErr != nil {
 			release(v)
+			if pinnedBase {
+				request.ErrorCode = "continuation_state_unavailable"
+				if e.Logger != nil {
+					e.Logger.Warn("gateway.continuation_endpoint_unavailable", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "reason", "pinned_endpoint_disabled")
+				}
+				break
+			}
 			if e.Logger != nil {
 				e.Logger.Warn("gateway.candidate_endpoint_unavailable", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "reason", "invalid_inference_endpoint")
 			}
@@ -680,7 +704,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			siteClient := e.SiteClientFor(site)
 			relayCtx := diagnostics.Enrich(ctx, "attempt", seq, "site_id", site.ID, "account_id", account.ID, "token_id", token.ID, "channel_id", v.Channel.ID)
 			if prepared.Continuation {
-				observer, cleanup := e.responseObserver(persistence.ResponseBinding{KeyID: policy.ID, RouteID: route.ID, ChannelID: v.Channel.ID, TokenID: token.ID, Model: v.Channel.UpstreamModel, Snapshot: responseSnapshot, InputBound: input + output}, relayCtx)
+				observer, cleanup := e.responseObserver(persistence.ResponseBinding{KeyID: policy.ID, RouteID: route.ID, ChannelID: v.Channel.ID, TokenID: token.ID, Model: v.Channel.UpstreamModel, Snapshot: responseSnapshot, BaseURL: base, InputBound: input + output}, relayCtx)
 				defer cleanup()
 				relayCtx = context.WithValue(relayCtx, responseObserverKey{}, observer)
 				if binding != nil {
@@ -743,7 +767,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		saveErr := e.Store.SaveAttempt(logctx, attempt)
-		e.observeBusiness(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol, Snapshot: capturedSnapshot, Results: requestToolResults(protocol, payload)}, result, time.Since(attemptStart).Milliseconds())
+		e.observeBusiness(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol, Snapshot: capturedSnapshot, Requested: requestFeatures(prepared.Requirements), Results: requestToolResults(protocol, payload)}, result, time.Since(attemptStart).Milliseconds())
 		diagnostics.Log(ctx, slog.LevelInfo, "gateway.attempt_settled", "attempt", seq, "channel_id", v.Channel.ID, "cost_source", attempt.CostSource, "cost_micro", attempt.CostMicro, "remaining_reserved_micro", reserved, "outcome_unknown", unknown, "persisted", saveErr == nil, "cache_read_tokens", result.Usage.CacheRead, "cache_write_tokens", result.Usage.CacheWrite)
 		if result.Retry {
 			scope := fmt.Sprintf("token:%d", token.ID)
@@ -961,10 +985,21 @@ func textCostOnly(raw []byte) bool {
 	return walk(value)
 }
 func (e *Engine) models(w http.ResponseWriter, r *http.Request, p domain.KeyPolicy) {
-	routes, err := e.Store.Routes(r.Context())
+	data, err := e.visibleModels(r.Context(), p)
 	if err != nil {
 		proxyError(w, "", 503, "storage_unavailable")
 		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+}
+
+// visibleModels is the single source of truth for both model listing
+// dialects, so the OpenAI and Gemini lists cannot drift apart.
+func (e *Engine) visibleModels(ctx context.Context, p domain.KeyPolicy) ([]map[string]any, error) {
+	routes, err := e.Store.Routes(ctx)
+	if err != nil {
+		return nil, err
 	}
 	data := []map[string]any{}
 	for _, route := range routes {
@@ -973,12 +1008,63 @@ func (e *Engine) models(w http.ResponseWriter, r *http.Request, p domain.KeyPoli
 		}
 		// Visibility only needs one statically eligible protocol path. Running a
 		// full Plan for all four protocols multiplied the query count by 4×C.
-		if e.modelVisible(r.Context(), p, route, *route.Gateway) {
+		if e.modelVisible(ctx, p, route, *route.Gateway) {
 			data = append(data, map[string]any{"id": route.Name, "object": "model", "owned_by": "modelharbor"})
 		}
 	}
+	return data, nil
+}
+
+// geminiModels serves the Gemini SDK's list endpoint. It is the same catalog as
+// /v1/models, only shaped as ListModels. Pagination is bounded so a client can
+// never ask the gateway to materialise an unbounded page.
+func (e *Engine) geminiModels(w http.ResponseWriter, r *http.Request, p domain.KeyPolicy) {
+	query := r.URL.Query()
+	pageSize := 50
+	if raw := query.Get("pageSize"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 1000 {
+			proxyError(w, "gemini", 400, "invalid_page_size")
+			return
+		}
+		pageSize = n
+	}
+	offset := 0
+	if raw := query.Get("pageToken"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			proxyError(w, "gemini", 400, "invalid_page_token")
+			return
+		}
+		offset = n
+	}
+	data, err := e.visibleModels(r.Context(), p)
+	if err != nil {
+		proxyError(w, "gemini", 503, "storage_unavailable")
+		return
+	}
+	if offset > len(data) {
+		proxyError(w, "gemini", 400, "invalid_page_token")
+		return
+	}
+	end := offset + pageSize
+	next := ""
+	if end < len(data) {
+		next = strconv.Itoa(end)
+	} else {
+		end = len(data)
+	}
+	models := []map[string]any{}
+	for _, item := range data[offset:end] {
+		name := item["id"].(string)
+		models = append(models, map[string]any{"name": "models/" + name, "displayName": name, "supportedGenerationMethods": []string{"generateContent", "streamGenerateContent"}})
+	}
+	body := map[string]any{"models": models}
+	if next != "" {
+		body["nextPageToken"] = next
+	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+	_ = json.NewEncoder(w).Encode(body)
 }
 
 // modelVisible answers "may this key call this model at all" without loading

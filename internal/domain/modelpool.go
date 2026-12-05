@@ -41,6 +41,9 @@ type ModelPoolProbe struct {
 // ModelPoolCapabilities deliberately uses separate statuses. A successful
 // short text request proves only basic conversation; it does not prove a
 // streaming or tool round-trip path.
+//
+// Multimodal and WebSearch are soft dimensions: the prober sends text only, so
+// their status comes from real traffic and "unverified" never blocks a request.
 type ModelPoolCapabilities struct {
 	Basic              string `json:"basic"` // passed, failed, unverified
 	Streaming          string `json:"streaming"`
@@ -51,6 +54,8 @@ type ModelPoolCapabilities struct {
 	StreamingReasoning string `json:"streamingReasoning"`
 	ReasoningTools     string `json:"reasoningTools"`
 	Continuation       string `json:"continuation"`
+	Multimodal         string `json:"multimodal"`
+	WebSearch          string `json:"webSearch"`
 }
 
 type ProtocolEvidence struct {

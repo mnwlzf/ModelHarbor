@@ -32,7 +32,11 @@ type BusinessObservation struct {
 	Features                []string
 	Calls, Results          []string
 	Reasoning               bool
-	Observation             domain.ProtocolProbeObservation
+	// Requested lists the capabilities the request asked for, as reported by
+	// requestFeatures. Only the soft dimensions (multimodal, web_search) are
+	// acted on; see SaveRequestCapabilityObservation.
+	Requested   []string
+	Observation domain.ProtocolProbeObservation
 }
 
 // SaveBusinessObservation receives feature flags and IDs only. No prompt,
@@ -54,16 +58,21 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 	if len(v.Features) == 0 {
 		return nil
 	}
-	var maxHours int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT json_extract(config,'$.probeValidityHours') FROM model_pool_config WHERE token_id=?),24)`, v.TokenID).Scan(&maxHours); err != nil {
+	validity, err := protocolValidity(ctx, tx, v.TokenID)
+	if err != nil {
 		return err
 	}
-	if maxHours < 1 || maxHours > 168 {
-		maxHours = 24
-	}
-	validity := time.Duration(maxHours) * time.Hour
 	observation, err := json.Marshal(v.Observation)
 	if err != nil {
+		return err
+	}
+	// Every stored proof carries the same usage/HTTP observation so the UI can
+	// compare capabilities by cost, latency and status.
+	record := func(feature string) error {
+		if err := saveProtocolEvidence(ctx, tx, v.TokenID, v.Model, v.Client, v.Upstream, feature, "passed", "", "business_request", v.Snapshot, now, validity); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE protocol_evidence SET observation=? WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND source='business_request' AND tested_at=?`, string(observation), v.TokenID, v.Model, v.Client, v.Upstream, feature, now.Unix())
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM passive_tool_calls WHERE expires_at<=?`, now.Unix()); err != nil {
@@ -73,10 +82,7 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 		if feature == "tool_roundtrip" || feature == "reasoning_tools" || feature == "continuation" {
 			continue
 		}
-		if err = saveProtocolEvidence(ctx, tx, v.TokenID, v.Model, v.Client, v.Upstream, feature, "passed", "", "business_request", v.Snapshot, now, validity); err != nil {
-			return err
-		}
-		if _, err = tx.ExecContext(ctx, `UPDATE protocol_evidence SET observation=? WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND source='business_request' AND tested_at=?`, string(observation), v.TokenID, v.Model, v.Client, v.Upstream, feature, now.Unix()); err != nil {
+		if err = record(feature); err != nil {
 			return err
 		}
 		if feature == "basic" && v.Client == v.Upstream {
@@ -113,14 +119,35 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 		}
 		thought = thought && reasoning
 	}
-	if matched {
-		features := []string{"tool_roundtrip"}
-		if thought {
-			features = append(features, "reasoning_tools")
+	// A tool round-trip is only proven when the second turn really answered: a
+	// reply that merely emits another tool call, or nothing at all, shows the
+	// call was accepted but not that the model finished the exchange. Reply text
+	// is reported as basic/streaming, visible thinking as reasoning/streaming_reasoning.
+	replied, answeredWithReasoning := false, false
+	for _, feature := range v.Features {
+		switch feature {
+		case "basic", "streaming":
+			replied = true
+		case "reasoning", "streaming_reasoning":
+			answeredWithReasoning = true
 		}
-		for _, feature := range features {
-			if err = saveProtocolEvidence(ctx, tx, v.TokenID, v.Model, v.Client, v.Upstream, feature, "passed", "", "business_request", v.Snapshot, now, validity); err != nil {
-				return err
+	}
+	if matched {
+		// An unproven round-trip is skipped silently instead of being recorded
+		// as failed, matching the zero-feature rule: nothing is upgraded, but a
+		// truncated or empty answer must not block the channel.
+		if replied {
+			features := []string{"tool_roundtrip"}
+			// reasoning_tools additionally needs the second turn to reason. The
+			// first turn's thought only proves the option was accepted, not that
+			// the model still thinks after consuming a tool result.
+			if thought && answeredWithReasoning {
+				features = append(features, "reasoning_tools")
+			}
+			for _, feature := range features {
+				if err = record(feature); err != nil {
+					return err
+				}
 			}
 		}
 		for _, id := range v.Results {
@@ -147,6 +174,44 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM passive_tool_calls WHERE rowid IN (SELECT rowid FROM passive_tool_calls ORDER BY expires_at DESC,rowid DESC LIMIT -1 OFFSET 10000)`); err != nil {
 		return err
+	}
+	return tx.Commit()
+}
+
+// SaveRequestCapabilityObservation records the soft request capabilities that
+// real traffic proved or refuted. The prober sends text only, so multimodal and
+// web_search can never be established by a probe: a successful request proves
+// them, while an explicit body rejection (400/415/422) refutes them for this
+// token/model/client/upstream chain until a later request succeeds again.
+func (s *Store) SaveRequestCapabilityObservation(ctx context.Context, v BusinessObservation, features []string, status, code string, now time.Time) error {
+	if len(features) == 0 {
+		return nil
+	}
+	if status != "passed" && status != "failed" {
+		return ErrInvalidModels
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	validity, err := protocolValidity(ctx, tx, v.TokenID)
+	if err != nil {
+		return err
+	}
+	observation, err := json.Marshal(v.Observation)
+	if err != nil {
+		return err
+	}
+	for _, feature := range features {
+		if err = saveProtocolEvidence(ctx, tx, v.TokenID, v.Model, v.Client, v.Upstream, feature, status, code, "business_request", v.Snapshot, now, validity); err != nil {
+			return err
+		}
+		// Keep the usage, HTTP status and latency of the request that produced
+		// this verdict, exactly like the other business-request evidence.
+		if _, err = tx.ExecContext(ctx, `UPDATE protocol_evidence SET observation=? WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND source='business_request' AND tested_at=?`, string(observation), v.TokenID, v.Model, v.Client, v.Upstream, feature, now.Unix()); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

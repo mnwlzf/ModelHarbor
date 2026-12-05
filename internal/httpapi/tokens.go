@@ -51,6 +51,14 @@ func (s *Server) enrichAccountTokens(ctx context.Context, accountID int64, items
 		if items[i].UpstreamID == 0 {
 			items[i].UpstreamID = key.ID
 		}
+		// Upstream health, expiry and quota are what the operator needs to tell
+		// an exhausted or disabled key from a merely untested one; they are
+		// copied from the snapshot, never probed live.
+		items[i].UpstreamStatus = key.Status
+		items[i].UpstreamExpiresAt = key.ExpiresAt
+		items[i].Quota = key.Quota
+		items[i].QuotaUsed = key.QuotaUsed
+		items[i].UpstreamSyncedAt = state.Snapshot.SyncedAt
 		if key.GroupID == nil {
 			continue
 		}

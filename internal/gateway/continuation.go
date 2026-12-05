@@ -29,6 +29,30 @@ func pinResponseDecision(d *domain.GatewayDecision, b persistence.ResponseBindin
 	d.RequiredCapabilities = append(d.RequiredCapabilities, "continuation")
 }
 
+// continuationBase pins a follow-up turn to the endpoint that created the
+// upstream response. A site may rotate between several apiEndpoints, but an
+// upstream response id only exists on the host that produced it, so re-deriving
+// the base URL for the follow-up turn silently breaks every stateful call.
+// An empty pinned value is a binding created before pinning existed; callers
+// fall back to endpoint rotation for those rows instead of failing them.
+func continuationBase(site domain.Site, pinned string) (string, error) {
+	if pinned == "" {
+		return "", fmt.Errorf("continuation endpoint is not pinned")
+	}
+	if len(site.APIEndpoints) == 0 {
+		if pinned != site.BaseURL {
+			return "", fmt.Errorf("continuation endpoint changed")
+		}
+		return pinned, nil
+	}
+	for _, endpoint := range site.APIEndpoints {
+		if endpoint.Enabled && endpoint.URL == pinned {
+			return pinned, nil
+		}
+	}
+	return "", fmt.Errorf("continuation endpoint is no longer enabled")
+}
+
 func observeResponse(ctx context.Context, body map[string]json.RawMessage, final bool) error {
 	hook, ok := ctx.Value(responseObserverKey{}).(responseObserver)
 	if !ok {

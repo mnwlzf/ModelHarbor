@@ -481,6 +481,9 @@ func (s *Stream) End() ([]string, error) {
 	out := s.start()
 	r := s.Response
 	r.Model = s.Model
+	// The terminal frame reuses EncodeResponse so streamed and one-shot
+	// conversions apply exactly the same rules, including folding cache creation
+	// tokens into the target input count instead of failing after the body.
 	final, err := EncodeResponse(s.To, r)
 	if err != nil {
 		return nil, err

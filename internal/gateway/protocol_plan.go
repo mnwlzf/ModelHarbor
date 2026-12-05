@@ -2,10 +2,29 @@ package gateway
 
 import (
 	"context"
+	"time"
 
 	"modelharbor/internal/domain"
 	protocolpkg "modelharbor/internal/protocol"
 )
+
+// softCapabilityWindow bounds how long a rejected soft capability keeps a path
+// out of rotation. No probe can re-establish an image or hosted-search path, so
+// a permanent block would make a fixed channel unreachable forever.
+const softCapabilityWindow = 24 * time.Hour
+
+// softRequestFeatures keeps the requested capabilities that only real traffic
+// can prove. They never become a hard gate: an unverified soft capability is
+// allowed, because the prober deliberately never sends media or hosted search.
+func softRequestFeatures(requested []string) []string {
+	out := []string{}
+	for _, feature := range requested {
+		if feature == "multimodal" || feature == "web_search" {
+			out = append(out, feature)
+		}
+	}
+	return out
+}
 
 func requestFeatures(r protocolpkg.Requirements) []string {
 	out := []string{"basic"}
@@ -27,7 +46,29 @@ func requestFeatures(r protocolpkg.Requirements) []string {
 			out = append(out, "reasoning_tools")
 		}
 	}
+	// Reported so a decision shows what the request needs, even though these two
+	// dimensions are only ever gated on failure evidence.
+	if r.Multimodal {
+		out = append(out, "multimodal")
+	}
+	if r.WebSearch {
+		out = append(out, "web_search")
+	}
 	return out
+}
+
+// softFailureFresh reports whether a failed soft-capability verdict is recent
+// enough to keep blocking. An unparsable timestamp is treated as blocking so a
+// corrupt row fails closed.
+func softFailureFresh(testedAt string, now time.Time) bool {
+	if testedAt == "" {
+		return true
+	}
+	at, err := time.Parse(time.RFC3339, testedAt)
+	if err != nil {
+		return true
+	}
+	return now.Sub(at) < softCapabilityWindow
 }
 
 // Protocol choice is part of eligibility, not an operation performed after
@@ -91,6 +132,7 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 			}
 		}
 		features := []string{}
+		soft := []string{}
 		if upstream != client {
 			features = append(features, "basic")
 		}
@@ -114,6 +156,12 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 					features = append(features, "reasoning_tools")
 				}
 			}
+			if r.Multimodal {
+				soft = append(soft, "multimodal")
+			}
+			if r.WebSearch {
+				soft = append(soft, "web_search")
+			}
 			if request.Continuation {
 				features = append(features, "continuation")
 			}
@@ -127,6 +175,22 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 			if v.Status != "passed" {
 				verified = false
 				reason = "request_capability_unverified"
+				break
+			}
+		}
+		if !verified {
+			continue
+		}
+		// Soft dimensions are never gated on missing evidence, only on evidence
+		// that this exact chain already rejected the request body.
+		for _, feature := range soft {
+			v, err := e.Store.ProtocolEvidence(ctx, c.TokenID, c.UpstreamModel, client, upstream, feature)
+			if err != nil {
+				return "", "", err
+			}
+			if v.Status == "failed" && softFailureFresh(v.TestedAt, time.Now()) {
+				verified = false
+				reason = "request_capability_failed"
 				break
 			}
 		}

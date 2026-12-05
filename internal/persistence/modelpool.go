@@ -263,7 +263,70 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 	if err == nil {
 		err = s.attachPoolCapabilities(ctx, token, v.Probes)
 	}
-	return v, err
+	if err != nil {
+		return v, err
+	}
+	return v, s.applyPoolBlockers(ctx, token, v.Config, v.Probes)
+}
+
+// applyPoolBlockers adds the scheduling blockers ModelPoolOverview already
+// applies. A probe can pass and still be unusable: an unverified billing mode
+// means no request may be charged, and an active cooldown means the upstream is
+// currently refusing. Reporting "ready" for either state sends the operator to
+// a key that cannot serve, so the two views must agree.
+func (s *Store) applyPoolBlockers(ctx context.Context, token int64, config domain.ModelPoolConfig, probes []domain.ModelPoolProbe) error {
+	hasReady := false
+	for i := range probes {
+		if probes[i].RouteState == "ready" {
+			hasReady = true
+			break
+		}
+	}
+	if !hasReady {
+		return nil
+	}
+	billing, err := s.TokenGatewaySettings(ctx, token)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	validUntil, _ := time.Parse(time.RFC3339, billing.ValidUntil)
+	billingReady := billing.BillingMode == "balance" && now.Before(validUntil)
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	type modelState struct{ cooled, refreshing bool }
+	states := map[string]modelState{}
+	for i := range probes {
+		p := &probes[i]
+		if p.RouteState != "ready" {
+			continue
+		}
+		if !billingReady {
+			p.RouteState = "billing_required"
+			continue
+		}
+		state, cached := states[p.Model]
+		if !cached {
+			scopes, cooled, e := recoveryScopes(ctx, tx, PoolWork{TokenID: token, Model: p.Model}, now)
+			if e != nil {
+				return e
+			}
+			state = modelState{cooled: cooled, refreshing: !cooled && config.Enabled && config.AutoProbe && len(scopes) > 0}
+			states[p.Model] = state
+		}
+		switch {
+		case state.cooled:
+			p.RouteState = "upstream_cooldown"
+		case state.refreshing:
+			// The cooldown expired but an explicit paid re-probe has not run yet;
+			// the key is not usable until that probe passes.
+			p.RouteState = "upstream_recovery_pending"
+		}
+	}
+	return nil
 }
 
 type PoolWork struct {
