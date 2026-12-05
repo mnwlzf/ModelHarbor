@@ -3,11 +3,11 @@ import {Alert,App,Button,Card,Descriptions,Form,InputNumber,Select,Space,Switch,
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,num,protocolOptions,reasonText,strategies,type ModelPoolConfig,type ModelPoolProbe,type ModelPoolStatus} from '../api';
 import ProtocolCapabilities from '../components/ProtocolCapabilities';
+import {poolState} from '../pool-status';
 
-// Same taxonomy as ModelPoolCard's sourceStates: "未验证" means nothing proved
-// the channel can serve yet, "受阻" means a concrete fact blocks it. Upstream
-// runtime reasons must never leak as raw English keys.
-const states:Record<string,string>={ready:'已进入模型池',source_disabled:'站点 / 账号 / Key 已停用',pool_disabled:'自动维护已关闭',model_disabled:'模型已排除',model_missing:'上游已下架',probe_required:'等待探测 / 复测',protocol_disabled:'协议未选中',name_conflict:'与已删除路由名称冲突',route_disabled:'模型入口已停用',billing_required:'未验证（余额计费未确认）',upstream_recovery_pending:'未验证（冷却结束待复测）',upstream_status_unverified:'未验证（上游状态未核验）',upstream_status_expired:'未验证（上游状态快照已过期）',upstream_cooldown:'受阻（上游冷却中）',upstream_account_unavailable:'受阻（上游账号不可用）',upstream_balance_exhausted:'受阻（上游余额不足）'};
+// Same three-state taxonomy as the model cards: 可用 / 未验证 / 受阻. The mapping
+// lives in pool-status so the wording cannot drift between pages again, and an
+// unknown backend key must never surface raw English.
 const stamp=(v:string)=>v?new Date(v).toLocaleString():'—';
 export default function ModelPool({tokenId,onDirtyChange}:{tokenId:number;onDirtyChange?:(dirty:boolean)=>void}){
  const client=useQueryClient();const{message}=App.useApp();const[editing,setEditing]=useState(false);
@@ -44,7 +44,7 @@ const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/t
     {title:'模型',dataIndex:'model',width:200},
     {title:'协议',dataIndex:'protocol',render:v=>protocolOptions.find(p=>p.value===v)?.label||v},
     {title:'能力验证',width:290,render:(_,v)=><ProtocolCapabilities probe={v} compact/>},
-    {title:'通道状态',dataIndex:'routeState',render:v=><Tag color={v==='ready'?'green':v==='name_conflict'?'red':'orange'}>{states[v]||reasonText(v)}</Tag>},
+    {title:'通道状态',dataIndex:'routeState',render:v=>{const state=poolState(v);return <Tag color={state.color} title={state.detail}>{state.label}</Tag>;}},
     {title:'最近探测',render:(_,v)=><>{v.status==='passed'?'通过':v.status==='failed'?'失败':v.status==='retry'?'暂时失败':'待探测'}<div className="muted">{stamp(v.testedAt)}</div></>},
     {title:'结果 / 用量',render:(_,v)=><>{v.httpStatus||'—'} · {v.durationMs} ms<div className="muted">输入 {num(v.input)} / 输出 {num(v.output)}</div>{v.errorCode&&<div>{reasonText(v.errorCode)}</div>}</>},
     {title:'有效至',dataIndex:'validUntil',render:stamp},

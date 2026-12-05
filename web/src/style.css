@@ -37,6 +37,7 @@
 .pool-model-card .ant-tag{font-size:11px;line-height:20px;padding-inline:7px;margin:0}
 .pool-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px}
 .pool-toolbar-hint{font-size:11px;color:#96a1ad}
+.pool-tone-legend{display:inline-flex;align-items:center;gap:4px;margin-left:auto}
 .pool-workspace .ant-table{font-size:11px}
 .pool-workspace .ant-table.ant-table-small .ant-table-cell{padding:8px 7px;vertical-align:top;line-height:1.5}
 .pool-workspace .ant-table-thead>tr>th{font-size:11px;font-weight:550;white-space:nowrap;background:#f8fafb;color:#657786}

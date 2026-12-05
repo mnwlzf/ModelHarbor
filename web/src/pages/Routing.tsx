@@ -4,6 +4,7 @@ import {Alert,App,Button,Card,Descriptions,Drawer,Empty,Input,Modal,Pagination,P
 import {ApiOutlined,ApartmentOutlined,AppstoreOutlined,ArrowRightOutlined,BranchesOutlined,DeleteOutlined,KeyOutlined,ReloadOutlined,ThunderboltOutlined} from '@ant-design/icons';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,strategies,type PoolOverview,type PoolSourceSummary,type Route} from '../api';
+import {poolTones} from '../pool-status';
 import ManagedRouteChannels from './ManagedRouteChannels';
 import ModelPoolCard from './ModelPoolCard';
 import RouteGateway from './RouteGateway';
@@ -38,7 +39,7 @@ function AutomaticPools(){
    {label:'自动入口',value:data?data.managedModels:'—',note:'按模型名聚合',icon:<ApartmentOutlined/>},
   ].map(s=><Card key={s.label} size="small" className="pool-stat"><div className="pool-stat-label">{s.label}<span>{s.icon}</span></div><strong className="pool-stat-value">{s.value}</strong><span className="pool-stat-note">{s.note}</span></Card>)}</div>
   <Card className="pool-model-card" title={<span className="pool-card-title"><BranchesOutlined/>模型与通道<span className="pool-count">{data?.total??0}</span></span>} extra={<Space size={12}><span className="pool-live"><i/>15 秒自动更新</span><Tooltip title="只刷新本地聚合状态，不请求任何上游"><Button size="small" icon={<ReloadOutlined/>} loading={overview.isFetching} onClick={()=>overview.refetch()}>刷新</Button></Tooltip></Space>}>
-   <div className="pool-toolbar"><Input.Search placeholder="搜索模型名称" value={query} onChange={e=>setQuery(e.target.value)} onSearch={v=>{setSearch(v.trim());setPage(1);setExpanded(undefined)}} allowClear style={{width:320,maxWidth:'100%'}}/><span className="pool-toolbar-hint">点击模型卡片，在弹窗中查看来源与协议详情</span></div>
+   <div className="pool-toolbar"><Input.Search placeholder="搜索模型名称" value={query} onChange={e=>setQuery(e.target.value)} onSearch={v=>{setSearch(v.trim());setPage(1);setExpanded(undefined)}} allowClear style={{width:320,maxWidth:'100%'}}/><span className="pool-toolbar-hint">点击模型卡片，在弹窗中查看来源与协议详情</span><span className="pool-tone-legend">{(['ready','unverified','blocked'] as const).map(tone=><Tooltip key={tone} title={poolTones[tone].hint}><Tag color={poolTones[tone].color}>{poolTones[tone].label}</Tag></Tooltip>)}</span></div>
    {overview.isPending?<div className="model-pool-card-grid">{Array.from({length:6},(_,i)=><Card loading key={i} className="model-pool-loading"/>)}</div>:data?.models.length?<div className="model-pool-card-grid">{data.models.map((model,index)=><ModelPoolCard key={model.name} id={'pool-'+page+'-'+index} model={model} sources={byToken} expanded={expanded===model.name} onToggle={()=>setExpanded(old=>old===model.name?undefined:model.name)} onSchedule={()=>{setRouteDirty(false);setRouteTab('preview');setRouteID(model.routeId)}}/>)}</div>:<Empty description={search?'没有匹配的模型':'尚无上游模型目录'}>{!search&&<Link to="/sites"><Button>前往上游 Key 管理</Button></Link>}</Empty>}
    <Pagination className="model-pool-pagination" current={page} pageSize={20} total={data?.total||0} showSizeChanger={false} onChange={value=>{setPage(value);setExpanded(undefined)}} showTotal={total=>`共 ${total} 个模型`}/>
   </Card>

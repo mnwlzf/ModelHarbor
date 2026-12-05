@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Alert,App,Button,Descriptions,Drawer,Form,Input,InputNumber,Modal,Popconfirm,Select,Space,Switch,Table,Tag,Typography} from 'antd';
+import {Alert,App,Button,Descriptions,Drawer,Form,Input,InputNumber,Modal,Popconfirm,Select,Space,Switch,Table,Tag,Tooltip,Typography} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {limitText} from '../limits';
 import {api,strategies,money,type Site,type Account,type AccountToken,type KeyPolicy} from '../api';
@@ -27,6 +27,7 @@ export default function DownstreamKeys(){
   {title:'名称',render:(_,v)=><><strong>{v.name}</strong><div className="muted token-secret-hint">{v.prefix}…</div></>},
   {title:'状态',width:110,render:(_,v)=>v.revoked?<Tag>已吊销</Tag>:<Switch checked={v.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={state.isPending} onChange={enabled=>state.mutate({id:v.id,enabled})}/>},
   {title:'限流',width:230,render:(_,v)=><span className="muted">RPM：{limitText(v.maxRpm)} · 并发：{limitText(v.maxInflight)}</span>},
+  {title:'消费额度',width:200,render:(_,v)=>v.budgetMicro==null?<span className="muted">不限</span>:v.budgetMicro===0?<Tooltip title="预算 0 表示不允许任何消费，与留空（不限）不同"><span className="cost-red">0 · 不允许消费</span></Tooltip>:<span>{money(v.budgetMicro)}</span>},
   {title:'操作',key:'ops',fixed:'right',width:150,className:'table-action-cell',render:(_,v)=><Space size={10} wrap={false}><Button type="link" onClick={()=>setDetail(v)}>详情</Button><Popconfirm title={'删除 '+v.name+'？'} description="删除后不可恢复，该 Key 立即失效；历史请求记录会保留。" okText="删除" cancelText="取消" onConfirm={()=>remove.mutate(v.id)}><Button type="link" danger disabled={remove.isPending}>删除</Button></Popconfirm></Space>},
  ]}/>
  <Drawer title={detail?detail.name+' · 详情':'分发 Key 详情'} open={!!detail} onClose={()=>setDetail(null)} width={640} destroyOnHidden>
