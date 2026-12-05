@@ -2,6 +2,13 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-05 · 验收规范接入 do-anything
+
+- 用户要求先把 [do-anything](https://github.com/LnYo-Cly/do-anything) 纳入项目验收规范。新增[验收规范](acceptance.md)：执行器 `da`、固定 v0.2.3、Windows 校验 `SHA256SUMS`、`acceptance/cases` 与不入库的证据目录、退出码 0～5 的判定（只有 0 通过）、`project/suite/layer/tags` 分层、`http.request`/`cli.run`/`db.query`/`browser.*`/`observe: log.file` 的用途边界、只读复核落库、重启类验收由外部脚本启停、`--var`/`${env:…}` 脱敏与 18082 隔离实例要求。
+- 规范同时写明工具边界：`da` 从不启停被测服务；`browser.*` 需要本机已装 Chrome/Chromium 且从不下载浏览器；模拟用例通过不等于真实上游验收，POOL-LIVE-01、POOL-UI-01、UI-06、LOG-34、SYNC-05 等仍按原状态保留。
+- 清单新增 2026-12-05 小节与 ACC-01～04（安装固定版本、用例骨架与 smoke、把 POOL-UI-01/UI-06/KEY-06 写成可执行用例、CI 接 lint 与无上游子集），全部为 `[ ]`；README 与清单“当前阶段”已链接该规范。
+- 本轮**未安装 `da`、未写用例、未接 CI、未改任何验收结论**；下一轮按 ACC-01 → ACC-02 顺序落地。规范中的版本、资产名与校验和取自该仓库 2026-12-05 的 v0.2.3 发布（`SHA256SUMS` 随发布提供），实际安装时以发布页为准。
+
 ## 2026-12-05 · 模型池「Key 可用」分母口径
 
 - 用户指出“N / M Key可用”的 M 把不含该模型的Key也算进去了：目录里没有这个模型、已被上游下架或已被手动排除的Key不该纳入，M 应当是“有这个模型的Key的数量”。

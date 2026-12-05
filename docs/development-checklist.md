@@ -24,6 +24,8 @@
 
 当前交付范围：个人/小团队、Sub2API余额消耗型上游、多站点/多账号/多Key、探测生成的自动模型池与渠道调度、下游Key动态筛选分发、Chat Completions / Messages / Responses、Docker与Windows桌面端。不提供人工创建路由；历史人工入口停用并按自动池规则接管。已有Gemini文本/函数工具入口保留，真实Gemini原生能力单列后续。New API、One API及订阅执行线不在当前计划，不占排期、工期或发布门槛。日志按近似增量覆盖和一天必要字段缓存验收，费用必须精确ID关联。
 
+验收执行层（2026-12-05）：执行器选定 [do-anything](https://github.com/LnYo-Cly/do-anything)（`da`，YAML 用例 + 退出码 + 失败 bundle），规范见[验收规范](acceptance.md)。工具尚未安装、用例与 CI 尚未落地（ACC-01～04），在此之前验收仍按本文既有的人工实测方式执行，不得把“写了规范”当成验收通过。
+
 上游计费范围（2026-12-03已确认）：**只开发余额按调用消耗型 Key**。Sub2API 类型按 Key 的 group.subscription_type 判断；订阅 Key 排除，同账号中的余额 Key 可继续使用。既有New API人工确认入口仅保留兼容，不纳入当前开发/验收。不开发套餐、周期额度/重置、临期优先、订阅摊销或混合计费。该预留不等于已支持订阅，订阅功能不作为首发待完成任务。
 
 | 顺序 | 任务编号 | 当前状态 | 负责人 | 完成条件 |
@@ -410,3 +412,14 @@ LOG-01～06是通用采集内核；Sub2API补账已有11条真实精确回填。
 - [x] POOL-09 按用户最新反馈将卡片详情改为弹窗，保持背景网格位置；详情按Key分组并保留上游管理/调度入口，打开调度前关闭详情弹窗。关闭/Esc/遮罩与键盘打开使用组件库交互；不改Key探测及调度策略。
 
 - 本轮自动验收：相关Go包（gateway、protocol、persistence、modelpool、httpapi）通过，新增协议思考与Responses续接用例；真实付费Key、固定客户端及正在运行的实例未测试/更新。
+
+## 2026-12-05 验收执行规范（do-anything）
+
+- 用户要求将 [do-anything](https://github.com/LnYo-Cly/do-anything) 纳入项目验收规范。规范已写入[验收规范](acceptance.md)：固定 `da` v0.2.3、Windows 校验 `SHA256SUMS`、`acceptance/cases` 目录与证据不入库、退出码 0 才通过、用例分层与标签、只读 `db.query` 复核、重启类验收由外部脚本启停、变量脱敏与隔离实例（18082）要求。
+- 下列任务均为 `[ ]`：本轮只落规范与选型，未安装工具、未写用例、未接 CI，不得据此勾选任何既有验收项。
+- [ ] ACC-01 安装并固定 `da` v0.2.3（Windows 校验 `SHA256SUMS`，落到 `bin/`），提供 `scripts/acceptance/install-da.ps1` 供复现。
+- [ ] ACC-02 建立 `acceptance/cases` 骨架；把 smoke（`/healthz`、登录、模型池分页/搜索、详情“不含此模型”分组）转成首批用例；`da lint` 纳入提交前检查。
+- [ ] ACC-03 把 POOL-UI-01、UI-06、KEY-06 的检查项写成可执行用例，替换纯人工点击清单。
+- [ ] ACC-04 CI 接入 `da lint` 与无浏览器、无真实上游的 `api`/`db` 子集；`live`/`slow`/`restart` 仅手动触发。
+- 验收矩阵与任务对应关系见[验收规范](acceptance.md)第 5 节；规范本身不改变 POOL-LIVE-01、POOL-UI-01、UI-06、LOG-34、SYNC-05 等待验收状态。
+

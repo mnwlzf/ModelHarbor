@@ -115,4 +115,4 @@ cd web
 npm run build
 ```
 
-开发进度请查看并持续维护 [开发任务清单](docs/development-checklist.md)（含可勾选完成状态、下一步优先级与验收条件）。详细范围见 [开发计划书](docs/metapi-go-react-rewrite-plan.md)，当前阶段记录见 [实施记录](docs/implementation-progress.md)。
+开发进度请查看并持续维护 [开发任务清单](docs/development-checklist.md)（含可勾选完成状态、下一步优先级与验收条件）。详细范围见 [开发计划书](docs/metapi-go-react-rewrite-plan.md)，当前阶段记录见 [实施记录](docs/implementation-progress.md)。执行层验收以 [do-anything](https://github.com/LnYo-Cly/do-anything) 为准，判定、证据与用例规则见 [验收规范](docs/acceptance.md)。

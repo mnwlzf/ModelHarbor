@@ -15,3 +15,4 @@ master.key
 .DS_Store
 coverage.out
 .tmp/
+acceptance/evidence/
