@@ -577,13 +577,20 @@ func (s *Server) routes(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
-	// A route without a single live candidate cannot serve anyone: it is kept in
-	// the database so a returning key revives it, but it must not clutter the page.
+	// A route is only meaningful when some key can still serve its model: a stale
+	// route whose catalog rows are gone must not be listed (it would show as an
+	// entry with zero candidates), and non-text models are never routable at all.
+	reachable, err := s.Store.ReachableModels(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
 	visible := make([]domain.Route, 0, len(v))
 	for _, route := range v {
-		if len(route.Channels) > 0 {
-			visible = append(visible, route)
+		if len(route.Channels) == 0 || !reachable[route.Name] {
+			continue
 		}
+		visible = append(visible, route)
 	}
 	write(w, 200, visible)
 }

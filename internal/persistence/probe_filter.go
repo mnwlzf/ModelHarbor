@@ -32,6 +32,18 @@ var probeModelExclusions = []string{
 	"rerank", "moderation",
 }
 
+// modelModalityClause returns a SQL predicate that rejects non-text model names.
+// It uses the same word list as ProbeModelExcluded so the model-pool page and the
+// probe scheduler can never disagree about what counts as a text model.
+func modelModalityClause(column string) string {
+	parts := make([]string, 0, len(probeModelExclusions))
+	for _, word := range probeModelExclusions {
+		escaped := strings.ReplaceAll(word, "'", "''")
+		parts = append(parts, "instr(lower("+column+"),'"+escaped+"')=0")
+	}
+	return "(" + strings.Join(parts, " AND ") + ")"
+}
+
 // ProbeModelExcluded reports whether a discovered model id belongs to a
 // non-text modality and therefore must not be auto-probed.
 func ProbeModelExcluded(model string) (bool, string) {

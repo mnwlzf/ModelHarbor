@@ -8,9 +8,10 @@ import (
 	"modelharbor/internal/domain"
 )
 
-// A route whose candidates are all gone cannot serve anyone and must not be
-// listed; it stays in the database so a returning key revives it.
-func TestRoutesListHidesRoutesWithoutCandidates(t *testing.T) {
+// A route is only listed when some key can still serve its model: stale routes
+// whose catalog rows are gone, routes with no live candidate, and non-text models
+// must all stay hidden.
+func TestRoutesListHidesUnservableRoutes(t *testing.T) {
 	h, store := handler(t)
 	ctx := context.Background()
 	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: "http://example.com", Enabled: true})
@@ -25,14 +26,21 @@ func TestRoutesListHidesRoutesWithoutCandidates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.CreateRoute(ctx, domain.Route{Name: "alive", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: "alive"}}}); err != nil {
+	// The catalog must contain the models, otherwise no key can serve them.
+	if _, err = store.RefreshTokenModels(ctx, token, []string{"alive", "empty", "stale", "gpt-image-2"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = store.CreateRoute(ctx, domain.Route{Name: "empty", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: "empty"}}}); err != nil {
-		t.Fatal(err)
+	for _, name := range []string{"alive", "empty", "stale", "gpt-image-2"} {
+		if _, err = store.CreateRoute(ctx, domain.Route{Name: name, Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: name}}}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	// Simulate maintenance retiring every candidate of the second route.
+	// "empty": every candidate retired. "stale": the catalog row disappears after
+	// the route was built. "gpt-image-2": non-text model, never routable.
 	if _, err = store.DB.ExecContext(ctx, `UPDATE route_channels SET retired=1 WHERE upstream_model='empty'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.DB.ExecContext(ctx, `DELETE FROM token_models WHERE token_id=? AND name='stale'`, token); err != nil {
 		t.Fatal(err)
 	}
 	w := request(h, "GET", "/api/v1/admin/routes", "", true)
@@ -48,9 +56,11 @@ func TestRoutesListHidesRoutesWithoutCandidates(t *testing.T) {
 		names[r.Name] = true
 	}
 	if !names["alive"] {
-		t.Fatalf("route with candidates hidden: %+v", names)
+		t.Fatalf("servable route hidden: %+v", names)
 	}
-	if names["empty"] {
-		t.Fatalf("empty route still listed: %+v", names)
+	for _, hidden := range []string{"empty", "stale", "gpt-image-2"} {
+		if names[hidden] {
+			t.Fatalf("%s listed although no key can serve it: %+v", hidden, names)
+		}
 	}
 }

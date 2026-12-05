@@ -64,6 +64,33 @@ type PoolOverview struct {
 
 // Overview reads local state in one snapshot. Only selected model names load
 // detailed evidence; visiting this page never contacts an upstream service.
+// ReachableModels returns the model names that at least one usable key still
+// carries. A route for a name outside this set cannot be served by anybody, so
+// the routing page must not list it even when stale channels remain.
+func (s *Store) ReachableModels(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT m.name
+		FROM token_models m
+		JOIN account_tokens t ON t.id=m.token_id
+		JOIN accounts a ON a.id=t.account_id
+		JOIN sites s ON s.id=a.site_id
+		WHERE m.enabled=1 AND m.available=1 AND m.manual_disabled=0
+		  AND t.enabled=1 AND t.credential<>'' AND a.enabled=1 AND s.enabled=1
+		  AND `+modelModalityClause("m.name"))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err = rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		out[name] = true
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search string) (PoolOverview, error) {
 	out := PoolOverview{Sources: []PoolSourceSummary{}, Models: []PoolModelSummary{}, Page: page, PageSize: size}
 	if page < 1 || page > 1000000 || size < 1 || size > 50 || len(search) > 200 {
@@ -130,12 +157,14 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		}
 		out.Sources[i].RuntimeReason = reason
 	}
-	// Only models that at least one key can still reach belong on this page: a
-	// model whose every key is disabled, missing from the catalog or sitting on a
-	// disabled site cannot be served at all, so listing it would be noise. A live
-	// auto channel also counts, because it can still serve the model even when the
-	// catalog row was already dropped.
-	const names = `WITH reachable AS (
+	// A model belongs on this page only when at least one key's catalog still
+	// carries it and that key can actually be used: token enabled with a
+	// credential, account and site enabled, model enabled/available and not
+	// manually excluded. A leftover route or a retired channel is not a source —
+	// it would render as "0 / 0 Key 可用（没有 Key 目录含此模型）", which is exactly
+	// the noise this filter removes. Non-text models are excluded as well: they are
+	// never probed or routed, so they can never be served.
+	names := `WITH reachable AS (
 	SELECT DISTINCT m.name AS name
 	FROM token_models m
 	JOIN account_tokens t ON t.id=m.token_id
@@ -143,20 +172,24 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 	JOIN sites s ON s.id=a.site_id
 	WHERE m.enabled=1 AND m.available=1 AND m.manual_disabled=0
 	  AND t.enabled=1 AND t.credential<>'' AND a.enabled=1 AND s.enabled=1
-	UNION
-	SELECT DISTINCT rc.upstream_model AS name
-	FROM route_channels rc
-	JOIN routes r ON r.id=rc.route_id
-	JOIN account_tokens t ON t.id=rc.token_id
-	JOIN accounts a ON a.id=t.account_id
-	JOIN sites s ON s.id=a.site_id
-	WHERE r.managed=1 AND r.deleted_at='' AND rc.retired=0 AND rc.disabled=0
-	  AND t.enabled=1 AND a.enabled=1 AND s.enabled=1
+	  AND ` + modelModalityClause("m.name") + `
 ), names AS (SELECT name FROM reachable) `
 	if err = tx.QueryRowContext(ctx, names+`SELECT COUNT(*) FROM names WHERE instr(lower(name),lower(?))>0`, search).Scan(&out.Total); err != nil {
 		return out, err
 	}
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routes r WHERE r.managed=1 AND r.deleted_at='' AND EXISTS(SELECT 1 FROM route_channels rc WHERE rc.route_id=r.id AND rc.retired=0)`).Scan(&out.ManagedModels); err != nil {
+	// Managed models are the routes that still have at least one servable channel;
+	// a route whose candidates all lost their catalog row must not be counted.
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routes r WHERE r.managed=1 AND r.deleted_at='' AND EXISTS(
+		SELECT 1 FROM route_channels rc
+		JOIN token_models m ON m.token_id=rc.token_id AND m.name=rc.upstream_model
+		JOIN account_tokens t ON t.id=rc.token_id
+		JOIN accounts a ON a.id=t.account_id
+		JOIN sites s ON s.id=a.site_id
+		WHERE rc.route_id=r.id AND rc.retired=0 AND rc.disabled=0
+		  AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0
+		  AND t.enabled=1 AND t.credential<>'' AND a.enabled=1 AND s.enabled=1
+		  AND `+modelModalityClause("m.name")+`
+	)`).Scan(&out.ManagedModels); err != nil {
 		return out, err
 	}
 	rows, err = tx.QueryContext(ctx, names+`SELECT n.name,COALESCE(r.id,0),COALESCE(r.managed,0),COALESCE(r.enabled,0),COALESCE(r.deleted_at,''),COALESCE(r.version,0),COALESCE(NULLIF(r.scheduling_strategy,''),r.strategy,'') FROM names n LEFT JOIN routes r ON r.name=n.name WHERE instr(lower(n.name),lower(?))>0 ORDER BY n.name LIMIT ? OFFSET ?`, search, size, (page-1)*size)
@@ -234,9 +267,10 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 			rows.Close()
 			return out, e
 		}
-		if !set[endpoint] {
-			continue
-		}
+		// A probe recorded against a different endpoint proves nothing about the
+		// current target, but the source itself still exists: dropping the row here
+		// made the card claim "没有 Key 目录含此模型" for keys that do hold it.
+		endpointCurrent := set[endpoint]
 		m := &out.Models[index[model]]
 		list := m.Sources
 		if len(list) == 0 || list[len(list)-1].TokenID != token {
@@ -274,7 +308,7 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 			p.RouteState = "name_conflict"
 		case p.Status == "failed":
 			p.RouteState = "probe_failed"
-		case !current || valid <= now.Unix() || p.Status != "passed" && p.Status != "retry":
+		case !endpointCurrent || !current || valid <= now.Unix() || p.Status != "passed" && p.Status != "retry":
 			p.RouteState = "probe_required"
 		case !m.RouteEnabled && m.RouteID > 0:
 			p.RouteState = "route_disabled"
