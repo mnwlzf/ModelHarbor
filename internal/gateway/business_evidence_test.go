@@ -33,3 +33,28 @@ func TestBusinessEvidenceUsesCurrentToolTurnInsteadOfEntireHistory(t *testing.T)
 		t.Fatal("historical tool return polluted current proof", ids)
 	}
 }
+
+// P1-12: real traffic carries thinking/signature/cache fields the strict
+// decoder rejects. Passive evidence must still extract the current tool-result
+// IDs from such a request instead of dropping the observation.
+func TestToolResultsParseToleratesRichProtocolFields(t *testing.T) {
+	cases := []struct {
+		protocol string
+		body     string
+		want     []string
+	}{
+		{"chat", `{"model":"m","messages":[{"role":"user","content":"go"},{"role":"assistant","reasoning_content":"think","tool_calls":[{"id":"call-1","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call-1","content":"ok"}]}`, []string{"call-1"}},
+		{"messages", `{"model":"m","messages":[{"role":"user","content":"go"},{"role":"assistant","content":[{"type":"thinking","thinking":"...","signature":"sig"},{"type":"tool_use","id":"toolu_1","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok","cache_control":{"type":"ephemeral"}}]}]}`, []string{"toolu_1"}},
+		{"responses", `{"model":"m","input":[{"type":"message","role":"user","content":"go"},{"type":"function_call","call_id":"call_2","name":"f","arguments":"{}"},{"type":"function_call_output","call_id":"call_2","output":"ok"}]}`, []string{"call_2"}},
+		{"gemini", `{"model":"m","contents":[{"role":"user","parts":[{"text":"go"}]},{"role":"model","parts":[{"functionCall":{"id":"gem_1","name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"gem_1","name":"f","response":{"ok":true}}}]}]}`, []string{"gem_1"}},
+	}
+	for _, c := range cases {
+		var payload map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(c.body), &payload); err != nil {
+			t.Fatal(err)
+		}
+		if got := requestToolResults(c.protocol, payload); !reflect.DeepEqual(got, c.want) {
+			t.Fatalf("%s: got %v want %v", c.protocol, got, c.want)
+		}
+	}
+}

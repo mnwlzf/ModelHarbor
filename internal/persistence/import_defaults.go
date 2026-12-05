@@ -49,7 +49,7 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_config(token_id,version,config) VALUES(?,?,?) ON CONFLICT(token_id) DO NOTHING`, tokenID, cfg.Version, string(raw)); err != nil {
 		return err
 	}
-	billing := importedKeyBilling(key, snapshot, now)
+	billing := importedKeyBilling(key, snapshot, now, cfg.RefreshMinutes)
 	raw, err = json.Marshal(billing)
 	if err != nil {
 		return err
@@ -97,10 +97,21 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 			return nil
 		}
 	}
-	next := importedKeyBilling(key, snapshot, now)
+	next := importedKeyBilling(key, snapshot, now, poolRefreshMinutes(ctx, tx, tokenID))
 	if exists {
 		// Preserve operator concurrency limits, including an explicit 0 (unlimited).
 		next.MaxAccountInflight, next.MaxKeyInflight = current.MaxAccountInflight, current.MaxKeyInflight
+		// A key verified through the Sub2API key-group billing endpoint has a real
+		// effective rate. The management snapshot only knows the catalog group
+		// rate, so renewing from it would silently erase the verified price and
+		// change routing/budget decisions.
+		if current.BillingSource == "sub2api_key_group" && current.EffectiveRate != nil {
+			next.BillingMode = current.BillingMode
+			next.BillingSource = current.BillingSource
+			next.EffectiveRate = current.EffectiveRate
+			next.GroupRate = current.GroupRate
+			next.GroupID = current.GroupID
+		}
 	}
 	encoded, err := json.Marshal(next)
 	if err != nil {
@@ -149,12 +160,34 @@ func enforceProbeExclusion(ctx context.Context, tx *sql.Tx, tokenID int64, key d
 	return err
 }
 
-func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time) domain.TokenGatewaySettings {
+// poolRefreshMinutes reads the key's configured catalog interval, defaulting to
+// the safe 30-minute baseline when no pool config exists yet.
+func poolRefreshMinutes(ctx context.Context, tx *sql.Tx, tokenID int64) int {
+	var raw string
+	if err := tx.QueryRowContext(ctx, `SELECT config FROM model_pool_config WHERE token_id=?`, tokenID).Scan(&raw); err != nil {
+		return 30
+	}
+	var cfg domain.ModelPoolConfig
+	if json.Unmarshal([]byte(raw), &cfg) != nil || cfg.RefreshMinutes < 5 || cfg.RefreshMinutes > 1440 {
+		return 30
+	}
+	return cfg.RefreshMinutes
+}
+
+func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time, intervalMinutes int) domain.TokenGatewaySettings {
 	v := domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "sub2api_management_import", MaxAccountInflight: 2, MaxKeyInflight: 2}
 	if snapshot.Source != "sub2api-management" || snapshot.Profile.ID <= 0 || snapshot.Profile.Status != "active" || key.ID <= 0 || key.Status != "active" || key.GroupID == nil || *key.GroupID <= 0 {
 		return v
 	}
-	until := now.Add(time.Hour)
+	// The confirmation must outlive at least two catalog intervals, otherwise a
+	// slow maintenance cadence lets it lapse between syncs.
+	window := time.Hour
+	if intervalMinutes > 0 {
+		if doubled := time.Duration(intervalMinutes) * 2 * time.Minute; doubled > window {
+			window = doubled
+		}
+	}
+	until := now.Add(window)
 	if key.ExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, key.ExpiresAt)
 		if err != nil || !now.Before(expires) {

@@ -691,6 +691,11 @@ func (s *Store) DeleteAccountToken(ctx context.Context, id int64) error {
 	if _, err = tx.ExecContext(ctx, `DELETE FROM route_channels WHERE token_id=?`, id); err != nil {
 		return err
 	}
+	for _, ref := range refs {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=?`, fmt.Sprintf("channel:%d", ref.id)); err != nil {
+			return err
+		}
+	}
 	for routeID, removed := range removedByRoute {
 		if err = pruneRouteSettings(ctx, tx, routeID, removed); err != nil {
 			return err

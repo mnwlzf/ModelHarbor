@@ -225,12 +225,25 @@ func (s *Server) deleteAccountToken(w http.ResponseWriter, r *http.Request) {
 		s.tokenWriteError(w, err)
 		return
 	}
+	// Retire this key's auto channels now: the upstream delete may take a while
+	// or fail, and the local key must stop being a schedulable candidate at once.
+	if err = s.Store.ReconcileModelPools(r.Context(), time.Now()); err != nil {
+		s.internal(w, err)
+		return
+	}
 	synced, err := s.pushTokenDelete(r.Context(), id)
-	if err != nil {
+	if err != nil && !errors.Is(err, platform.ErrKeyGone) {
 		// Keep the local key disabled and let the operator retry; re-enabling is an
-		// explicit decision.
+		// explicit decision. An upstream 404/409 means the row is already gone, so
+		// that case falls through to the local deletion below.
 		s.tokenWriteError(w, err)
 		return
+	}
+	if err == nil {
+		synced = true
+	} else {
+		// The upstream no longer has this key; there is nothing left to sync.
+		synced = true
 	}
 	if err = s.Store.DeleteAccountToken(r.Context(), id); err != nil {
 		s.tokenWriteError(w, err)

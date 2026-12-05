@@ -246,29 +246,38 @@ func (s *Store) SetRouteGatewaySettings(ctx context.Context, id int64, v domain.
 	if v.Version < 1 || version != v.Version {
 		return ErrRouteConflict
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM route_channels WHERE route_id=? AND retired=0`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT id,retired FROM route_channels WHERE route_id=?`, id)
 	if err != nil {
 		return err
 	}
-	known := map[int64]bool{}
+	live := map[int64]bool{}
+	retired := map[int64]bool{}
 	for rows.Next() {
 		var id int64
-		if err = rows.Scan(&id); err != nil {
+		var wasRetired bool
+		if err = rows.Scan(&id, &wasRetired); err != nil {
 			rows.Close()
 			return err
 		}
-		known[id] = true
+		if wasRetired {
+			retired[id] = true
+		} else {
+			live[id] = true
+		}
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
 	}
-	if len(v.Channels) != len(known) {
-		return ErrRouteConflict
-	}
+	// Only live channels may be edited. Retired entries are preserved below so a
+	// save from a page that cannot see them does not erase their settings.
+	incomingLive := 0
 	for _, c := range v.Channels {
-		if !known[c.ChannelID] {
+		if retired[c.ChannelID] {
+			continue
+		}
+		if !live[c.ChannelID] {
 			return ErrRouteConflict
 		}
 		var auto bool
@@ -295,7 +304,30 @@ func (s *Store) SetRouteGatewaySettings(ctx context.Context, id int64, v domain.
 				return ErrPoolManaged
 			}
 		}
-		delete(known, c.ChannelID)
+		incomingLive++
+	}
+	if incomingLive != len(live) {
+		return ErrRouteConflict
+	}
+	// Merge preserved retired channel settings back into the saved list.
+	var stored domain.RouteGatewaySettings
+	var storedRaw string
+	err = tx.QueryRowContext(ctx, `SELECT settings FROM route_gateway_settings WHERE route_id=?`, id).Scan(&storedRaw)
+	if err == nil {
+		if err = json.Unmarshal([]byte(storedRaw), &stored); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	present := map[int64]bool{}
+	for _, c := range v.Channels {
+		present[c.ChannelID] = true
+	}
+	for _, c := range stored.Channels {
+		if (retired[c.ChannelID] || live[c.ChannelID]) && !present[c.ChannelID] {
+			v.Channels = append(v.Channels, c)
+		}
 	}
 	if !routeStrategyValid(v.Strategy) {
 		return ErrRouteChannel

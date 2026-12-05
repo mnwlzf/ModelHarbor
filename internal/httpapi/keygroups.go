@@ -175,6 +175,8 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 	}
 	createdIDs := []int64{}
 	createdGroups := map[int64]bool{}
+	skippedSeen := map[int64]bool{}
+	failedSeen := map[int64]bool{}
 	if s.Auth == nil {
 		s.Auth = managementauth.New(s.Store)
 	}
@@ -182,8 +184,12 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 		for _, group := range targets {
 			if counts[group.ID] > 0 || createdGroups[group.ID] {
 				// createdGroups survives an Auth.Do retry, so a 401 refresh cannot
-				// re-create the keys that already exist upstream.
-				result.Skipped = append(result.Skipped, group.Name)
+				// re-create the keys that already exist upstream. Deduplicate the
+				// report too: retrying a 401 must not list the same group twice.
+				if !skippedSeen[group.ID] {
+					skippedSeen[group.ID] = true
+					result.Skipped = append(result.Skipped, group.Name)
+				}
 				continue
 			}
 			name := group.Name
@@ -195,7 +201,10 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 				if errors.Is(createErr, platform.ErrManagementUnauthorized) {
 					return createErr
 				}
-				result.Failed = append(result.Failed, map[string]any{"groupName": group.Name, "reason": createErr.Error()})
+				if !failedSeen[group.ID] {
+					failedSeen[group.ID] = true
+					result.Failed = append(result.Failed, map[string]any{"groupName": group.Name, "reason": createErr.Error()})
+				}
 				continue
 			}
 			createdIDs = append(createdIDs, created.ID)
@@ -204,14 +213,13 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 		}
 		return nil
 	})
-	if err != nil {
-		s.tokenWriteError(w, err)
-		return
-	}
+	// Upstream creates are irreversible; import them even when a later group in
+	// the same Auth.Do call failed. Otherwise a 401 refresh could leave keys that
+	// exist upstream but are invisible locally until the next manual sync.
 	if len(createdIDs) > 0 {
 		syncCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 60*time.Second)
 		defer cancel()
-		if err = s.SyncManagement(syncCtx, id); err != nil {
+		if syncErr := s.SyncManagement(syncCtx, id); syncErr != nil {
 			result.SyncWarning = "上游已创建，但本地同步未完成；请稍后在账号中手动同步"
 		} else {
 			enabled, enableErr := s.Store.EnableTokensByUpstream(syncCtx, id, createdIDs)
@@ -236,6 +244,10 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 				}
 			}
 		}
+	}
+	if err != nil {
+		s.tokenWriteError(w, err)
+		return
 	}
 	write(w, 200, result)
 }

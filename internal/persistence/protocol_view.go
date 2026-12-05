@@ -22,13 +22,13 @@ func loadEvidenceView(ctx context.Context, db queryRows, token int64, models []s
 	if len(models) == 0 {
 		return out, nil
 	}
-	args := []any{token, snapshot.Credential, snapshot.Endpoint, ProtocolEvidenceVersion}
+	args := []any{token, snapshot.Credential, ProtocolEvidenceVersion, snapshot.Config, snapshot.Config}
 	marks := make([]string, len(models))
 	for i, model := range models {
 		marks[i] = "?"
 		args = append(args, model)
 	}
-	rows, err := db.QueryContext(ctx, `SELECT model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,observation FROM protocol_evidence WHERE token_id=? AND credential=? AND endpoint=? AND version=? AND model IN (`+strings.Join(marks, ",")+`)`, args...)
+	rows, err := db.QueryContext(ctx, `SELECT model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,observation FROM protocol_evidence WHERE token_id=? AND credential=? AND version=? AND (config='' OR ?='' OR config=?) AND model IN (`+strings.Join(marks, ",")+`) ORDER BY tested_at ASC`, args...)
 	if err != nil {
 		return out, err
 	}

@@ -35,6 +35,11 @@ func TestGatewayUsesSiteEndpointHeadersAndSampling(t *testing.T) {
 	if err = e.Store.UpdateSiteConfiguration(context.Background(), sites[0].ID, sites[0].Name, sites[0].BaseURL, o); err != nil {
 		t.Fatal(err)
 	}
+	// An endpoint change voids catalog availability and probe evidence; a real
+	// maintenance tick would re-read the catalog and re-probe. Simulate that.
+	if _, err = e.Store.RefreshTokenModels(context.Background(), tokens[0], []string{"actual"}); err != nil {
+		t.Fatal(err)
+	}
 	// Changing endpoint/settings invalidates prior probe evidence: re-probe.
 	snapshot, err := e.Store.ProtocolSnapshot(context.Background(), tokens[0])
 	if err != nil {

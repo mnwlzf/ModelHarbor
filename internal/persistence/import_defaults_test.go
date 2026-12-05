@@ -48,7 +48,7 @@ func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 			snap, k := base, key
 			snap.Groups = append([]domain.ManagementGroup(nil), base.Groups...)
 			tt.mutate(&snap, &k)
-			v := importedKeyBilling(k, snap, now)
+			v := importedKeyBilling(k, snap, now, 30)
 			if v.BillingMode != tt.want || v.EffectiveRate != nil || v.BillingSource != "sub2api_management_import" || v.MaxAccountInflight != 2 || v.MaxKeyInflight != 2 {
 				t.Fatalf("billing=%+v", v)
 			}
@@ -63,7 +63,7 @@ func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 	}
 	base.Groups[0].Rate = ptrFloat(math.Inf(1))
 	key.ExpiresAt = now.Add(10 * time.Minute).Format(time.RFC3339)
-	v := importedKeyBilling(key, base, now)
+	v := importedKeyBilling(key, base, now, 30)
 	if v.GroupRate != nil || v.ValidUntil != key.ExpiresAt {
 		t.Fatalf("invalid rate or expiry: %+v", v)
 	}

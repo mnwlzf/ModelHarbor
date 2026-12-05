@@ -76,7 +76,13 @@ func (s *Store) migrateModelPool() error {
 	// fail_count carries the consecutive failures that decide the re-check
 	// delay, so a permanently rejected combination backs off instead of paying
 	// for a probe every half hour.
-	return s.requireColumns("model_pool_probes", map[string]string{"fail_count": "INTEGER NOT NULL DEFAULT 0"})
+	if err = s.requireColumns("model_pool_probes", map[string]string{"fail_count": "INTEGER NOT NULL DEFAULT 0"}); err != nil {
+		return err
+	}
+	// config fingerprints the endpoint configuration an evidence row belongs to.
+	// Multi-endpoint sites share it across sibling endpoints, while endpoint
+	// keeps the concrete host that produced the proof.
+	return s.requireColumns("protocol_evidence", map[string]string{"config": "TEXT NOT NULL DEFAULT ''"})
 }
 
 const (
@@ -167,7 +173,7 @@ func (s *Store) PoolConfig(ctx context.Context, token int64) (domain.ModelPoolCo
 		v.LastRefresh = time.Unix(last, 0).UTC().Format(time.RFC3339)
 	}
 	start := time.Now().UTC().Truncate(24 * time.Hour).Unix()
-	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='probe' AND at>=?`, token, start).Scan(&v.TodayProbeRequests)
+	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN ('probe','first_probe','recovery') AND at>=?`, token, start).Scan(&v.TodayProbeRequests)
 	return v, err
 }
 func (s *Store) SetPoolConfig(ctx context.Context, token int64, v domain.ModelPoolConfig) error {
@@ -217,6 +223,13 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 	if err != nil {
 		return v, err
 	}
+	endpoints, err := protocolEndpointHashes(ctx, s.DB, token)
+	if err != nil {
+		return v, err
+	}
+	filter, filterArgs := endpointAllowedSQL("x.endpoint", endpoints)
+	args := []any{time.Now().Unix(), token}
+	args = append(args, filterArgs...)
 	rows, err := s.DB.QueryContext(ctx, `SELECT x.model,x.protocol,x.status,x.tested_at,x.valid_until,x.next_at,x.error_code,x.usage,
  CASE WHEN c.token_id IS NULL OR json_extract(c.config,'$.enabled')<>1 THEN 'pool_disabled'
  WHEN t.enabled<>1 OR a.enabled<>1 OR s.enabled<>1 THEN 'source_disabled'
@@ -228,7 +241,7 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
  WHEN r.id IS NOT NULL AND r.enabled=0 THEN 'route_disabled' ELSE 'ready' END
  FROM model_pool_probes x JOIN account_tokens t ON t.id=x.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id JOIN token_models m ON m.token_id=x.token_id AND m.name=x.model
  LEFT JOIN model_pool_config c ON c.token_id=x.token_id LEFT JOIN routes r ON r.name=x.model
- WHERE x.token_id=? ORDER BY x.model,x.protocol LIMIT 4000`, time.Now().Unix(), token)
+ WHERE x.token_id=?`+filter+` ORDER BY x.model,x.protocol LIMIT 4000`, args...)
 	if err != nil {
 		return v, err
 	}
@@ -290,6 +303,10 @@ func (s *Store) applyPoolBlockers(ctx context.Context, token int64, config domai
 		return err
 	}
 	now := time.Now()
+	upstreamReason, err := upstreamStatusReason(ctx, s.DB, token, now)
+	if err != nil {
+		return err
+	}
 	validUntil, _ := time.Parse(time.RFC3339, billing.ValidUntil)
 	billingReady := billing.BillingMode == "balance" && now.Before(validUntil)
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -297,11 +314,20 @@ func (s *Store) applyPoolBlockers(ctx context.Context, token int64, config domai
 		return err
 	}
 	defer tx.Rollback()
-	type modelState struct{ cooled, refreshing bool }
+	type modelState struct{ cooled, refreshing, channelDisabled bool }
 	states := map[string]modelState{}
 	for i := range probes {
 		p := &probes[i]
 		if p.RouteState != "ready" {
+			continue
+		}
+		if upstreamReason != "" {
+			// The upstream status snapshot says this key cannot serve right now;
+			// "ready" would send the operator to a source that is known unusable.
+			p.RouteState = "source_disabled"
+			if p.ErrorCode == "" {
+				p.ErrorCode = upstreamReason
+			}
 			continue
 		}
 		if !billingReady {
@@ -314,10 +340,19 @@ func (s *Store) applyPoolBlockers(ctx context.Context, token int64, config domai
 			if e != nil {
 				return e
 			}
-			state = modelState{cooled: cooled, refreshing: !cooled && config.Enabled && config.AutoProbe && len(scopes) > 0}
+			// A channel the operator disabled cannot serve even though the probe
+			// passed. Only live auto-managed channels count: retired rows are
+			// historical and an explicit operator channel may already be gone.
+			var live, disabled int
+			if e = tx.QueryRowContext(ctx, `SELECT COUNT(*),COALESCE(SUM(disabled),0) FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.token_id=? AND rc.upstream_model=? AND rc.retired=0 AND rc.auto_managed=1 AND r.managed=1 AND r.deleted_at=''`, token, p.Model).Scan(&live, &disabled); e != nil {
+				return e
+			}
+			state = modelState{cooled: cooled, refreshing: !cooled && config.Enabled && config.AutoProbe && len(scopes) > 0, channelDisabled: live > 0 && disabled == live}
 			states[p.Model] = state
 		}
 		switch {
+		case state.channelDisabled:
+			p.RouteState = "route_disabled"
 		case state.cooled:
 			p.RouteState = "upstream_cooldown"
 		case state.refreshing:
@@ -403,7 +438,7 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 		return w, false, nil
 	}
 	var reads int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('catalog','probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&reads); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('catalog','probe','recovery','first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&reads); err != nil {
 		return w, false, err
 	}
 	var retained int
@@ -439,77 +474,95 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 		}
 		start := now.UTC().Truncate(24 * time.Hour).Unix()
 		var used int
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='probe' AND at>=?`, token, start).Scan(&used); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN ('probe','first_probe','recovery') AND at>=?`, token, start).Scan(&used); err != nil {
 			return w, false, err
+		}
+		endpoints, e := protocolEndpointHashes(ctx, tx, token)
+		if e != nil {
+			return w, false, e
 		}
 		if used+1 > w.Config.ProbeDailyLimit || reads+1 > 30 {
 			// The daily budget only stops discovery probes. Recovery must still be
 			// allowed to run, otherwise an expired cooldown would deadlock until
-			// the UTC day rolls over.
+			// the UTC day rolls over. It still has to go through the normal tail
+			// (snapshot, durable visit, lease and commit), otherwise Worker.execute
+			// sees a different ProtocolSnapshot and silently discards the job.
+			recovery := w
+			recovery.Model, recovery.Protocol, recovery.Feature = "", "", ""
+			if err = reserveRecovery(ctx, tx, &recovery, now); err != nil {
+				return w, false, err
+			}
+			if len(recovery.Recovery) == 0 {
+				return w, false, nil
+			}
+			recovery.ProtocolSnapshot, err = protocolSnapshot(ctx, tx, token)
+			if err != nil {
+				return w, false, err
+			}
+			w = recovery
+			kind, count = "recovery", 1
+		} else {
+			filter, filterArgs := endpointAllowedSQL("p.endpoint", endpoints)
+			args := []any{token, now.Unix(), w.SealedKey}
+			args = append(args, filterArgs...)
+			rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND (p.next_at<=? OR p.credential<>?)`+filter+` ORDER BY p.tested_at,p.model,p.protocol`, args...)
+			if e != nil {
+				return w, false, e
+			}
+			for rows.Next() {
+				var model, protocol string
+				if e = rows.Scan(&model, &protocol); e != nil {
+					rows.Close()
+					return w, false, e
+				}
+				if slices.Contains(w.Config.Protocols, protocol) {
+					if skip, _ := ProbeModelExcluded(model); skip {
+						continue
+					}
+					w.Model, w.Protocol = model, protocol
+					break
+				}
+			}
+			e = rows.Err()
+			rows.Close()
+			if e != nil {
+				return w, false, e
+			}
+			// Interleave advanced visits with basic discovery. A large catalog must
+			// not starve all coding checks behind hundreds of fresh basic probes.
+			if w.Config.ProbeProfile == "coding" && (w.Model == "" || used%2 == 1) {
+				advanced := w
+				advanced.Model = ""
+				advanced.Protocol = ""
+				if err = reserveCodingFeature(ctx, tx, &advanced, now); err != nil {
+					return w, false, err
+				}
+				if advanced.Model != "" {
+					w = advanced
+				}
+			}
 			recovery := w
 			recovery.Model, recovery.Protocol, recovery.Feature = "", "", ""
 			if err = reserveRecovery(ctx, tx, &recovery, now); err != nil {
 				return w, false, err
 			}
 			if len(recovery.Recovery) > 0 {
-				return recovery, true, nil
+				w = recovery
 			}
-			return w, false, nil
-		}
-		rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND (p.next_at<=? OR p.credential<>?) ORDER BY p.tested_at,p.model,p.protocol`, token, now.Unix(), w.SealedKey)
-		if e != nil {
-			return w, false, e
-		}
-		for rows.Next() {
-			var model, protocol string
-			if e = rows.Scan(&model, &protocol); e != nil {
-				rows.Close()
-				return w, false, e
-			}
-			if slices.Contains(w.Config.Protocols, protocol) {
-				w.Model, w.Protocol = model, protocol
-				break
-			}
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return w, false, e
-		}
-		// Interleave advanced visits with basic discovery. A large catalog must
-		// not starve all coding checks behind hundreds of fresh basic probes.
-		if w.Config.ProbeProfile == "coding" && (w.Model == "" || used%2 == 1) {
-			advanced := w
-			advanced.Model = ""
-			advanced.Protocol = ""
-			if err = reserveCodingFeature(ctx, tx, &advanced, now); err != nil {
-				return w, false, err
-			}
-			if advanced.Model != "" {
-				w = advanced
-			}
-		}
-		recovery := w
-		recovery.Model, recovery.Protocol, recovery.Feature = "", "", ""
-		if err = reserveRecovery(ctx, tx, &recovery, now); err != nil {
-			return w, false, err
-		}
-		if len(recovery.Recovery) > 0 {
-			w = recovery
-		}
-		if w.Model == "" {
-			return w, false, nil
-		}
-		if len(w.Recovery) == 0 {
-			_, blocked, e := recoveryScopes(ctx, tx, w, now)
-			if e != nil {
-				return w, false, e
-			}
-			if blocked {
+			if w.Model == "" {
 				return w, false, nil
 			}
+			if len(w.Recovery) == 0 {
+				_, blocked, e := recoveryScopes(ctx, tx, w, now)
+				if e != nil {
+					return w, false, e
+				}
+				if blocked {
+					return w, false, nil
+				}
+			}
+			kind, count = "probe", 1
 		}
-		kind, count = "probe", 1
 	}
 	w.ProtocolSnapshot, err = protocolSnapshot(ctx, tx, token)
 	if err != nil {
@@ -553,12 +606,16 @@ func poolCurrent(ctx context.Context, tx *sql.Tx, w PoolWork) error {
 	if version != w.Version || catalog != w.CatalogVersion || sealed != w.SealedKey || !enabled || visit != w.VisitID {
 		return ErrRouteConflict
 	}
-	if w.ProtocolSnapshot.Credential != "" {
+	if w.ProtocolSnapshot.Credential != "" || w.ProtocolSnapshot.Endpoint != "" || w.ProtocolSnapshot.Config != "" {
 		current, err := protocolSnapshot(ctx, tx, w.TokenID)
 		if err != nil {
 			return err
 		}
-		if current != w.ProtocolSnapshot {
+		if w.ProtocolSnapshot.Config != "" {
+			if current.Config != w.ProtocolSnapshot.Config || current.Credential != w.ProtocolSnapshot.Credential {
+				return ErrRouteConflict
+			}
+		} else if current != w.ProtocolSnapshot {
 			return ErrRouteConflict
 		}
 	}
@@ -681,7 +738,11 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? THEN valid_until ELSE ? END,next_at=?,error_code=?,usage=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, status, status, w.SealedKey, valid, next, code, string(raw), w.SealedKey, snapshot.Endpoint, w.TokenID, w.Model, w.Protocol); err != nil {
+	probeEndpoint := w.ProtocolSnapshot.Endpoint
+	if probeEndpoint == "" {
+		probeEndpoint = snapshot.Endpoint
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND endpoint=? THEN valid_until ELSE ? END,next_at=?,error_code=?,usage=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, status, status, w.SealedKey, probeEndpoint, valid, next, code, string(raw), w.SealedKey, probeEndpoint, w.TokenID, w.Model, w.Protocol); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID)
@@ -706,6 +767,12 @@ func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now
 			delay = d
 		}
 	}
+	// No single failure may park a probe indefinitely; capability retry hints
+	// are already bounded by the relay, and this keeps a corrupt caller value
+	// from silencing maintenance for days.
+	if delay > time.Hour {
+		delay = time.Hour
+	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -724,6 +791,15 @@ func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now
 		}
 		return tx.Commit()
 	}
+	// A rejected credential or unreadable catalog is this key's problem. Back
+	// off the key's own next refresh instead of closing the shared origin gate,
+	// which would also stop healthy accounts/keys on the same site.
+	if keyLevelFailure(code) {
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?) WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?) WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
 		return err
 	}
@@ -734,8 +810,30 @@ func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now
 }
 
 func (s *Store) PoolProtocolReady(ctx context.Context, token int64, model, p, endpoint string) (bool, error) {
+	// A gateway reservation only knows the site configuration fingerprint, not
+	// which sibling apiEndpoint platform.InferenceBase will rotate to. Accept
+	// evidence from any currently enabled endpoint in that case; explicit
+	// callers (and the probe tests) pass a concrete endpoint hash and get an
+	// exact per-endpoint answer.
+	query := `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND (x.endpoint='' OR x.endpoint=?) AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`
+	args := []any{endpoint, token, model, p, time.Now().Unix()}
+	current, err := s.ProtocolSnapshot(ctx, token)
+	if err != nil {
+		return false, err
+	}
+	if endpoint == current.Config {
+		hashes, e := protocolEndpointHashes(ctx, s.DB, token)
+		if e != nil {
+			return false, e
+		}
+		filter, filterArgs := endpointAllowedSQL("x.endpoint", hashes)
+		if filter != "" {
+			query = `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential` + filter + ` AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`
+			args = append(filterArgs, token, model, p, time.Now().Unix())
+		}
+	}
 	var count int
-	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND (x.endpoint='' OR x.endpoint=?) AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`, endpoint, token, model, p, time.Now().Unix()).Scan(&count)
+	err = s.DB.QueryRowContext(ctx, query, args...).Scan(&count)
 	return count > 0, err
 }
 

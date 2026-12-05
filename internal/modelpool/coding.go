@@ -97,7 +97,7 @@ func (r *probeResponse) Write(p []byte) (int, error) {
 }
 
 func codingPayload(w persistence.PoolWork, turn *persistence.ProbeToolTurn) (map[string]json.RawMessage, error) {
-	r := protocolpkg.Request{Model: w.Model, Max: 256, Stream: w.Feature == "streaming" || w.Feature == "streaming_tools" || w.Feature == "streaming_reasoning", Messages: []protocolpkg.Message{{Role: "user", Text: "Reply exactly " + probeMarker + "."}}}
+	r := protocolpkg.Request{Model: w.Model, Max: probeOutputTokens(w.Model), Stream: w.Feature == "streaming" || w.Feature == "streaming_tools" || w.Feature == "streaming_reasoning", Messages: []protocolpkg.Message{{Role: "user", Text: "Reply exactly " + probeMarker + "."}}}
 	if w.Feature == "reasoning" || w.Feature == "streaming_reasoning" {
 		r.Messages[0].Text = "Determine whether 19 * 23 equals 437. End your answer with harbor-ok."
 	}

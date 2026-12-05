@@ -196,11 +196,27 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 	if len(args) == 0 {
 		return out, tx.Commit()
 	}
-	query := `SELECT m.name,m.token_id,m.enabled,m.available,COALESCE(p.protocol,''),COALESCE(p.status,'pending'),COALESCE(p.tested_at,0),COALESCE(p.valid_until,0),COALESCE(p.next_at,0),COALESCE(p.error_code,''),COALESCE(p.usage,'{}'),COALESCE(p.credential=t.credential,0),EXISTS(SELECT 1 FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE r.managed=1 AND r.deleted_at='' AND r.name=m.name AND rc.token_id=m.token_id AND rc.upstream_model=m.name AND rc.auto_managed=1 AND rc.retired=0 AND rc.disabled=0)
+	query := `SELECT m.name,m.token_id,m.enabled,m.available,COALESCE(p.protocol,''),COALESCE(p.status,'pending'),COALESCE(p.tested_at,0),COALESCE(p.valid_until,0),COALESCE(p.next_at,0),COALESCE(p.error_code,''),COALESCE(p.usage,'{}'),COALESCE(p.credential=t.credential,0),COALESCE(p.endpoint,''),EXISTS(SELECT 1 FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE r.managed=1 AND r.deleted_at='' AND r.name=m.name AND rc.token_id=m.token_id AND rc.upstream_model=m.name AND rc.auto_managed=1 AND rc.retired=0 AND rc.disabled=0)
  FROM token_models m JOIN account_tokens t ON t.id=m.token_id LEFT JOIN model_pool_probes p ON p.token_id=m.token_id AND p.model=m.name WHERE m.name IN (` + strings.Join(marks, ",") + `) ORDER BY m.name,m.token_id,p.protocol`
 	rows, err = tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return out, err
+	}
+	allowedEndpoints := map[int64]map[string]bool{}
+	allowedFor := func(token int64) (map[string]bool, error) {
+		if set, ok := allowedEndpoints[token]; ok {
+			return set, nil
+		}
+		hashes, e := protocolEndpointHashes(ctx, tx, token)
+		if e != nil {
+			return nil, e
+		}
+		set := map[string]bool{"": true}
+		for _, h := range hashes {
+			set[h] = true
+		}
+		allowedEndpoints[token] = set
+		return set, nil
 	}
 	for rows.Next() {
 		var model string
@@ -208,10 +224,18 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		var enabled, available, current, joined bool
 		var p domain.ModelPoolProbe
 		var tested, valid, next int64
-		var raw string
-		if err = rows.Scan(&model, &token, &enabled, &available, &p.Protocol, &p.Status, &tested, &valid, &next, &p.ErrorCode, &raw, &current, &joined); err != nil {
+		var raw, endpoint string
+		if err = rows.Scan(&model, &token, &enabled, &available, &p.Protocol, &p.Status, &tested, &valid, &next, &p.ErrorCode, &raw, &current, &endpoint, &joined); err != nil {
 			rows.Close()
 			return out, err
+		}
+		set, e := allowedFor(token)
+		if e != nil {
+			rows.Close()
+			return out, e
+		}
+		if !set[endpoint] {
+			continue
 		}
 		m := &out.Models[index[model]]
 		list := m.Sources

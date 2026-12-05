@@ -11,11 +11,40 @@ import (
 // moderation groups are billed per item rather than per token, so probing them
 // would spend real money outside the token accounting this gateway performs.
 var probeGroupExclusions = []string{
-	"画图", "绘图", "生图", "图片", "文生图", "图生图", "视频", "音频", "语音", "音乐",
+	"画图", "绘图", "生图", "图片", "图像", "绘画", "作图", "文生图", "图生图", "视频", "音频", "语音", "音乐",
 	"向量", "嵌入", "重排", "审核",
-	"image", "img", "draw", "paint", "midjourney", "dall", "flux", "sdxl", "stable-diffusion",
+	"image", "img", "draw", "paint", "midjourney", "dall", "flux", "sdxl", "stable-diffusion", "imagen", "seedream",
 	"video", "sora", "veo", "kling", "audio", "speech", "tts", "asr", "whisper",
 	"embedding", "embed", "rerank", "moderation",
+}
+
+// probeModelExclusions are model-id fragments for non-text modalities. A group
+// can be labelled generically ("综合分组") and still contain image, video, audio,
+// embedding or rerank models; probing those spends per-item money outside token
+// accounting. The catalog remains usable manually, only automatic probing is
+// suppressed.
+var probeModelExclusions = []string{
+	"dall-e", "gpt-image", "image-1", "gpt-4o-image", "gemini-2.5-flash-image", "gemini-2.0-flash-image",
+	"imagen", "seedream", "seedance", "sdxl", "stable-diffusion", "midjourney", "flux",
+	"sora", "veo", "kling", "runway",
+	"tts", "whisper", "speech", "audio", "transcribe", "realtime-audio",
+	"text-embedding", "embedding", "embed-", "bge-", "gte-", "jina-embed",
+	"rerank", "moderation",
+}
+
+// ProbeModelExcluded reports whether a discovered model id belongs to a
+// non-text modality and therefore must not be auto-probed.
+func ProbeModelExcluded(model string) (bool, string) {
+	name := strings.ToLower(strings.TrimSpace(model))
+	if name == "" {
+		return true, "invalid_model"
+	}
+	for _, word := range probeModelExclusions {
+		if strings.Contains(name, word) {
+			return true, "non_text_model"
+		}
+	}
+	return false, ""
 }
 
 // ProbeGroupExcluded reports whether a management group must be excluded from

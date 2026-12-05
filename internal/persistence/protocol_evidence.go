@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -16,25 +17,68 @@ import (
 const ProtocolEvidenceVersion = 2
 
 // Snapshot is private routing metadata, never part of an HTTP response or log.
-type ProtocolSnapshot struct{ Credential, Endpoint string }
+//
+// Endpoint is the fingerprint of the inference base that actually served (or
+// will serve) the request. Config is the fingerprint of the site's endpoint
+// configuration. A multi-endpoint site must bind evidence to the base that was
+// really used, while stale-visit checks still need the configuration-level
+// fingerprint. Config is empty for legacy callers and then Endpoint doubles as
+// the configuration fingerprint.
+type ProtocolSnapshot struct{ Credential, Endpoint, Config string }
 
 type queryRower interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
-// endpointHash fingerprints the connection target of a key: base URL plus the
-// site options that affect how requests are sent. Scheduling-only fields are
-// excluded so changing a local weight does not invalidate every probe.
+// endpointHash fingerprints one concrete connection target: the base URL a
+// request is actually sent to plus the site options that affect how it is sent.
+// Scheduling-only fields are excluded so changing a local weight does not
+// invalidate every probe. Options are normalised through domain.SiteOptions so a
+// legacy JSON object with only three keys and a freshly marshalled object with
+// six keys hash/compare identically.
 func endpointHash(base, options string) string {
-	trimmed := map[string]any{}
-	if json.Unmarshal([]byte(options), &trimmed) == nil {
-		delete(trimmed, "globalWeight")
-		if encoded, err := json.Marshal(trimmed); err == nil {
-			options = string(encoded)
-		}
-	}
+	options = normalizeEndpointOptions(options)
 	hash := sha256.Sum256([]byte(base + "\n" + options))
 	return hex.EncodeToString(hash[:])
+}
+
+// normalizeEndpointOptions canonicalises site options for comparison and
+// hashing. Unknown/derived keys are dropped and the scheduling-only global
+// weight is zeroed, so semantically identical configurations always encode the
+// same way.
+func normalizeEndpointOptions(raw string) string {
+	var o domain.SiteOptions
+	if json.Unmarshal([]byte(raw), &o) != nil {
+		return raw
+	}
+	o.GlobalWeight = 0
+	if o.APIEndpoints == nil {
+		o.APIEndpoints = []domain.APIEndpoint{}
+	}
+	if o.CustomHeaders == nil {
+		o.CustomHeaders = []domain.CustomHeader{}
+	}
+	encoded, err := json.Marshal(o)
+	if err != nil {
+		return raw
+	}
+	return string(encoded)
+}
+
+// snapshotMatches compares a stored/current snapshot with the expected one.
+// Expected snapshots built before Config existed carry only Credential and
+// Endpoint; those still match the corresponding configuration fingerprint.
+func snapshotMatches(current, expected ProtocolSnapshot) bool {
+	if expected.Credential != "" && current.Credential != expected.Credential {
+		return false
+	}
+	if expected.Config != "" {
+		return current.Config == expected.Config
+	}
+	if expected.Endpoint != "" {
+		return current.Endpoint == expected.Endpoint || current.Config == expected.Endpoint
+	}
+	return true
 }
 
 func protocolSnapshot(ctx context.Context, db queryRower, token int64) (ProtocolSnapshot, error) {
@@ -42,11 +86,81 @@ func protocolSnapshot(ctx context.Context, db queryRower, token int64) (Protocol
 	var base, options string
 	err := db.QueryRowContext(ctx, `SELECT t.credential,s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&v.Credential, &base, &options)
 	v.Endpoint = endpointHash(base, options)
+	v.Config = v.Endpoint
 	return v, err
+}
+
+// protocolSnapshotForBase binds a visit to the inference base that will actually
+// receive the request. Config still tracks the site-level configuration, so a
+// concurrent endpoint edit invalidates the visit without confusing endpoint A
+// with endpoint B.
+func protocolSnapshotForBase(ctx context.Context, db queryRower, token int64, base string) (ProtocolSnapshot, error) {
+	var v ProtocolSnapshot
+	var siteBase, options string
+	err := db.QueryRowContext(ctx, `SELECT t.credential,s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&v.Credential, &siteBase, &options)
+	if err != nil {
+		return v, err
+	}
+	v.Config = endpointHash(siteBase, options)
+	v.Endpoint = endpointHash(base, options)
+	return v, nil
+}
+
+// protocolEndpointHashes returns every endpoint fingerprint that is currently
+// allowed for a key: the configuration fingerprint plus each enabled inference
+// base. Legacy rows with an empty endpoint are accepted separately by callers.
+// This lets maintenance ignore evidence bound to an endpoint that was removed
+// or disabled, without guessing which sibling endpoint a probe used.
+func protocolEndpointHashes(ctx context.Context, db queryRower, token int64) ([]string, error) {
+	var base, options string
+	err := db.QueryRowContext(ctx, `SELECT s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&base, &options)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(b string) {
+		h := endpointHash(b, options)
+		if !seen[h] {
+			seen[h] = true
+			out = append(out, h)
+		}
+	}
+	add(base)
+	var o domain.SiteOptions
+	if json.Unmarshal([]byte(options), &o) == nil {
+		for _, ep := range o.APIEndpoints {
+			if ep.Enabled && strings.TrimSpace(ep.URL) != "" {
+				add(ep.URL)
+			}
+		}
+	}
+	return out, nil
+}
+
+// endpointAllowedSQL builds an "empty legacy or currently configured endpoint"
+// predicate plus its arguments. The column is a call-site constant.
+func endpointAllowedSQL(column string, hashes []string) (string, []any) {
+	if len(hashes) == 0 {
+		return "", nil
+	}
+	marks := make([]string, len(hashes))
+	args := make([]any, len(hashes))
+	for i, h := range hashes {
+		marks[i] = "?"
+		args[i] = h
+	}
+	return " AND (" + column + "='' OR " + column + " IN (" + strings.Join(marks, ",") + "))", args
 }
 
 func (s *Store) ProtocolSnapshot(ctx context.Context, token int64) (ProtocolSnapshot, error) {
 	return protocolSnapshot(ctx, s.DB, token)
+}
+
+// ProtocolSnapshotForBase binds a visit/evidence write to the concrete base URL
+// the request will actually use.
+func (s *Store) ProtocolSnapshotForBase(ctx context.Context, token int64, base string) (ProtocolSnapshot, error) {
+	return protocolSnapshotForBase(ctx, s.DB, token, base)
 }
 
 func validFeature(f string) bool {
@@ -91,7 +205,7 @@ func saveProtocolEvidence(ctx context.Context, tx *sql.Tx, token int64, model, c
 	if err != nil {
 		return err
 	}
-	if current != snapshot || current.Credential == "" {
+	if !snapshotMatches(current, snapshot) || current.Credential == "" {
 		return ErrRouteConflict
 	}
 	var active bool
@@ -106,9 +220,17 @@ func saveProtocolEvidence(ctx context.Context, tx *sql.Tx, token int64, model, c
 	if status == "passed" {
 		valid = now.Add(validity).Unix()
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
- ON CONFLICT(token_id,model,client_protocol,upstream_protocol,feature) DO UPDATE SET status=excluded.status,tested_at=excluded.tested_at,valid_until=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.endpoint=excluded.endpoint AND protocol_evidence.version=excluded.version THEN protocol_evidence.valid_until ELSE excluded.valid_until END,error_code=excluded.error_code,source=excluded.source,observation=CASE WHEN excluded.status='passed' THEN protocol_evidence.observation ELSE '{}' END,credential=excluded.credential,endpoint=excluded.endpoint,version=excluded.version
- WHERE protocol_evidence.tested_at<=excluded.tested_at`, token, model, client, upstream, feature, status, now.Unix(), valid, code, source, current.Credential, current.Endpoint, ProtocolEvidenceVersion)
+	evidenceConfig := snapshot.Config
+	if evidenceConfig == "" {
+		evidenceConfig = current.Config
+	}
+	evidenceEndpoint := current.Endpoint
+	if snapshot.Config != "" && snapshot.Endpoint != "" {
+		evidenceEndpoint = snapshot.Endpoint
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(token_id,model,client_protocol,upstream_protocol,feature) DO UPDATE SET status=excluded.status,tested_at=excluded.tested_at,valid_until=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.endpoint=excluded.endpoint AND protocol_evidence.version=excluded.version THEN protocol_evidence.valid_until ELSE excluded.valid_until END,error_code=excluded.error_code,source=excluded.source,observation=CASE WHEN excluded.status='passed' THEN protocol_evidence.observation ELSE '{}' END,credential=excluded.credential,endpoint=excluded.endpoint,config=excluded.config,version=excluded.version
+ WHERE protocol_evidence.tested_at<=excluded.tested_at`, token, model, client, upstream, feature, status, now.Unix(), valid, code, source, current.Credential, evidenceEndpoint, evidenceConfig, ProtocolEvidenceVersion)
 	if err != nil {
 		return err
 	}
@@ -121,14 +243,14 @@ func protocolEvidence(ctx context.Context, db queryRower, token int64, model, cl
 	var credential, endpoint string
 	var version int
 	var observation string
-	err := db.QueryRowContext(ctx, `SELECT status,tested_at,valid_until,error_code,source,credential,endpoint,version,observation FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=?`, token, model, client, upstream, feature).Scan(&v.Status, &tested, &valid, &v.ErrorCode, &v.Source, &credential, &endpoint, &version, &observation)
+	err := db.QueryRowContext(ctx, `SELECT status,tested_at,valid_until,error_code,source,credential,endpoint,version,observation FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND credential=? AND version=? AND (config='' OR ?='' OR config=?) ORDER BY tested_at DESC LIMIT 1`, token, model, client, upstream, feature, snapshot.Credential, ProtocolEvidenceVersion, snapshot.Config, snapshot.Config).Scan(&v.Status, &tested, &valid, &v.ErrorCode, &v.Source, &credential, &endpoint, &version, &observation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, nil
 	}
 	if err != nil {
 		return v, err
 	}
-	if credential != snapshot.Credential || endpoint != snapshot.Endpoint || version != ProtocolEvidenceVersion {
+	if credential != snapshot.Credential || version != ProtocolEvidenceVersion {
 		v.Status = "unverified"
 		v.ErrorCode = ""
 		return v, nil

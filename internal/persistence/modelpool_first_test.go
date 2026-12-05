@@ -42,7 +42,7 @@ func TestFirstPoolIndependentBudgetOnceAndRegularCollision(t *testing.T) {
 	if _, err := s.DB.Exec(`INSERT INTO model_pool_gates(origin,next_at) VALUES('https://first.example',?)`, now.Add(time.Hour).Unix()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.DB.Exec(`INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'https://first.example',?,'probe',100)`, id, now.Unix()); err != nil {
+	if _, err := s.DB.Exec(`INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'https://first.example',?,'probe',5)`, id, now.Unix()); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := s.ReservePoolWork(ctx, id, "https://first.example", now); err != nil || ok {
@@ -55,7 +55,8 @@ func TestFirstPoolIndependentBudgetOnceAndRegularCollision(t *testing.T) {
 	if err := s.CommitPoolCatalog(ctx, catalog, []string{"a", "b"}, now); err != nil {
 		t.Fatal(err)
 	}
-	// The first lane ignores regular next_at/retry and daily/origin budgets.
+	// The first lane ignores regular next_at/retry slots but shares the hourly
+	// visit and daily probe budgets with normal maintenance.
 	if _, err := s.DB.Exec(`UPDATE model_pool_probes SET next_at=? WHERE token_id=?`, now.Add(24*time.Hour).Unix(), id); err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +89,7 @@ func TestFirstPoolIndependentBudgetOnceAndRegularCollision(t *testing.T) {
 		t.Fatal("first repeated retry", ok, err)
 	}
 	var normal, first int
-	if err := s.DB.QueryRow(`SELECT SUM(CASE WHEN kind IN ('catalog','probe') THEN request_count ELSE 0 END),SUM(CASE WHEN kind IN ('first_catalog','first_probe') THEN request_count ELSE 0 END) FROM model_pool_visits WHERE token_id=?`, id).Scan(&normal, &first); err != nil || normal != 100 || first != 5 {
+	if err := s.DB.QueryRow(`SELECT SUM(CASE WHEN kind IN ('catalog','probe') THEN request_count ELSE 0 END),SUM(CASE WHEN kind IN ('first_catalog','first_probe') THEN request_count ELSE 0 END) FROM model_pool_visits WHERE token_id=?`, id).Scan(&normal, &first); err != nil || normal != 5 || first != 5 {
 		t.Fatal(normal, first, err)
 	}
 	var queue string

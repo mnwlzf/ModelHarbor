@@ -133,6 +133,11 @@ func CreateSub2APIKey(ctx context.Context, site domain.Site, access, name string
 	return created, nil
 }
 
+// ErrKeyGone means the upstream already removed the key (404) or rejected the
+// delete as a conflict because it no longer exists. It is safe to finish the
+// local deletion instead of leaving a permanently disabled ghost key.
+var ErrKeyGone = errors.New("upstream key no longer exists")
+
 // CreatedKey is the upstream identity of a freshly created invocation key.
 type CreatedKey struct {
 	ID     int64
@@ -186,6 +191,11 @@ func sub2apiKeyRequest(ctx context.Context, site domain.Site, access, method, pa
 		return nil, ErrManagementUnauthorized
 	case http.StatusNoContent:
 		return nil, nil
+	case http.StatusNotFound, http.StatusConflict:
+		if method == http.MethodDelete {
+			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64*1024))
+			return nil, ErrKeyGone
+		}
 	}
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64*1024))

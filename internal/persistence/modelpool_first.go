@@ -77,7 +77,7 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	// The first-discovery lane shares the site's hourly visit budget with normal
 	// maintenance; without this a single key could fire thousands of paid probes.
 	var hourly int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>=? AND kind IN ('first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&hourly); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>=? AND kind IN ('catalog','probe','recovery','first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&hourly); err != nil {
 		return w, false, err
 	}
 	if hourly >= 30 {
@@ -86,6 +86,15 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	finish := func() (PoolWork, bool, error) {
 		_, e := tx.ExecContext(ctx, `UPDATE model_pool_first_queue SET status='done' WHERE token_id=?`, token)
 		if e != nil {
+			return w, false, e
+		}
+		return w, false, tx.Commit()
+	}
+	// A temporarily expired billing confirmation is renewable by the next
+	// management sync; ending the one-time queue here would silently drop the
+	// key's only paid discovery pass.
+	deferPaid := func() (PoolWork, bool, error) {
+		if _, e := tx.ExecContext(ctx, `UPDATE model_pool_first_queue SET next_at=? WHERE token_id=?`, now.Add(15*time.Minute).Unix(), token); e != nil {
 			return w, false, e
 		}
 		return w, false, tx.Commit()
@@ -108,16 +117,24 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 			return w, false, err
 		}
 		until, e := time.Parse(time.RFC3339, settings.ValidUntil)
-		if e != nil || !now.Before(until) || settings.BillingMode != "balance" {
+		if e != nil || !now.Before(until) {
+			// A balance key whose confirmation lapsed can still be renewed by the
+			// next sync; defer instead of burning its only first-check pass.
+			if settings.BillingMode == "balance" {
+				return deferPaid()
+			}
 			return finish()
 		}
-		// Paid first-discovery probes are capped per key and day like the normal
-		// lane; the catalog read above is free.
+		if settings.BillingMode != "balance" {
+			return finish()
+		}
+		// Paid first-discovery probes share the normal per-key daily budget;
+		// otherwise the first lane could double the configured spend cap.
 		var usedToday int
-		if e = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='first_probe' AND at>=?`, token, now.UTC().Truncate(24*time.Hour).Unix()).Scan(&usedToday); e != nil {
+		if e = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN ('probe','first_probe','recovery') AND at>=?`, token, now.UTC().Truncate(24*time.Hour).Unix()).Scan(&usedToday); e != nil {
 			return w, false, e
 		}
-		if usedToday+1 > w.Config.ProbeDailyLimit*4 {
+		if usedToday+1 > w.Config.ProbeDailyLimit {
 			return finish()
 		}
 		rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND p.tested_at=0 AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND NOT EXISTS(SELECT 1 FROM model_pool_first_attempts f WHERE f.token_id=p.token_id AND f.model=p.model AND f.protocol=p.protocol) ORDER BY p.model,p.protocol`, token)
@@ -131,6 +148,9 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 				return w, false, e
 			}
 			if slices.Contains(w.Config.Protocols, protocol) {
+				if skip, _ := ProbeModelExcluded(model); skip {
+					continue
+				}
 				w.Model, w.Protocol = model, protocol
 				break
 			}
@@ -262,7 +282,11 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 		if snapErr != nil {
 			return snapErr
 		}
-		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='failed',tested_at=?,next_at=?,error_code=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=? AND tested_at=0`, now.Unix(), now.Add(30*time.Minute).Unix(), code, w.SealedKey, snapshot.Endpoint, w.TokenID, w.Model, w.Protocol); err != nil {
+		endpoint := w.ProtocolSnapshot.Endpoint
+		if endpoint == "" {
+			endpoint = snapshot.Endpoint
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='failed',tested_at=?,next_at=?,fail_count=fail_count+1,error_code=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=? AND tested_at=0`, now.Unix(), now.Add(30*time.Minute).Unix(), code, w.SealedKey, endpoint, w.TokenID, w.Model, w.Protocol); err != nil {
 			return err
 		}
 	}

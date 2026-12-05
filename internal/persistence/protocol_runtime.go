@@ -51,7 +51,7 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 	if err != nil {
 		return err
 	}
-	if current != v.Snapshot {
+	if !snapshotMatches(current, v.Snapshot) {
 		return ErrRouteConflict
 	}
 	// A zero-feature result cannot establish any fresh proof or tool context.
@@ -93,7 +93,7 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 			if e != nil {
 				return e
 			}
-			if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='passed',tested_at=?,valid_until=?,next_at=?,error_code='',usage=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=? AND tested_at<=?`, now.Unix(), now.Add(validity).Unix(), now.Add(validity/2).Unix(), string(raw), v.Snapshot.Credential, v.Snapshot.Endpoint, v.TokenID, v.Model, v.Upstream, now.Unix()); e != nil {
+			if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='passed',tested_at=?,valid_until=?,next_at=?,fail_count=0,error_code='',usage=?,credential=?,endpoint=CASE WHEN endpoint<>'' THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=? AND tested_at<=?`, now.Unix(), now.Add(validity).Unix(), now.Add(validity/2).Unix(), string(raw), v.Snapshot.Credential, v.Snapshot.Endpoint, v.TokenID, v.Model, v.Upstream, now.Unix()); e != nil {
 				return e
 			}
 		}

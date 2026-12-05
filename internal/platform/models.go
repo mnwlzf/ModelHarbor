@@ -82,20 +82,34 @@ func ModelsForSite(ctx context.Context, site domain.Site, key string) ([]string,
 		},
 	}
 	var lastErr error
+	sawEmpty := false
 	for _, attempt := range attempts {
 		if ctx.Err() != nil {
 			break
 		}
 		items, status, err := readModelCatalog(ctx, client, base, attempt)
 		if err == nil {
+			if len(items) == 0 {
+				// An empty 200 from /v1/models can mean the credential speaks a
+				// different catalog protocol; try the native shapes before
+				// concluding the key really has no models.
+				sawEmpty = true
+				lastErr = nil
+				continue
+			}
 			return items, nil
 		}
 		lastErr = err
 		// A transport failure, throttling or server error means the endpoint is
-		// unhealthy, not that the credential speaks another protocol.
-		if !catalogFallbackStatus(status) {
+		// unhealthy, not that the credential speaks another protocol. A 200 with
+		// an unexpected body shape, however, means this path did not serve the
+		// catalog; try the native protocol shapes before failing.
+		if !catalogFallbackStatus(status) && status != http.StatusOK {
 			return nil, err
 		}
+	}
+	if sawEmpty {
+		return []string{}, nil
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("无法连接上游，请检查地址、网络与证书")
@@ -158,7 +172,8 @@ func parseDataModels(raw []byte) ([]string, error) {
 func parseGeminiModels(raw []byte) ([]string, error) {
 	var body struct {
 		Models []struct {
-			Name string `json:"name"`
+			Name                       string   `json:"name"`
+			SupportedGenerationMethods []string `json:"supportedGenerationMethods"`
 		} `json:"models"`
 	}
 	if err := jsonsafe.Unmarshal(raw, &body); err != nil || body.Models == nil {
@@ -166,6 +181,20 @@ func parseGeminiModels(raw []byte) ([]string, error) {
 	}
 	ids := make([]string, 0, len(body.Models))
 	for _, m := range body.Models {
+		// supportedGenerationMethods is optional in older responses; when present
+		// it is the authority on whether the model can generate text at all.
+		if len(m.SupportedGenerationMethods) > 0 {
+			conversational := false
+			for _, method := range m.SupportedGenerationMethods {
+				if method == "generateContent" || method == "streamGenerateContent" {
+					conversational = true
+					break
+				}
+			}
+			if !conversational {
+				continue
+			}
+		}
 		// Gemini returns resource names such as "models/gemini-2.5-pro".
 		ids = append(ids, strings.TrimPrefix(strings.TrimSpace(m.Name), "models/"))
 	}

@@ -86,7 +86,14 @@ func (w *Worker) continuationProbe(ctx context.Context, site domain.Site, job pe
 	if job.Feature == "continuation" {
 		input = "What exact code did I ask you to remember? Reply only that code."
 	}
-	o := map[string]any{"model": job.Model, "input": input, "store": true, "max_output_tokens": 256, "stream": false}
+	// The pinned follow-up may use a different base than the rotating one chosen
+	// above; evidence must name the host that actually answered.
+	snapshot, snapErr := w.Store.ProtocolSnapshotForBase(ctx, job.TokenID, base)
+	if snapErr != nil {
+		return snapErr
+	}
+	job.ProtocolSnapshot = snapshot
+	o := map[string]any{"model": job.Model, "input": input, "store": true, "max_output_tokens": 1024, "stream": false}
 	if state.ID != "" {
 		o["previous_response_id"] = state.ID
 	}

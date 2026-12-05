@@ -62,6 +62,29 @@ func TestModelsForSiteFallsBackToNativeCatalogs(t *testing.T) {
 	}
 }
 
+func TestModelsForSiteFallsBackWhenOpenAIShapeIsEmpty(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{"data":[]}`))
+		case "/v1beta/models":
+			if r.Header.Get("x-goog-api-key") != "sk-gemini" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			w.Write([]byte(`{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},{"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	models, err := ModelsForSite(context.Background(), domain.Site{BaseURL: upstream.URL}, "sk-gemini")
+	if err != nil || !reflect.DeepEqual(models, []string{"gemini-2.5-pro"}) {
+		t.Fatalf("empty OpenAI catalog did not fall back: %v %v", models, err)
+	}
+}
+
 func TestModelsDoesNotFollowRedirectsOrTreatErrorsAsModels(t *testing.T) {
 	for _, kind := range []string{"redirect", "auth", "malformed", "empty-id"} {
 		t.Run(kind, func(t *testing.T) {

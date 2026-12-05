@@ -59,25 +59,123 @@ func replyEvidence(r protocolpkg.Response, stream bool) observedReply {
 	return v
 }
 
+// requestToolResults extracts the tool-result IDs of the current turn without
+// re-decoding the whole request through the strict protocol decoder. Real
+// traffic often carries thinking, signatures, continuation or cache markers that
+// the decoder deliberately rejects; those requests must still be able to deposit
+// passive tool-roundtrip evidence. Only IDs already issued on this chain can
+// match, so collecting the latest tool-result turn is enough.
 func requestToolResults(p string, payload map[string]json.RawMessage) []string {
-	raw, _ := json.Marshal(payload)
-	var o protocolpkg.Obj
-	if json.Unmarshal(raw, &o) != nil {
-		return nil
-	}
-	r, err := protocolpkg.DecodeRequest(p, o)
-	if err != nil {
-		return nil
-	}
 	out := []string{}
-	for i := len(r.Messages) - 1; i >= 0; i-- {
-		m := r.Messages[i]
-		if m.Role == "assistant" {
-			break
+	appendID := func(id string) {
+		if id != "" && domain.ValidCorrelationID(id) {
+			out = append(out, id)
 		}
-		if m.Role == "tool" && m.ToolID != "" {
-			out = append(out, m.ToolID)
+	}
+	switch p {
+	case "chat":
+		var body struct {
+			Messages []struct {
+				Role       string `json:"role"`
+				ToolCallID string `json:"tool_call_id"`
+			} `json:"messages"`
 		}
+		if json.Unmarshal(payload["messages"], &body.Messages) != nil {
+			return nil
+		}
+		for i := len(body.Messages) - 1; i >= 0; i-- {
+			m := body.Messages[i]
+			if m.Role == "assistant" {
+				break
+			}
+			if m.Role == "tool" {
+				appendID(m.ToolCallID)
+			}
+		}
+	case "messages":
+		var body struct {
+			Messages []struct {
+				Role    string          `json:"role"`
+				Content json.RawMessage `json:"content"`
+			} `json:"messages"`
+		}
+		if json.Unmarshal(payload["messages"], &body.Messages) != nil {
+			return nil
+		}
+		for i := len(body.Messages) - 1; i >= 0; i-- {
+			m := body.Messages[i]
+			if m.Role == "assistant" {
+				break
+			}
+			if m.Role != "user" {
+				continue
+			}
+			var blocks []struct {
+				Type      string `json:"type"`
+				ToolUseID string `json:"tool_use_id"`
+			}
+			if json.Unmarshal(m.Content, &blocks) != nil {
+				// Plain-text user turn: this is a fresh prompt, not a tool reply.
+				break
+			}
+			found := false
+			for _, b := range blocks {
+				if b.Type == "tool_result" {
+					appendID(b.ToolUseID)
+					found = true
+				}
+			}
+			if !found {
+				// A user message without a tool result is a fresh prompt; older
+				// results belong to a previous round-trip and must not be reused.
+				break
+			}
+		}
+	case "responses":
+		var items []struct {
+			Type   string `json:"type"`
+			Role   string `json:"role"`
+			CallID string `json:"call_id"`
+		}
+		if json.Unmarshal(payload["input"], &items) != nil {
+			return nil
+		}
+		for i := len(items) - 1; i >= 0; i-- {
+			item := items[i]
+			if item.Type == "message" && item.Role == "assistant" {
+				break
+			}
+			if item.Type == "function_call_output" {
+				appendID(item.CallID)
+			}
+		}
+	case "gemini":
+		var body struct {
+			Contents []struct {
+				Role  string `json:"role"`
+				Parts []struct {
+					FunctionResponse struct {
+						ID   string `json:"id"`
+						Name string `json:"name"`
+					} `json:"functionResponse"`
+				} `json:"parts"`
+			} `json:"contents"`
+		}
+		if json.Unmarshal(payload["contents"], &body.Contents) != nil {
+			return nil
+		}
+		for i := len(body.Contents) - 1; i >= 0; i-- {
+			item := body.Contents[i]
+			if item.Role == "model" {
+				break
+			}
+			for _, part := range item.Parts {
+				appendID(part.FunctionResponse.ID)
+			}
+		}
+	}
+	if len(out) > 64 {
+		out = out[:64]
 	}
 	return out
 }

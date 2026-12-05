@@ -64,7 +64,7 @@ func TestSiteProxyAndParamIsolation(t *testing.T) {
 	}))
 	defer proxy.Close()
 	site := domain.Site{BaseURL: "http://unreachable.example", SiteOptions: domain.SiteOptions{ProxyURL: proxy.URL}}
-	if _, err := ModelsForSite(context.Background(), site, "secret"); err != nil || calls != 1 {
+	if _, err := ModelsForSite(context.Background(), site, "secret"); err != nil || calls == 0 {
 		t.Fatal(err, calls)
 	}
 	original := map[string]json.RawMessage{"temperature": json.RawMessage("1"), "model": json.RawMessage(`"m"`)}

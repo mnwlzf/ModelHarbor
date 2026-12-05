@@ -37,7 +37,15 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 	if err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND p.credential=? AND p.status IN ('passed','retry') AND p.valid_until>? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 ORDER BY p.model,p.protocol`, w.TokenID, w.SealedKey, now.Unix())
+	endpoints, err := protocolEndpointHashes(ctx, tx, w.TokenID)
+	if err != nil {
+		return err
+	}
+	allowedEndpoint := map[string]bool{"": true}
+	for _, h := range endpoints {
+		allowedEndpoint[h] = true
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT p.model,p.protocol,p.endpoint FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND p.credential=? AND p.status IN ('passed','retry') AND p.valid_until>? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 ORDER BY p.model,p.protocol`, w.TokenID, w.SealedKey, now.Unix())
 	if err != nil {
 		return err
 	}
@@ -45,9 +53,13 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 	items := []item{}
 	for rows.Next() {
 		var v item
-		if err = rows.Scan(&v.model, &v.protocol); err != nil {
+		var endpoint string
+		if err = rows.Scan(&v.model, &v.protocol, &endpoint); err != nil {
 			rows.Close()
 			return err
+		}
+		if !allowedEndpoint[endpoint] {
+			continue
 		}
 		if slices.Contains(w.Config.Protocols, v.protocol) {
 			items = append(items, v)
@@ -73,6 +85,25 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 			}
 		}
 		for _, client := range clients {
+			// A completed reasoning_tools_start stores only the first-turn context.
+			// The follow-up must run next, even though the capability's previous
+			// evidence (if any) is still valid and would otherwise be skipped by
+			// round one and by the half-life re-check.
+			if w.Config.ProbeReasoning && client != "gemini" && v.protocol != "gemini" {
+				pending, e := pendingReasoningToolsTurn(ctx, tx, w.TokenID, w.SealedKey, snapshot.Endpoint, v.model, v.protocol, client, now)
+				if e != nil {
+					return e
+				}
+				if pending {
+					feature, e := probeChainFeature(ctx, tx, w.TokenID, w.SealedKey, snapshot.Endpoint, v.model, v.protocol, client, "reasoning_tools", now)
+					if e != nil {
+						return e
+					}
+					w.Model, w.Protocol, w.Feature = v.model, v.protocol, feature
+					w.ClientProtocol = client
+					return nil
+				}
+			}
 			features := []string{"streaming", "tools", "tool_roundtrip", "streaming_tools"}
 			if client != v.protocol {
 				features = append([]string{"basic"}, features...)
@@ -158,6 +189,16 @@ func probeCooldown(feature string, e domain.ProtocolEvidence, now time.Time) boo
 	return !(feature == "reasoning_tools" && e.Status == "retry" && e.ErrorCode == "")
 }
 
+// pendingReasoningToolsTurn reports whether the first half of a reasoning_tools
+// probe is stored and still usable. Selecting `reasoning_tools` directly from
+// this state is what makes the two-visit chain finish instead of waiting for the
+// half-life re-check of an older pass.
+func pendingReasoningToolsTurn(ctx context.Context, tx *sql.Tx, token int64, credential, endpoint, model, protocol, client string, now time.Time) (bool, error) {
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND expires_at>? AND kind='reasoning_tools_start'`, token, model, protocol, client, credential, now.Unix()).Scan(&count)
+	return count > 0, err
+}
+
 // probeChainFeature continues a two-visit capability instead of restarting it
 // when the stored context is still available; otherwise it starts a new chain.
 func probeChainFeature(ctx context.Context, tx *sql.Tx, token int64, credential, endpoint, model, protocol, client, feature string, now time.Time) (string, error) {
@@ -167,7 +208,7 @@ func probeChainFeature(ctx context.Context, tx *sql.Tx, token int64, credential,
 			kind = "reasoning_tools_start"
 		}
 		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>? AND kind=?`, token, model, protocol, client, credential, endpoint, now.Unix(), kind).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND expires_at>? AND kind=?`, token, model, protocol, client, credential, now.Unix(), kind).Scan(&count); err != nil {
 			return "", err
 		}
 		if count == 0 {
@@ -176,7 +217,7 @@ func probeChainFeature(ctx context.Context, tx *sql.Tx, token int64, credential,
 	}
 	if feature == "continuation" {
 		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_states WHERE token_id=? AND model=? AND credential=? AND endpoint=? AND expires_at>?`, token, model, credential, endpoint, now.Unix()).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_states WHERE token_id=? AND model=? AND credential=? AND expires_at>?`, token, model, credential, now.Unix()).Scan(&count); err != nil {
 			return "", err
 		}
 		if count == 0 {
@@ -219,8 +260,18 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 	if err != nil {
 		return err
 	}
-	if snapshot != w.ProtocolSnapshot {
-		return ErrRouteConflict
+	if w.ProtocolSnapshot.Credential != "" || w.ProtocolSnapshot.Endpoint != "" || w.ProtocolSnapshot.Config != "" {
+		if w.ProtocolSnapshot.Config != "" {
+			if snapshot.Credential != w.ProtocolSnapshot.Credential || snapshot.Config != w.ProtocolSnapshot.Config {
+				return ErrRouteConflict
+			}
+		} else if snapshot != w.ProtocolSnapshot {
+			return ErrRouteConflict
+		}
+	}
+	probeEndpoint := w.ProtocolSnapshot.Endpoint
+	if probeEndpoint == "" {
+		probeEndpoint = snapshot.Endpoint
 	}
 	if w.Feature == "continuation" {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_states WHERE token_id=? AND model=?`, w.TokenID, w.Model); err != nil {
@@ -228,7 +279,7 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 		}
 	}
 	if turn != nil && status == "passed" {
-		_, err = tx.ExecContext(ctx, `INSERT INTO protocol_probe_turns(token_id,model,protocol,client_protocol,call_id,name,arguments,credential,endpoint,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(token_id,model,protocol,client_protocol) DO UPDATE SET call_id=excluded.call_id,name=excluded.name,arguments=excluded.arguments,credential=excluded.credential,endpoint=excluded.endpoint,expires_at=excluded.expires_at`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, turn.ID, turn.Name, turn.Arguments, w.SealedKey, snapshot.Endpoint, now.Add(30*time.Minute).Unix())
+		_, err = tx.ExecContext(ctx, `INSERT INTO protocol_probe_turns(token_id,model,protocol,client_protocol,call_id,name,arguments,credential,endpoint,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(token_id,model,protocol,client_protocol) DO UPDATE SET call_id=excluded.call_id,name=excluded.name,arguments=excluded.arguments,credential=excluded.credential,endpoint=excluded.endpoint,expires_at=excluded.expires_at`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, turn.ID, turn.Name, turn.Arguments, w.SealedKey, probeEndpoint, now.Add(30*time.Minute).Unix())
 		if err != nil {
 			return err
 		}
@@ -255,7 +306,11 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 	if feature == "reasoning_tools_start" {
 		feature = "reasoning_tools"
 		if status == "passed" {
-			status = "retry"
+			// The first turn only emitted the tool call. It is not evidence that
+			// reasoning_tools works, so it must neither overwrite the stored
+			// verdict nor advance tested_at (which would push the follow-up
+			// behind the half-life re-check and leave the chain unfinished).
+			return tx.Commit()
 		}
 	}
 	// A failed attempt must not revoke evidence that is still valid. The attempt
@@ -268,12 +323,18 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 	// keeps the capability usable while still advancing attempt bookkeeping (and
 	// therefore the retry cooldown).
 	if status == "failed" {
-		kept, err := retainedPassedEvidence(ctx, tx, w.TokenID, w.Model, w.ClientProtocol, w.Protocol, feature, w.ProtocolSnapshot, now)
-		if err != nil {
-			return err
-		}
-		if kept {
-			status = "retry"
+		// Only a transient failure may keep an earlier still-valid pass. An
+		// explicit body/auth rejection (400/401/403/404/422) or a probe that
+		// produced the wrong shape disproves the capability for this chain and
+		// must revoke the old pass instead of being rewritten as `retry`.
+		if transientProbeFailure(code) {
+			kept, err := retainedPassedEvidence(ctx, tx, w.TokenID, w.Model, w.ClientProtocol, w.Protocol, feature, w.ProtocolSnapshot, now)
+			if err != nil {
+				return err
+			}
+			if kept {
+				status = "retry"
+			}
 		}
 	}
 	if err = saveProtocolEvidence(ctx, tx, w.TokenID, w.Model, w.ClientProtocol, w.Protocol, feature, status, code, "coding_probe", w.ProtocolSnapshot, now, time.Duration(w.Config.ProbeValidityHours)*time.Hour); err != nil {
@@ -289,6 +350,22 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 		}
 	}
 	return tx.Commit()
+}
+
+// transientProbeFailure lists failures that do not disprove the capability: a
+// rate limit, an ambiguous transport/response failure, or local probe-context
+// expiry. Everything else (explicit 4xx, wrong tool shape, conversion rejection)
+// is a hard verdict and must clear the older pass.
+func transientProbeFailure(code string) bool {
+	switch code {
+	case "probe_tool_context_expired", "probe_response_context_expired", "probe_feature_not_observed",
+		"protocol_conversion_unsupported",
+		"upstream_rate_limited", "upstream_http_error", "upstream_transport_unknown",
+		"upstream_body_incomplete", "upstream_invalid_json", "upstream_error_envelope",
+		"upstream_stream_incomplete", "upstream_response_failed", "endpoint_unavailable":
+		return true
+	}
+	return false
 }
 
 // retainedPassedEvidence reports whether the stored evidence for exactly this

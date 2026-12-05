@@ -52,6 +52,19 @@ func modelLevelFailure(code string) bool {
 	return false
 }
 
+// keyLevelFailure reports failures that concern the key/credential (a rejected
+// credential or an unreadable catalog), not the site as a whole. They must back
+// off this key only: writing the shared origin gate would silence every other
+// account/key on the site, and extending account/key cooldowns from a capability
+// probe would punish unrelated models.
+func keyLevelFailure(code string) bool {
+	switch code {
+	case "upstream_auth_rejected", "catalog_unavailable":
+		return true
+	}
+	return false
+}
+
 func reserveRecovery(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time) error {
 	// Only combinations that ever worked can prove a cooldown has cleared, and
 	// rotating by oldest test avoids probing the same broken model forever.
@@ -104,6 +117,7 @@ func reserveRecovery(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time
 // because that would take the whole key out of service for an unrelated model.
 func finishRecovery(ctx context.Context, tx *sql.Tx, w PoolWork, status, code string, now time.Time) error {
 	modelLevel := status != "passed" && modelLevelFailure(code)
+	keyLevel := status != "passed" && keyLevelFailure(code)
 	for _, c := range w.Recovery {
 		switch {
 		case status == "passed":
@@ -111,6 +125,11 @@ func finishRecovery(ctx context.Context, tx *sql.Tx, w PoolWork, status, code st
 			if _, err := tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=? AND until_at=? AND reason=?`, c.Scope, c.Until, c.Reason); err != nil {
 				return err
 			}
+		case keyLevel:
+			// Key-level failures are recorded as this key's own backoff by
+			// PoolWorkFailed; a model probe must not extend account or channel
+			// cooldowns that other models still use.
+			continue
 		case modelLevel && strings.HasPrefix(c.Scope, "channel:"):
 			// Only this model's channel cooldown is affected; extend that one.
 			if _, err := tx.ExecContext(ctx, `UPDATE gateway_cooldowns SET until_at=? WHERE scope=? AND until_at=? AND reason=?`, now.Add(15*time.Minute).UTC().Format(time.RFC3339Nano), c.Scope, c.Until, c.Reason); err != nil {

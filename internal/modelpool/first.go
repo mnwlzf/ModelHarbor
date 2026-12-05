@@ -52,7 +52,9 @@ func (w *Worker) TickFirst(ctx context.Context, now time.Time) error {
 		origin := strings.ToLower(endpoint.Scheme + "://" + endpoint.Host)
 		job, ok, reserveErr := w.Store.ReserveFirstPoolWork(ctx, id, origin, now)
 		if reserveErr != nil {
-			return reserveErr
+			// One broken key must not abort the whole first-check lane.
+			w.Logger.Warn("model_pool.first_reservation_failed", "token_id", id, "error_class", diagnostics.ErrorClass(reserveErr))
+			continue
 		}
 		if !ok {
 			continue

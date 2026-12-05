@@ -14,19 +14,7 @@ import (
 // Scheduling-only settings (currently just the local weight) must not invalidate
 // probe evidence or force a re-discovery.
 func sameEndpointOptions(a, b string) bool {
-	strip := func(raw string) string {
-		fields := map[string]any{}
-		if json.Unmarshal([]byte(raw), &fields) != nil {
-			return raw
-		}
-		delete(fields, "globalWeight")
-		encoded, err := json.Marshal(fields)
-		if err != nil {
-			return raw
-		}
-		return string(encoded)
-	}
-	return strip(a) == strip(b)
+	return normalizeEndpointOptions(a) == normalizeEndpointOptions(b)
 }
 
 func (s *Store) migrateSiteOptions() error {
@@ -149,14 +137,24 @@ func (s *Store) UpdateSiteConfiguration(ctx context.Context, id int64, name, bas
 		return e
 	}
 	if old != base || !sameEndpointOptions(oldOptions, string(raw)) {
-		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,fail_count=0,status='pending' WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, id); e != nil {
+		tokenWhere := `token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,fail_count=0,tested_at=0,status='pending' WHERE `+tokenWhere, id); e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_config SET catalog_version=catalog_version+1,next_refresh=0,lease_until=0 WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, id); e != nil {
+		// Catalog availability belongs to the previous endpoint as well: force a
+		// fresh read instead of admitting a model row that may not exist there.
+		if _, e = tx.ExecContext(ctx, `UPDATE token_models SET available=0 WHERE `+tokenWhere, id); e != nil {
 			return e
 		}
-		// The first-discovery lane belongs to the previous endpoint too.
-		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_first_queue SET status='pending',catalog_done=0,catalog_attempts=0,probe_requests=0,next_at=0,expires_at=MAX(expires_at,?) WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, time.Now().Add(24*time.Hour).Unix(), id); e != nil {
+		if _, e = tx.ExecContext(ctx, `DELETE FROM model_pool_first_attempts WHERE `+tokenWhere, id); e != nil {
+			return e
+		}
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_config SET catalog_version=catalog_version+1,next_refresh=0,lease_until=0 WHERE `+tokenWhere, id); e != nil {
+			return e
+		}
+		// The first-discovery lane belongs to the previous endpoint too, but an
+		// explicitly skipped key must not be revived by an unrelated edit.
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_first_queue SET status='pending',catalog_done=0,catalog_attempts=0,probe_requests=0,next_at=0,expires_at=MAX(expires_at,?) WHERE status<>'skipped' AND `+tokenWhere, time.Now().Add(24*time.Hour).Unix(), id); e != nil {
 			return e
 		}
 		// Retire candidates whose evidence just became void, without waiting for

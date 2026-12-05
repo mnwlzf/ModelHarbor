@@ -70,7 +70,10 @@ type ProbeResponseState struct {
 
 func (s *Store) ProbeResponseState(ctx context.Context, w PoolWork, now time.Time) (ProbeResponseState, error) {
 	var v ProbeResponseState
-	err := s.DB.QueryRowContext(ctx, `SELECT upstream_id,marker,base_url FROM protocol_probe_states WHERE token_id=? AND model=? AND credential=? AND endpoint=? AND expires_at>?`, w.TokenID, w.Model, w.SealedKey, w.ProtocolSnapshot.Endpoint, now.Unix()).Scan(&v.ID, &v.Marker, &v.BaseURL)
+	// Endpoint is intentionally not part of the lookup: the first turn records
+	// the concrete host it used, but the follow-up reservation only knows the
+	// configuration fingerprint. The pinned base URL is validated after loading.
+	err := s.DB.QueryRowContext(ctx, `SELECT upstream_id,marker,base_url FROM protocol_probe_states WHERE token_id=? AND model=? AND credential=? AND expires_at>?`, w.TokenID, w.Model, w.SealedKey, now.Unix()).Scan(&v.ID, &v.Marker, &v.BaseURL)
 	return v, err
 }
 
@@ -87,12 +90,23 @@ func (s *Store) CommitResponseProbeStart(ctx context.Context, w PoolWork, state 
 		return err
 	}
 	snapshot, err := protocolSnapshot(ctx, tx, w.TokenID)
-	if err != nil || snapshot != w.ProtocolSnapshot {
+	if err != nil {
+		return err
+	}
+	if w.ProtocolSnapshot.Config != "" {
+		if snapshot.Credential != w.ProtocolSnapshot.Credential || snapshot.Config != w.ProtocolSnapshot.Config {
+			return ErrRouteConflict
+		}
+	} else if snapshot != w.ProtocolSnapshot {
 		return ErrRouteConflict
+	}
+	endpoint := w.ProtocolSnapshot.Endpoint
+	if endpoint == "" {
+		endpoint = snapshot.Endpoint
 	}
 	// state.BaseURL is the host that just created the upstream response; it is
 	// recorded verbatim so the follow-up cannot be rotated to another host.
-	_, err = tx.ExecContext(ctx, `INSERT INTO protocol_probe_states(token_id,model,upstream_id,marker,credential,endpoint,base_url,expires_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(token_id,model) DO UPDATE SET upstream_id=excluded.upstream_id,marker=excluded.marker,credential=excluded.credential,endpoint=excluded.endpoint,base_url=excluded.base_url,expires_at=excluded.expires_at`, w.TokenID, w.Model, state.ID, state.Marker, snapshot.Credential, snapshot.Endpoint, state.BaseURL, now.Add(30*time.Minute).Unix())
+	_, err = tx.ExecContext(ctx, `INSERT INTO protocol_probe_states(token_id,model,upstream_id,marker,credential,endpoint,base_url,expires_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(token_id,model) DO UPDATE SET upstream_id=excluded.upstream_id,marker=excluded.marker,credential=excluded.credential,endpoint=excluded.endpoint,base_url=excluded.base_url,expires_at=excluded.expires_at`, w.TokenID, w.Model, state.ID, state.Marker, snapshot.Credential, endpoint, state.BaseURL, now.Add(30*time.Minute).Unix())
 	if err != nil {
 		return err
 	}
@@ -126,7 +140,7 @@ func (s *Store) SaveResponseBinding(ctx context.Context, v ResponseBinding, now 
 	if err != nil {
 		return "", err
 	}
-	if current != v.Snapshot {
+	if !snapshotMatches(current, v.Snapshot) {
 		return "", ErrContinuation
 	}
 	if err = responseBindingActive(ctx, tx, v, now); err != nil {
@@ -171,9 +185,12 @@ func (s *Store) ResponseBinding(ctx context.Context, id string, key int64, now t
 		return v, err
 	}
 	current, err := s.ProtocolSnapshot(ctx, v.TokenID)
-	if err != nil || current != v.Snapshot {
+	if err != nil || !snapshotMatches(current, v.Snapshot) {
 		return v, ErrContinuation
 	}
+	// Older rows store only the configuration endpoint; fill the current config
+	// fingerprint so callers can compare complete snapshots.
+	v.Snapshot.Config = current.Config
 	if err = json.Unmarshal([]byte(tools), &v.ToolIDs); err != nil {
 		return v, err
 	}
@@ -200,7 +217,7 @@ func (s *Store) CompleteResponseBinding(ctx context.Context, id string, v Respon
 	}
 	defer tx.Rollback()
 	current, err := protocolSnapshot(ctx, tx, v.TokenID)
-	if err != nil || current != v.Snapshot {
+	if err != nil || !snapshotMatches(current, v.Snapshot) {
 		return ErrContinuation
 	}
 	if err = responseBindingActive(ctx, tx, v, now); err != nil {

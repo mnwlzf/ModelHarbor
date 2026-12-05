@@ -163,6 +163,14 @@ func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork
 	if err != nil {
 		return w.Store.PoolWorkFailed(ctx, job, "endpoint_unavailable", now)
 	}
+	// Evidence must be bound to the base this visit really uses. A site with
+	// several apiEndpoints rotates them, so the configuration-level hash alone
+	// would let a probe on endpoint A admit endpoint B.
+	endpointSnapshot, err := w.Store.ProtocolSnapshotForBase(ctx, id, base)
+	if err != nil {
+		return err
+	}
+	job.ProtocolSnapshot = endpointSnapshot
 	payload := probePayload(job.Model, job.Protocol)
 	client := platform.SiteClient(site, gateway.NewHTTPClient())
 	defer client.CloseIdleConnections()

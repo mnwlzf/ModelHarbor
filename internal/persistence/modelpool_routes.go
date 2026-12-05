@@ -42,7 +42,23 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 	}
 	pools := map[string][]source{}
 	names := []string{}
-	rows, err := tx.QueryContext(ctx, `SELECT x.model,x.token_id,x.protocol,c.config FROM model_pool_probes x
+	allowed := map[int64]map[string]bool{}
+	allowedFor := func(token int64) (map[string]bool, error) {
+		if set, ok := allowed[token]; ok {
+			return set, nil
+		}
+		hashes, e := protocolEndpointHashes(ctx, tx, token)
+		if e != nil {
+			return nil, e
+		}
+		set := map[string]bool{"": true}
+		for _, h := range hashes {
+			set[h] = true
+		}
+		allowed[token] = set
+		return set, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT x.model,x.token_id,x.protocol,x.endpoint,c.config FROM model_pool_probes x
  JOIN model_pool_config c ON c.token_id=x.token_id
  JOIN token_models m ON m.token_id=x.token_id AND m.name=x.model
  JOIN account_tokens t ON t.id=x.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id
@@ -54,11 +70,19 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 		return err
 	}
 	for rows.Next() {
-		var model, protocol, raw string
+		var model, protocol, endpoint, raw string
 		var token int64
-		if err = rows.Scan(&model, &token, &protocol, &raw); err != nil {
+		if err = rows.Scan(&model, &token, &protocol, &endpoint, &raw); err != nil {
 			rows.Close()
 			return err
+		}
+		set, e := allowedFor(token)
+		if e != nil {
+			rows.Close()
+			return e
+		}
+		if !set[endpoint] {
+			continue
 		}
 		var cfg domain.ModelPoolConfig
 		if err = json.Unmarshal([]byte(raw), &cfg); err != nil {
@@ -163,7 +187,10 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 			auto      bool
 		}
 		previous := []identity{}
-		rows, err = tx.QueryContext(ctx, `SELECT id,token_id,upstream_model,auto_managed FROM route_channels WHERE route_id=? AND retired=0 ORDER BY id`, id)
+		// Include retired channels: a channel that stopped qualifying on an
+		// earlier tick is already retired, and reading only live rows would drop
+		// its stored weight/prices on the next tick and rewrite them away.
+		rows, err = tx.QueryContext(ctx, `SELECT id,token_id,upstream_model,auto_managed FROM route_channels WHERE route_id=? ORDER BY id`, id)
 		if err != nil {
 			return err
 		}
@@ -231,8 +258,8 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 					}
 				}
 				delete(desired, c.id)
-			} else {
-				cfg.Channels = append(cfg.Channels, old[c.id])
+			} else if keep, ok := old[c.id]; ok {
+				cfg.Channels = append(cfg.Channels, keep)
 			}
 		}
 		if len(desired) > 0 {
