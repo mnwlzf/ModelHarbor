@@ -72,8 +72,21 @@ export default function Sites() {
     },
     onError: e => message.error(e.message),
   });
-  const removeAccount = useMutation({
-    mutationFn: (id:number) => api<{deleted:{accounts:number;keys:number;channels:number;routesRetired:number}}>(`/accounts/${id}`, {method:'DELETE'}),
+  // One click refreshes every account of this site and re-confirms the billing of
+  // keys whose evidence expired; without it the operator had to visit each account
+  // and each key separately.
+  const syncSite = useMutation({
+    mutationFn: (id: number) => api<{ accounts: number; synced: number; failed: number; results: { name: string; ok: boolean; error?: string; billingConfirmed: number }[] }>(`/sites/${id}/sync`, { method: 'POST' }),
+    onSuccess: data => {
+      invalidate();
+      const keys = data.results.reduce((sum, item) => sum + (item.billingConfirmed || 0), 0);
+      const failed = data.results.filter(item => !item.ok);
+      if (failed.length) message.warning(`同步完成：成功 ${data.synced} / 失败 ${failed.length}；核验计费 ${keys} 个 Key。失败账号：${failed.map(item => item.name + '(' + (item.error || '未知') + ')').join('、')}`);
+      else message.success(`同步完成：${data.synced} 个账号，核验计费 ${keys} 个 Key`);
+    },
+    onError: e => message.error(e.message),
+  });
+  const removeAccount = useMutation({    mutationFn: (id:number) => api<{deleted:{accounts:number;keys:number;channels:number;routesRetired:number}}>(`/accounts/${id}`, {method:'DELETE'}),
     onSuccess: data => { invalidate(); setManagementAccount(null); setEditing(null); const d=data?.deleted; message.success(d?`账号已删除，移除 ${d.keys} 个 Key、${d.channels} 个路由候选${d.routesRetired?`，停用 ${d.routesRetired} 条空路由`:''}`:'账号已删除'); },
     onError: e => message.error(e.message),
   });
@@ -108,7 +121,7 @@ export default function Sites() {
   return <>
     <div className="page-heading">
       <div><div className="eyebrow">UPSTREAM CONNECTIONS</div><Space>{siteId > 0 && <Button icon={<ArrowLeftOutlined />} onClick={() => navigate(new URLSearchParams())}>返回站点</Button>}<h1>{site ? site.name : siteId ? '站点详情' : '站点管理'}</h1>{site && <Tag>{site.platform === 'sub2api' ? 'Sub2API' : 'New API'}</Tag>}</Space><p>{site ? site.baseUrl : '集中浏览站点，进入详情后分类管理账号与调用 Key。'}</p></div>
-      <Space><Button icon={<ReloadOutlined />} onClick={invalidate}>刷新列表</Button>{site && segment === 'keys' && site.platform === 'sub2api' && <Button disabled={!accounts.data?.length} onClick={() => setGroupCreatorFor(accounts.data?.find(a => a.id === accountFilter) ?? accounts.data?.[0] ?? null)}>按分组创建</Button>}<Button type="primary" icon={<PlusOutlined />} disabled={!!siteId && !site} onClick={() => openCreate(site ? segment === 'accounts' ? 'account' : 'key' : 'site')}>{site ? segment === 'accounts' ? '添加账号' : '添加 Key' : '添加站点'}</Button></Space>
+      <Space><Button icon={<ReloadOutlined />} onClick={invalidate}>刷新列表</Button>{site && site.platform === 'sub2api' && <Tooltip title="同步该站点全部账号：刷新身份/余额/分组/Key，并为缺少有效计费证据的 Key 重新核验"><Button loading={syncSite.isPending} onClick={() => syncSite.mutate(site.id)}>同步全部账号</Button></Tooltip>}{site && segment === 'keys' && site.platform === 'sub2api' && <Button disabled={!accounts.data?.length} onClick={() => setGroupCreatorFor(accounts.data?.find(a => a.id === accountFilter) ?? accounts.data?.[0] ?? null)}>按分组创建</Button>}<Button type="primary" icon={<PlusOutlined />} disabled={!!siteId && !site} onClick={() => openCreate(site ? segment === 'accounts' ? 'account' : 'key' : 'site')}>{site ? segment === 'accounts' ? '添加账号' : '添加 Key' : '添加站点'}</Button></Space>
     </div>
     {error && <Alert type="error" showIcon title={error.message} />}
     {siteId > 0 && !site && !sites.isPending ? <Empty description="站点不存在或已移除" /> : <>

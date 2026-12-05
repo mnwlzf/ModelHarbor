@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"math"
@@ -418,6 +419,38 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 	problem(w, 404, "route_not_found", "路由不存在")
 }
 
+// inspectTokenBilling confirms the upstream billing mode of one key and stores it,
+// keeping the operator's concurrency limits. Shared by the single-key endpoint and
+// the site-wide manual sync.
+func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID int64) (domain.TokenGatewaySettings, error) {
+	site, account, _, key, err := s.Store.TokenCredential(ctx, tokenID)
+	if err != nil {
+		return domain.TokenGatewaySettings{}, err
+	}
+	if site.Platform != "sub2api" {
+		return domain.TokenGatewaySettings{}, errBillingUnsupported
+	}
+	var v domain.TokenGatewaySettings
+	err = s.Auth.Do(ctx, account.ID, func(managementSite domain.Site, credential string) error {
+		var inspectErr error
+		v, inspectErr = platform.InspectSub2APIBillingForSite(ctx, managementSite, credential, key, upstreamID)
+		return inspectErr
+	})
+	if err != nil {
+		return domain.TokenGatewaySettings{}, err
+	}
+	old, err := s.Store.TokenGatewaySettings(ctx, tokenID)
+	if err != nil {
+		return domain.TokenGatewaySettings{}, err
+	}
+	v.MaxAccountInflight = old.MaxAccountInflight
+	v.MaxKeyInflight = old.MaxKeyInflight
+	if err = s.Store.SetTokenGatewaySettings(ctx, tokenID, v); err != nil {
+		return domain.TokenGatewaySettings{}, err
+	}
+	return v, nil
+}
+
 func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {
@@ -429,34 +462,16 @@ func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	site, account, _, key, err := s.Store.TokenCredential(r.Context(), id)
-	if err != nil {
+	v, err := s.inspectTokenBilling(r.Context(), id, in.UpstreamID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
 		problem(w, 404, "key_not_found", "上游 Key 不存在")
 		return
-	}
-	if site.Platform != "sub2api" {
+	case errors.Is(err, errBillingUnsupported):
 		problem(w, 400, "unsupported_billing_inspection", "当前自动核验仅支持 Sub2API；New API 请手动确认")
 		return
-	}
-	var v domain.TokenGatewaySettings
-	err = s.Auth.Do(r.Context(), account.ID, func(managementSite domain.Site, credential string) error {
-		var inspectErr error
-		v, inspectErr = platform.InspectSub2APIBillingForSite(r.Context(), managementSite, credential, key, in.UpstreamID)
-		return inspectErr
-	})
-	if err != nil {
+	case err != nil:
 		problem(w, 502, "billing_inspection_failed", err.Error())
-		return
-	}
-	old, err := s.Store.TokenGatewaySettings(r.Context(), id)
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	v.MaxAccountInflight = old.MaxAccountInflight
-	v.MaxKeyInflight = old.MaxKeyInflight
-	if err = s.Store.SetTokenGatewaySettings(r.Context(), id, v); err != nil {
-		s.internal(w, err)
 		return
 	}
 	write(w, 200, v)

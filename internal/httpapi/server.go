@@ -86,6 +86,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /accounts/{id}/management", s.managementState)
 	admin.HandleFunc("PUT /accounts/{id}/management", s.managementState)
 	admin.HandleFunc("POST /accounts/{id}/sync", s.syncManagement)
+	admin.HandleFunc("POST /sites/{id}/sync", s.syncSite)
+	admin.HandleFunc("POST /sync", s.syncAll)
 	admin.HandleFunc("GET /accounts/{id}/tokens", s.accountTokens)
 	admin.HandleFunc("POST /accounts/{id}/tokens", s.createAccountToken)
 	admin.HandleFunc("GET /accounts/{id}/key-groups", s.accountKeyGroups)
