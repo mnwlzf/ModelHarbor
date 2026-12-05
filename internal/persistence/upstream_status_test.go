@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestUpstreamStatusFreshnessAndIndependentRestrictions(t *testing.T) {
@@ -15,13 +17,10 @@ func TestUpstreamStatusFreshnessAndIndependentRestrictions(t *testing.T) {
 	quota, used, balance := 2.0, 1.0, 10.0
 	group := int64(8)
 	base := domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: 7, Status: "active", Balance: &balance}, Groups: []domain.ManagementGroup{{ID: group, Status: "active", SubscriptionType: "standard"}}, Keys: []domain.ManagementKey{{ID: 17, Secret: "already-here", GroupID: &group, Status: "active", Quota: &quota, QuotaUsed: &used}}}
-	if err := s.SaveManagementSnapshot(ctx, account, base, access); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SaveManagementSnapshot(ctx, account, base, access)
+	require.NoError(t, err)
 	state, err := s.ManagementState(ctx, account)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	base = *state.Snapshot
 	cases := []struct {
 		name, reason string
@@ -50,9 +49,8 @@ func TestUpstreamStatusFreshnessAndIndependentRestrictions(t *testing.T) {
 			json.Unmarshal(raw, &snap)
 			tc.change(&snap)
 			raw, _ = json.Marshal(snap)
-			if _, err := s.DB.Exec(`UPDATE account_management SET snapshot=? WHERE account_id=?`, string(raw), account); err != nil {
-				t.Fatal(err)
-			}
+			_, err := s.DB.Exec(`UPDATE account_management SET snapshot=? WHERE account_id=?`, string(raw), account)
+			require.NoError(t, err)
 			reason, err := s.UpstreamStatusReason(ctx, token, now)
 			if err != nil || reason != tc.reason {
 				t.Fatal(reason, err, "want", tc.reason)

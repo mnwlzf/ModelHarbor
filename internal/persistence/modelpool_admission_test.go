@@ -5,6 +5,8 @@ import (
 	"modelharbor/internal/domain"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestModelProtocolAdmissionRequiresIsolatedSuccessfulProbe(t *testing.T) {
@@ -13,12 +15,10 @@ func TestModelProtocolAdmissionRequiresIsolatedSuccessfulProbe(t *testing.T) {
 	now := time.Now()
 	for _, token := range []int64{one, two} {
 		cfg := poolSetup(t, s, token, "chat")
-		if err := s.SetPoolConfig(ctx, token, cfg); err != nil {
-			t.Fatal(err)
-		}
-		if err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"good", "bad", "unprobed"}, now); err != nil {
-			t.Fatal(err)
-		}
+		err := s.SetPoolConfig(ctx, token, cfg)
+		require.NoError(t, err)
+		err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"good", "bad", "unprobed"}, now)
+		require.NoError(t, err)
 		m, err := s.ModelSetting(ctx, token, "good")
 		if err != nil || !m.Enabled {
 			t.Fatalf("catalog did not enable model: %+v %v", m, err)
@@ -40,9 +40,8 @@ func TestModelProtocolAdmissionRequiresIsolatedSuccessfulProbe(t *testing.T) {
 	ready(one, "good", "messages", "chat", false)
 	job := poolJob(t, s, one)
 	job.Model, job.Protocol = "bad", "chat"
-	if err := s.CommitPoolProbe(ctx, job, "failed", "upstream_auth_rejected", domain.Usage{}, now.Add(time.Second)); err != nil {
-		t.Fatal(err)
-	}
+	err := s.CommitPoolProbe(ctx, job, "failed", "upstream_auth_rejected", domain.Usage{}, now.Add(time.Second))
+	require.NoError(t, err)
 	ready(one, "bad", "chat", "chat", false)
 	ready(one, "good", "chat", "chat", true)
 	_, _, token, _, err := s.TokenCredential(ctx, one)
@@ -50,24 +49,18 @@ func TestModelProtocolAdmissionRequiresIsolatedSuccessfulProbe(t *testing.T) {
 		t.Fatalf("one failed model disabled key: %+v %v", token, err)
 	}
 	routes, err := s.Routes(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, r := range routes {
 		if r.Name == "bad" && len(r.Channels) > 0 {
 			t.Fatal("failed model retained in pool", r)
 		}
 	}
 	snapshot, err := s.ProtocolSnapshot(ctx, two)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.SaveProtocolEvidence(ctx, two, "good", "chat", "chat", "basic", "passed", "", "manual_probe", snapshot, now, time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	err = s.SaveProtocolEvidence(ctx, two, "good", "chat", "chat", "basic", "passed", "", "manual_probe", snapshot, now, time.Hour)
+	require.NoError(t, err)
 	ready(two, "good", "chat", "chat", true)
-	if err = s.SetTokenModelsEnabled(ctx, two, []string{"good"}, false); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetTokenModelsEnabled(ctx, two, []string{"good"}, false)
+	require.NoError(t, err)
 	ready(two, "good", "chat", "chat", false)
 }

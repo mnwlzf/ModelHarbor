@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 // attachSeedRequest stores a downstream request with the given attempts using
@@ -29,18 +31,15 @@ func attachSeedRequest(t *testing.T, s *Store, keyID int64, id string, attempts 
 		}
 	}
 	req := domain.ProxyRequest{ID: id, KeyID: keyID, RouteID: 1, Status: "running", StartedAt: started.Format(time.RFC3339Nano)}
-	if err := s.BeginProxyRequest(ctx, req); err != nil {
-		t.Fatal(err)
-	}
+	err := s.BeginProxyRequest(ctx, req)
+	require.NoError(t, err)
 	for i := range attempts {
-		if err := s.SaveAttempt(ctx, attempts[i]); err != nil {
-			t.Fatal(err)
-		}
+		err := s.SaveAttempt(ctx, attempts[i])
+		require.NoError(t, err)
 	}
 	req.Status, req.AttemptCount = "succeeded", len(attempts)
-	if err := s.FinishProxyRequest(ctx, req, 0, 0); err != nil {
-		t.Fatal(err)
-	}
+	err = s.FinishProxyRequest(ctx, req, 0, 0)
+	require.NoError(t, err)
 }
 
 // attachInsertBilling writes a billing_pending row in the shape the ledger
@@ -48,30 +47,24 @@ func attachSeedRequest(t *testing.T, s *Store, keyID int64, id string, attempts 
 func attachInsertBilling(t *testing.T, s *Store, requestID string, sequence int, account int64, status, day string, billing domain.UpstreamBilling) {
 	t.Helper()
 	var site int64
-	if err := s.DB.QueryRow(`SELECT site_id FROM accounts WHERE id=?`, account).Scan(&site); err != nil {
-		t.Fatal(err)
-	}
+	err := s.DB.QueryRow(`SELECT site_id FROM accounts WHERE id=?`, account).Scan(&site)
+	require.NoError(t, err)
 	raw, err := json.Marshal(billing)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var matchedAt int64
 	if at, err := time.Parse(time.RFC3339Nano, billing.MatchedAt); err == nil {
 		matchedAt = at.Unix()
 	}
-	if _, err = s.DB.Exec(`INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing,matched_at)
+	_, err = s.DB.Exec(`INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing,matched_at)
  VALUES(?,?,?,?,'https://example.test',?,?,?,?,?,?,?)`,
-		requestID, sequence, account, site, "client:"+requestID, "m", day, time.Now().Add(-time.Hour).Unix(), status, string(raw), matchedAt); err != nil {
-		t.Fatal(err)
-	}
+		requestID, sequence, account, site, "client:"+requestID, "m", day, time.Now().Add(-time.Hour).Unix(), status, string(raw), matchedAt)
+	require.NoError(t, err)
 }
 
 func attachDownstreamKey(t *testing.T, s *Store) int64 {
 	t.Helper()
 	key, _, err := s.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "attach", MaxRpm: 100, MaxInflight: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return key.ID
 }
 
@@ -83,9 +76,8 @@ func TestAttachBillingKeepsMatchedWithoutAmountOutOfPending(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()
 	seedIsolationRequest(t, s, account, token, "no-amount", 0)
-	if err := s.SeedBillingPending(ctx, now); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SeedBillingPending(ctx, now)
+	require.NoError(t, err)
 	tasks, err := s.DueBillingTasks(ctx, now.Add(2*time.Minute))
 	if err != nil || len(tasks) != 1 {
 		t.Fatalf("tasks=%+v err=%v", tasks, err)
@@ -93,20 +85,15 @@ func TestAttachBillingKeepsMatchedWithoutAmountOutOfPending(t *testing.T) {
 	// No ActualCostUSD and no QuotaUnits: the provider recorded the request but
 	// no amount, which matchBillingCache persists as matched/nil.
 	record := domain.Sub2APIUsageRecord{ID: 7, RequestID: "client:request-no-amount", Model: "m", CreatedAt: tasks[0].Day + "T00:00:02Z"}
-	if err = s.ApplyBillingPage(ctx, tasks[0], []domain.Sub2APIUsageRecord{record}, 1, now); err != nil {
-		t.Fatal(err)
-	}
+	err = s.ApplyBillingPage(ctx, tasks[0], []domain.Sub2APIUsageRecord{record}, 1, now)
+	require.NoError(t, err)
 	if b, err := s.AttemptBilling(ctx, "no-amount", 1); err != nil || b.Status != "matched" || b.ActualCostUSD != nil {
 		t.Fatalf("attempt=%+v err=%v", b, err)
 	}
 	detail, err := s.ProxyRequestDetail(ctx, "no-amount")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got := detail.Request.Billing
-	if got.Status == "pending" {
-		t.Fatalf("matched request with a missing amount fell back to pending: %+v", got)
-	}
+	require.NotEqualValues(t, "pending", got.Status, "matched request with a missing amount fell back to pending: %+v", got)
 	if got.Status != "matched" || got.ReconcileError != "amount_missing" || got.ActualCostUSD != nil {
 		t.Fatalf("billing=%+v", got)
 	}
@@ -122,9 +109,7 @@ func TestAttachBillingDoesNotClaimExplicitRejectionForUnsupportedPlatform(t *tes
 	otherToken := attachUnsupportedPlatform(t, s)
 	attachSeedRequest(t, s, key, "platform-unsupported", domain.ProxyAttempt{Sequence: 1, TokenID: otherToken, UpstreamModel: "m"})
 	detail, err := s.ProxyRequestDetail(ctx, "platform-unsupported")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got := detail.Attempts[0].Billing; got.Status != "not_applicable" || got.ReconcileError != "platform_ledger_not_supported" {
 		t.Fatalf("attempt=%+v", got)
 	}
@@ -136,13 +121,10 @@ func TestAttachBillingDoesNotClaimExplicitRejectionForUnsupportedPlatform(t *tes
 	// The stored rejection shape (billing.go seeder) still reads as explicit.
 	attachSeedRequest(t, s, key, "explicit-rejection", domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m",
 		UpstreamClientRequestID: "request-explicit-rejection", CostSource: "explicit_rejection"})
-	if err = s.SeedBillingPending(ctx, time.Now().UTC()); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SeedBillingPending(ctx, time.Now().UTC())
+	require.NoError(t, err)
 	detail, err = s.ProxyRequestDetail(ctx, "explicit-rejection")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got = detail.Request.Billing; got.Status != "not_applicable" || got.Source != "sub2api_usage_log" || got.CostSource != "explicit_rejection" {
 		t.Fatalf("rejection=%+v", got)
 	}
@@ -155,17 +137,11 @@ func attachUnsupportedPlatform(t *testing.T, s *Store) int64 {
 	t.Helper()
 	ctx := context.Background()
 	site, err := s.CreateSite(ctx, domain.Site{Name: "newapi", Platform: "new-api", BaseURL: "https://newapi.test", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := s.CreateAccount(ctx, domain.Account{SiteID: site, Name: "newapi-account", Enabled: true}, "management-newapi")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	token, err := s.CreateAccountToken(ctx, account, "newapi-key", "sk-newapi", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return token
 }
 
@@ -184,16 +160,12 @@ func TestAttachBillingDoesNotCertifyTotalAcrossUnsupportedPlatform(t *testing.T)
 	attachInsertBilling(t, s, "mixed-platform", 1, account, "matched", day,
 		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.5"), CostSource: "actual_cost"})
 	detail, err := s.ProxyRequestDetail(ctx, "mixed-platform")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got := detail.Attempts[1].Billing; got.Status != "not_applicable" || got.ReconcileError != "platform_ledger_not_supported" {
 		t.Fatalf("unsupported attempt=%+v", got)
 	}
 	got := detail.Request.Billing
-	if got.ActualCostUSD != nil {
-		t.Fatalf("partial amount certified as a complete total: %+v", got)
-	}
+	require.Nil(t, got.ActualCostUSD, "partial amount certified as a complete total: %+v", got)
 	if got.Status != "matched" || got.ReconcileError != "amount_missing" {
 		t.Fatalf("matched attempt with an unknown-cost sibling must stay matched/amount_missing: %+v", got)
 	}
@@ -217,19 +189,13 @@ func TestAttachBillingKeepsDerivedSourceWhenAmountIncomplete(t *testing.T) {
 	attachInsertBilling(t, s, "mixed-incomplete", 2, account, "matched", day,
 		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.25"), CostSource: "quota_derived"})
 	detail, err := s.ProxyRequestDetail(ctx, "mixed-incomplete")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got := detail.Request.Billing
-	if got.ActualCostUSD != nil {
-		t.Fatalf("incomplete request claimed a total: %+v", got)
-	}
+	require.Nil(t, got.ActualCostUSD, "incomplete request claimed a total: %+v", got)
 	if got.Status != "matched" || got.ReconcileError != "amount_missing" {
 		t.Fatalf("billing=%+v", got)
 	}
-	if got.CostSource != "quota_derived" {
-		t.Fatalf("derived source hidden in incomplete total: %+v", got)
-	}
+	require.EqualValues(t, "quota_derived", got.CostSource, "derived source hidden in incomplete total: %+v", got)
 }
 
 // Any derived amount makes the request total derived, even when other attempts
@@ -247,9 +213,7 @@ func TestAttachBillingPreservesDerivedCostSourceInMixedTotals(t *testing.T) {
 	attachInsertBilling(t, s, "mixed-source", 2, account, "matched", day,
 		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.25"), CostSource: "quota_derived"})
 	detail, err := s.ProxyRequestDetail(ctx, "mixed-source")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got := detail.Request.Billing
 	if got.Status != "matched" || got.CostSource != "quota_derived" {
 		t.Fatalf("billing=%+v", got)
@@ -274,9 +238,7 @@ func TestAttachBillingSumsFullyMatchedRequest(t *testing.T) {
 	attachInsertBilling(t, s, "all-matched", 2, account, "matched", day,
 		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.25"), CostSource: "actual_cost"})
 	detail, err := s.ProxyRequestDetail(ctx, "all-matched")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got := detail.Request.Billing
 	if got.Status != "matched" || got.CostSource != "actual_cost" {
 		t.Fatalf("billing=%+v", got)
@@ -301,16 +263,12 @@ func TestAttachBillingKeepsAllRejectionsNotApplicable(t *testing.T) {
 			domain.UpstreamBilling{Status: "not_applicable", ActualCostUSD: money("0"), CostSource: "explicit_rejection"})
 	}
 	detail, err := s.ProxyRequestDetail(ctx, "all-rejected")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got := detail.Request.Billing
 	if got.Status != "not_applicable" || got.Source != "sub2api_usage_log" || got.CostSource != "explicit_rejection" || got.ReconcileError != "" {
 		t.Fatalf("billing=%+v", got)
 	}
-	if got.ActualCostUSD != nil {
-		t.Fatalf("rejected request must not claim a total: %v", got.ActualCostUSD)
-	}
+	require.Nil(t, got.ActualCostUSD, "rejected request must not claim a total: %v", got.ActualCostUSD)
 }
 
 // An attempt that never reached the ledger must not outrank a genuinely
@@ -325,22 +283,15 @@ func TestAttachBillingReportsUnfinishedAttemptOverNotQueued(t *testing.T) {
 	attachInsertBilling(t, s, "not-queued-with-pending", 2, account, "pending", time.Now().UTC().Format("2006-01-02"),
 		domain.UpstreamBilling{Status: "pending", Source: "sub2api_usage_log"})
 	detail, err := s.ProxyRequestDetail(ctx, "not-queued-with-pending")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := detail.Attempts[0].Billing.Status; got != "not_queued" {
-		t.Fatalf("attempt status=%q", got)
-	}
-	if got := detail.Request.Billing.Status; got != "pending" {
-		t.Fatalf("pending attempt hidden by not_queued: %q", got)
-	}
+	require.NoError(t, err)
+	got := detail.Attempts[0].Billing.Status
+	require.EqualValues(t, "not_queued", got, "attempt status=%q", got)
+	got = detail.Request.Billing.Status
+	require.EqualValues(t, "pending", got, "pending attempt hidden by not_queued: %q", got)
 
 	attachSeedRequest(t, s, key, "only-not-queued", domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"})
 	detail, err = s.ProxyRequestDetail(ctx, "only-not-queued")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := detail.Request.Billing.Status; got != "not_queued" {
-		t.Fatalf("lone not_queued reported as %q", got)
-	}
+	require.NoError(t, err)
+	got = detail.Request.Billing.Status
+	require.EqualValues(t, "not_queued", got, "lone not_queued reported as %q", got)
 }

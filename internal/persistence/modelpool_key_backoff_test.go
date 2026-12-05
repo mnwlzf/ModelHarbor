@@ -7,15 +7,16 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 // keyBackoff reads the key-level pause a catalog failure installs.
 func keyBackoff(t *testing.T, s *Store, token int64) int64 {
 	t.Helper()
 	var until int64
-	if err := s.DB.QueryRow(`SELECT backoff_until FROM model_pool_config WHERE token_id=?`, token).Scan(&until); err != nil {
-		t.Fatal(err)
-	}
+	err := s.DB.QueryRow(`SELECT backoff_until FROM model_pool_config WHERE token_id=?`, token).Scan(&until)
+	require.NoError(t, err)
 	return until
 }
 
@@ -24,9 +25,8 @@ func poolBillingReady(t *testing.T, s *Store, token int64, now time.Time) {
 	t.Helper()
 	rate := 1.0
 	settings := domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(time.Hour).Format(time.RFC3339)}
-	if err := s.SetTokenGatewaySettings(context.Background(), token, settings); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SetTokenGatewaySettings(context.Background(), token, settings)
+	require.NoError(t, err)
 }
 
 // An unreadable catalog is the only failure that pauses a whole key: none of its
@@ -44,12 +44,10 @@ func TestCatalogFailureBacksOffKeyOnly(t *testing.T) {
 	if err != nil || !ok || job.Model != "" {
 		t.Fatalf("catalog visit not reserved: %+v ok=%v err=%v", job, ok, err)
 	}
-	if err = s.PoolWorkFailed(ctx, job, "catalog_unavailable", now); err != nil {
-		t.Fatal(err)
-	}
-	if until := keyBackoff(t, s, one); until < now.Add(10*time.Minute).Unix() {
-		t.Fatalf("catalog failure did not pause the key: %d", until)
-	}
+	err = s.PoolWorkFailed(ctx, job, "catalog_unavailable", now)
+	require.NoError(t, err)
+	until := keyBackoff(t, s, one)
+	require.False(t, until < now.Add(10*time.Minute).Unix(), "catalog failure did not pause the key: %d", until)
 	// The paused key hands out nothing, not even another catalog read, while the
 	// pause lasts.
 	if _, ok, err := s.ReservePoolWork(ctx, one, "http://example.com", now.Add(3*time.Minute)); err != nil || ok {
@@ -75,25 +73,20 @@ func TestModelRejectionDoesNotBackOffKey(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	poolSetup(t, s, token, "chat")
 	poolBillingReady(t, s, token, now)
-	if err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"a", "b"}, now); err != nil {
-		t.Fatal(err)
-	}
+	err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"a", "b"}, now)
+	require.NoError(t, err)
 	job := poolJob(t, s, token)
 	job.Model, job.Protocol = "a", "chat"
-	if err := s.CommitPoolProbe(ctx, job, "failed", "upstream_auth_rejected", domain.Usage{}, now); err != nil {
-		t.Fatal(err)
-	}
-	if until := keyBackoff(t, s, token); until != 0 {
-		t.Fatalf("rejected model paused the whole key: %d", until)
-	}
+	err = s.CommitPoolProbe(ctx, job, "failed", "upstream_auth_rejected", domain.Usage{}, now)
+	require.NoError(t, err)
+	until := keyBackoff(t, s, token)
+	require.EqualValues(t, 0, until, "rejected model paused the whole key: %d", until)
 	// The unrejected sibling is still planned instead of being parked with it.
 	next, ok, err := s.ReservePoolWork(ctx, token, "http://example.com", now.Add(2*time.Minute))
 	if err != nil || !ok {
 		t.Fatalf("key paused by one model rejection: ok=%v err=%v", ok, err)
 	}
-	if next.Model != "b" {
-		t.Fatalf("sibling model not planned: %+v", next)
-	}
+	require.EqualValues(t, "b", next.Model, "sibling model not planned: %+v", next)
 }
 
 // The transport-level variant of the same rejection must also stay off the key.
@@ -106,12 +99,10 @@ func TestKeyFailureWithoutCatalogKeepsHeadSchedule(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if err = s.PoolWorkFailed(ctx, job, "upstream_auth_rejected", now); err != nil {
-		t.Fatal(err)
-	}
-	if until := keyBackoff(t, s, token); until != 0 {
-		t.Fatalf("credential rejection paused the key instead of its refresh: %d", until)
-	}
+	err = s.PoolWorkFailed(ctx, job, "upstream_auth_rejected", now)
+	require.NoError(t, err)
+	until := keyBackoff(t, s, token)
+	require.EqualValues(t, 0, until, "credential rejection paused the key instead of its refresh: %d", until)
 	var next int64
 	if err = s.DB.QueryRowContext(ctx, `SELECT next_refresh FROM model_pool_config WHERE token_id=?`, token).Scan(&next); err != nil || next <= now.Unix() {
 		t.Fatalf("key refresh not pushed: %d %v", next, err)
@@ -129,27 +120,20 @@ func TestKeyBackoffIsClearedBySuccess(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if err = s.PoolWorkFailed(ctx, job, "catalog_invalid", now); err != nil {
-		t.Fatal(err)
-	}
-	if keyBackoff(t, s, token) <= now.Unix() {
-		t.Fatal("catalog_invalid did not pause the key")
-	}
-	if err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now); err != nil {
-		t.Fatal(err)
-	}
-	if until := keyBackoff(t, s, token); until != 0 {
-		t.Fatalf("catalog success kept the pause: %d", until)
-	}
+	err = s.PoolWorkFailed(ctx, job, "catalog_invalid", now)
+	require.NoError(t, err)
+	require.False(t, keyBackoff(t, s, token) <= now.Unix(), "catalog_invalid did not pause the key")
+	err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now)
+	require.NoError(t, err)
+	until := keyBackoff(t, s, token)
+	require.EqualValues(t, 0, until, "catalog success kept the pause: %d", until)
 	// A pause that is still running when a probe passes must be lifted too: the
 	// credential demonstrably serves.
-	if _, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET backoff_until=? WHERE token_id=?`, now.Add(time.Hour).Unix(), token); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET backoff_until=? WHERE token_id=?`, now.Add(time.Hour).Unix(), token)
+	require.NoError(t, err)
 	poolPass(t, s, token, "m", "chat", now)
-	if until := keyBackoff(t, s, token); until != 0 {
-		t.Fatalf("passing probe kept the pause: %d", until)
-	}
+	until = keyBackoff(t, s, token)
+	require.EqualValues(t, 0, until, "passing probe kept the pause: %d", until)
 }
 
 // An operator who asks for a fresh probe must not wait out the pause.
@@ -162,18 +146,13 @@ func TestManualResetClearsKeyBackoff(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if err = s.PoolWorkFailed(ctx, job, "catalog_unavailable", now); err != nil {
-		t.Fatal(err)
-	}
-	if keyBackoff(t, s, token) <= now.Unix() {
-		t.Fatal("catalog failure did not pause the key")
-	}
-	if _, err = s.ResetTokenProbes(ctx, token, now); err != nil {
-		t.Fatal(err)
-	}
-	if until := keyBackoff(t, s, token); until != 0 {
-		t.Fatalf("manual reset kept the pause: %d", until)
-	}
+	err = s.PoolWorkFailed(ctx, job, "catalog_unavailable", now)
+	require.NoError(t, err)
+	require.False(t, keyBackoff(t, s, token) <= now.Unix(), "catalog failure did not pause the key")
+	_, err = s.ResetTokenProbes(ctx, token, now)
+	require.NoError(t, err)
+	until := keyBackoff(t, s, token)
+	require.EqualValues(t, 0, until, "manual reset kept the pause: %d", until)
 }
 
 // A verified probe is not "ready" when the upstream status snapshot says the key
@@ -184,17 +163,14 @@ func TestPoolStatusReportsExpiredUpstreamStatus(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
 	poolSetup(t, s, token, "chat")
-	if err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now); err != nil {
-		t.Fatal(err)
-	}
+	err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now)
+	require.NoError(t, err)
 	poolPass(t, s, token, "m", "chat", now)
 	poolBillingReady(t, s, token, now)
 	state := func() (string, string) {
 		t.Helper()
 		status, err := s.PoolStatus(ctx, token)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		for _, p := range status.Probes {
 			if p.Model == "m" && p.Protocol == "chat" {
 				return p.RouteState, p.ErrorCode
@@ -203,25 +179,17 @@ func TestPoolStatusReportsExpiredUpstreamStatus(t *testing.T) {
 		t.Fatalf("probe missing from status: %+v", status.Probes)
 		return "", ""
 	}
-	if got, _ := state(); got != "ready" {
-		t.Fatalf("probe without an upstream snapshot shown as %q", got)
-	}
+	got, _ := state()
+	require.EqualValues(t, "ready", got, "probe without an upstream snapshot shown as %q", got)
 	snapshot, err := json.Marshal(domain.ManagementSnapshot{
 		Profile:  domain.ManagementProfile{ID: 77, Status: "active"},
 		SyncedAt: now.Add(-3 * time.Hour).UTC().Format(time.RFC3339Nano),
 		Source:   "sub2api-management",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,snapshot,settings) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot,settings=excluded.settings`, account, string(snapshot), `{"autoSync":false,"intervalMinutes":30,"notes":""}`); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,snapshot,settings) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot,settings=excluded.settings`, account, string(snapshot), `{"autoSync":false,"intervalMinutes":30,"notes":""}`)
+	require.NoError(t, err)
 	got, code := state()
-	if got == "ready" {
-		t.Fatal("stale upstream status shown as ready")
-	}
-	if code != "upstream_status_expired" {
-		t.Fatalf("blocking reason %q, want upstream_status_expired", code)
-	}
+	require.NotEqualValues(t, "ready", got, "stale upstream status shown as ready")
+	require.EqualValues(t, "upstream_status_expired", code, "blocking reason %q, want upstream_status_expired", code)
 }

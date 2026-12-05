@@ -3,6 +3,8 @@ package persistence
 import (
 	"context"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // "0 / 2 Key 可用" must count the keys that really carry the model. A key whose
@@ -12,24 +14,18 @@ func TestOverviewCountsOnlyKeysThatCarryTheModel(t *testing.T) {
 	s, _, account, one, two := modelStore(t)
 	ctx := context.Background()
 	for _, id := range []int64{one, two} {
-		if _, err := s.RefreshTokenModels(ctx, id, []string{"shared"}, true); err != nil {
-			t.Fatal(err)
-		}
+		_, err := s.RefreshTokenModels(ctx, id, []string{"shared"}, true)
+		require.NoError(t, err)
 	}
 	// A third key that offers a different model must not appear as a source.
 	third, err := s.CreateAccountToken(ctx, account, "three", "secret-3", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.RefreshTokenModels(ctx, third, []string{"other"}, true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = s.RefreshTokenModels(ctx, third, []string{"other"}, true)
+	require.NoError(t, err)
 	shared := func() *PoolModelSummary {
 		t.Helper()
 		v, err := s.ModelPoolOverview(ctx, 1, 20, "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		for i := range v.Models {
 			if v.Models[i].Name == "shared" {
 				return &v.Models[i]
@@ -44,9 +40,7 @@ func TestOverviewCountsOnlyKeysThatCarryTheModel(t *testing.T) {
 			if src.Holds != (src.Available && src.Enabled) {
 				t.Fatalf("holds flag disagrees with catalog state: %+v", src)
 			}
-			if src.TokenID == third {
-				t.Fatalf("key without the model listed as a source: %+v", src)
-			}
+			require.NotEqual(t, third, src.TokenID, "key without the model listed as a source: %+v", src)
 			out[src.TokenID] = src.Holds
 		}
 		return out
@@ -61,9 +55,8 @@ func TestOverviewCountsOnlyKeysThatCarryTheModel(t *testing.T) {
 
 	// The upstream catalog dropped the model for key one: it stays visible as an
 	// explanation, but it is no longer one of the keys that has the model.
-	if _, err = s.DB.ExecContext(ctx, `UPDATE token_models SET available=0 WHERE token_id=? AND name='shared'`, one); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE token_models SET available=0 WHERE token_id=? AND name='shared'`, one)
+	require.NoError(t, err)
 	m = shared()
 	if m.HolderSources != 1 || len(m.Sources) != 2 {
 		t.Fatalf("dropped model still counted as a holder: %+v", m)
@@ -71,14 +64,12 @@ func TestOverviewCountsOnlyKeysThatCarryTheModel(t *testing.T) {
 	if h := holds(m); h[one] || !h[two] {
 		t.Fatalf("wrong holder after catalog drop: %+v", h)
 	}
-	if _, err = s.DB.ExecContext(ctx, `UPDATE token_models SET available=1 WHERE token_id=? AND name='shared'`, one); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE token_models SET available=1 WHERE token_id=? AND name='shared'`, one)
+	require.NoError(t, err)
 
 	// Excluding the model on key two is also "this key does not offer it".
-	if err = s.SetTokenModelsEnabled(ctx, two, []string{"shared"}, false); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetTokenModelsEnabled(ctx, two, []string{"shared"}, false)
+	require.NoError(t, err)
 	m = shared()
 	if m.HolderSources != 1 || len(m.Sources) != 2 {
 		t.Fatalf("excluded key still counted as a holder: %+v", m)
@@ -99,62 +90,42 @@ func TestOverviewCountsOnlyKeysThatCarryTheModel(t *testing.T) {
 func TestOverviewHidesModelsNoKeyCanReach(t *testing.T) {
 	s, _, account, token, _ := modelStore(t)
 	ctx := context.Background()
-	if _, err := s.RefreshTokenModels(ctx, token, []string{"reachable", "unavailable", "disabled-model"}, true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE token_models SET available=0 WHERE token_id=? AND name='unavailable'`, token); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB.ExecContext(ctx, `UPDATE token_models SET manual_disabled=1,enabled=0 WHERE token_id=? AND name='disabled-model'`, token); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.RefreshTokenModels(ctx, token, []string{"reachable", "unavailable", "disabled-model"}, true)
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, `UPDATE token_models SET available=0 WHERE token_id=? AND name='unavailable'`, token)
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, `UPDATE token_models SET manual_disabled=1,enabled=0 WHERE token_id=? AND name='disabled-model'`, token)
+	require.NoError(t, err)
 	// A second key whose only model cannot be served because the key is disabled.
 	other, err := s.CreateAccountToken(ctx, account, "disabled-key", "secret-x", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.RefreshTokenModels(ctx, other, []string{"orphan-model"}, true); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ToggleAccountToken(ctx, other, false); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = s.RefreshTokenModels(ctx, other, []string{"orphan-model"}, true)
+	require.NoError(t, err)
+	err = s.ToggleAccountToken(ctx, other, false)
+	require.NoError(t, err)
 
 	overview, err := s.ModelPoolOverview(ctx, 1, 50, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	names := map[string]bool{}
 	for _, m := range overview.Models {
 		names[m.Name] = true
 	}
-	if !names["reachable"] {
-		t.Fatalf("reachable model hidden: %+v", names)
-	}
+	require.True(t, names["reachable"], "reachable model hidden: %+v", names)
 	for _, hidden := range []string{"unavailable", "disabled-model", "orphan-model"} {
-		if names[hidden] {
-			t.Fatalf("%s listed although no key can reach it: %+v", hidden, names)
-		}
+		require.False(t, names[hidden], "%s listed although no key can reach it: %+v", hidden, names)
 	}
-	if overview.Total != 1 {
-		t.Fatalf("total=%d, want 1", overview.Total)
-	}
+	require.EqualValues(t, 1, overview.Total, "total=%d, want 1", overview.Total)
 
 	// Re-enabling the key makes its model reachable again.
-	if err = s.ToggleAccountToken(ctx, other, true); err != nil {
-		t.Fatal(err)
-	}
+	err = s.ToggleAccountToken(ctx, other, true)
+	require.NoError(t, err)
 	overview, err = s.ModelPoolOverview(ctx, 1, 50, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	found := false
 	for _, m := range overview.Models {
 		if m.Name == "orphan-model" {
 			found = true
 		}
 	}
-	if !found {
-		t.Fatal("model did not return after its key was re-enabled")
-	}
+	require.True(t, found, "model did not return after its key was re-enabled")
 }

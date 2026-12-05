@@ -11,6 +11,8 @@ import (
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
+
+	"github.com/stretchr/testify/require"
 )
 
 // probeStateStore prepares one key whose basic probe already passed under a
@@ -24,22 +26,18 @@ func probeStateStore(t *testing.T, endpoints ...string) (*Store, int64, int64, t
 	for _, endpoint := range endpoints {
 		options.APIEndpoints = append(options.APIEndpoints, domain.APIEndpoint{URL: endpoint, Enabled: true})
 	}
-	if err := s.UpdateSiteConfiguration(ctx, site, "site", "http://example.com", options); err != nil {
-		t.Fatal(err)
-	}
+	err := s.UpdateSiteConfiguration(ctx, site, "site", "http://example.com", options)
+	require.NoError(t, err)
 	rate := 1.0
-	if err := s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(24 * time.Hour).Format(time.RFC3339)}); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(24 * time.Hour).Format(time.RFC3339)})
+	require.NoError(t, err)
 	cfg := poolSetup(t, s, token, "chat")
 	cfg.ProbeProfile, cfg.RefreshMinutes, cfg.ProbeDailyLimit, cfg.ProbeValidityHours = "coding", 1440, 50, 24
 	cfg.ProbeReasoning = true
-	if err := s.SetPoolConfig(ctx, token, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetPoolConfig(ctx, token, cfg)
+	require.NoError(t, err)
+	err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now)
+	require.NoError(t, err)
 	poolPass(t, s, token, "m", "chat", now)
 	return s, site, token, now
 }
@@ -61,33 +59,26 @@ func TestProbeToolTurnStaysOnTheEndpointThatProducedIt(t *testing.T) {
 	s, _, token, now := probeStateStore(t, "http://a.example.com", "http://b.example.com")
 	ctx := context.Background()
 	snapA, err := s.ProtocolSnapshotForBase(ctx, token, "http://a.example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	snapB, err := s.ProtocolSnapshotForBase(ctx, token, "http://b.example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	job := poolJob(t, s, token)
 	job.Model, job.Protocol, job.ClientProtocol, job.Feature = "m", "chat", "chat", "tools"
 	job.ProtocolSnapshot = snapA
 	turn := ProbeToolTurn{ID: "call-a", Name: "modelharbor_echo", Arguments: `{"value":"harbor-ok"}`}
-	if err = s.CommitCodingProbe(ctx, job, "passed", "", &turn, now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitCodingProbe(ctx, job, "passed", "", &turn, now.Add(time.Minute))
+	require.NoError(t, err)
 	var endpoint, base string
-	if err = s.DB.QueryRowContext(ctx, `SELECT endpoint,base_url FROM protocol_probe_turns WHERE token_id=?`, token).Scan(&endpoint, &base); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRowContext(ctx, `SELECT endpoint,base_url FROM protocol_probe_turns WHERE token_id=?`, token).Scan(&endpoint, &base)
+	require.NoError(t, err)
 	if endpoint != snapA.Endpoint || base != "http://a.example.com" {
 		t.Fatalf("turn not bound to its host: endpoint=%q base=%q", endpoint, base)
 	}
 	// A visit that rotated to the sibling endpoint must not reuse A's turn.
 	other := job
 	other.ProtocolSnapshot = snapB
-	if _, err = s.ProbeToolTurn(ctx, other, now.Add(2*time.Minute)); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("sibling endpoint reused the stored turn: %v", err)
-	}
+	_, err = s.ProbeToolTurn(ctx, other, now.Add(2*time.Minute))
+	require.True(t, errors.Is(err, sql.ErrNoRows), "sibling endpoint reused the stored turn: %v", err)
 	// The visit can be pinned back to the host that owns the chain.
 	pinned, err := s.ProbeToolTurnBase(ctx, job, now.Add(2*time.Minute))
 	if err != nil || pinned != "http://a.example.com" {
@@ -106,71 +97,53 @@ func TestStaleProbeTurnIsDiscardedAfterEndpointSwitch(t *testing.T) {
 	s, site, token, now := probeStateStore(t, "http://a.example.com", "http://b.example.com")
 	ctx := context.Background()
 	snapA, err := s.ProtocolSnapshotForBase(ctx, token, "http://a.example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	snapshot := s.mustSnapshot(t, ctx, token)
 	markAllBasicCapabilitiesPassed(t, s, token, snapshot, now)
 	start := poolJob(t, s, token)
 	start.Model, start.Protocol, start.ClientProtocol, start.Feature = "m", "chat", "chat", "reasoning_tools_start"
 	start.ProtocolSnapshot = snapA
 	turn := ProbeToolTurn{ID: "call-a", Name: "modelharbor_echo", Arguments: `{"value":"harbor-ok"}`, Reasoning: "think"}
-	if err = s.CommitCodingProbe(ctx, start, "passed", "", &turn, now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitCodingProbe(ctx, start, "passed", "", &turn, now.Add(time.Minute))
+	require.NoError(t, err)
 	pending := func(snapshot ProtocolSnapshot) bool {
 		t.Helper()
 		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer tx.Rollback()
 		ok, err := pendingReasoningToolsTurn(ctx, tx, token, start.SealedKey, snapshot.Endpoint, "m", "chat", "chat", now.Add(2*time.Minute))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
+		err = tx.Commit()
+		require.NoError(t, err)
 		return ok
 	}
-	if !pending(snapA) {
-		t.Fatal("a live chain was not recognised")
-	}
+	require.True(t, pending(snapA), "a live chain was not recognised")
 	// Edit the site so only the sibling host remains.
-	if err = s.UpdateSiteConfiguration(ctx, site, "site", "http://example.com", domain.SiteOptions{GlobalWeight: 1, APIEndpoints: []domain.APIEndpoint{{URL: "http://b.example.com", Enabled: true}}}); err != nil {
-		t.Fatal(err)
-	}
-	if pending(snapA) {
-		t.Fatal("turn of a removed endpoint still resumes")
-	}
+	err = s.UpdateSiteConfiguration(ctx, site, "site", "http://example.com", domain.SiteOptions{GlobalWeight: 1, APIEndpoints: []domain.APIEndpoint{{URL: "http://b.example.com", Enabled: true}}})
+	require.NoError(t, err)
+	require.False(t, pending(snapA), "turn of a removed endpoint still resumes")
 	var turns int
 	if err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=?`, token).Scan(&turns); err != nil || turns != 0 {
 		t.Fatalf("stale turn not invalidated: %d %v", turns, err)
 	}
 	// The edited site re-runs its discovery and capability checks from scratch.
-	if err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now.Add(3*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now.Add(3*time.Minute))
+	require.NoError(t, err)
 	poolPass(t, s, token, "m", "chat", now.Add(3*time.Minute))
 	fresh := s.mustSnapshot(t, ctx, token)
 	markAllBasicCapabilitiesPassed(t, s, token, fresh, now.Add(3*time.Minute))
-	if _, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=? WHERE token_id=?`, now.Add(time.Hour).Unix(), token); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=? WHERE token_id=?`, now.Add(time.Hour).Unix(), token)
+	require.NoError(t, err)
 	next, ok, err := s.ReservePoolWork(ctx, token, "http://example.com", now.Add(4*time.Minute))
 	if err != nil || !ok || next.Feature != "reasoning_tools_start" {
 		t.Fatalf("fresh chain not started: %+v ok=%v err=%v", next, ok, err)
 	}
 	snapB, err := s.ProtocolSnapshotForBase(ctx, token, "http://b.example.com")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	next.ProtocolSnapshot = snapB
 	turnB := ProbeToolTurn{ID: "call-b", Name: "modelharbor_echo", Arguments: `{"value":"harbor-ok"}`, Reasoning: "think"}
-	if err = s.CommitCodingProbe(ctx, next, "passed", "", &turnB, now.Add(5*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitCodingProbe(ctx, next, "passed", "", &turnB, now.Add(5*time.Minute))
+	require.NoError(t, err)
 	followUp, ok, err := s.ReservePoolWork(ctx, token, "http://example.com", now.Add(6*time.Minute))
 	if err != nil || !ok || followUp.Feature != "reasoning_tools" {
 		t.Fatalf("follow-up not resumed after the switch: %+v ok=%v err=%v", followUp, ok, err)
@@ -185,9 +158,7 @@ func TestStaleProbeTurnIsDiscardedAfterEndpointSwitch(t *testing.T) {
 func (s *Store) mustSnapshot(t *testing.T, ctx context.Context, token int64) ProtocolSnapshot {
 	t.Helper()
 	snapshot, err := s.ProtocolSnapshot(ctx, token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return snapshot
 }
 
@@ -198,53 +169,34 @@ func TestEvidenceConfigBackfillRunsOnOpen(t *testing.T) {
 	vault, _ := secure.New(make([]byte, 32))
 	path := filepath.Join(t.TempDir(), "legacy-evidence.db")
 	s, err := Open(path, vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx := context.Background()
 	site, err := s.CreateSite(ctx, domain.Site{Name: "legacy", Platform: "sub2api", BaseURL: "http://legacy.example.com", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := s.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	token, err := s.CreateAccountToken(ctx, account, "key", "secret", true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.RefreshTokenModels(ctx, token, []string{"m"}, true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = s.RefreshTokenModels(ctx, token, []string{"m"}, true)
+	require.NoError(t, err)
 	snapshot, err := s.ProtocolSnapshot(ctx, token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	now := time.Now().Truncate(time.Second)
-	if _, err = s.DB.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'',?)`, token, "m", "chat", "chat", "streaming", "passed", now.Unix(), now.Add(time.Hour).Unix(), "", "coding_probe", snapshot.Credential, snapshot.Endpoint, ProtocolEvidenceVersion); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'',?)`, token, "m", "chat", "chat", "streaming", "passed", now.Unix(), now.Add(time.Hour).Unix(), "", "coding_probe", snapshot.Credential, snapshot.Endpoint, ProtocolEvidenceVersion)
+	require.NoError(t, err)
 	// A store opened before this row existed already recorded the marker; drop it
 	// so the next Open performs the migration like an upgrade would.
-	if _, err = s.DB.ExecContext(ctx, `DELETE FROM schema_migrations WHERE name='protocol_evidence_config_v1'`); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.DB.Close(); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `DELETE FROM schema_migrations WHERE name='protocol_evidence_config_v1'`)
+	require.NoError(t, err)
+	err = s.DB.Close()
+	require.NoError(t, err)
 	s, err = Open(path, vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer s.DB.Close()
 	var config string
-	if err = s.DB.QueryRowContext(ctx, `SELECT config FROM protocol_evidence WHERE token_id=? AND feature='streaming'`, token).Scan(&config); err != nil {
-		t.Fatal(err)
-	}
-	if config != snapshot.Config {
-		t.Fatalf("startup migration did not backfill: %q", config)
-	}
+	err = s.DB.QueryRowContext(ctx, `SELECT config FROM protocol_evidence WHERE token_id=? AND feature='streaming'`, token).Scan(&config)
+	require.NoError(t, err)
+	require.Equal(t, snapshot.Config, config, "startup migration did not backfill: %q", config)
 }
 
 // Evidence written before config existed must be backfilled once. A row whose
@@ -255,37 +207,30 @@ func TestProtocolEvidenceConfigIsBackfilledOnce(t *testing.T) {
 	ctx := context.Background()
 	snapshot := s.mustSnapshot(t, ctx, token)
 	// One legacy row bound to the current host and one from a removed host.
-	if _, err := s.DB.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'',?)`, token, "m", "chat", "chat", "streaming", "passed", now.Unix(), now.Add(time.Hour).Unix(), "", "coding_probe", snapshot.Credential, snapshot.Endpoint, ProtocolEvidenceVersion); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'',?)`, token, "m", "chat", "chat", "tools", "passed", now.Unix(), now.Add(time.Hour).Unix(), "", "coding_probe", snapshot.Credential, "removed-endpoint", ProtocolEvidenceVersion); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'',?)`, token, "m", "chat", "chat", "streaming", "passed", now.Unix(), now.Add(time.Hour).Unix(), "", "coding_probe", snapshot.Credential, snapshot.Endpoint, ProtocolEvidenceVersion)
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'',?)`, token, "m", "chat", "chat", "tools", "passed", now.Unix(), now.Add(time.Hour).Unix(), "", "coding_probe", snapshot.Credential, "removed-endpoint", ProtocolEvidenceVersion)
+	require.NoError(t, err)
 	// Simulate the upgrade: the one-time marker is not there yet.
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM schema_migrations WHERE name='protocol_evidence_config_v1'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.migrateProtocolEvidenceConfig(); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `DELETE FROM schema_migrations WHERE name='protocol_evidence_config_v1'`)
+	require.NoError(t, err)
+	err = s.migrateProtocolEvidenceConfig()
+	require.NoError(t, err)
 	var config, status string
 	var valid int64
-	if err := s.DB.QueryRowContext(ctx, `SELECT config,status,valid_until FROM protocol_evidence WHERE token_id=? AND feature='streaming'`, token).Scan(&config, &status, &valid); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRowContext(ctx, `SELECT config,status,valid_until FROM protocol_evidence WHERE token_id=? AND feature='streaming'`, token).Scan(&config, &status, &valid)
+	require.NoError(t, err)
 	if config != snapshot.Config || status != "passed" || valid == 0 {
 		t.Fatalf("backfillable row not repaired: config=%q status=%q valid=%d", config, status, valid)
 	}
-	if err := s.DB.QueryRowContext(ctx, `SELECT config,status,valid_until FROM protocol_evidence WHERE token_id=? AND feature='tools'`, token).Scan(&config, &status, &valid); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRowContext(ctx, `SELECT config,status,valid_until FROM protocol_evidence WHERE token_id=? AND feature='tools'`, token).Scan(&config, &status, &valid)
+	require.NoError(t, err)
 	if status != "unverified" || valid != 0 {
 		t.Fatalf("unresolvable row kept its pass: config=%q status=%q valid=%d", config, status, valid)
 	}
 	// A second run must be a no-op: the migration is recorded once.
-	if err := s.migrateProtocolEvidenceConfig(); err != nil {
-		t.Fatal(err)
-	}
+	err = s.migrateProtocolEvidenceConfig()
+	require.NoError(t, err)
 	if err := s.DB.QueryRowContext(ctx, `SELECT config FROM protocol_evidence WHERE token_id=? AND feature='streaming'`, token).Scan(&config); err != nil || config != snapshot.Config {
 		t.Fatalf("second run changed the repaired row: %q %v", config, err)
 	}
@@ -305,36 +250,27 @@ func TestAttemptEligibilityRechecksCapabilityEvidence(t *testing.T) {
 	route := routes[0]
 	channelID := route.Channels[0].ID
 	key, _, err := s.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "probe-state"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	request := domain.ProxyRequest{ID: "probe-state-request", KeyID: key.ID, KeyName: "probe-state", RouteID: route.ID, Model: "public", Protocol: "chat", Stream: true, Status: "running", StartedAt: now.Format(time.RFC3339Nano)}
-	if err = s.BeginProxyRequest(ctx, request); err != nil {
-		t.Fatal(err)
-	}
+	err = s.BeginProxyRequest(ctx, request)
+	require.NoError(t, err)
 	request.AttemptCount = 1
 	attempt := domain.ProxyAttempt{RequestID: request.ID, Sequence: 1, SiteID: site, AccountID: route.Channels[0].AccountID, TokenID: token, ChannelID: channelID, UpstreamModel: "m", Protocol: "chat", UpstreamProtocol: "chat", Status: "running", Decision: domain.GatewayDecision{RequiredCapabilities: []string{"basic", "streaming"}}}
-	if err = s.RecordAttemptStart(ctx, request, attempt, 0); !errors.Is(err, ErrAttemptStale) {
-		t.Fatalf("missing capability evidence admitted: %v", err)
-	}
-	if err = s.SaveProtocolEvidence(ctx, token, "m", "chat", "chat", "streaming", "passed", "", "coding_probe", snapshot, now, time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	err = s.RecordAttemptStart(ctx, request, attempt, 0)
+	require.True(t, errors.Is(err, ErrAttemptStale), "missing capability evidence admitted: %v", err)
+	err = s.SaveProtocolEvidence(ctx, token, "m", "chat", "chat", "streaming", "passed", "", "coding_probe", snapshot, now, time.Hour)
+	require.NoError(t, err)
 	// An expired cooldown is a "recovery pending" scheduling reason, not a gate:
 	// the admitted candidate must still be recorded.
-	if err = s.SetCooldown(ctx, "channel:"+strconv.FormatInt(channelID, 10), "upstream_temporary_failure", now.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.RecordAttemptStart(ctx, request, attempt, 0); err != nil {
-		t.Fatalf("expired cooldown rejected the admitted attempt: %v", err)
-	}
+	err = s.SetCooldown(ctx, "channel:"+strconv.FormatInt(channelID, 10), "upstream_temporary_failure", now.Add(-time.Minute))
+	require.NoError(t, err)
+	err = s.RecordAttemptStart(ctx, request, attempt, 0)
+	require.NoError(t, err, "expired cooldown rejected the admitted attempt: %v", err)
 	// A still-running cooldown must reject it.
 	request.AttemptCount = 2
 	attempt.Sequence = 2
-	if err = s.SetCooldown(ctx, "channel:"+strconv.FormatInt(channelID, 10), "upstream_temporary_failure", now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.RecordAttemptStart(ctx, request, attempt, 0); !errors.Is(err, ErrAttemptStale) {
-		t.Fatalf("live cooldown admitted: %v", err)
-	}
+	err = s.SetCooldown(ctx, "channel:"+strconv.FormatInt(channelID, 10), "upstream_temporary_failure", now.Add(time.Minute))
+	require.NoError(t, err)
+	err = s.RecordAttemptStart(ctx, request, attempt, 0)
+	require.True(t, errors.Is(err, ErrAttemptStale), "live cooldown admitted: %v", err)
 }

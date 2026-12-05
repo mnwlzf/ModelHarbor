@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 // The model pool page must never list a model that no key can serve: a stale
@@ -13,42 +15,27 @@ import (
 func TestOverviewHidesStaleRoutesAndNonTextModels(t *testing.T) {
 	s, _, _, token, _ := modelStore(t)
 	ctx := context.Background()
-	if _, err := s.RefreshTokenModels(ctx, token, []string{"normal-model", "stale-model", "gpt-image-2"}, true); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.RefreshTokenModels(ctx, token, []string{"normal-model", "stale-model", "gpt-image-2"}, true)
+	require.NoError(t, err)
 	// A route survives its catalog row: the model is no longer held by any key.
-	if _, err := s.CreateRoute(ctx, domain.Route{Name: "stale-model", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: "stale-model"}}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM token_models WHERE token_id=? AND name='stale-model'`, token); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.CreateRoute(ctx, domain.Route{Name: "stale-model", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: "stale-model"}}})
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, `DELETE FROM token_models WHERE token_id=? AND name='stale-model'`, token)
+	require.NoError(t, err)
 
 	overview, err := s.ModelPoolOverview(ctx, 1, 50, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	names := map[string]bool{}
 	for _, m := range overview.Models {
 		names[m.Name] = true
 	}
-	if !names["normal-model"] {
-		t.Fatalf("servable model hidden: %+v", names)
-	}
-	if names["stale-model"] {
-		t.Fatalf("stale route listed with no holder: %+v", names)
-	}
-	if names["gpt-image-2"] {
-		t.Fatalf("non-text model listed: %+v", names)
-	}
-	if overview.Total != 1 {
-		t.Fatalf("total=%d, want 1 (%+v)", overview.Total, names)
-	}
+	require.True(t, names["normal-model"], "servable model hidden: %+v", names)
+	require.False(t, names["stale-model"], "stale route listed with no holder: %+v", names)
+	require.False(t, names["gpt-image-2"], "non-text model listed: %+v", names)
+	require.EqualValues(t, 1, overview.Total, "total=%d, want 1 (%+v)", overview.Total, names)
 	// The routing page uses the same reachability set.
 	reachable, err := s.ReachableModels(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if !reachable["normal-model"] || reachable["stale-model"] || reachable["gpt-image-2"] {
 		t.Fatalf("reachable set wrong: %+v", reachable)
 	}

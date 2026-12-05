@@ -10,6 +10,8 @@ import (
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
+
+	"github.com/stretchr/testify/require"
 )
 
 type consumptionSeed struct {
@@ -31,50 +33,35 @@ func consumptionStore(t *testing.T) (*Store, int64, int64, int64, int64) {
 	t.Helper()
 	vault, _ := secure.New(make([]byte, 32))
 	store, err := Open(filepath.Join(t.TempDir(), "consumption.db"), vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { store.DB.Close() })
 	ctx := context.Background()
 	site, err := store.CreateSite(ctx, domain.Site{Name: "sub", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "acct", Enabled: true}, "management")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	token, err := store.CreateAccountToken(ctx, account, "upstream key", "sk-upstream", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	key, _, err := store.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "client key"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return store, site, account, token, key.ID
 }
 
 func seedConsumption(t *testing.T, s *Store, v consumptionSeed) {
 	t.Helper()
-	if _, err := s.DB.Exec(`INSERT OR IGNORE INTO proxy_requests(id,key_id,route_id,started_at,status,data) VALUES(?,?,0,?,'succeeded','{}')`,
-		v.requestID, v.keyID, v.day+"T00:00:00Z"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB.Exec(`INSERT INTO proxy_attempts(request_id,sequence,token_id,channel_id,status,data) VALUES(?,?,?,0,'succeeded','{}')`,
-		v.requestID, v.sequence, v.tokenID); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.DB.Exec(`INSERT OR IGNORE INTO proxy_requests(id,key_id,route_id,started_at,status,data) VALUES(?,?,0,?,'succeeded','{}')`,
+		v.requestID, v.keyID, v.day+"T00:00:00Z")
+	require.NoError(t, err)
+	_, err = s.DB.Exec(`INSERT INTO proxy_attempts(request_id,sequence,token_id,channel_id,status,data) VALUES(?,?,?,0,'succeeded','{}')`,
+		v.requestID, v.sequence, v.tokenID)
+	require.NoError(t, err)
 	raw, err := json.Marshal(v.billing)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	upstream := "client:" + v.requestID
-	if _, err = s.DB.Exec(`INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing,matched_at)
+	_, err = s.DB.Exec(`INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing,matched_at)
  VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-		v.requestID, v.sequence, v.accountID, v.siteID, "https://example.test", upstream, v.model, v.day, v.queuedAt, v.status, string(raw), v.matchedAt); err != nil {
-		t.Fatal(err)
-	}
+		v.requestID, v.sequence, v.accountID, v.siteID, "https://example.test", upstream, v.model, v.day, v.queuedAt, v.status, string(raw), v.matchedAt)
+	require.NoError(t, err)
 }
 
 func money(v string) *string { return &v }
@@ -112,9 +99,7 @@ func TestConsumptionReportSumsProviderAmountsExactly(t *testing.T) {
 	seedConsumption(t, s, rejected)
 
 	report, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-12-01", End: "2026-12-02"}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if report.Totals.ActualUSD == nil || *report.Totals.ActualUSD != "0.0002703968" {
 		t.Fatalf("actual=%v", report.Totals.ActualUSD)
 	}
@@ -158,9 +143,7 @@ func TestConsumptionReportKeepsUnknownAmountsEmpty(t *testing.T) {
 		keyID: key, tokenID: token, accountID: account, siteID: site}
 	seedConsumption(t, s, seed)
 	report, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-12-03", End: "2026-12-04"}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if report.Totals.ActualUSD != nil || report.Totals.ListedUSD != nil || report.Totals.Matched != 0 {
 		t.Fatalf("totals must stay unknown: %+v", report.Totals)
 	}
@@ -179,17 +162,11 @@ func TestConsumptionReportFiltersByOwnership(t *testing.T) {
 	s, site, account, token, key := consumptionStore(t)
 	ctx := context.Background()
 	otherAccount, err := s.CreateAccount(ctx, domain.Account{SiteID: site, Name: "other", Enabled: true}, "management-2")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	otherToken, err := s.CreateAccountToken(ctx, otherAccount, "other key", "sk-other", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	otherKey, _, err := s.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "other client"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	for _, seed := range []consumptionSeed{
 		{requestID: "r1", sequence: 1, model: "gpt-a", day: "2026-12-02", status: "matched", matchedAt: now.Unix(),
@@ -205,9 +182,7 @@ func TestConsumptionReportFiltersByOwnership(t *testing.T) {
 		{Start: "2026-12-01", End: "2026-12-03", KeyID: otherKey.ID},
 	} {
 		report, err := s.ConsumptionReport(ctx, filter, now)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if report.Totals.ActualUSD == nil || *report.Totals.ActualUSD != "2" || report.Totals.Matched != 1 {
 			t.Fatalf("filter=%+v totals=%+v", filter, report.Totals)
 		}
@@ -231,9 +206,7 @@ func TestConsumptionRecordsPaginateAndOrder(t *testing.T) {
 			keyID:   key, tokenID: token, accountID: account, siteID: site})
 	}
 	page, err := s.ConsumptionRecords(context.Background(), ConsumptionFilter{Start: "2026-12-01", End: "2026-12-03"}, now, 1, 2)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if page.Total != 3 || len(page.Items) != 2 || page.Items[0].Day != "2026-12-03" {
 		t.Fatalf("page=%+v", page)
 	}
@@ -257,37 +230,24 @@ func TestConsumptionFreshnessReportsCollectionState(t *testing.T) {
 		status: "pending", queuedAt: now.Add(-30 * time.Minute).Unix(),
 		billing: domain.UpstreamBilling{Status: "pending"},
 		keyID:   key, tokenID: token, accountID: account, siteID: site})
-	if _, err := s.DB.Exec(`INSERT INTO billing_tasks(account_id,model,day,next_at,last_at,active_until) VALUES(?,'gpt','2026-12-04',?,?,?)`,
-		account, now.Add(3*time.Minute).Unix(), now.Add(-time.Minute).Unix(), now.Add(time.Hour).Unix()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB.Exec(`INSERT INTO billing_gates(scope,cooldown,paused,last_error) VALUES(?,0,1,'upstream_unauthorized')`, "account:"+strconv.FormatInt(account, 10)); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.DB.Exec(`INSERT INTO billing_tasks(account_id,model,day,next_at,last_at,active_until) VALUES(?,'gpt','2026-12-04',?,?,?)`,
+		account, now.Add(3*time.Minute).Unix(), now.Add(-time.Minute).Unix(), now.Add(time.Hour).Unix())
+	require.NoError(t, err)
+	_, err = s.DB.Exec(`INSERT INTO billing_gates(scope,cooldown,paused,last_error) VALUES(?,0,1,'upstream_unauthorized')`, "account:"+strconv.FormatInt(account, 10))
+	require.NoError(t, err)
 	// A gate left behind by a deleted account must not look like an active pause.
-	if _, err := s.DB.Exec(`INSERT INTO billing_gates(scope,cooldown,paused,last_error) VALUES('account:9999',0,1,'account_deleted')`); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.Exec(`INSERT INTO billing_gates(scope,cooldown,paused,last_error) VALUES('account:9999',0,1,'account_deleted')`)
+	require.NoError(t, err)
 	report, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-12-04", End: "2026-12-04"}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	f := report.Freshness
 	if f.Pending != 1 || f.PausedAccounts != 1 || f.TargetSeconds != ConsumptionTargetSeconds {
 		t.Fatalf("freshness=%+v", f)
 	}
-	if f.LastMatchedAt != now.Add(-90*time.Second).UTC().Format(time.RFC3339) {
-		t.Fatalf("lastMatched=%q", f.LastMatchedAt)
-	}
-	if f.OldestPendingAt != now.Add(-30*time.Minute).UTC().Format(time.RFC3339) {
-		t.Fatalf("oldest=%q", f.OldestPendingAt)
-	}
-	if f.NextAttemptAt != now.Add(3*time.Minute).UTC().Format(time.RFC3339) {
-		t.Fatalf("next=%q", f.NextAttemptAt)
-	}
-	if f.LastCollectionAt == "" {
-		t.Fatal("collection heartbeat missing")
-	}
+	require.Equal(t, now.Add(-90*time.Second).UTC().Format(time.RFC3339), f.LastMatchedAt, "lastMatched=%q", f.LastMatchedAt)
+	require.Equal(t, now.Add(-30*time.Minute).UTC().Format(time.RFC3339), f.OldestPendingAt, "oldest=%q", f.OldestPendingAt)
+	require.Equal(t, now.Add(3*time.Minute).UTC().Format(time.RFC3339), f.NextAttemptAt, "next=%q", f.NextAttemptAt)
+	require.NotEqualValues(t, "", f.LastCollectionAt, "collection heartbeat missing")
 }
 
 func TestConsumptionWindowValidation(t *testing.T) {
@@ -300,22 +260,18 @@ func TestConsumptionWindowValidation(t *testing.T) {
 		{Start: "not-a-day", End: "2026-12-04"},
 		{Start: "2026-11-01", End: "2026-12-04"},
 	} {
-		if _, err := s.ConsumptionReport(context.Background(), filter, now); err == nil {
-			t.Fatalf("expected rejection for %+v", filter)
-		}
+		_, err := s.ConsumptionReport(context.Background(), filter, now)
+		require.Error(t, err, "expected rejection for %+v", filter)
 	}
 	// One day of clock/timezone skew is tolerated and clamped to the server day,
 	// so a client that already rolled over does not lose the whole page.
 	report, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-12-05", End: "2026-12-05"}, now)
-	if err != nil {
-		t.Fatalf("one-day client skew rejected: %v", err)
-	}
+	require.NoError(t, err, "one-day client skew rejected: %v", err)
 	if report.Window.Start != "2026-12-04" || report.Window.End != "2026-12-04" {
 		t.Fatalf("skewed window not clamped to the server day: %+v", report.Window)
 	}
-	if _, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-11-04", End: "2026-12-04"}, now); err != nil {
-		t.Fatalf("31 day window rejected: %v", err)
-	}
+	_, err = s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-11-04", End: "2026-12-04"}, now)
+	require.NoError(t, err, "31 day window rejected: %v", err)
 }
 
 func TestConsumptionMigrationBackfillsMatchedTime(t *testing.T) {
@@ -325,23 +281,17 @@ func TestConsumptionMigrationBackfillsMatchedTime(t *testing.T) {
 		status: "matched", matchedAt: 0,
 		billing: domain.UpstreamBilling{Status: "matched", ActualCostUSD: money("0.5"), MatchedAt: now.Add(-time.Hour).UTC().Format(time.RFC3339Nano)},
 		keyID:   key, tokenID: token, accountID: account, siteID: site})
-	if _, err := s.DB.Exec(`DELETE FROM schema_migrations WHERE name='consumption_matched_at_v1'`); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.migrateConsumption(); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.DB.Exec(`DELETE FROM schema_migrations WHERE name='consumption_matched_at_v1'`)
+	require.NoError(t, err)
+	err = s.migrateConsumption()
+	require.NoError(t, err)
 	var matched int64
-	if err := s.DB.QueryRow(`SELECT matched_at FROM billing_pending WHERE request_id='r1'`).Scan(&matched); err != nil {
-		t.Fatal(err)
-	}
-	if matched != now.Add(-time.Hour).Unix() {
-		t.Fatalf("matched_at=%d", matched)
-	}
+	err = s.DB.QueryRow(`SELECT matched_at FROM billing_pending WHERE request_id='r1'`).Scan(&matched)
+	require.NoError(t, err)
+	require.Equal(t, now.Add(-time.Hour).Unix(), matched, "matched_at=%d", matched)
 	// A second run must not rewrite the value or re-run the backfill.
-	if err := s.migrateConsumption(); err != nil {
-		t.Fatal(err)
-	}
+	err = s.migrateConsumption()
+	require.NoError(t, err)
 	var again int64
 	if err := s.DB.QueryRow(`SELECT matched_at FROM billing_pending WHERE request_id='r1'`).Scan(&again); err != nil || again != matched {
 		t.Fatalf("matched_at changed: %d %v", again, err)

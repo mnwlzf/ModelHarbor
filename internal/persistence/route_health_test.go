@@ -9,15 +9,15 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCooldownResetCASIsolationAuditAndRollback(t *testing.T) {
 	s, _, account, key, other := modelStore(t)
 	ctx := context.Background()
 	id, err := s.CreateRoute(ctx, domain.Route{Name: "health", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: key, UpstreamModel: "a"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	r := currentRoute(t, s, id)
 	channel := r.Channels[0].ID
 	until := time.Now().Add(time.Hour).UTC()
@@ -26,44 +26,33 @@ func TestCooldownResetCASIsolationAuditAndRollback(t *testing.T) {
 		return domain.GatewayCooldown{Scope: scope, Until: until.Format(time.RFC3339Nano), Reason: "upstream_rate_limited"}
 	}
 	for _, scope := range scopes {
-		if err = s.SetCooldown(ctx, scope, "upstream_rate_limited", until); err != nil {
-			t.Fatal(err)
-		}
+		err = s.SetCooldown(ctx, scope, "upstream_rate_limited", until)
+		require.NoError(t, err)
 	}
-	if err = s.SetCooldown(ctx, fmt.Sprintf("token:%d", other), "unrelated", until); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.DB.Exec(`INSERT INTO billing_gates(scope,next_at,cooldown,paused) VALUES('origin:test',123,456,1)`); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ResetRouteCooldown(ctx, id, r.Version, channel, expected(fmt.Sprintf("token:%d", other))); !errors.Is(err, ErrRouteChannel) {
-		t.Fatal("unrelated scope reset", err)
-	}
-	if err = s.ResetRouteCooldown(ctx, id, r.Version+1, channel, expected(scopes[0])); !errors.Is(err, ErrRouteConflict) {
-		t.Fatal("stale route reset", err)
-	}
-	if err = s.ResetRouteCooldown(ctx, id, r.Version, channel+999, expected(scopes[0])); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal("unrelated candidate reset", err)
-	}
-	if _, err = s.DB.Exec(`CREATE TRIGGER fail_reset_audit BEFORE INSERT ON gateway_cooldown_resets BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ResetRouteCooldown(ctx, id, r.Version, channel, expected(scopes[0])); err == nil {
-		t.Fatal("audit failure accepted")
-	}
+	err = s.SetCooldown(ctx, fmt.Sprintf("token:%d", other), "unrelated", until)
+	require.NoError(t, err)
+	_, err = s.DB.Exec(`INSERT INTO billing_gates(scope,next_at,cooldown,paused) VALUES('origin:test',123,456,1)`)
+	require.NoError(t, err)
+	err = s.ResetRouteCooldown(ctx, id, r.Version, channel, expected(fmt.Sprintf("token:%d", other)))
+	require.True(t, errors.Is(err, ErrRouteChannel), "unrelated scope reset", err)
+	err = s.ResetRouteCooldown(ctx, id, r.Version+1, channel, expected(scopes[0]))
+	require.True(t, errors.Is(err, ErrRouteConflict), "stale route reset", err)
+	err = s.ResetRouteCooldown(ctx, id, r.Version, channel+999, expected(scopes[0]))
+	require.True(t, errors.Is(err, sql.ErrNoRows), "unrelated candidate reset", err)
+	_, err = s.DB.Exec(`CREATE TRIGGER fail_reset_audit BEFORE INSERT ON gateway_cooldown_resets BEGIN SELECT RAISE(ABORT,'audit unavailable'); END`)
+	require.NoError(t, err)
+	err = s.ResetRouteCooldown(ctx, id, r.Version, channel, expected(scopes[0]))
+	require.Error(t, err, "audit failure accepted")
 	if got, _, err := s.Cooldown(ctx, scopes[0]); err != nil || got == "" {
 		t.Fatal("audit failure deleted cooldown", err)
 	}
-	if _, err = s.DB.Exec(`DROP TRIGGER fail_reset_audit`); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.Exec(`DROP TRIGGER fail_reset_audit`)
+	require.NoError(t, err)
 	// A concurrent extension after the page read invalidates the displayed value.
-	if err = s.SetCooldown(ctx, scopes[0], "new_failure", until.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ResetRouteCooldown(ctx, id, r.Version, channel, expected(scopes[0])); !errors.Is(err, ErrCooldownConflict) {
-		t.Fatal("old display cleared newer failure", err)
-	}
+	err = s.SetCooldown(ctx, scopes[0], "new_failure", until.Add(time.Minute))
+	require.NoError(t, err)
+	err = s.ResetRouteCooldown(ctx, id, r.Version, channel, expected(scopes[0]))
+	require.True(t, errors.Is(err, ErrCooldownConflict), "old display cleared newer failure", err)
 	// Parallel clicks can clear the exact observed item only once.
 	start := make(chan struct{})
 	results := make(chan error, 2)
@@ -105,21 +94,14 @@ func TestCooldownResetCASIsolationAuditAndRollback(t *testing.T) {
 	if err = s.DB.QueryRow(`SELECT COUNT(*) FROM billing_gates WHERE scope='origin:test' AND next_at=123 AND cooldown=456 AND paused=1`).Scan(&gates); err != nil || gates != 1 {
 		t.Fatal("reset billing defenses", err)
 	}
-	if currentRoute(t, s, id).Version != r.Version {
-		t.Fatal("operational reset changed route config")
-	}
+	require.Equal(t, r.Version, currentRoute(t, s, id).Version, "operational reset changed route config")
 	otherRoute, err := s.CreateRoute(ctx, domain.Route{Name: "shared", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: key, UpstreamModel: "a"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	shared := currentRoute(t, s, otherRoute)
 	untilText, reason, err := s.Cooldown(ctx, scopes[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ResetRouteCooldown(ctx, shared.ID, shared.Version, shared.Channels[0].ID, domain.GatewayCooldown{Scope: scopes[0], Until: untilText, Reason: reason}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	err = s.ResetRouteCooldown(ctx, shared.ID, shared.Version, shared.Channels[0].ID, domain.GatewayCooldown{Scope: scopes[0], Until: untilText, Reason: reason})
+	require.NoError(t, err)
 	if got, _, err := s.Cooldown(ctx, scopes[0]); err != nil || got != "" {
 		t.Fatal("shared account scope not cleared", got, err)
 	}
@@ -127,44 +109,34 @@ func TestCooldownResetCASIsolationAuditAndRollback(t *testing.T) {
 	if err != nil || len(sharedAudit) != 1 || sharedAudit[0].Scope != scopes[0] {
 		t.Fatal("shared-scope action missing audit", sharedAudit, err)
 	}
-	if err = s.ChangeRouteState(ctx, id, r.Version, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ResetRouteCooldown(ctx, id, r.Version, channel, expected(scopes[2])); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatal("archived route reset", err)
-	}
+	err = s.ChangeRouteState(ctx, id, r.Version, nil)
+	require.NoError(t, err)
+	err = s.ResetRouteCooldown(ctx, id, r.Version, channel, expected(scopes[2]))
+	require.True(t, errors.Is(err, sql.ErrNoRows), "archived route reset", err)
 }
 
 func TestCooldownCannotBeShortenedAndExpiredCannotBeReset(t *testing.T) {
 	s, _, _, key, _ := modelStore(t)
 	ctx := context.Background()
 	id, err := s.CreateRoute(ctx, domain.Route{Name: "health", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: key, UpstreamModel: "a"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	r := currentRoute(t, s, id)
 	scope := fmt.Sprintf("channel:%d", r.Channels[0].ID)
 	until := time.Now().UTC().Truncate(time.Second).Add(time.Hour)
-	if err = s.SetCooldown(ctx, scope, "long", until); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.SetCooldown(ctx, scope, "short", until.Add(-time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetCooldown(ctx, scope, "long", until)
+	require.NoError(t, err)
+	err = s.SetCooldown(ctx, scope, "short", until.Add(-time.Millisecond))
+	require.NoError(t, err)
 	got, reason, err := s.Cooldown(ctx, scope)
 	if err != nil || got != until.Format(time.RFC3339Nano) || reason != "long" {
 		t.Fatal("shortened long cooldown", got, reason, err)
 	}
-	if _, err = s.DB.Exec(`UPDATE gateway_cooldowns SET until_at=? WHERE scope=?`, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), scope); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.Exec(`UPDATE gateway_cooldowns SET until_at=? WHERE scope=?`, time.Now().Add(-time.Second).UTC().Format(time.RFC3339Nano), scope)
+	require.NoError(t, err)
 	expired, reason, err := s.Cooldown(ctx, scope)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ResetRouteCooldown(ctx, id, r.Version, r.Channels[0].ID, domain.GatewayCooldown{Scope: scope, Until: expired, Reason: reason}); !errors.Is(err, ErrCooldownConflict) {
-		t.Fatal("expired cooldown reset", err)
-	}
+	require.NoError(t, err)
+	err = s.ResetRouteCooldown(ctx, id, r.Version, r.Channels[0].ID, domain.GatewayCooldown{Scope: scope, Until: expired, Reason: reason})
+	require.True(t, errors.Is(err, ErrCooldownConflict), "expired cooldown reset", err)
 	audit, err := s.RouteCooldownResets(ctx, id)
 	if err != nil || len(audit) != 0 {
 		t.Fatal("false audit", audit, err)

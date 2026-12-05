@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 // A model-level rejection must not freeze the whole origin: one broken model
@@ -17,24 +19,19 @@ func TestModelLevelFailureDoesNotFreezeOrigin(t *testing.T) {
 	w := poolJob(t, s, token)
 	w.Origin = "https://example.test"
 	now := time.Now()
-	if err := s.PoolWorkFailed(ctx, w, "upstream_request_rejected", now); err != nil {
-		t.Fatal(err)
-	}
+	err := s.PoolWorkFailed(ctx, w, "upstream_request_rejected", now)
+	require.NoError(t, err)
 	var gates int
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM model_pool_gates WHERE origin=?`, w.Origin).Scan(&gates); err != nil || gates != 0 {
 		t.Fatalf("model-level failure gated origin: %d %v", gates, err)
 	}
 	// A site-level failure still backs the whole origin off.
-	if err := s.PoolWorkFailed(ctx, w, "network_error", now); err != nil {
-		t.Fatal(err)
-	}
+	err = s.PoolWorkFailed(ctx, w, "network_error", now)
+	require.NoError(t, err)
 	var next int64
-	if err := s.DB.QueryRow(`SELECT next_at FROM model_pool_gates WHERE origin=?`, w.Origin).Scan(&next); err != nil {
-		t.Fatal(err)
-	}
-	if next < now.Add(10*time.Minute).Unix() {
-		t.Fatalf("site-level failure did not back off: %d", next)
-	}
+	err = s.DB.QueryRow(`SELECT next_at FROM model_pool_gates WHERE origin=?`, w.Origin).Scan(&next)
+	require.NoError(t, err)
+	require.False(t, next < now.Add(10*time.Minute).Unix(), "site-level failure did not back off: %d", next)
 }
 
 // Recovery candidate selection only considers combinations that ever worked and
@@ -50,21 +47,18 @@ func TestReserveRecoverySkipsFailedProbeAndRotates(t *testing.T) {
 	}
 	// The catalog commit is what creates the per-model probe rows.
 	catalog := poolJob(t, s, token)
-	if err := s.CommitPoolCatalog(ctx, catalog, []string{"alpha", "beta", "broken"}, now.Add(-5*time.Hour)); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitPoolCatalog(ctx, catalog, []string{"alpha", "beta", "broken"}, now.Add(-5*time.Hour))
+	require.NoError(t, err)
 	// alpha worked longest ago, beta worked recently, broken was rejected hard.
 	poolPassAt(t, s, token, "alpha", now.Add(-4*time.Hour))
 	poolPassAt(t, s, token, "beta", now.Add(-1*time.Hour))
 	failedJob := poolJob(t, s, token)
 	failedJob.Model, failedJob.Protocol = "broken", "chat"
-	if err := s.CommitPoolProbe(ctx, failedJob, "failed", "upstream_request_rejected", domain.Usage{}, now); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitPoolProbe(ctx, failedJob, "failed", "upstream_request_rejected", domain.Usage{}, now)
+	require.NoError(t, err)
 	expired := now.Add(-time.Minute).UTC().Format(time.RFC3339Nano)
-	if _, err := s.DB.ExecContext(ctx, `INSERT INTO gateway_cooldowns(scope,until_at,reason) VALUES(?,?,?)`, "token:"+itoa64(token), expired, "upstream_auth_rejected"); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO gateway_cooldowns(scope,until_at,reason) VALUES(?,?,?)`, "token:"+itoa64(token), expired, "upstream_auth_rejected")
+	require.NoError(t, err)
 	var probes int
 	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes WHERE token_id=?`, token).Scan(&probes); err != nil || probes != 3 {
 		t.Fatalf("probes=%d err=%v", probes, err)
@@ -72,16 +66,11 @@ func TestReserveRecoverySkipsFailedProbeAndRotates(t *testing.T) {
 	// poolJob uses the shared connection, so resolve it before opening the tx.
 	w := poolJob(t, s, token)
 	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer tx.Rollback()
-	if err = reserveRecovery(ctx, tx, &w, now); err != nil {
-		t.Fatal(err)
-	}
-	if w.Model != "alpha" {
-		t.Fatalf("expected oldest working model, got %q", w.Model)
-	}
+	err = reserveRecovery(ctx, tx, &w, now)
+	require.NoError(t, err)
+	require.EqualValues(t, "alpha", w.Model, "expected oldest working model, got %q", w.Model)
 }
 
 // A model-level rejection during recovery must not push the account/key
@@ -99,45 +88,34 @@ func TestFinishRecoveryKeepsAccountCooldownForModelLevelFailure(t *testing.T) {
 	run := func(code string) map[string]string {
 		t.Helper()
 		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer tx.Rollback()
 		w := PoolWork{TokenID: token, Recovery: recovery}
-		if err = finishRecovery(ctx, tx, w, "failed", code, now); err != nil {
-			t.Fatal(err)
-		}
+		err = finishRecovery(ctx, tx, w, "failed", code, now)
+		require.NoError(t, err)
 		out := map[string]string{}
 		rows, err := tx.QueryContext(ctx, `SELECT scope,until_at FROM gateway_cooldowns`)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer rows.Close()
 		for rows.Next() {
 			var scope, until string
-			if err = rows.Scan(&scope, &until); err != nil {
-				t.Fatal(err)
-			}
+			err = rows.Scan(&scope, &until)
+			require.NoError(t, err)
 			out[scope] = until
 		}
 		return out
 	}
 	for _, c := range recovery {
-		if _, err := s.DB.ExecContext(ctx, `INSERT INTO gateway_cooldowns(scope,until_at,reason) VALUES(?,?,?)`, c.Scope, c.Until, c.Reason); err != nil {
-			t.Fatal(err)
-		}
+		_, err := s.DB.ExecContext(ctx, `INSERT INTO gateway_cooldowns(scope,until_at,reason) VALUES(?,?,?)`, c.Scope, c.Until, c.Reason)
+		require.NoError(t, err)
 	}
 	after := run("upstream_request_rejected")
 	if after["account:1"] != past || after["token:"+itoa64(token)] != past {
 		t.Fatalf("account/key cooldown extended by a model-level failure: %+v", after)
 	}
-	if after["channel:9"] == past {
-		t.Fatalf("channel cooldown not extended: %+v", after)
-	}
+	require.NotEqual(t, past, after["channel:9"], "channel cooldown not extended: %+v", after)
 	after = run("upstream_rate_limited")
-	if after["account:1"] == past {
-		t.Fatalf("account-level failure should extend its cooldown: %+v", after)
-	}
+	require.NotEqual(t, past, after["account:1"], "account-level failure should extend its cooldown: %+v", after)
 }
 
 func TestProbePrerequisites(t *testing.T) {
@@ -155,9 +133,8 @@ func poolPassAt(t *testing.T, s *Store, token int64, model string, at time.Time)
 	t.Helper()
 	w := poolJob(t, s, token)
 	w.Model, w.Protocol = model, "chat"
-	if err := s.CommitPoolProbe(context.Background(), w, "passed", "", domain.Usage{}, at); err != nil {
-		t.Fatal(err)
-	}
+	err := s.CommitPoolProbe(context.Background(), w, "passed", "", domain.Usage{}, at)
+	require.NoError(t, err)
 }
 
 func itoa64(v int64) string {

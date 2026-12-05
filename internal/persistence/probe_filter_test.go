@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestProbeGroupExcluded(t *testing.T) {
@@ -27,9 +29,8 @@ func TestProbeGroupExcluded(t *testing.T) {
 		{ID: 8, Name: "ClaudeCode MAX20", Status: "active", Platform: "anthropic"},
 	}
 	for _, g := range allowed {
-		if ok, reason := ProbeGroupExcluded(g); ok {
-			t.Fatalf("%s wrongly excluded: %s", g.Name, reason)
-		}
+		ok, reason := ProbeGroupExcluded(g)
+		require.False(t, ok, "%s wrongly excluded: %s", g.Name, reason)
 	}
 }
 
@@ -46,36 +47,27 @@ func TestImportSkipsProbingForNonTextGroups(t *testing.T) {
 		},
 		Keys: []domain.ManagementKey{{ID: 901, Name: "image", Status: "active", GroupID: intPtr(5), Secret: "img-secret"}},
 	}
-	if err := s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SaveManagementSnapshot(ctx, id, snap, management)
+	require.NoError(t, err)
 	var tokenID int64
-	if err := s.DB.QueryRowContext(ctx, `SELECT id FROM account_tokens WHERE account_id=? AND upstream_id=901`, id).Scan(&tokenID); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRowContext(ctx, `SELECT id FROM account_tokens WHERE account_id=? AND upstream_id=901`, id).Scan(&tokenID)
+	require.NoError(t, err)
 	cfg, err := s.PoolConfig(ctx, tokenID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if !cfg.Enabled || cfg.AutoProbe {
 		t.Fatalf("excluded group must not auto-probe: %+v", cfg)
 	}
 	var status string
-	if err := s.DB.QueryRowContext(ctx, `SELECT status FROM model_pool_first_queue WHERE token_id=?`, tokenID).Scan(&status); err != nil {
-		t.Fatal(err)
-	}
-	if status != "skipped" {
-		t.Fatalf("first discovery queued for excluded group: %s", status)
-	}
+	err = s.DB.QueryRowContext(ctx, `SELECT status FROM model_pool_first_queue WHERE token_id=?`, tokenID).Scan(&status)
+	require.NoError(t, err)
+	require.EqualValues(t, "skipped", status, "first discovery queued for excluded group: %s", status)
 	// A normal text group still auto-probes.
 	snap.Groups = []domain.ManagementGroup{{ID: 6, Name: "deepseek", Status: "active", SubscriptionType: "standard", Rate: ptrFloat(0.1)}}
 	snap.Keys = []domain.ManagementKey{{ID: 902, Name: "text", Status: "active", GroupID: intPtr(6), Secret: "text-secret"}}
-	if err := s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.DB.QueryRowContext(ctx, `SELECT id FROM account_tokens WHERE account_id=? AND upstream_id=902`, id).Scan(&tokenID); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SaveManagementSnapshot(ctx, id, snap, management)
+	require.NoError(t, err)
+	err = s.DB.QueryRowContext(ctx, `SELECT id FROM account_tokens WHERE account_id=? AND upstream_id=902`, id).Scan(&tokenID)
+	require.NoError(t, err)
 	cfg, err = s.PoolConfig(ctx, tokenID)
 	if err != nil || !cfg.AutoProbe {
 		t.Fatalf("text group must auto-probe: %+v %v", cfg, err)

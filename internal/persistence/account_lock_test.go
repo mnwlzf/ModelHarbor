@@ -5,21 +5,20 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestCredentialMutationWaitsForAccountWorkAndCancelsWithoutMutation(t *testing.T) {
 	s, account, _, _ := managementStore(t)
 	unlock, err := s.LockAccount(context.Background(), account)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	done := make(chan error, 1)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
 	defer cancel()
 	go func() { next := "replacement"; done <- s.UpdateAccountDetails(ctx, account, "changed", &next) }()
-	if err = <-done; !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal("credential mutation bypassed busy management lock", err)
-	}
+	err = <-done
+	require.True(t, errors.Is(err, context.DeadlineExceeded), "credential mutation bypassed busy management lock", err)
 	unlock()
 	unlock()
 	_, a, access, err := s.AccountConnection(context.Background(), account)
@@ -28,7 +27,5 @@ func TestCredentialMutationWaitsForAccountWorkAndCancelsWithoutMutation(t *testi
 	}
 	s.accountMu.Lock()
 	defer s.accountMu.Unlock()
-	if len(s.accountLocks) != 0 {
-		t.Fatal("unused account lock retained", len(s.accountLocks))
-	}
+	require.EqualValues(t, 0, len(s.accountLocks), "unused account lock retained", len(s.accountLocks))
 }

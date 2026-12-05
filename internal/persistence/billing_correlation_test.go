@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestSchema5BillingCorrelationMigration(t *testing.T) {
@@ -24,58 +26,40 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "v5.db")
 			vault, err := secure.New(make([]byte, 32))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			s, err := Open(file, vault)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			ctx := context.Background()
 			now := time.Now().UTC()
 			site, err := s.CreateSite(ctx, domain.Site{Name: "s", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			account, err := s.CreateAccount(ctx, domain.Account{Name: "a", SiteID: site, Enabled: true}, "manage")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			token, err := s.CreateAccountToken(ctx, account, "t", "key", true)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			p, _, err := s.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "p", MaxRpm: 1, MaxInflight: 1})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			req := domain.ProxyRequest{ID: "r", KeyID: p.ID, RouteID: 1, StartedAt: now.Format(time.RFC3339Nano), Status: "running"}
-			if err = s.BeginProxyRequest(ctx, req); err != nil {
-				t.Fatal(err)
-			}
+			err = s.BeginProxyRequest(ctx, req)
+			require.NoError(t, err)
 			attempt := domain.ProxyAttempt{RequestID: "r", Sequence: 1, TokenID: token, Status: "succeeded", StartedAt: req.StartedAt, FinishedAt: now.Add(time.Second).Format(time.RFC3339Nano), UpstreamRequestID: "wrong-diagnostic-id", UpstreamClientRequestID: tc.client}
-			if err = s.SaveAttempt(ctx, attempt); err != nil {
-				t.Fatal(err)
-			}
+			err = s.SaveAttempt(ctx, attempt)
+			require.NoError(t, err)
 			req.Status = "succeeded"
 			req.AttemptCount = 1
-			if err = s.FinishProxyRequest(ctx, req, 123, 0); err != nil {
-				t.Fatal(err)
-			}
+			err = s.FinishProxyRequest(ctx, req, 123, 0)
+			require.NoError(t, err)
 			oldID := "wrong-diagnostic-id"
 			if tc.want == "matched" {
 				oldID = domain.Sub2APIBillingRequestID(tc.client)
 			}
 			old := domain.UpstreamBilling{Status: tc.status, Source: "sub2api_usage_log", RequestID: oldID}
 			raw, err := json.Marshal(old)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			exec := func(q string, args ...any) {
 				t.Helper()
-				if _, e := s.DB.Exec(q, args...); e != nil {
-					t.Fatal(e)
-				}
+				_, e := s.DB.Exec(q, args...)
+				require.NoError(t, e)
 			}
 			day := now.Format("2006-01-02")
 			exec("INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing) VALUES('r',1,?,?,?,'wrong-diagnostic-id','m',?,?,?,?)", account, site, "https://example.test", day, now.Unix(), tc.status, string(raw))
@@ -91,20 +75,16 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 			}
 			exec("DELETE FROM schema_migrations WHERE name='sub2api_client_correlation_v1'")
 			exec("PRAGMA user_version=5")
-			if err = s.DB.Close(); err != nil {
-				t.Fatal(err)
-			}
+			err = s.DB.Close()
+			require.NoError(t, err)
 			// Reopening twice proves migration is idempotent and does not reset protection.
 			for restart := 0; restart < 2; restart++ {
 				s, err = Open(file, vault)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				t.Cleanup(func() { _ = s.DB.Close() })
 				var status, upstream string
-				if err = s.DB.QueryRow("SELECT status,upstream_id FROM billing_pending WHERE request_id='r'").Scan(&status, &upstream); err != nil {
-					t.Fatal(err)
-				}
+				err = s.DB.QueryRow("SELECT status,upstream_id FROM billing_pending WHERE request_id='r'").Scan(&status, &upstream)
+				require.NoError(t, err)
 				if status != tc.want || upstream != domain.Sub2APIBillingRequestID(tc.client) {
 					t.Fatal(status, upstream)
 				}
@@ -126,23 +106,18 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 					}
 				}
 				tasks, err := s.DueBillingTasks(ctx, now.Add(time.Hour))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if tc.want == "matched" {
-					if len(tasks) != 0 {
-						t.Fatal("matched task must not be due", tasks)
-					}
+					require.EqualValues(t, 0, len(tasks), "matched task must not be due", tasks)
 				} else if tc.want == "pending" {
 					if len(tasks) != 1 || tasks[0].Page != 1 || tasks[0].HighestID != 0 {
 						t.Fatal("corrected scope must restart scanning", tasks)
 					}
-				} else if len(tasks) != 0 {
-					t.Fatal("unsafe legacy ID remained pollable", tasks)
+				} else {
+					require.EqualValues(t, 0, len(tasks), "unsafe legacy ID remained pollable", tasks)
 				}
-				if err = s.DB.Close(); err != nil {
-					t.Fatal(err)
-				}
+				err = s.DB.Close()
+				require.NoError(t, err)
 			}
 		})
 	}

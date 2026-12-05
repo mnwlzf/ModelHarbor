@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
@@ -56,8 +58,8 @@ func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 				if v.GroupID != "4" || v.GroupRate == nil || *v.GroupRate != rate || v.ValidUntil != now.Add(time.Hour).Format(time.RFC3339) {
 					t.Fatalf("billing=%+v", v)
 				}
-			} else if v.ValidUntil != "" {
-				t.Fatalf("unknown billing authorized: %+v", v)
+			} else {
+				require.EqualValues(t, "", v.ValidUntil, "unknown billing authorized: %+v", v)
 			}
 		})
 	}
@@ -79,16 +81,12 @@ func TestInitializeImportedKeyDefaultsPreservesExplicitSettings(t *testing.T) {
 	initialize := func() {
 		t.Helper()
 		tx, err := s.DB.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer tx.Rollback()
-		if err = initializeImportedKeyDefaults(ctx, tx, token, key, snap, now); err != nil {
-			t.Fatal(err)
-		}
-		if err = tx.Commit(); err != nil {
-			t.Fatal(err)
-		}
+		err = initializeImportedKeyDefaults(ctx, tx, token, key, snap, now)
+		require.NoError(t, err)
+		err = tx.Commit()
+		require.NoError(t, err)
 	}
 	initialize()
 	cfg, err := s.PoolConfig(ctx, token)
@@ -99,12 +97,10 @@ func TestInitializeImportedKeyDefaultsPreservesExplicitSettings(t *testing.T) {
 	}
 	// Repeated imports must not refresh billing freshness or change pool versions.
 	var rawPool, rawBilling string
-	if err = s.DB.QueryRowContext(ctx, `SELECT config FROM model_pool_config WHERE token_id=?`, token).Scan(&rawPool); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.DB.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, token).Scan(&rawBilling); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRowContext(ctx, `SELECT config FROM model_pool_config WHERE token_id=?`, token).Scan(&rawPool)
+	require.NoError(t, err)
+	err = s.DB.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, token).Scan(&rawBilling)
+	require.NoError(t, err)
 	now = now.Add(2 * time.Hour)
 	initialize()
 	bill, err := s.TokenGatewaySettings(ctx, token)
@@ -112,23 +108,19 @@ func TestInitializeImportedKeyDefaultsPreservesExplicitSettings(t *testing.T) {
 		t.Fatalf("billing=%+v err=%v", bill, err)
 	}
 	var afterPool, afterBilling string
-	if err = s.DB.QueryRowContext(ctx, `SELECT config FROM model_pool_config WHERE token_id=?`, token).Scan(&afterPool); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.DB.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, token).Scan(&afterBilling); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRowContext(ctx, `SELECT config FROM model_pool_config WHERE token_id=?`, token).Scan(&afterPool)
+	require.NoError(t, err)
+	err = s.DB.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, token).Scan(&afterBilling)
+	require.NoError(t, err)
 	if rawPool != afterPool || rawBilling != afterBilling {
 		t.Fatal("re-import overwrote initialized defaults")
 	}
 	cfg.Enabled, cfg.AutoProbe, cfg.ProbeDailyLimit = false, false, 3
-	if err = s.SetPoolConfig(ctx, token, cfg); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetPoolConfig(ctx, token, cfg)
+	require.NoError(t, err)
 	manual := domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "manual", MaxKeyInflight: 7}
-	if err = s.SetTokenGatewaySettings(ctx, token, manual); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetTokenGatewaySettings(ctx, token, manual)
+	require.NoError(t, err)
 	initialize()
 	cfg, err = s.PoolConfig(ctx, token)
 	if err != nil || cfg.Enabled || cfg.AutoProbe || cfg.ProbeDailyLimit != 3 {

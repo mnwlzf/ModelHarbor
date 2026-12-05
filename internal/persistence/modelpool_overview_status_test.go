@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 // A key-level runtime reason ("upstream account disabled", "status expired",
@@ -17,34 +19,26 @@ func TestOverviewDoesNotDisguiseStaleProbeAsVerified(t *testing.T) {
 	s, _, account, one, _ := modelStore(t)
 	ctx := context.Background()
 	now := time.Now()
-	if _, err := s.RefreshTokenModels(ctx, one, []string{"shared"}, true); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.RefreshTokenModels(ctx, one, []string{"shared"}, true)
+	require.NoError(t, err)
 	poolSetup(t, s, one, "chat")
-	if err := s.CommitPoolCatalog(ctx, poolJob(t, s, one), []string{"shared"}, now); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitPoolCatalog(ctx, poolJob(t, s, one), []string{"shared"}, now)
+	require.NoError(t, err)
 	poolPass(t, s, one, "shared", "chat", now)
-	if _, err := s.DB.Exec(`UPDATE model_pool_probes SET valid_until=? WHERE token_id=? AND model='shared' AND protocol='chat'`, now.Add(-time.Minute).Unix(), one); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.Exec(`UPDATE model_pool_probes SET valid_until=? WHERE token_id=? AND model='shared' AND protocol='chat'`, now.Add(-time.Minute).Unix(), one)
+	require.NoError(t, err)
 	snapshot, err := json.Marshal(domain.ManagementSnapshot{
 		Profile:  domain.ManagementProfile{ID: 77, Status: "disabled"},
 		SyncedAt: now.UTC().Format(time.RFC3339Nano),
 		Source:   "sub2api-management",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.DB.Exec(`INSERT INTO account_management(account_id,snapshot,settings) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot,settings=excluded.settings`, account, string(snapshot), `{"autoSync":false,"intervalMinutes":30,"notes":""}`); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = s.DB.Exec(`INSERT INTO account_management(account_id,snapshot,settings) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot,settings=excluded.settings`, account, string(snapshot), `{"autoSync":false,"intervalMinutes":30,"notes":""}`)
+	require.NoError(t, err)
 	view := func() (string, string, string) {
 		t.Helper()
 		page, err := s.ModelPoolOverview(ctx, 1, 20, "shared")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		reason := ""
 		for _, src := range page.Sources {
 			if src.TokenID == one {
@@ -64,26 +58,14 @@ func TestOverviewDoesNotDisguiseStaleProbeAsVerified(t *testing.T) {
 		return "", "", ""
 	}
 	state, basic, reason := view()
-	if reason != "upstream_account_unavailable" {
-		t.Fatalf("source reason not reported: %q", reason)
-	}
-	if state != "probe_required" {
-		t.Fatalf("stale probe relabelled by the source reason: %s", state)
-	}
-	if basic == "passed" {
-		t.Fatal("stale probe reported a verified basic capability")
-	}
+	require.EqualValues(t, "upstream_account_unavailable", reason, "source reason not reported: %q", reason)
+	require.EqualValues(t, "probe_required", state, "stale probe relabelled by the source reason: %s", state)
+	require.NotEqualValues(t, "passed", basic, "stale probe reported a verified basic capability")
 	// A fresh probe proves the capability; the blocked state is then shown next
 	// to a verified capability, which is the "已验证但受阻" case.
 	poolPass(t, s, one, "shared", "chat", now)
 	state, basic, reason = view()
-	if reason != "upstream_account_unavailable" {
-		t.Fatalf("source reason lost after re-probe: %q", reason)
-	}
-	if state != "upstream_account_unavailable" {
-		t.Fatalf("blocked source not explained after a fresh probe: %s", state)
-	}
-	if basic != "passed" {
-		t.Fatalf("fresh probe not reported as verified: %s", basic)
-	}
+	require.EqualValues(t, "upstream_account_unavailable", reason, "source reason lost after re-probe: %q", reason)
+	require.EqualValues(t, "upstream_account_unavailable", state, "blocked source not explained after a fresh probe: %s", state)
+	require.EqualValues(t, "passed", basic, "fresh probe not reported as verified: %s", basic)
 }

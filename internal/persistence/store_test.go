@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
 	_ "modernc.org/sqlite"
@@ -16,9 +17,7 @@ func TestLegacySiteCredentialAndRouteMigrateToDefaultAccountAndKey(t *testing.T)
 	path := filepath.Join(t.TempDir(), "legacy.db")
 	vault, _ := secure.New(make([]byte, 32))
 	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	statements := []string{
 		"CREATE TABLE sites(id INTEGER PRIMARY KEY,name TEXT NOT NULL,platform TEXT NOT NULL,base_url TEXT NOT NULL,enabled INTEGER NOT NULL,credential TEXT NOT NULL,created_at TEXT NOT NULL)",
 		"CREATE TABLE routes(id INTEGER PRIMARY KEY,name TEXT NOT NULL,strategy TEXT NOT NULL,enabled INTEGER NOT NULL)",
@@ -29,35 +28,26 @@ func TestLegacySiteCredentialAndRouteMigrateToDefaultAccountAndKey(t *testing.T)
 		"PRAGMA user_version=1",
 	}
 	for _, stmt := range statements {
-		if _, err = db.Exec(stmt); err != nil {
-			t.Fatal(err)
-		}
+		_, err = db.Exec(stmt)
+		require.NoError(t, err)
 	}
 	credential, err := vault.Seal("legacy-upstream-key", "site:7")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec("INSERT INTO sites VALUES(7,'Legacy','sub2api','https://legacy.example',1,?,'2026-01-02T03:04:05Z')", credential); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec("INSERT INTO routes VALUES(3,'legacy-model','priority',1)"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec("INSERT INTO route_channels VALUES(9,3,7,'upstream-model',40)"); err != nil {
-		t.Fatal(err)
-	}
-	if err = db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO sites VALUES(7,'Legacy','sub2api','https://legacy.example',1,?,'2026-01-02T03:04:05Z')", credential)
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO routes VALUES(3,'legacy-model','priority',1)")
+	require.NoError(t, err)
+	_, err = db.Exec("INSERT INTO route_channels VALUES(9,3,7,'upstream-model',40)")
+	require.NoError(t, err)
+	err = db.Close()
+	require.NoError(t, err)
 	wrongVault, _ := secure.New(bytes.Repeat([]byte{1}, 32))
 	if failed, e := Open(path, wrongVault); e == nil {
 		failed.DB.Close()
 		t.Fatal("wrong key must abort migration")
 	}
 	unchanged, e := sql.Open("sqlite", path)
-	if e != nil {
-		t.Fatal(e)
-	}
+	require.NoError(t, e)
 	var version int
 	if e = unchanged.QueryRow("PRAGMA user_version").Scan(&version); e != nil || version != 1 {
 		t.Fatalf("failed migration advanced schema: %d %v", version, e)
@@ -69,9 +59,7 @@ func TestLegacySiteCredentialAndRouteMigrateToDefaultAccountAndKey(t *testing.T)
 	unchanged.Close()
 
 	store, err := Open(path, vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.DB.Close()
 	sites, err := store.Sites(context.Background())
 	if err != nil || len(sites) != 1 || sites[0].AccountCount != 1 || sites[0].KeyCount != 1 {
@@ -94,58 +82,42 @@ func TestLegacySiteCredentialAndRouteMigrateToDefaultAccountAndKey(t *testing.T)
 		t.Fatalf("legacy route not migrated: %+v %v", routes, err)
 	}
 	var leftover string
-	if err = store.DB.QueryRow("SELECT credential FROM sites WHERE id=7").Scan(&leftover); err == nil {
-		t.Fatal("site must no longer store a credential column")
-	}
-	if err = store.ValidateCredentials(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.DB.Exec("DELETE FROM account_tokens WHERE id=?", keys[0].ID); err == nil {
-		t.Fatal("must not delete key still referenced by route")
-	}
+	err = store.DB.QueryRow("SELECT credential FROM sites WHERE id=7").Scan(&leftover)
+	require.Error(t, err, "site must no longer store a credential column")
+	err = store.ValidateCredentials(context.Background())
+	require.NoError(t, err)
+	_, err = store.DB.Exec("DELETE FROM account_tokens WHERE id=?", keys[0].ID)
+	require.Error(t, err, "must not delete key still referenced by route")
 }
 
 func TestRouteChannelRetainsSiteAccountAndKeyIdentity(t *testing.T) {
 	vault, _ := secure.New(make([]byte, 32))
 	store, err := Open(filepath.Join(t.TempDir(), "fresh.db"), vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.DB.Close()
 	site, err := store.CreateSite(context.Background(), domain.Site{Name: "site", Platform: "sub2api", BaseURL: "https://example.com", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := store.CreateAccount(context.Background(), domain.Account{SiteID: site, Name: "account", Enabled: true}, "account-management-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	key, err := store.CreateAccountToken(context.Background(), account, "main", "secret", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, err = store.CreateRoute(context.Background(), domain.Route{Name: "route", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: key, UpstreamModel: "model", Priority: 10}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	routes, err := store.Routes(context.Background())
 	if err != nil || len(routes) != 1 || routes[0].Channels[0].SiteID != site || routes[0].Channels[0].AccountID != account || routes[0].Channels[0].TokenID != key {
 		t.Fatalf("channel hierarchy lost: %+v %v", routes, err)
 	}
-	if err = store.ValidateCredentials(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	err = store.ValidateCredentials(context.Background())
+	require.NoError(t, err)
 	var cipher string
-	if err = store.DB.QueryRow("SELECT credential FROM accounts WHERE id=?", account).Scan(&cipher); err != nil {
-		t.Fatal(err)
-	}
+	err = store.DB.QueryRow("SELECT credential FROM accounts WHERE id=?", account).Scan(&cipher)
+	require.NoError(t, err)
 	if cipher == "account-management-secret" || cipher == "" {
 		t.Fatal("management token not encrypted")
 	}
 	if plain, e := vault.Open(cipher, "account:1"); e != nil || plain != "account-management-secret" {
 		t.Fatal("management token cannot be recovered")
 	}
-	if _, e := vault.Open(cipher, "token:1"); e == nil {
-		t.Fatal("management and call credential context must differ")
-	}
+	_, e := vault.Open(cipher, "token:1")
+	require.Error(t, e, "management and call credential context must differ")
 }

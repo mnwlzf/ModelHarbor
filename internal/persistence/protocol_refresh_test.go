@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 // codingRefreshStore prepares one model whose basic probe already passed under a
@@ -18,39 +20,32 @@ func codingRefreshStore(t *testing.T) (*Store, int64, ProtocolSnapshot, time.Tim
 	// Capability visits are paid probes: the reservation gate requires a valid
 	// balance-mode key, exactly like production.
 	rate := 1.0
-	if err := s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(24 * time.Hour).Format(time.RFC3339)}); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(24 * time.Hour).Format(time.RFC3339)})
+	require.NoError(t, err)
 	cfg := poolSetup(t, s, token, "chat")
 	cfg.ProbeProfile, cfg.RefreshMinutes, cfg.ProbeDailyLimit, cfg.ProbeValidityHours = "coding", 1440, 50, 24
-	if err := s.SetPoolConfig(ctx, token, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetPoolConfig(ctx, token, cfg)
+	require.NoError(t, err)
+	err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now)
+	require.NoError(t, err)
 	poolPass(t, s, token, "m", "chat", now)
 	snapshot, err := s.ProtocolSnapshot(ctx, token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return s, token, snapshot, now
 }
 
 func savePassedCapability(t *testing.T, s *Store, token int64, snapshot ProtocolSnapshot, feature string, testedAt time.Time, validity time.Duration) {
 	t.Helper()
-	if err := s.SaveProtocolEvidence(context.Background(), token, "m", "chat", "chat", feature, "passed", "", "coding_probe", snapshot, testedAt, validity); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SaveProtocolEvidence(context.Background(), token, "m", "chat", "chat", feature, "passed", "", "coding_probe", snapshot, testedAt, validity)
+	require.NoError(t, err)
 }
 
 func evidenceRow(t *testing.T, s *Store, token int64, feature string) (string, int64) {
 	t.Helper()
 	var status string
 	var valid int64
-	if err := s.DB.QueryRow(`SELECT status,valid_until FROM protocol_evidence WHERE token_id=? AND model='m' AND client_protocol='chat' AND upstream_protocol='chat' AND feature=?`, token, feature).Scan(&status, &valid); err != nil {
-		t.Fatal(err)
-	}
+	err := s.DB.QueryRow(`SELECT status,valid_until FROM protocol_evidence WHERE token_id=? AND model='m' AND client_protocol='chat' AND upstream_protocol='chat' AND feature=?`, token, feature).Scan(&status, &valid)
+	require.NoError(t, err)
 	return status, valid
 }
 
@@ -86,9 +81,7 @@ func TestCapabilityRefreshNeverStarvesDueProbes(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if job.Feature != "tools" {
-		t.Fatalf("refresh starved the untested capability: %+v", job)
-	}
+	require.EqualValues(t, "tools", job.Feature, "refresh starved the untested capability: %+v", job)
 }
 
 // Among eligible re-checks the longest-untested capability goes first.
@@ -107,9 +100,7 @@ func TestCapabilityRefreshPrefersLongestUntested(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if job.Feature != "tools" {
-		t.Fatalf("longest-untested evidence not refreshed first: %+v", job)
-	}
+	require.EqualValues(t, "tools", job.Feature, "longest-untested evidence not refreshed first: %+v", job)
 }
 
 // A failed re-check must not revoke evidence that is still valid: it is stored
@@ -127,9 +118,8 @@ func TestFailedRefreshKeepsStillValidPassedEvidence(t *testing.T) {
 	if err != nil || !ok || job.Feature != "streaming" {
 		t.Fatal(job, ok, err)
 	}
-	if err = s.CommitCodingProbe(ctx, job, "failed", "probe_feature_not_observed", nil, at); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitCodingProbe(ctx, job, "failed", "probe_feature_not_observed", nil, at)
+	require.NoError(t, err)
 	e, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "streaming")
 	if err != nil || e.Status != "passed" {
 		t.Fatalf("failed re-check revoked a still-valid capability: %+v %v", e, err)
@@ -144,9 +134,7 @@ func TestFailedRefreshKeepsStillValidPassedEvidence(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
-	if next.Feature != "tools" {
-		t.Fatalf("retried a cooling-down feature instead of refreshing the next one: %+v", next)
-	}
+	require.EqualValues(t, "tools", next.Feature, "retried a cooling-down feature instead of refreshing the next one: %+v", next)
 }
 
 // The retention rule protects only evidence that is still valid; a capability
@@ -159,10 +147,8 @@ func TestFailedProbeStillDowngradesExpiredEvidence(t *testing.T) {
 	if err != nil || !ok || job.Feature != "streaming" {
 		t.Fatal(job, ok, err)
 	}
-	if err = s.CommitCodingProbe(ctx, job, "failed", "probe_feature_not_observed", nil, now); err != nil {
-		t.Fatal(err)
-	}
-	if status, _ := evidenceRow(t, s, token, "streaming"); status != "failed" {
-		t.Fatalf("expired evidence must be downgraded: %q", status)
-	}
+	err = s.CommitCodingProbe(ctx, job, "failed", "probe_feature_not_observed", nil, now)
+	require.NoError(t, err)
+	status, _ := evidenceRow(t, s, token, "streaming")
+	require.EqualValues(t, "failed", status, "expired evidence must be downgraded: %q", status)
 }

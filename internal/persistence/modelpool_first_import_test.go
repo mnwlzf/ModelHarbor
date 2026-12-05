@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestFirstPoolImportAtomicSkipAndReimport(t *testing.T) {
@@ -20,17 +22,13 @@ func TestFirstPoolImportAtomicSkipAndReimport(t *testing.T) {
 			init := func(commit bool) {
 				t.Helper()
 				tx, err := s.DB.BeginTx(ctx, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				defer tx.Rollback()
-				if err = initializeImportedKeyDefaults(ctx, tx, token, domain.ManagementKey{}, domain.ManagementSnapshot{}, now); err != nil {
-					t.Fatal(err)
-				}
+				err = initializeImportedKeyDefaults(ctx, tx, token, domain.ManagementKey{}, domain.ManagementSnapshot{}, now)
+				require.NoError(t, err)
 				if commit {
-					if err = tx.Commit(); err != nil {
-						t.Fatal(err)
-					}
+					err = tx.Commit()
+					require.NoError(t, err)
 				}
 			}
 			init(false)
@@ -41,9 +39,8 @@ func TestFirstPoolImportAtomicSkipAndReimport(t *testing.T) {
 			init(true)
 			var status string
 			var expires int64
-			if err := s.DB.QueryRow(`SELECT status,expires_at FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&status, &expires); err != nil {
-				t.Fatal(err)
-			}
+			err := s.DB.QueryRow(`SELECT status,expires_at FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&status, &expires)
+			require.NoError(t, err)
 			want := "pending"
 			if skip {
 				want = "skipped"
@@ -51,9 +48,8 @@ func TestFirstPoolImportAtomicSkipAndReimport(t *testing.T) {
 			if status != want || expires != now.Add(24*time.Hour).Unix() {
 				t.Fatal(status, expires)
 			}
-			if _, err := s.DB.Exec(`UPDATE model_pool_first_queue SET status='done' WHERE token_id=?`, token); err != nil {
-				t.Fatal(err)
-			}
+			_, err = s.DB.Exec(`UPDATE model_pool_first_queue SET status='done' WHERE token_id=?`, token)
+			require.NoError(t, err)
 			now = now.Add(time.Hour)
 			init(true)
 			if err := s.DB.QueryRow(`SELECT status,expires_at FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&status, &expires); err != nil || status != "done" || expires != now.Add(23*time.Hour).Unix() {
@@ -72,14 +68,12 @@ func TestFirstPoolMigrationPreservesQueueWithoutBackfill(t *testing.T) {
 	firstBilling(t, s, one, now)
 	firstQueueSetup(t, s, one, now)
 	catalog := firstReserve(t, s, one, now)
-	if err := s.CommitPoolCatalog(ctx, catalog, []string{"a", "b"}, now); err != nil {
-		t.Fatal(err)
-	}
+	err := s.CommitPoolCatalog(ctx, catalog, []string{"a", "b"}, now)
+	require.NoError(t, err)
 	first := firstReserve(t, s, one, now.Add(time.Second))
 	// Startup migration is idempotent: durable queue, leases and pair claims survive.
-	if err := s.migrateModelPool(); err != nil {
-		t.Fatal(err)
-	}
+	err = s.migrateModelPool()
+	require.NoError(t, err)
 	ids, err := s.FirstPoolTokens(ctx, now.Add(time.Second))
 	if err != nil || len(ids) != 1 || ids[0] != one {
 		t.Fatal(ids, err)
@@ -88,9 +82,7 @@ func TestFirstPoolMigrationPreservesQueueWithoutBackfill(t *testing.T) {
 		t.Fatal("startup reset lease", ok, e)
 	}
 	next := firstReserve(t, s, one, now.Add(6*time.Minute))
-	if next.Model == first.Model {
-		t.Fatal("startup forgot pair claim", first, next)
-	}
+	require.NotEqual(t, first.Model, next.Model, "startup forgot pair claim", first, next)
 	var count int
 	if err = s.DB.QueryRow(`SELECT COUNT(*) FROM model_pool_first_queue WHERE token_id=?`, two).Scan(&count); err != nil || count != 0 {
 		t.Fatal("startup activated historical key", count, err)

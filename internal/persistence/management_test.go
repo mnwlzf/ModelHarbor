@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
 	_ "modernc.org/sqlite"
@@ -18,16 +19,12 @@ import (
 func TestDeleteEmptyAccountProtectsKeysAndCascadesOwnedState(t *testing.T) {
 	s, keyed, credential, token := managementStore(t)
 	ctx := context.Background()
-	if err := s.SetManagementSettings(ctx, keyed, domain.ManagementSettings{IntervalMinutes: 30, Notes: "keep"}); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SetManagementSettings(ctx, keyed, domain.ManagementSettings{IntervalMinutes: 30, Notes: "keep"})
+	require.NoError(t, err)
 	routeID, err := s.CreateRoute(ctx, domain.Route{Name: "keep-route", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: "model"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.DeleteEmptyAccount(ctx, keyed); !errors.Is(err, ErrAccountHasKeys) {
-		t.Fatalf("keyed account deletion: %v", err)
-	}
+	require.NoError(t, err)
+	err = s.DeleteEmptyAccount(ctx, keyed)
+	require.True(t, errors.Is(err, ErrAccountHasKeys), "keyed account deletion: %v", err)
 	_, _, current, err := s.AccountConnection(ctx, keyed)
 	if err != nil || current != credential {
 		t.Fatal("refused delete changed credential", err)
@@ -38,18 +35,13 @@ func TestDeleteEmptyAccountProtectsKeysAndCascadesOwnedState(t *testing.T) {
 	}
 	uid := int64(99)
 	empty, err := s.CreateSessionAccount(ctx, 1, "empty", "empty-access", "empty-refresh", nil, &uid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.SaveManagementSnapshot(ctx, empty, domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: uid}, Keys: []domain.ManagementKey{}, Groups: []domain.ManagementGroup{}}, "empty-access"); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.SetBillingPageSize(ctx, empty, 50); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.DeleteEmptyAccount(ctx, empty); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	err = s.SaveManagementSnapshot(ctx, empty, domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: uid}, Keys: []domain.ManagementKey{}, Groups: []domain.ManagementGroup{}}, "empty-access")
+	require.NoError(t, err)
+	err = s.SetBillingPageSize(ctx, empty, 50)
+	require.NoError(t, err)
+	err = s.DeleteEmptyAccount(ctx, empty)
+	require.NoError(t, err)
 	for _, table := range []string{"accounts", "account_sessions", "account_management", "billing_options"} {
 		column := "account_id"
 		if table == "accounts" {
@@ -64,47 +56,33 @@ func TestDeleteEmptyAccountProtectsKeysAndCascadesOwnedState(t *testing.T) {
 	if err != nil || len(accounts) != 1 || accounts[0].ID != keyed {
 		t.Fatal("other account affected", accounts, err)
 	}
-	if err = s.DeleteEmptyAccount(ctx, empty); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("missing account: %v", err)
-	}
+	err = s.DeleteEmptyAccount(ctx, empty)
+	require.True(t, errors.Is(err, sql.ErrNoRows), "missing account: %v", err)
 }
 
 func TestManagementMigrationFromV4(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "v4.db")
 	v, _ := secure.New(make([]byte, 32))
 	s, err := Open(path, v)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.CreateSite(context.Background(), domain.Site{Name: "s", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = s.CreateSite(context.Background(), domain.Site{Name: "s", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true})
+	require.NoError(t, err)
 	a, err := s.CreateAccount(context.Background(), domain.Account{SiteID: 1, Name: "a", Enabled: true}, "management")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.CreateAccountToken(context.Background(), a, "existing", "existing-key", true); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = s.CreateAccountToken(context.Background(), a, "existing", "existing-key", true)
+	require.NoError(t, err)
 	s.DB.Close()
 	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec("DROP TABLE account_sessions; DROP TABLE account_management"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec("ALTER TABLE sites DROP COLUMN options"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = db.Exec("PRAGMA user_version=4"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = db.Exec("DROP TABLE account_sessions; DROP TABLE account_management")
+	require.NoError(t, err)
+	_, err = db.Exec("ALTER TABLE sites DROP COLUMN options")
+	require.NoError(t, err)
+	_, err = db.Exec("PRAGMA user_version=4")
+	require.NoError(t, err)
 	db.Close()
 	reopened, err := Open(path, v)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer reopened.DB.Close()
 	var version int
 	if err = reopened.DB.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != 16 {
@@ -120,61 +98,44 @@ func managementStore(t *testing.T) (*Store, int64, string, int64) {
 	t.Helper()
 	v, _ := secure.New(make([]byte, 32))
 	s, err := Open(filepath.Join(t.TempDir(), "management.db"), v)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { s.DB.Close() })
 	ctx := context.Background()
 	site, err := s.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := s.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "management-secret-1")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	existing, err := s.CreateAccountToken(ctx, account, "manually named", "already-here", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return s, account, "management-secret-1", existing
 }
 
 func TestManagementSnapshotImportsSecretsSafelyAndPreservesLocalKeys(t *testing.T) {
 	s, id, management, existing := managementStore(t)
 	ctx := context.Background()
-	if err := s.ToggleAccountToken(ctx, existing, false); err != nil {
-		t.Fatal(err)
-	}
+	err := s.ToggleAccountToken(ctx, existing, false)
+	require.NoError(t, err)
 	originalModels, err := s.RefreshTokenModels(ctx, existing, []string{"keep-model"}, true)
 	if err != nil || len(originalModels) != 1 {
 		t.Fatal(originalModels, err)
 	}
 	originalModels, err = s.RefreshTokenModels(ctx, existing, []string{"keep-model"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	// Keep an operator's model disable policy and token label even when the remote
 	// snapshot reports an active key that resembles an existing local credential.
-	if err = s.SetTokenModelsEnabled(ctx, existing, []string{"keep-model"}, false); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetTokenModelsEnabled(ctx, existing, []string{"keep-model"}, false)
+	require.NoError(t, err)
 	secretOld := "already-here"
 	secretNew := "remote-secret-key"
 	snap := domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: 77, Username: "admin"}, Groups: []domain.ManagementGroup{{ID: 4, Name: "premium", Rate: ptrFloat(1.5)}}, Keys: []domain.ManagementKey{{ID: 1, Name: "remote-renamed", Secret: secretOld, Status: "active"}, {ID: 2, Name: "remote new", Secret: secretNew, Status: "active"}}, Source: "sub2api"}
-	if err = s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SaveManagementSnapshot(ctx, id, snap, management)
+	require.NoError(t, err)
 	state, err := s.ManagementState(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if state.Snapshot == nil || state.Snapshot.Profile.ID != 77 || len(state.Snapshot.Keys) != 2 || state.Snapshot.Keys[0].LocalTokenID != existing || state.Snapshot.Keys[1].LocalTokenID == 0 {
 		t.Fatalf("snapshot=%+v", state.Snapshot)
 	}
-	if state.Snapshot.Keys[0].Name != "remote-renamed" {
-		t.Fatal(state.Snapshot.Keys[0])
-	}
+	require.EqualValues(t, "remote-renamed", state.Snapshot.Keys[0].Name, state.Snapshot.Keys[0])
 	stored, _ := json.Marshal(state.Snapshot)
 	if strings.Contains(string(stored), secretOld) || strings.Contains(string(stored), secretNew) {
 		t.Fatal("secret leaked into snapshot", string(stored))
@@ -188,9 +149,8 @@ func TestManagementSnapshotImportsSecretsSafelyAndPreservesLocalKeys(t *testing.
 		t.Fatalf("operator key changed: %+v", oldToken)
 	}
 	var cipher string
-	if err = s.DB.QueryRow(`SELECT credential FROM account_tokens WHERE id=?`, state.Snapshot.Keys[1].LocalTokenID).Scan(&cipher); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRow(`SELECT credential FROM account_tokens WHERE id=?`, state.Snapshot.Keys[1].LocalTokenID).Scan(&cipher)
+	require.NoError(t, err)
 	if cipher == secretNew || cipher == "" {
 		t.Fatal("secret not encrypted")
 	}
@@ -207,20 +167,17 @@ func TestManagementSnapshotImportsSecretsSafelyAndPreservesLocalKeys(t *testing.
 		t.Fatalf("local model strategy overwritten: %v %v", enabledModel, err)
 	}
 	// Same snapshot on the next sync must not create another Key.
-	if err = s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SaveManagementSnapshot(ctx, id, snap, management)
+	require.NoError(t, err)
 	tokens, err = s.AccountTokens(ctx, id)
 	if err != nil || len(tokens) != 2 {
 		t.Fatalf("duplicate imported key: %+v %v", tokens, err)
 	}
 	// Re-synchronizing must not re-enable an operator-disabled key.
-	if err = s.ToggleAccountToken(ctx, state.Snapshot.Keys[1].LocalTokenID, false); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
-		t.Fatal(err)
-	}
+	err = s.ToggleAccountToken(ctx, state.Snapshot.Keys[1].LocalTokenID, false)
+	require.NoError(t, err)
+	err = s.SaveManagementSnapshot(ctx, id, snap, management)
+	require.NoError(t, err)
 	if err = s.DB.QueryRow(`SELECT enabled FROM account_tokens WHERE id=?`, state.Snapshot.Keys[1].LocalTokenID).Scan(&enabled); err != nil || enabled {
 		t.Fatalf("resync overrode disabled state: %v %v", enabled, err)
 	}
@@ -232,20 +189,14 @@ func TestManagementFailuresAndIdentityPreserveSnapshot(t *testing.T) {
 	s, id, management, _ := managementStore(t)
 	ctx := context.Background()
 	snap := domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: 77, Username: "admin"}, Keys: []domain.ManagementKey{{ID: 1, Name: "remote", Secret: "key-secret"}}}
-	if err := s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SaveManagementSnapshot(ctx, id, snap, management)
+	require.NoError(t, err)
 	before, err := s.ManagementState(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.RecordManagementFailure(ctx, id, "https://upstream/?token=secret key-secret"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	err = s.RecordManagementFailure(ctx, id, "https://upstream/?token=secret key-secret")
+	require.NoError(t, err)
 	after, err := s.ManagementState(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if after.Snapshot == nil || after.Snapshot.Profile.ID != 77 || after.LastError != "sync_failed" {
 		t.Fatalf("failed attempt damaged snapshot or was not redacted: %+v", after)
 	}
@@ -255,9 +206,8 @@ func TestManagementFailuresAndIdentityPreserveSnapshot(t *testing.T) {
 	changed := snap
 	changed.Profile.ID = 88
 	changed.Keys = append(changed.Keys, domain.ManagementKey{ID: 2, Name: "bad", Secret: "must-not-import"})
-	if err = s.SaveManagementSnapshot(ctx, id, changed, management); !errors.Is(err, ErrManagementIdentity) {
-		t.Fatalf("identity change accepted: %v", err)
-	}
+	err = s.SaveManagementSnapshot(ctx, id, changed, management)
+	require.True(t, errors.Is(err, ErrManagementIdentity), "identity change accepted: %v", err)
 	after, err = s.ManagementState(ctx, id)
 	if err != nil || after.Snapshot.Profile.ID != 77 {
 		t.Fatalf("identity rejection damaged snapshot: %+v %v", after, err)
@@ -275,45 +225,36 @@ func TestUnprovenCredentialChangeCannotInheritKeys(t *testing.T) {
 	// managementStore's account already owns a key, so the keys (and their
 	// upstream ids, bills and cooldowns) belong to the bound identity. A
 	// credential whose identity is not proven may not adopt them.
-	if err := s.UpdateAccountDetails(ctx, id, "renamed", &rotated); !errors.Is(err, ErrAccountHasKeys) {
-		t.Fatalf("unproven credential replaced an account with keys: %v", err)
-	}
+	err := s.UpdateAccountDetails(ctx, id, "renamed", &rotated)
+	require.True(t, errors.Is(err, ErrAccountHasKeys), "unproven credential replaced an account with keys: %v", err)
 	_, account, current, err := s.AccountConnection(ctx, id)
 	if err != nil || current != management || account.Name != "account" {
 		t.Fatalf("rejected update mutated the account: %+v %q %v", account, current, err)
 	}
-	if err = s.UpdateAccountDetails(ctx, id, "renamed again", nil); err != nil {
-		t.Fatal(err)
-	}
+	err = s.UpdateAccountDetails(ctx, id, "renamed again", nil)
+	require.NoError(t, err)
 	if _, _, current, err = s.AccountConnection(ctx, id); err != nil || current != management {
 		t.Fatal("nil update cleared management credential", err)
 	}
 	empty := ""
-	if err = s.UpdateAccountDetails(ctx, id, "renamed again", &empty); err != nil {
-		t.Fatal(err)
-	}
+	err = s.UpdateAccountDetails(ctx, id, "renamed again", &empty)
+	require.NoError(t, err)
 	if _, _, current, err = s.AccountConnection(ctx, id); err != nil || current != management {
 		t.Fatal("empty update cleared management credential", err)
 	}
 	// An account with nothing to inherit may adopt a replacement credential.
 	siteID := int64(1)
 	fresh, err := s.CreateAccount(ctx, domain.Account{SiteID: siteID, Name: "fresh", Enabled: true}, "old-management")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.UpdateAccountDetails(ctx, fresh, "fresh", &rotated); err != nil {
-		t.Fatalf("keyless account rejected a replacement credential: %v", err)
-	}
+	require.NoError(t, err)
+	err = s.UpdateAccountDetails(ctx, fresh, "fresh", &rotated)
+	require.NoError(t, err, "keyless account rejected a replacement credential: %v", err)
 	if _, _, current, err = s.AccountConnection(ctx, fresh); err != nil || current != rotated {
 		t.Fatalf("keyless replacement not stored: %q %v", current, err)
 	}
 	site, _, _, err := s.AccountConnection(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.UpdateSiteDetails(ctx, site.ID, "updated", site.BaseURL); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	err = s.UpdateSiteDetails(ctx, site.ID, "updated", site.BaseURL)
+	require.NoError(t, err)
 	var platform string
 	if err = s.DB.QueryRow(`SELECT platform FROM sites WHERE id=?`, site.ID).Scan(&platform); err != nil || platform != "sub2api" {
 		t.Fatalf("unexpected platform change: %s %v", platform, err)
@@ -324,30 +265,22 @@ func TestSiteAddressCannotChangeWithBoundAccounts(t *testing.T) {
 	s, id, _, _ := managementStore(t)
 	ctx := context.Background()
 	site, _, _, err := s.AccountConnection(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.UpdateSiteDetails(ctx, site.ID, "renamed", "https://other.example"); !errors.Is(err, ErrSiteAddressBound) {
-		t.Fatalf("bound site address accepted: %v", err)
-	}
+	require.NoError(t, err)
+	err = s.UpdateSiteDetails(ctx, site.ID, "renamed", "https://other.example")
+	require.True(t, errors.Is(err, ErrSiteAddressBound), "bound site address accepted: %v", err)
 	var name, base string
-	if err = s.DB.QueryRow(`SELECT name,base_url FROM sites WHERE id=?`, site.ID).Scan(&name, &base); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRow(`SELECT name,base_url FROM sites WHERE id=?`, site.ID).Scan(&name, &base)
+	require.NoError(t, err)
 	if name != "site" || base != site.BaseURL {
 		t.Fatalf("rejected update partially applied: %s %s", name, base)
 	}
-	if err = s.UpdateSiteDetails(ctx, site.ID, "renamed", site.BaseURL); err != nil {
-		t.Fatal(err)
-	}
+	err = s.UpdateSiteDetails(ctx, site.ID, "renamed", site.BaseURL)
+	require.NoError(t, err)
 	// Empty sites may still be corrected before any account binds the address.
 	emptySite, err := s.CreateSite(ctx, domain.Site{Name: "empty", Platform: "new-api", BaseURL: "https://before.example", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = s.UpdateSiteDetails(ctx, emptySite, "empty renamed", "https://after.example"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	err = s.UpdateSiteDetails(ctx, emptySite, "empty renamed", "https://after.example")
+	require.NoError(t, err)
 	var updated string
 	if err = s.DB.QueryRow(`SELECT base_url FROM sites WHERE id=?`, emptySite).Scan(&updated); err != nil || updated != "https://after.example" {
 		t.Fatalf("empty site address not changed: %s %v", updated, err)
@@ -358,24 +291,19 @@ func TestManagementSnapshotRejectsCredentialRaceAndDoesNotPersistSecrets(t *test
 	s, id, management, _ := managementStore(t)
 	ctx := context.Background()
 	snap := domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: 77}, Keys: []domain.ManagementKey{{ID: 1, Name: "remote", Secret: "remote-secret"}}}
-	if err := s.SaveManagementSnapshot(ctx, id, snap, "wrong-credential"); !errors.Is(err, ErrManagementChanged) {
-		t.Fatal(err)
-	}
+	err := s.SaveManagementSnapshot(ctx, id, snap, "wrong-credential")
+	require.True(t, errors.Is(err, ErrManagementChanged), err)
 	var rows int
 	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM account_tokens WHERE account_id=?`, id).Scan(&rows); err != nil || rows != 1 {
 		t.Fatalf("race imported token: %d %v", rows, err)
 	}
 	var snapshot string
-	err := s.DB.QueryRow(`SELECT snapshot FROM account_management WHERE account_id=?`, id).Scan(&snapshot)
-	if !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("failed first sync must not create state: %v", err)
-	}
-	if err = s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.DB.QueryRow(`SELECT snapshot FROM account_management WHERE account_id=?`, id).Scan(&snapshot); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRow(`SELECT snapshot FROM account_management WHERE account_id=?`, id).Scan(&snapshot)
+	require.True(t, errors.Is(err, sql.ErrNoRows), "failed first sync must not create state: %v", err)
+	err = s.SaveManagementSnapshot(ctx, id, snap, management)
+	require.NoError(t, err)
+	err = s.DB.QueryRow(`SELECT snapshot FROM account_management WHERE account_id=?`, id).Scan(&snapshot)
+	require.NoError(t, err)
 	if strings.Contains(snapshot, "remote-secret") || strings.Contains(snapshot, management) {
 		t.Fatal("secret in snapshot")
 	}
@@ -385,13 +313,11 @@ func TestManagementSettingsAndImportNameCollisions(t *testing.T) {
 	s, id, management, existing := managementStore(t)
 	ctx := context.Background()
 	settings := domain.ManagementSettings{AutoSync: true, IntervalMinutes: 45, Notes: "local notes"}
-	if err := s.SetManagementSettings(ctx, id, settings); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SetManagementSettings(ctx, id, settings)
+	require.NoError(t, err)
 	snap := domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: 11}, Keys: []domain.ManagementKey{{ID: 1, Name: "manually named", Secret: "new-collision-key"}, {ID: 2, Name: "manually named", Secret: "other-collision-key"}, {ID: 3, Name: "duplicate remote secret", Secret: "new-collision-key"}}}
-	if err := s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SaveManagementSnapshot(ctx, id, snap, management)
+	require.NoError(t, err)
 	state, err := s.ManagementState(ctx, id)
 	if err != nil || state.Settings != settings {
 		t.Fatalf("settings changed on save: %+v %v", state, err)
@@ -404,19 +330,12 @@ func TestManagementSettingsAndImportNameCollisions(t *testing.T) {
 		t.Fatalf("collision failed: %+v %v", tokens, err)
 	}
 	other, err := s.CreateAccount(ctx, domain.Account{SiteID: 1, Name: "other", Enabled: true}, "another-management")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	foreign, err := s.CreateAccountToken(ctx, other, "foreign", "new-collision-key", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.Snapshot.Keys[0].LocalTokenID == foreign {
-		t.Fatal("cross-account key binding")
-	}
-	if err = s.UpdateAccountDetails(ctx, id, "rename", &management); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NotEqual(t, foreign, state.Snapshot.Keys[0].LocalTokenID, "cross-account key binding")
+	err = s.UpdateAccountDetails(ctx, id, "rename", &management)
+	require.NoError(t, err)
 	after, err := s.ManagementState(ctx, id)
 	if err != nil || after.Snapshot == nil || after.Settings != settings {
 		t.Fatalf("unchanged credential cleared state: %+v %v", after, err)

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestHalfOpenRecoveryRespectsBudgetLeaseAndConcurrentFailure(t *testing.T) {
@@ -14,20 +16,16 @@ func TestHalfOpenRecoveryRespectsBudgetLeaseAndConcurrentFailure(t *testing.T) {
 	ctx, now := context.Background(), time.Now()
 	cfg := poolSetup(t, s, token, "chat")
 	cfg.RefreshMinutes = 1440
-	if err := s.SetPoolConfig(ctx, token, cfg); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now); err != nil {
-		t.Fatal(err)
-	}
+	err := s.SetPoolConfig(ctx, token, cfg)
+	require.NoError(t, err)
+	err = s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now)
+	require.NoError(t, err)
 	poolPass(t, s, token, "m", "chat", now)
-	if err := s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", ValidUntil: now.Add(time.Hour).Format(time.RFC3339)}); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", ValidUntil: now.Add(time.Hour).Format(time.RFC3339)})
+	require.NoError(t, err)
 	scope := fmt.Sprintf("account:%d", account)
-	if err := s.SetCooldown(ctx, scope, "upstream_rate_limited", now.Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetCooldown(ctx, scope, "upstream_rate_limited", now.Add(time.Minute))
+	require.NoError(t, err)
 	if _, ok, err := s.ReservePoolWork(ctx, token, "http://example.com", now); err != nil || ok {
 		t.Fatal("Retry-After bypassed", ok, err)
 	}
@@ -40,12 +38,10 @@ func TestHalfOpenRecoveryRespectsBudgetLeaseAndConcurrentFailure(t *testing.T) {
 		t.Fatal("parallel recovery bypassed lease", ok, err)
 	}
 	// A real failure arriving after reservation must not be cleared by the probe.
-	if err = s.SetCooldown(ctx, scope, "upstream_rate_limited", later.Add(10*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.CommitPoolProbe(ctx, job, "passed", "", domain.Usage{}, later); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetCooldown(ctx, scope, "upstream_rate_limited", later.Add(10*time.Minute))
+	require.NoError(t, err)
+	err = s.CommitPoolProbe(ctx, job, "passed", "", domain.Usage{}, later)
+	require.NoError(t, err)
 	until, _, err := s.Cooldown(ctx, scope)
 	if err != nil || until != later.Add(10*time.Minute).UTC().Format(time.RFC3339Nano) {
 		t.Fatal("recovery erased concurrent failure", until, err)
@@ -55,9 +51,8 @@ func TestHalfOpenRecoveryRespectsBudgetLeaseAndConcurrentFailure(t *testing.T) {
 	if err != nil || !ok || len(job.Recovery) != 1 {
 		t.Fatal(job, ok, err)
 	}
-	if err = s.CommitPoolProbe(ctx, job, "passed", "", domain.Usage{}, final); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitPoolProbe(ctx, job, "passed", "", domain.Usage{}, final)
+	require.NoError(t, err)
 	if until, _, err = s.Cooldown(ctx, scope); err != nil || until != "" {
 		t.Fatal("successful recovery retained cooldown", until, err)
 	}

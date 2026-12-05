@@ -8,6 +8,8 @@ import (
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
+
+	"github.com/stretchr/testify/require"
 )
 
 // continuationStore builds the least state that can store a response binding:
@@ -17,41 +19,26 @@ func continuationStore(t *testing.T, s *Store) (token, routeID, channelID, keyID
 	t.Helper()
 	ctx := context.Background()
 	site, err := s.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: "http://panel.test", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := s.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	token, err = s.CreateAccountToken(ctx, account, "one", "secret", false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.RefreshTokenModels(ctx, token, []string{"actual"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = s.RefreshTokenModels(ctx, token, []string{"actual"})
+	require.NoError(t, err)
 	routeID, err = s.CreateRoute(ctx, domain.Route{Name: "public", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: "actual"}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	route := currentRoute(t, s, routeID)
 	cfg := *route.Gateway
 	cfg.AllowContinuation = true
-	if err = s.SetRouteGatewaySettings(ctx, routeID, cfg); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetRouteGatewaySettings(ctx, routeID, cfg)
+	require.NoError(t, err)
 	key, _, err := s.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "client", MaxRpm: 10, MaxInflight: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.DB.Exec(`UPDATE routes SET managed=1 WHERE id=?`, routeID); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	_, err = s.DB.Exec(`UPDATE routes SET managed=1 WHERE id=?`, routeID)
+	require.NoError(t, err)
 	snapshot, err = s.ProtocolSnapshot(ctx, token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return token, routeID, route.Channels[0].ID, key.ID, snapshot
 }
 
@@ -60,17 +47,13 @@ func continuationStore(t *testing.T, s *Store) (token, routeID, channelID, keyID
 func TestResponseBindingPinsBaseURL(t *testing.T) {
 	vault, _ := secure.New(make([]byte, 32))
 	s, err := Open(filepath.Join(t.TempDir(), "binding.db"), vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer s.DB.Close()
 	ctx, now := context.Background(), time.Now()
 	token, routeID, channelID, keyID, snapshot := continuationStore(t, s)
 	v := ResponseBinding{KeyID: keyID, RouteID: routeID, ChannelID: channelID, TokenID: token, Model: "actual", UpstreamID: "up-1", InputBound: 100, Snapshot: snapshot, BaseURL: "http://a.test"}
 	id, err := s.SaveResponseBinding(ctx, v, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got, err := s.ResponseBinding(ctx, id, keyID, now)
 	if err != nil || got.BaseURL != "http://a.test" {
 		t.Fatalf("binding lost its pinned endpoint: %+v %v", got, err)
@@ -79,9 +62,7 @@ func TestResponseBindingPinsBaseURL(t *testing.T) {
 	legacy := v
 	legacy.UpstreamID, legacy.BaseURL = "up-2", ""
 	legacyID, err := s.SaveResponseBinding(ctx, legacy, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got, err = s.ResponseBinding(ctx, legacyID, keyID, now); err != nil || got.BaseURL != "" {
 		t.Fatalf("unpinned binding rejected: %+v %v", got, err)
 	}
@@ -89,14 +70,11 @@ func TestResponseBindingPinsBaseURL(t *testing.T) {
 	pending := v
 	pending.UpstreamID, pending.Pending = "up-3", true
 	pendingID, err := s.SaveResponseBinding(ctx, pending, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	complete := pending
 	complete.BaseURL = ""
-	if err = s.CompleteResponseBinding(ctx, pendingID, complete, now); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CompleteResponseBinding(ctx, pendingID, complete, now)
+	require.NoError(t, err)
 	if got, err = s.ResponseBinding(ctx, pendingID, keyID, now); err != nil || got.BaseURL != "http://a.test" {
 		t.Fatalf("completion dropped the pinned endpoint: %+v %v", got, err)
 	}
@@ -110,27 +88,22 @@ func TestResponseProbeStatePinsBaseURL(t *testing.T) {
 	poolSetup(t, s, token, "responses")
 	w := poolJob(t, s, token)
 	w.Model, w.Protocol, w.Feature = "m", "responses", "continuation_start"
-	if err := s.CommitPoolCatalog(ctx, w, []string{"m"}, now.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	err := s.CommitPoolCatalog(ctx, w, []string{"m"}, now.Add(-time.Minute))
+	require.NoError(t, err)
 	w = poolJob(t, s, token)
 	w.Model, w.Protocol, w.Feature = "m", "responses", "continuation_start"
 	snapshot, err := s.ProtocolSnapshot(ctx, token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	w.ProtocolSnapshot = snapshot
-	if err = s.CommitResponseProbeStart(ctx, w, ProbeResponseState{ID: "resp-up", Marker: "probe_marker_1", BaseURL: "http://a.test"}, now); err != nil {
-		t.Fatal(err)
-	}
+	err = s.CommitResponseProbeStart(ctx, w, ProbeResponseState{ID: "resp-up", Marker: "probe_marker_1", BaseURL: "http://a.test"}, now)
+	require.NoError(t, err)
 	state, err := s.ProbeResponseState(ctx, w, now)
 	if err != nil || state.ID != "resp-up" || state.BaseURL != "http://a.test" {
 		t.Fatalf("probe state lost its pinned endpoint: %+v %v", state, err)
 	}
 	// A state row without a pin (upgrade or an older writer) is still readable.
-	if _, err = s.DB.Exec(`UPDATE protocol_probe_states SET base_url='' WHERE token_id=?`, token); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.Exec(`UPDATE protocol_probe_states SET base_url='' WHERE token_id=?`, token)
+	require.NoError(t, err)
 	if state, err = s.ProbeResponseState(ctx, w, now); err != nil || state.BaseURL != "" || state.ID != "resp-up" {
 		t.Fatalf("unpinned probe state rejected: %+v %v", state, err)
 	}
@@ -142,35 +115,27 @@ func TestContinuationPinColumnsUpgradeInPlace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "pin.db")
 	vault, _ := secure.New(make([]byte, 32))
 	s, err := Open(path, vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { s.DB.Close() })
 	ctx, now := context.Background(), time.Now()
 	token, routeID, channelID, keyID, snapshot := continuationStore(t, s)
 	id, err := s.SaveResponseBinding(ctx, ResponseBinding{KeyID: keyID, RouteID: routeID, ChannelID: channelID, TokenID: token, Model: "actual", UpstreamID: "up-1", InputBound: 100, Snapshot: snapshot, BaseURL: "http://a.test"}, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	// A first-turn probe state as the pre-pinning writer left it: one row bound
 	// to this credential/endpoint, with a base URL column that is about to
 	// disappear from the schema.
-	if _, err = s.DB.Exec(`INSERT INTO protocol_probe_states(token_id,model,upstream_id,marker,credential,endpoint,base_url,expires_at) VALUES(?,?,?,?,?,?,?,?)`, token, "m", "resp-up", "probe_marker_1", snapshot.Credential, snapshot.Endpoint, "http://a.test", now.Add(30*time.Minute).Unix()); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.Exec(`INSERT INTO protocol_probe_states(token_id,model,upstream_id,marker,credential,endpoint,base_url,expires_at) VALUES(?,?,?,?,?,?,?,?)`, token, "m", "resp-up", "probe_marker_1", snapshot.Credential, snapshot.Endpoint, "http://a.test", now.Add(30*time.Minute).Unix())
+	require.NoError(t, err)
 	// Drop the pin columns to recreate the pre-pinning shape, then reopen twice:
 	// the migration must be repeatable and must not invalidate the stored rows.
 	for _, q := range []string{`ALTER TABLE response_bindings DROP COLUMN base_url`, `ALTER TABLE protocol_probe_states DROP COLUMN base_url`} {
-		if _, err = s.DB.Exec(q); err != nil {
-			t.Fatal(err)
-		}
+		_, err = s.DB.Exec(q)
+		require.NoError(t, err)
 	}
 	s.DB.Close()
 	for i := 0; i < 2; i++ {
 		s, err = Open(path, vault)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		for _, table := range []string{"response_bindings", "protocol_probe_states"} {
 			ok, e := s.columnExists(table, "base_url")
 			if e != nil || !ok {

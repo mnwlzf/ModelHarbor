@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+
+	"github.com/stretchr/testify/require"
 )
 
 // Automatic retirement (a channel temporarily stops qualifying while the route
@@ -16,16 +18,13 @@ func TestReconcileKeepsSettingsOfRetiredChannel(t *testing.T) {
 	s, _, account, tokenA, _ := modelStore(t)
 	ctx := context.Background()
 	tokenB, err := s.CreateAccountToken(ctx, account, "second", "secret-b", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	poolSetup(t, s, tokenA, "chat")
 	poolSetup(t, s, tokenB, "chat")
 	for _, token := range []int64{tokenA, tokenB} {
 		w := poolJob(t, s, token)
-		if err = s.CommitPoolCatalog(ctx, w, []string{"m1"}, time.Now().Add(-time.Minute)); err != nil {
-			t.Fatal(err)
-		}
+		err = s.CommitPoolCatalog(ctx, w, []string{"m1"}, time.Now().Add(-time.Minute))
+		require.NoError(t, err)
 		poolPass(t, s, token, "m1", "chat", time.Now())
 	}
 
@@ -40,16 +39,13 @@ func TestReconcileKeepsSettingsOfRetiredChannel(t *testing.T) {
 	var retiredChannel int64
 	for _, c := range route.Gateway.Channels {
 		var owner int64
-		if err = s.DB.QueryRowContext(ctx, `SELECT token_id FROM route_channels WHERE id=?`, c.ChannelID).Scan(&owner); err != nil {
-			t.Fatal(err)
-		}
+		err = s.DB.QueryRowContext(ctx, `SELECT token_id FROM route_channels WHERE id=?`, c.ChannelID).Scan(&owner)
+		require.NoError(t, err)
 		if owner == tokenB {
 			retiredChannel = c.ChannelID
 		}
 	}
-	if retiredChannel == 0 {
-		t.Fatal("second key channel not found")
-	}
+	require.NotEqualValues(t, 0, retiredChannel, "second key channel not found")
 	weight, price := 5.0, int64(1234)
 	cfg := *route.Gateway
 	for i := range cfg.Channels {
@@ -58,23 +54,18 @@ func TestReconcileKeepsSettingsOfRetiredChannel(t *testing.T) {
 			cfg.Channels[i].InputPriceMicro = &price
 		}
 	}
-	if err = s.SetRouteGatewaySettings(ctx, route.ID, cfg); err != nil {
-		t.Fatal(err)
-	}
+	err = s.SetRouteGatewaySettings(ctx, route.ID, cfg)
+	require.NoError(t, err)
 	written, err := s.RouteGatewaySettings(ctx, route)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	assertChannelSettings(t, written.Channels, retiredChannel, weight, price, "written")
 
 	// Only the second key's probe expires, so its channel is retired while the
 	// route itself stays alive on the first key.
-	if _, err = s.DB.ExecContext(ctx, `UPDATE model_pool_probes SET status='pending',valid_until=0,next_at=0 WHERE token_id=?`, tokenB); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.ReconcileModelPools(ctx, time.Now().Add(time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_probes SET status='pending',valid_until=0,next_at=0 WHERE token_id=?`, tokenB)
+	require.NoError(t, err)
+	err = s.ReconcileModelPools(ctx, time.Now().Add(time.Minute))
+	require.NoError(t, err)
 	var retired int
 	if err = s.DB.QueryRowContext(ctx, `SELECT retired FROM route_channels WHERE id=?`, retiredChannel).Scan(&retired); err != nil || retired != 1 {
 		t.Fatalf("channel not retired: %d %v", retired, err)
@@ -82,36 +73,27 @@ func TestReconcileKeepsSettingsOfRetiredChannel(t *testing.T) {
 	// Runtime reads only expose live channels, but the stored configuration must
 	// still carry the retired one so a revival restores the operator's intent.
 	var rawSettings string
-	if err = s.DB.QueryRowContext(ctx, `SELECT settings FROM route_gateway_settings WHERE route_id=?`, route.ID).Scan(&rawSettings); err != nil {
-		t.Fatal(err)
-	}
+	err = s.DB.QueryRowContext(ctx, `SELECT settings FROM route_gateway_settings WHERE route_id=?`, route.ID).Scan(&rawSettings)
+	require.NoError(t, err)
 	var stored domain.RouteGatewaySettings
-	if err = json.Unmarshal([]byte(rawSettings), &stored); err != nil {
-		t.Fatal(err)
-	}
+	err = json.Unmarshal([]byte(rawSettings), &stored)
+	require.NoError(t, err)
 	assertChannelSettings(t, stored.Channels, retiredChannel, weight, price, "stored")
 	live, err := s.RouteGatewaySettings(ctx, route)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, c := range live.Channels {
-		if c.ChannelID == retiredChannel {
-			t.Fatalf("retired channel still served at runtime: %+v", c)
-		}
+		require.NotEqual(t, retiredChannel, c.ChannelID, "retired channel still served at runtime: %+v", c)
 	}
 
 	// When it qualifies again it must come back with the same settings.
 	poolPass(t, s, tokenB, "m1", "chat", time.Now())
-	if err = s.ReconcileModelPools(ctx, time.Now().Add(2*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	err = s.ReconcileModelPools(ctx, time.Now().Add(2*time.Minute))
+	require.NoError(t, err)
 	if err = s.DB.QueryRowContext(ctx, `SELECT retired FROM route_channels WHERE id=?`, retiredChannel).Scan(&retired); err != nil || retired != 0 {
 		t.Fatalf("channel not revived: %d %v", retired, err)
 	}
 	revived, err := s.RouteGatewaySettings(ctx, route)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	assertChannelSettings(t, revived.Channels, retiredChannel, weight, price, "revived")
 }
 
