@@ -10,24 +10,50 @@ type ModelPoolConfig struct {
 	ProbeContinuation    bool     `json:"probeContinuation"`
 	ProbeClientProtocols []string `json:"probeClientProtocols"`
 	RefreshMinutes       int      `json:"refreshMinutes"`
-	ProbeDailyLimit      int      `json:"probeDailyLimit"`
-	ProbeValidityHours   int      `json:"probeValidityHours"`
-	Protocols            []string `json:"protocols"`
-	Strategy             string   `json:"strategy"`
-	NextRefresh          string   `json:"nextRefresh"`
-	LastRefresh          string   `json:"lastRefresh"`
-	LastError            string   `json:"lastError"`
-	TodayProbeRequests   int      `json:"todayProbeRequests"`
+	// ProbeDailyLimit is a safety valve, not a discovery quota: it only stops a
+	// runaway loop. New models are bounded by DiscoveryDailyLimit instead, so a
+	// catalog larger than the old 12-per-day cap can still be verified.
+	ProbeDailyLimit    int `json:"probeDailyLimit"`
+	ProbeValidityHours int `json:"probeValidityHours"`
+	// ProbeRatePerMinute throttles new probes for the whole site origin; the
+	// accounts sharing that origin take turns under it.
+	ProbeRatePerMinute int `json:"probeRatePerMinute"`
+	// DiscoveryDailyLimit bounds how many never-verified models one key may
+	// probe per UTC day. Expiry re-checks are never counted against it.
+	DiscoveryDailyLimit int `json:"discoveryDailyLimit"`
+	// RevalidateBeforeHours is how long before valid_until a passed probe is
+	// re-checked. Zero keeps the automatic validity/3 lead time.
+	RevalidateBeforeHours int      `json:"revalidateBeforeHours"`
+	Protocols             []string `json:"protocols"`
+	Strategy              string   `json:"strategy"`
+	NextRefresh           string   `json:"nextRefresh"`
+	LastRefresh           string   `json:"lastRefresh"`
+	LastError             string   `json:"lastError"`
+	TodayProbeRequests    int      `json:"todayProbeRequests"`
 }
+
+// Defaults for the scheduling knobs. They are duplicated in persistence so a
+// configuration stored before these fields existed keeps working: an absent
+// value is normalised to the default instead of zero (which would read as
+// "never probe").
+const (
+	DefaultProbeRatePerMinute  = 2
+	DefaultDiscoveryDailyLimit = 12
+	// MinProbeDailySafetyLimit is the floor of the total probe safety valve.
+	MinProbeDailySafetyLimit = 48
+)
 
 type ModelPoolProbe struct {
 	PoolObservation
-	RouteState    string                `json:"routeState"`
-	Model         string                `json:"model"`
-	Protocol      string                `json:"protocol"`
-	Status        string                `json:"status"`
-	TestedAt      string                `json:"testedAt"`
-	ValidUntil    string                `json:"validUntil"`
+	RouteState string `json:"routeState"`
+	Model      string `json:"model"`
+	Protocol   string `json:"protocol"`
+	Status     string `json:"status"`
+	TestedAt   string `json:"testedAt"`
+	ValidUntil string `json:"validUntil"`
+	// DueAt is the planned re-check of this proof: validUntil minus the
+	// revalidation lead time. NextAt also covers retry slots.
+	DueAt         string                `json:"dueAt"`
 	NextAt        string                `json:"nextAt"`
 	ErrorCode     string                `json:"errorCode"`
 	Input         *int64                `json:"input"`

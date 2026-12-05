@@ -93,7 +93,12 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 			if e != nil {
 				return e
 			}
-			if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='passed',tested_at=?,valid_until=?,next_at=?,fail_count=0,error_code='',usage=?,credential=?,endpoint=CASE WHEN endpoint<>'' THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=? AND tested_at<=?`, now.Unix(), now.Add(validity).Unix(), now.Add(validity/2).Unix(), string(raw), v.Snapshot.Credential, v.Snapshot.Endpoint, v.TokenID, v.Model, v.Upstream, now.Unix()); e != nil {
+			// A real request is the strongest proof available, so it renews the
+			// pool row exactly like a passing probe: the same two-thirds re-check
+			// cadence keeps the revalidation band from re-probing evidence that
+			// live traffic just refreshed.
+			due := now.Add(validity - validity/3).Unix()
+			if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='passed',tested_at=?,valid_until=?,due_at=?,next_at=?,fail_count=0,error_code='',usage=?,credential=?,endpoint=CASE WHEN endpoint<>'' THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=? AND tested_at<=?`, now.Unix(), now.Add(validity).Unix(), due, due, string(raw), v.Snapshot.Credential, v.Snapshot.Endpoint, v.TokenID, v.Model, v.Upstream, now.Unix()); e != nil {
 				return e
 			}
 		}

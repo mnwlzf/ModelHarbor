@@ -38,7 +38,7 @@ func (s *Store) FirstPoolTokens(ctx context.Context, now time.Time) ([]int64, er
 // own origin gate and lifetime budget. A model/protocol is attempted at most
 // once even if a process dies after sending the request and before committing.
 func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin string, now time.Time) (PoolWork, bool, error) {
-	w := PoolWork{TokenID: token, Origin: origin, First: true}
+	w := PoolWork{TokenID: token, Origin: origin, First: true, Tier: TierBootstrap}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return w, false, err

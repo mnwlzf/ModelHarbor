@@ -108,7 +108,10 @@ func TestModelPoolPassClearsFailureBackoff(t *testing.T) {
 	got := time.Unix(valid, 0).Sub(base)
 	require.Equal(t, validity, got, "valid_until %s, want %s", got, validity)
 	got = time.Unix(next, 0).Sub(base)
-	require.Equal(t, validity/2, got, "next probe %s, want %s", got, validity/2)
+	require.Equal(t, validity*2/3, got, "next probe %s, want %s", got, validity*2/3)
+	var due int64
+	require.NoError(t, s.DB.QueryRow(`SELECT due_at FROM model_pool_probes WHERE token_id=? AND model='a'`, id).Scan(&due))
+	require.EqualValues(t, next, due, "planned re-check %d, want next_at %d", due, next)
 }
 
 // An operator who re-enables a model must not wait out the parked cadence.
