@@ -8,6 +8,7 @@ import (
 	"modelharbor/internal/persistence"
 	"net/http"
 	"strconv"
+	"time"
 )
 
 func (s *Server) modelPoolOverview(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +34,27 @@ func (s *Server) modelPoolOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, 200, overview)
+}
+
+// resetTokenProbes handles POST /tokens/{id}/probe-reset: schedule a fresh probe
+// for every model of the key, e.g. after the site address or proxy changed and the
+// old evidence no longer applies.
+func (s *Server) resetTokenProbes(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	n, err := s.Store.ResetTokenProbes(r.Context(), id, time.Now())
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "key_not_found", "上游 Key 不存在")
+		return
+	}
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("model_pool.probes_reset", "token_id", id, "rows", n)
+	write(w, 200, map[string]int{"reset": n})
 }
 
 func (s *Server) modelPool(w http.ResponseWriter, r *http.Request) {

@@ -79,6 +79,10 @@ func (s *Store) migrateModelPool() error {
 	if err = s.requireColumns("model_pool_probes", map[string]string{"fail_count": "INTEGER NOT NULL DEFAULT 0"}); err != nil {
 		return err
 	}
+	// manual_until carries the short priority window opened by an operator action.
+	if err = s.requireColumns("model_pool_config", map[string]string{"manual_until": "INTEGER NOT NULL DEFAULT 0"}); err != nil {
+		return err
+	}
 	// config fingerprints the endpoint configuration an evidence row belongs to.
 	// Multi-endpoint sites share it across sibling endpoints, while endpoint
 	// keeps the concrete host that produced the proof.
@@ -190,6 +194,33 @@ func (s *Store) EnableDefaultProbing(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// manualProbeWindow is how long a manual trigger outranks automatic scheduling.
+const manualProbeWindow = 10 * time.Minute
+
+// ResetTokenProbes schedules a fresh probe for every model of one key. It clears
+// the recorded endpoint so the next probe rebinds to the current target, and opens
+// a short priority window: a manual action must not wait for the per-origin gate or
+// the daily/hourly probe budgets that guard automatic maintenance.
+func (s *Store) ResetTokenProbes(ctx context.Context, tokenID int64, now time.Time) (int, error) {
+	res, err := s.DB.ExecContext(ctx, `UPDATE model_pool_probes SET status='pending',tested_at=0,valid_until=0,next_at=0,fail_count=0,error_code='',endpoint='' WHERE token_id=?`, tokenID)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if _, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=0,lease_until=0,last_error='',manual_until=? WHERE token_id=?`, now.Add(manualProbeWindow).Unix(), tokenID); err != nil {
+		return 0, err
+	}
+	// A pending first-discovery row or a site-wide gate would otherwise keep the
+	// manual reset waiting behind automatic work.
+	if _, err = s.DB.ExecContext(ctx, `DELETE FROM model_pool_first_queue WHERE token_id=? AND status='pending'`, tokenID); err != nil {
+		return 0, err
+	}
+	if _, err = s.DB.ExecContext(ctx, `DELETE FROM model_pool_gates WHERE origin IN (SELECT s.base_url FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?)`, tokenID); err != nil {
+		return 0, err
+	}
+	return int(n), nil
 }
 
 func defaultPoolConfig() domain.ModelPoolConfig {
@@ -483,9 +514,9 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	}
 	defer tx.Rollback()
 	var raw string
-	var next, lease int64
+	var next, lease, manualUntil int64
 	var active bool
-	err = tx.QueryRowContext(ctx, `SELECT p.version,p.catalog_version,p.config,p.next_refresh,p.lease_until,t.credential,s.enabled AND a.enabled AND t.enabled FROM model_pool_config p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE p.token_id=?`, token).Scan(&w.Version, &w.CatalogVersion, &raw, &next, &lease, &w.SealedKey, &active)
+	err = tx.QueryRowContext(ctx, `SELECT p.version,p.catalog_version,p.config,p.next_refresh,p.lease_until,p.manual_until,t.credential,s.enabled AND a.enabled AND t.enabled FROM model_pool_config p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE p.token_id=?`, token).Scan(&w.Version, &w.CatalogVersion, &raw, &next, &lease, &manualUntil, &w.SealedKey, &active)
 	if err != nil {
 		return w, false, err
 	}
@@ -512,7 +543,10 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return w, false, err
 	}
-	if gate > now.Unix() {
+	// Manual actions outrank automatic scheduling: the priority window opened by an
+	// operator trigger bypasses the per-origin gate and the probe budgets below.
+	manual := manualUntil > now.Unix()
+	if gate > now.Unix() && !manual {
 		return w, false, nil
 	}
 	var reads int
@@ -559,7 +593,7 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 		if e != nil {
 			return w, false, e
 		}
-		if used+1 > w.Config.ProbeDailyLimit || reads+1 > 30 {
+		if !manual && (used+1 > w.Config.ProbeDailyLimit || reads+1 > 30) {
 			// The daily budget only stops discovery probes. Recovery must still be
 			// allowed to run, otherwise an expired cooldown would deadlock until
 			// the UTC day rolls over. It still has to go through the normal tail

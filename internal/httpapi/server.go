@@ -100,6 +100,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PATCH /tokens/{id}/models", s.toggleModels)
 	admin.HandleFunc("GET /tokens/{id}/probe-targets", s.probeTargets)
 	admin.HandleFunc("GET /tokens/{id}/model-pool", s.modelPool)
+	admin.HandleFunc("POST /tokens/{id}/probe-reset", s.resetTokenProbes)
 	admin.HandleFunc("PUT /tokens/{id}/model-pool", s.modelPool)
 	admin.HandleFunc("GET /routes", s.routes)
 	admin.HandleFunc("GET /model-pools", s.modelPoolOverview)
