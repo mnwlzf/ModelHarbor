@@ -52,6 +52,9 @@ func normalizeEndpointOptions(raw string) string {
 		return raw
 	}
 	o.GlobalWeight = 0
+	// Scheduling policy, not endpoint identity: turning default probing on or off
+	// must not invalidate evidence gathered against the same endpoint.
+	o.AutoProbeDefault = nil
 	if o.APIEndpoints == nil {
 		o.APIEndpoints = []domain.APIEndpoint{}
 	}

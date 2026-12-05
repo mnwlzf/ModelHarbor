@@ -57,7 +57,7 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateAccountEpoch, s.migrateIncrementalBilling, s.migrateConsumption, s.migrateRouteLifecycle, s.migrateModelPool, s.migrateContinuation, s.migrateIdentitySequences, s.migrateProtocolRuntime} {
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateAccountEpoch, s.migrateIncrementalBilling, s.migrateConsumption, s.migrateRouteLifecycle, s.migrateModelPool, func() error { return s.EnableDefaultProbing(context.Background()) }, s.migrateContinuation, s.migrateIdentitySequences, s.migrateProtocolRuntime} {
 		if err = migrate(); err != nil {
 			db.Close()
 			return nil, err
@@ -530,6 +530,7 @@ func (s *Store) CreateAccountToken(ctx context.Context, accountID int64, name, k
 		return 0, err
 	}
 	return id, tx.Commit()
+
 }
 
 func (s *Store) ToggleAccountToken(ctx context.Context, id int64, enabled bool) error {

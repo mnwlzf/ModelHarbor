@@ -406,6 +406,11 @@ func (s *Server) createAccountToken(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
+	// New keys are probed automatically unless their site opted out, so a freshly
+	// added account discovers and validates models without a manual step.
+	if probeErr := s.Store.EnableKeyProbing(r.Context(), id); probeErr != nil {
+		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.key_probe_enable_failed", "token_id", id, "error_class", diagnostics.ErrorClass(probeErr))
+	}
 	write(w, 201, map[string]int64{"id": id})
 }
 

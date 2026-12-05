@@ -114,6 +114,84 @@ func probeRetryDelay(failures int) time.Duration {
 	return delay
 }
 
+// siteAutoProbeEnabled reports whether keys on this site start with automatic
+// model discovery and probing. The gateway default is on; a site can opt out with
+// autoProbeDefault=false. An unreadable options blob keeps the default.
+func siteAutoProbeEnabled(optionsJSON string) bool {
+	var o domain.SiteOptions
+	if json.Unmarshal([]byte(optionsJSON), &o) != nil {
+		return true
+	}
+	return o.AutoProbeDefault == nil || *o.AutoProbeDefault
+}
+
+// enabledPoolConfig is the configuration new keys receive by default: the pool is
+// maintained and probed automatically, bounded by the normal daily/hourly limits.
+func enabledPoolConfig() domain.ModelPoolConfig {
+	cfg := defaultPoolConfig()
+	cfg.Enabled, cfg.AutoProbe = true, true
+	return cfg
+}
+
+// EnableKeyProbing turns automatic discovery and probing on for one key unless its
+// site opted out. It never overwrites an existing configuration, so an operator who
+// disabled a key keeps that decision.
+func (s *Store) EnableKeyProbing(ctx context.Context, token int64) error {
+	var options string
+	if err := s.DB.QueryRowContext(ctx, `SELECT s.options
+		FROM account_tokens t
+		JOIN accounts a ON a.id=t.account_id
+		JOIN sites s ON s.id=a.site_id
+		WHERE t.id=?`, token).Scan(&options); err != nil {
+		return err
+	}
+	if !siteAutoProbeEnabled(options) {
+		return nil
+	}
+	cfg := enabledPoolConfig()
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO model_pool_config(token_id,version,config) VALUES(?,?,?) ON CONFLICT(token_id) DO NOTHING`, token, cfg.Version, string(raw))
+	return err
+}
+
+// EnableDefaultProbing backfills automatic probing for keys that were never
+// configured. It only touches keys without a model_pool_config row, so an
+// operator who deliberately disabled a key keeps that decision across restarts.
+func (s *Store) EnableDefaultProbing(ctx context.Context) error {
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.id
+		FROM account_tokens t
+		JOIN accounts a ON a.id=t.account_id
+		JOIN sites s ON s.id=a.site_id
+		LEFT JOIN model_pool_config c ON c.token_id=t.id
+		WHERE c.token_id IS NULL AND t.credential<>''`)
+	if err != nil {
+		return err
+	}
+	pending := []int64{}
+	for rows.Next() {
+		var token int64
+		if err = rows.Scan(&token); err != nil {
+			rows.Close()
+			return err
+		}
+		pending = append(pending, token)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, token := range pending {
+		if err = s.EnableKeyProbing(ctx, token); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func defaultPoolConfig() domain.ModelPoolConfig {
 	return domain.ModelPoolConfig{Version: 1, RefreshMinutes: 30, ProbeDailyLimit: 12, ProbeValidityHours: 24, Protocols: []string{"chat"}, Strategy: "balanced"}
 }

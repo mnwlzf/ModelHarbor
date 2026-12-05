@@ -42,6 +42,15 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 	if excluded {
 		cfg.AutoProbe = false
 	}
+	// A site that opted out of automatic probing must not get it back through the
+	// import path either.
+	var optionsJSON string
+	if err := tx.QueryRowContext(ctx, `SELECT s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, tokenID).Scan(&optionsJSON); err != nil {
+		return err
+	}
+	if !siteAutoProbeEnabled(optionsJSON) {
+		cfg.Enabled, cfg.AutoProbe = false, false
+	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
