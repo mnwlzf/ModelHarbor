@@ -780,7 +780,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				reserved -= reserve
 				unknown = priorUnknown
 			}
-			if !result.Retry {
+			// An explicit zero-cost rejection keeps its own source; overwriting it
+			// with "configured_token_prices" pushed 4xx attempts into billing
+			// reconciliation and polluted the consumption page coverage.
+			if !explicitNoCost(result) && !result.Retry {
 				attempt.CostSource = "configured_token_prices"
 			}
 		} else {

@@ -373,7 +373,7 @@ func (s *Store) BeginProxyRequest(ctx context.Context, v domain.ProxyRequest) er
 		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", v.KeyID).Scan(&used); err != nil {
 			return err
 		}
-		if used > *p.BudgetMicro || v.ReservedMicro > *p.BudgetMicro-used {
+		if used >= *p.BudgetMicro || v.ReservedMicro > *p.BudgetMicro-used {
 			return ErrBudget
 		}
 	}
@@ -439,7 +439,7 @@ func (s *Store) ReserveAttempt(ctx context.Context, requestID string, amount int
 			if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", keyID).Scan(&used); err != nil {
 				return err
 			}
-			if used > *p.BudgetMicro || amount-old > *p.BudgetMicro-used {
+			if used >= *p.BudgetMicro || amount-old > *p.BudgetMicro-used {
 				return ErrBudget
 			}
 		}
@@ -641,7 +641,7 @@ func (s *Store) RecordAttemptStart(ctx context.Context, request domain.ProxyRequ
 		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", keyID).Scan(&used); err != nil {
 			return err
 		}
-		if used > *p.BudgetMicro || amount-old > *p.BudgetMicro-used {
+		if used >= *p.BudgetMicro || amount-old > *p.BudgetMicro-used {
 			return ErrBudget
 		}
 	}

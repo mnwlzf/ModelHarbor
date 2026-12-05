@@ -111,10 +111,10 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 		// Preserve operator concurrency limits, including an explicit 0 (unlimited).
 		next.MaxAccountInflight, next.MaxKeyInflight = current.MaxAccountInflight, current.MaxKeyInflight
 		// A key verified through the Sub2API key-group billing endpoint has a real
-		// effective rate. The management snapshot only knows the catalog group
-		// rate, so renewing from it would silently erase the verified price and
-		// change routing/budget decisions.
-		if current.BillingSource == "sub2api_key_group" && current.EffectiveRate != nil {
+		// effective rate. Keep it only while nothing upstream changed: moving the key
+		// to another group, switching to a subscription group or repricing it must
+		// invalidate the old number instead of renewing a stale price forever.
+		if current.BillingSource == "sub2api_key_group" && current.EffectiveRate != nil && billingStillMatches(current, key, snapshot) {
 			next.BillingMode = current.BillingMode
 			next.BillingSource = current.BillingSource
 			next.EffectiveRate = current.EffectiveRate
@@ -128,6 +128,41 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings`, tokenID, string(encoded))
 	return err
+}
+
+// billingStillMatches reports whether a previously verified key-group price is
+// still backed by the freshly synced snapshot: same group, still a standard
+// (token-billed) group, and an unchanged group rate.
+func billingStillMatches(current domain.TokenGatewaySettings, key domain.ManagementKey, snapshot domain.ManagementSnapshot) bool {
+	if key.GroupID == nil {
+		return false
+	}
+	if current.GroupID != "" && current.GroupID != strconv.FormatInt(*key.GroupID, 10) {
+		return false
+	}
+	for _, group := range snapshot.Groups {
+		if group.ID != *key.GroupID {
+			continue
+		}
+		if group.Status != "" && group.Status != "active" {
+			return false
+		}
+		if group.SubscriptionType != "" && group.SubscriptionType != "standard" {
+			return false
+		}
+		rate := group.Rate
+		if rate == nil {
+			rate = group.UserRate
+		}
+		if rate == nil || current.GroupRate == nil {
+			// Without a comparable rate there is nothing to contradict the verified
+			// value, so it stays usable.
+			return true
+		}
+		diff := *rate - *current.GroupRate
+		return diff < 1e-9 && diff > -1e-9
+	}
+	return false
 }
 
 // enforceProbeExclusion disables automatic probing for an existing key that

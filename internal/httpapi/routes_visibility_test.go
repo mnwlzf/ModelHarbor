@@ -58,7 +58,12 @@ func TestRoutesListHidesUnservableRoutes(t *testing.T) {
 	if !names["alive"] {
 		t.Fatalf("servable route hidden: %+v", names)
 	}
-	for _, hidden := range []string{"empty", "stale", "gpt-image-2"} {
+	// A route whose model is still held but whose candidates are all retired stays
+	// visible: that is what the operator has to inspect and repair.
+	if !names["empty"] {
+		t.Fatalf("manageable empty route hidden: %+v", names)
+	}
+	for _, hidden := range []string{"stale", "gpt-image-2"} {
 		if names[hidden] {
 			t.Fatalf("%s listed although no key can serve it: %+v", hidden, names)
 		}

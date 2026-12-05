@@ -607,9 +607,10 @@ func (s *Server) routes(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
-	// A route is only meaningful when some key can still serve its model: a stale
-	// route whose catalog rows are gone must not be listed (it would show as an
-	// entry with zero candidates), and non-text models are never routable at all.
+	// Only models that some key still carries are meaningful here. A route whose
+	// model is still held but whose candidates are all retired must stay visible:
+	// it is exactly what the operator has to inspect, disable or fix, and hiding it
+	// left the "调度与分发" drawer in a dead end.
 	reachable, err := s.Store.ReachableModels(r.Context())
 	if err != nil {
 		s.internal(w, err)
@@ -617,7 +618,7 @@ func (s *Server) routes(w http.ResponseWriter, r *http.Request) {
 	}
 	visible := make([]domain.Route, 0, len(v))
 	for _, route := range v {
-		if len(route.Channels) == 0 || !reachable[route.Name] {
+		if !reachable[route.Name] {
 			continue
 		}
 		visible = append(visible, route)

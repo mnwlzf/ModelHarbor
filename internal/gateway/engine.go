@@ -295,6 +295,11 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		if v.Reason == "eligible" && p.BudgetMicro != nil && v.ReserveMicro == nil {
 			v.Reason = "budget_requires_known_price"
 		}
+		if v.Reason == "eligible" && hasBudget && remaining <= 0 {
+			// No allowance left at all: even a zero-priced candidate must not pass,
+			// because Admit rejects any request once the budget is consumed.
+			v.Reason = "budget_exceeded"
+		}
 		if v.Reason == "eligible" && hasBudget && v.ReserveMicro != nil && *v.ReserveMicro > remaining {
 			v.Reason = "budget_exceeded"
 		}
