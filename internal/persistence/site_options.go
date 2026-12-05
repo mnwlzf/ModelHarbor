@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -33,18 +34,80 @@ func (s *Store) migrateSiteOptions() error {
 	if e != nil {
 		return e
 	}
-	if exists {
-		return nil
+	if !exists {
+		tx, e := s.DB.Begin()
+		if e != nil {
+			return e
+		}
+		defer tx.Rollback()
+		if _, e = tx.Exec(`ALTER TABLE sites ADD COLUMN options TEXT NOT NULL DEFAULT '{"globalWeight":1,"apiEndpoints":[],"customHeaders":[]}'`); e != nil {
+			return e
+		}
+		if e = tx.Commit(); e != nil {
+			return e
+		}
 	}
-	tx, e := s.DB.Begin()
-	if e != nil {
-		return e
+	return s.stripLegacyProxyCredentials()
+}
+
+// stripLegacyProxyCredentials removes inline proxy credentials that earlier
+// versions stored in plaintext in sites.options. Credentials are no longer
+// accepted for proxy URLs, so keeping them would keep returning a secret in
+// every site listing.
+func (s *Store) stripLegacyProxyCredentials() error {
+	rows, err := s.DB.Query(`SELECT id,options FROM sites`)
+	if err != nil {
+		return err
 	}
-	defer tx.Rollback()
-	if _, e = tx.Exec(`ALTER TABLE sites ADD COLUMN options TEXT NOT NULL DEFAULT '{"globalWeight":1,"apiEndpoints":[],"customHeaders":[]}'`); e != nil {
-		return e
+	type fix struct {
+		id   int64
+		opts string
 	}
-	return tx.Commit()
+	fixes := []fix{}
+	for rows.Next() {
+		var id int64
+		var raw string
+		if err = rows.Scan(&id, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		if cleaned, changed := stripProxyCredentials(raw); changed {
+			fixes = append(fixes, fix{id: id, opts: cleaned})
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, f := range fixes {
+		if _, err = s.DB.Exec(`UPDATE sites SET options=? WHERE id=?`, f.opts, f.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func stripProxyCredentials(raw string) (string, bool) {
+	fields := map[string]any{}
+	if json.Unmarshal([]byte(raw), &fields) != nil {
+		return raw, false
+	}
+	proxy, _ := fields["proxyUrl"].(string)
+	if proxy == "" {
+		return raw, false
+	}
+	u, err := url.Parse(proxy)
+	if err != nil || u.User == nil {
+		return raw, false
+	}
+	u.User = nil
+	fields["proxyUrl"] = u.String()
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		return raw, false
+	}
+	return string(encoded), true
 }
 func (s *Store) SiteOptions(ctx context.Context, id int64) (domain.SiteOptions, error) {
 	var raw string

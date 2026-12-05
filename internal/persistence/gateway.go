@@ -672,14 +672,17 @@ func (s *Store) RecentAccepted(ctx context.Context, keyID int64, since string) (
 
 // CountRecentAccepted counts the same RPM window without materialising rows.
 // Reading every started_at into Go made the per-request cost grow with the
-// configured RPM limit.
+// configured RPM limit. Requests that were admitted but never reached an
+// upstream (no candidate, rejected before any attempt) must not consume the
+// key's RPM allowance; a still-running admission does count so a burst cannot
+// slip past the limit while earlier requests are still planning.
 func (s *Store) CountRecentAccepted(ctx context.Context, keyID int64, since string) (int, error) {
 	canonical, err := canonicalRequestTime(since)
 	if err != nil {
 		return 0, err
 	}
 	var n int
-	err = s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM proxy_requests WHERE key_id=? AND started_at>=?", keyID, canonical).Scan(&n)
+	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM proxy_requests r WHERE r.key_id=? AND r.started_at>=? AND (r.status='running' OR EXISTS(SELECT 1 FROM proxy_attempts a WHERE a.request_id=r.id))`, keyID, canonical).Scan(&n)
 	return n, err
 }
 

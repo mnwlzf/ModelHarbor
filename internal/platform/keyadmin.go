@@ -44,7 +44,9 @@ func VerifySub2APIKeyIdentity(ctx context.Context, site domain.Site, access stri
 	return nil
 }
 
-func (p KeyPatch) validate() error {
+// validate normalizes and checks the patch in place. A pointer receiver is
+// required: the trimmed name must reach payload(), not a discarded copy.
+func (p *KeyPatch) validate() error {
 	if p.Name == nil && p.Status == nil && p.Quota == nil && p.ExpiresAt == nil {
 		return errors.New("no key change requested")
 	}

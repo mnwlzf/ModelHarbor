@@ -13,7 +13,6 @@ func TestModelProtocolAdmissionRequiresIsolatedSuccessfulProbe(t *testing.T) {
 	now := time.Now()
 	for _, token := range []int64{one, two} {
 		cfg := poolSetup(t, s, token, "chat")
-		cfg.EnableNew = false // Stale clients must not restore the old disabled default.
 		if err := s.SetPoolConfig(ctx, token, cfg); err != nil {
 			t.Fatal(err)
 		}

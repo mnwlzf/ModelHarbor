@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"modelharbor/internal/domain"
@@ -30,6 +31,27 @@ func TestDetectSiteRecognizesNewAPIAndRedirects(t *testing.T) {
 		if got.Platform != "new-api" {
 			t.Fatalf("%s => %+v", base, got)
 		}
+	}
+}
+
+// Cross-origin detection redirects are followed (front hosts commonly send
+// callers to a canonical panel), but site custom headers must not leak there.
+func TestDetectSiteDoesNotForwardCustomHeadersAcrossOrigins(t *testing.T) {
+	var leaked atomic.Bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Site") != "" {
+			leaked.Store(true)
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer target.Close()
+	redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer redirector.Close()
+	DetectSite(context.Background(), domain.Site{BaseURL: redirector.URL, SiteOptions: domain.SiteOptions{GlobalWeight: 1, CustomHeaders: []domain.CustomHeader{{Key: "X-Site", Value: "secret"}}}})
+	if leaked.Load() {
+		t.Fatal("custom header followed a cross-origin redirect")
 	}
 }
 

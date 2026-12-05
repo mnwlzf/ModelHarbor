@@ -107,7 +107,7 @@ func saveProtocolEvidence(ctx context.Context, tx *sql.Tx, token int64, model, c
 		valid = now.Add(validity).Unix()
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
- ON CONFLICT(token_id,model,client_protocol,upstream_protocol,feature) DO UPDATE SET status=excluded.status,tested_at=excluded.tested_at,valid_until=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.endpoint=excluded.endpoint AND protocol_evidence.version=excluded.version THEN protocol_evidence.valid_until ELSE excluded.valid_until END,error_code=excluded.error_code,source=excluded.source,credential=excluded.credential,endpoint=excluded.endpoint,version=excluded.version
+ ON CONFLICT(token_id,model,client_protocol,upstream_protocol,feature) DO UPDATE SET status=excluded.status,tested_at=excluded.tested_at,valid_until=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.endpoint=excluded.endpoint AND protocol_evidence.version=excluded.version THEN protocol_evidence.valid_until ELSE excluded.valid_until END,error_code=excluded.error_code,source=excluded.source,observation=CASE WHEN excluded.status='passed' THEN protocol_evidence.observation ELSE '{}' END,credential=excluded.credential,endpoint=excluded.endpoint,version=excluded.version
  WHERE protocol_evidence.tested_at<=excluded.tested_at`, token, model, client, upstream, feature, status, now.Unix(), valid, code, source, current.Credential, current.Endpoint, ProtocolEvidenceVersion)
 	if err != nil {
 		return err

@@ -135,6 +135,44 @@ func TestPassiveBusinessEvidenceRequiresMatchingToolResult(t *testing.T) {
 	}
 }
 
+// A failed re-probe must not keep showing the HTTP status and token usage of
+// the older successful run.
+func TestFailedProbeClearsPreviousObservation(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	poolSetup(t, s, token, "chat")
+	if err := s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := s.ProtocolSnapshot(ctx, token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := BusinessObservation{
+		TokenID: token, KeyID: 7, Model: "m", Client: "chat", Upstream: "chat", Snapshot: snapshot,
+		Features:    []string{"tools"},
+		Observation: domain.ProtocolProbeObservation{PoolObservation: domain.PoolObservation{HTTPStatus: 200, DurationMs: 123}, Usage: domain.Usage{Input: gatewayInt(11), Output: gatewayInt(4)}},
+	}
+	if err = s.SaveBusinessObservation(ctx, observed, now); err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "tools")
+	if err != nil || e.Status != "passed" || e.Usage.Input == nil || e.PoolObservation.HTTPStatus != 200 {
+		t.Fatalf("business observation not stored: %+v %v", e, err)
+	}
+	if err = s.SaveProtocolEvidence(ctx, token, "m", "chat", "chat", "tools", "failed", "probe_failed", "coding_probe", snapshot, now.Add(time.Second), time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	e, err = s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "tools")
+	if err != nil || e.Status != "failed" {
+		t.Fatalf("failure not stored: %+v %v", e, err)
+	}
+	if e.Usage.Input != nil || e.Usage.Output != nil || e.PoolObservation.HTTPStatus != 0 || e.PoolObservation.DurationMs != 0 {
+		t.Fatalf("stale observation survived a failed probe: %+v", e)
+	}
+}
+
 func TestProtocolMigrationFrom12IsRepeatableAndKeepsOldBasicEvidence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "upgrade.db")
 	vault, _ := secure.New(make([]byte, 32))

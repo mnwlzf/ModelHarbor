@@ -3,6 +3,7 @@ package platform
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,8 +33,18 @@ func DetectSite(ctx context.Context, site domain.Site) SiteDetection {
 	defer cancel()
 	client := SiteClient(site, &http.Client{Timeout: 6 * time.Second})
 	defer client.CloseIdleConnections()
-	// Public probes may legitimately redirect to the canonical host.
-	client.CheckRedirect = nil
+	// Public probes may legitimately redirect to the canonical host (usually
+	// http→https or a panel hostname). Site custom headers are added per hop by
+	// the transport, so a cross-origin hop must suppress them.
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("too many redirects")
+		}
+		if !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			*req = *req.WithContext(context.WithValue(req.Context(), siteHeadersDisabled{}, true))
+		}
+		return nil
+	}
 
 	probe := func(path string) probeResult {
 		result := probeResult{}

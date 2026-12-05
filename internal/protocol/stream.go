@@ -191,9 +191,13 @@ func (s *Stream) takeUsage(p string, o Obj) {
 		}
 		set(&r.Read, read)
 		out := count(u, "candidatesTokenCount")
-		if thoughts := count(u, "thoughtsTokenCount"); thoughts != nil && out != nil {
-			v := *out + *thoughts
-			out = &v
+		if thoughts := count(u, "thoughtsTokenCount"); thoughts != nil {
+			if out == nil {
+				out = thoughts
+			} else {
+				v := *out + *thoughts
+				out = &v
+			}
 		}
 		set(&r.Output, out)
 	}

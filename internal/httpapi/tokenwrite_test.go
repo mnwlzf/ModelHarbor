@@ -141,6 +141,13 @@ func TestTokenWriteRejectsUnsafeEditAndMissingAccount(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"upstreamSynced":false`) {
 		t.Fatalf("local-only edit=%d %s", w.Code, w.Body.String())
 	}
+	// Quota and expiry exist only upstream. Without an upstream write the edit
+	// must not report success.
+	for _, body := range []string{`{"quota":25}`, `{"expiresAt":"2030-01-01T00:00:00Z"}`} {
+		if w = request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), body, true); w.Code != 409 || !strings.Contains(w.Body.String(), "upstream_sync_required") {
+			t.Fatalf("unsynced %s=%d %s", body, w.Code, w.Body.String())
+		}
+	}
 	if err := store.DeleteAccountToken(ctx, token); err != nil {
 		t.Fatal(err)
 	}

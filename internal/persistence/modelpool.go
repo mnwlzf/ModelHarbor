@@ -109,7 +109,7 @@ func probeRetryDelay(failures int) time.Duration {
 }
 
 func defaultPoolConfig() domain.ModelPoolConfig {
-	return domain.ModelPoolConfig{Version: 1, EnableNew: true, RefreshMinutes: 30, ProbeDailyLimit: 12, ProbeValidityHours: 24, Protocols: []string{"chat"}, Strategy: "balanced"}
+	return domain.ModelPoolConfig{Version: 1, RefreshMinutes: 30, ProbeDailyLimit: 12, ProbeValidityHours: 24, Protocols: []string{"chat"}, Strategy: "balanced"}
 }
 func ValidPoolConfig(v domain.ModelPoolConfig) bool {
 	clients := map[string]bool{}

@@ -36,21 +36,37 @@ type RelayResult struct {
 	Usage            domain.Usage
 }
 
-// Each read has an idle limit in addition to the full request context deadline.
+// idleBody aborts a stalled read at the request deadline instead of a fixed 60s
+// that used to cut off long reasoning responses before their route budget
+// (TimeoutSeconds is 180–1800s) was exhausted.
 type idleBody struct {
 	io.ReadCloser
-	timeout time.Duration
+	timeout time.Duration // <= 0 means the request context alone bounds the read
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
+	if b.timeout <= 0 {
+		return b.ReadCloser.Read(p)
+	}
 	timer := time.AfterFunc(b.timeout, func() { _ = b.ReadCloser.Close() })
 	defer timer.Stop()
 	return b.ReadCloser.Read(p)
 }
 
+// requestDeadline returns the time left for the configured route timeout. The
+// transport already aborts header waits when that context is cancelled, so no
+// additional fixed cap is needed or wanted.
+func requestDeadline(ctx context.Context) time.Duration {
+	if deadline, ok := ctx.Deadline(); ok {
+		return time.Until(deadline)
+	}
+	return 0
+}
+
 func NewHTTPClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.ResponseHeaderTimeout = 60 * time.Second
+	// ResponseHeaderTimeout stays disabled: the per-request context deadline is
+	// derived from the route timeout and bounds both headers and body reads.
 	transport.MaxIdleConns = 100
 	transport.MaxIdleConnsPerHost = 20
 	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -129,7 +145,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		return result
 	}
 	defer response.Body.Close()
-	response.Body = &idleBody{ReadCloser: response.Body, timeout: 60 * time.Second}
+	response.Body = &idleBody{ReadCloser: response.Body, timeout: requestDeadline(ctx)}
 	result.HTTPStatus = response.StatusCode
 	ttft := time.Since(start).Milliseconds()
 	result.TTFTMs = &ttft
@@ -599,11 +615,18 @@ func parseUsageObject(object map[string]json.RawMessage, protocol string, previo
 		if cached != nil {
 			previous.CacheRead = cached
 		}
+		thoughts := read("thoughtsTokenCount")
 		if out != nil {
-			if thoughts := read("thoughtsTokenCount"); thoughts != nil {
+			if thoughts != nil {
 				v := *out + *thoughts
 				out = &v
 			}
+		} else {
+			// A response can report only reasoning tokens for this candidate.
+			// Ignoring them left Output nil and the attempt looked unmetered.
+			out = thoughts
+		}
+		if out != nil {
 			previous.Output = out
 		}
 		if in != nil || out != nil {
@@ -659,12 +682,25 @@ func parseUsageObject(object map[string]json.RawMessage, protocol string, previo
 		}
 		if previous.CacheWrite == nil {
 			var details map[string]json.RawMessage
-			if json.Unmarshal(usage["cache_creation"], &details) == nil {
-				var a, b int64
-				av, bv := details["ephemeral_5m_input_tokens"], details["ephemeral_1h_input_tokens"]
-				if av != nil && bv != nil && string(av) != "null" && string(bv) != "null" && json.Unmarshal(av, &a) == nil && json.Unmarshal(bv, &b) == nil && a >= 0 && b >= 0 && a+b <= 1000000000 {
-					v := a + b
-					previous.CacheWrite = &v
+			if json.Unmarshal(usage["cache_creation"], &details) == nil && details != nil {
+				// Anthropic may report only one of the two TTL buckets. Requiring
+				// both keys ignored the single-sided case and undercounted writes.
+				total, present, valid := int64(0), false, true
+				for _, name := range []string{"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"} {
+					raw, ok := details[name]
+					if !ok || string(raw) == "null" {
+						continue
+					}
+					var n int64
+					if json.Unmarshal(raw, &n) != nil || n < 0 {
+						valid = false
+						break
+					}
+					total += n
+					present = true
+				}
+				if valid && present && total <= 1000000000 {
+					previous.CacheWrite = &total
 				}
 			}
 		}

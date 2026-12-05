@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+
+	"modelharbor/internal/domain"
 )
 
 func TestModelsDeduplicatesAndSendsCredential(t *testing.T) {
@@ -20,6 +22,43 @@ func TestModelsDeduplicatesAndSendsCredential(t *testing.T) {
 	models, err := Models(context.Background(), upstream.URL, "test-secret")
 	if err != nil || !reflect.DeepEqual(models, []string{"a", "z"}) {
 		t.Fatalf("models %v error %v", models, err)
+	}
+}
+
+func TestModelsForSiteFallsBackToNativeCatalogs(t *testing.T) {
+	anthropic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("Authorization") != "" || r.Header.Get("x-api-key") != "sk-ant" || r.Header.Get("anthropic-version") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`{"data":[{"id":"claude-sonnet-4-5"}]}`))
+	}))
+	defer anthropic.Close()
+	models, err := ModelsForSite(context.Background(), domain.Site{BaseURL: anthropic.URL}, "sk-ant")
+	if err != nil || !reflect.DeepEqual(models, []string{"claude-sonnet-4-5"}) {
+		t.Fatalf("anthropic models %v error %v", models, err)
+	}
+
+	gemini := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1beta/models" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.Header.Get("x-goog-api-key") != "sk-gemini" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Write([]byte(`{"models":[{"name":"models/gemini-2.5-pro"},{"name":"models/gemini-2.5-flash"}]}`))
+	}))
+	defer gemini.Close()
+	models, err = ModelsForSite(context.Background(), domain.Site{BaseURL: gemini.URL}, "sk-gemini")
+	want := []string{"gemini-2.5-flash", "gemini-2.5-pro"}
+	if err != nil || !reflect.DeepEqual(models, want) {
+		t.Fatalf("gemini models %v error %v want %v", models, err, want)
 	}
 }
 

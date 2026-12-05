@@ -184,6 +184,12 @@ func (s *Server) editAccountToken(w http.ResponseWriter, r *http.Request) {
 		s.tokenWriteError(w, err)
 		return
 	}
+	// Quota and expiry live only upstream. Returning 200 while silently dropping
+	// them claimed a change that never happened; only the name has a local copy.
+	if !synced && (patch.Quota != nil || patch.ExpiresAt != nil) {
+		problem(w, 409, "upstream_sync_required", "额度与到期时间只能同步到上游；该 Key 未绑定上游或未配置管理凭证，未做任何修改")
+		return
+	}
 	if patch.Name != nil {
 		if err = s.Store.UpdateAccountTokenName(r.Context(), id, *patch.Name); err != nil {
 			s.tokenWriteError(w, err)

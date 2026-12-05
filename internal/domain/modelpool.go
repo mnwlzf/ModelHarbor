@@ -9,7 +9,6 @@ type ModelPoolConfig struct {
 	ProbeReasoning       bool     `json:"probeReasoning"`
 	ProbeContinuation    bool     `json:"probeContinuation"`
 	ProbeClientProtocols []string `json:"probeClientProtocols"`
-	EnableNew            bool     `json:"enableNew"`
 	RefreshMinutes       int      `json:"refreshMinutes"`
 	ProbeDailyLimit      int      `json:"probeDailyLimit"`
 	ProbeValidityHours   int      `json:"probeValidityHours"`

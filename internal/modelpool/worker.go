@@ -56,17 +56,19 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 			return ctx.Err()
 		}
 		if err = w.work(ctx, id, now); err != nil {
-			return err
+			// One broken key must not abort maintenance for every other key.
+			w.Logger.Warn("model_pool.work_failed", "token_id", id, "error_class", diagnostics.ErrorClass(err))
+			continue
 		}
 	}
 	return nil
 }
 func (w *Worker) work(ctx context.Context, id int64, now time.Time) (workErr error) {
-	site, _, token, _, err := w.Store.TokenCredential(ctx, id)
+	site, account, token, _, err := w.Store.TokenCredential(ctx, id)
 	if err != nil {
 		return err
 	}
-	if !token.HasKey || site.Platform != "sub2api" && site.Platform != "new-api" {
+	if !site.Enabled || !account.Enabled || !token.Enabled || !token.HasKey || site.Platform != "sub2api" && site.Platform != "new-api" {
 		return nil
 	}
 	// Gate by configured site origin, shared by all its accounts and keys.
@@ -91,7 +93,7 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) (workErr err
 // execute is shared by regular maintenance and the first-discovery queue. Both
 // lanes must reserve through the store before reaching network I/O.
 func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork, now time.Time) (workErr error) {
-	site, _, token, _, err := w.Store.TokenCredential(ctx, id)
+	site, account, token, _, err := w.Store.TokenCredential(ctx, id)
 	if err != nil {
 		if job.First {
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -121,7 +123,7 @@ func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork
 	}
 	// Re-read the source after reserving a visit. A concurrent endpoint change
 	// must not let an old URL generate evidence for a new endpoint snapshot.
-	site, _, token, _, err = w.Store.TokenCredential(ctx, id)
+	site, account, token, _, err = w.Store.TokenCredential(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -129,7 +131,7 @@ func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork
 	if err != nil {
 		return err
 	}
-	if snapshot != job.ProtocolSnapshot || !site.Enabled || !token.Enabled {
+	if snapshot != job.ProtocolSnapshot || !site.Enabled || !account.Enabled || !token.Enabled {
 		diagnostics.Log(ctx, slog.LevelWarn, "model_pool.work_discarded", "reason", "source_changed_or_disabled")
 		if job.First {
 			return w.Store.SkipFirstPoolWork(ctx, job, now)
@@ -196,27 +198,52 @@ func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork
 	return err
 }
 
+// Basic probes must leave room for hidden reasoning tokens: a 32-token budget
+// made reasoning models return finish_reason=length and look unusable.
+const (
+	basicProbeOutputTokens     = 1024
+	reasoningProbeOutputTokens = 2048
+)
+
+// needsMaxCompletionTokens reports chat models that reject max_tokens.
+func needsMaxCompletionTokens(model string) bool {
+	for _, prefix := range []string{"o1", "o3", "o4", "gpt-5"} {
+		if strings.HasPrefix(model, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func probeOutputTokens(model string) int {
+	if needsMaxCompletionTokens(model) {
+		return reasoningProbeOutputTokens
+	}
+	return basicProbeOutputTokens
+}
+
 // Fixed minimal text input; no tools, user content or multimodal capabilities.
 func probePayload(model, protocol string) map[string]json.RawMessage {
 	v := map[string]any{"model": model, "stream": false}
+	limit := probeOutputTokens(model)
 	switch protocol {
 	case "chat":
 		v["messages"] = []any{map[string]any{"role": "user", "content": "Reply OK."}}
-		v["max_tokens"] = 32
-		if strings.HasPrefix(model, "o1") || strings.HasPrefix(model, "o3") || strings.HasPrefix(model, "o4") || strings.HasPrefix(model, "gpt-5") {
-			delete(v, "max_tokens")
-			v["max_completion_tokens"] = 32
+		if needsMaxCompletionTokens(model) {
+			v["max_completion_tokens"] = limit
+		} else {
+			v["max_tokens"] = limit
 		}
 	case "messages":
 		v["messages"] = []any{map[string]any{"role": "user", "content": "Reply OK."}}
-		v["max_tokens"] = 32
+		v["max_tokens"] = limit
 	case "responses":
 		v["input"] = "Reply OK."
-		v["max_output_tokens"] = 32
+		v["max_output_tokens"] = limit
 		v["store"] = false
 	case "gemini":
 		v["contents"] = []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": "Reply OK."}}}}
-		v["generationConfig"] = map[string]any{"maxOutputTokens": 32}
+		v["generationConfig"] = map[string]any{"maxOutputTokens": limit}
 	}
 	out := map[string]json.RawMessage{}
 	for k, v := range v {

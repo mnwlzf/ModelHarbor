@@ -23,6 +23,10 @@ import (
 	"modelharbor/internal/requestauth"
 )
 
+// defaultOutputEstimate prices an omitted output limit for local reservations.
+// It is never injected into the upstream payload.
+const defaultOutputEstimate = 4096
+
 func proxyError(w http.ResponseWriter, protocol string, status int, code string) {
 	if marked, ok := w.(interface{ SetDiagnosticCode(string) }); ok {
 		marked.SetDiagnosticCode(code)
@@ -229,16 +233,16 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !found {
-		output = 4096
+		// Chat and Responses accept an omitted output limit and apply the model's
+		// own default. Injecting max_tokens=4096 also broke reasoning models that
+		// reject max_tokens in favour of max_completion_tokens. messages still
+		// requires an explicit bound.
 		if protocol == "messages" {
 			reject(400, "max_tokens_required")
 			return
 		}
-		name := "max_tokens"
-		if protocol == "responses" {
-			name = "max_output_tokens"
-		}
-		payload[name] = json.RawMessage("4096")
+		// Local reservation estimate only; the upstream payload stays untouched.
+		output = defaultOutputEstimate
 	}
 	if !textCostOnly(raw) {
 		reject(400, "non_token_feature_not_supported")
@@ -263,13 +267,23 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	var route domain.Route
 	for _, v := range routes {
-		if v.Name == model && policy.RouteAllowed(v) {
+		if v.Name == model {
 			route = v
 			break
 		}
 	}
+	// An unknown model is a client address error, while a model that exists but
+	// is disabled or not granted to this key is a permission outcome.
 	if route.ID == 0 {
+		reject(404, "model_not_found")
+		return
+	}
+	if !policy.RouteAllowed(route) {
 		reject(403, "model_not_allowed")
+		return
+	}
+	if !route.Enabled {
+		reject(403, "model_disabled")
 		return
 	}
 	cfg := *route.Gateway
@@ -319,15 +333,19 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer e.ReleaseKey(policy.ID)
+	// The durable row was admitted as "running", which is what the RPM window
+	// counts while planning. Only after admission do we pre-seed the failure
+	// outcome for a request that never reaches an upstream; such a finished
+	// request is then excluded from RPM because it has no attempt.
+	request.Status = "no_candidate"
+	request.HTTPStatus = 503
+	request.ErrorCode = "no_eligible_upstream"
 	w.Header().Set("x-request-id", id)
 	started := time.Now()
 	settled, reserved, totalReserve := int64(0), int64(0), int64(0)
 	unknown := false
 	explicitOnly := true
 	committed := false
-	request.Status = "no_candidate"
-	request.HTTPStatus = 503
-	request.ErrorCode = "no_eligible_upstream"
 	finish := func() {
 		request.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 		request.DurationMs = time.Since(started).Milliseconds()

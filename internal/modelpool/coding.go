@@ -119,7 +119,7 @@ func codingPayload(w persistence.PoolWork, turn *persistence.ProbeToolTurn) (map
 	}
 	// Gemini paths carry model and streaming outside the encoded body.
 	o["model"], o["stream"] = w.Model, r.Stream
-	if w.ClientProtocol == "chat" && (strings.HasPrefix(w.Model, "o1") || strings.HasPrefix(w.Model, "o3") || strings.HasPrefix(w.Model, "o4") || strings.HasPrefix(w.Model, "gpt-5")) {
+	if w.ClientProtocol == "chat" && needsMaxCompletionTokens(w.Model) {
 		delete(o, "max_tokens")
 		o["max_completion_tokens"] = r.Max
 	}

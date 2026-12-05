@@ -1140,9 +1140,13 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 		u := object(o["usageMetadata"])
 		r.Input = count(u, "promptTokenCount")
 		r.Output = count(u, "candidatesTokenCount")
-		if n := count(u, "thoughtsTokenCount"); n != nil && r.Output != nil {
-			v := *r.Output + *n
-			r.Output = &v
+		if n := count(u, "thoughtsTokenCount"); n != nil {
+			if r.Output == nil {
+				r.Output = n
+			} else {
+				v := *r.Output + *n
+				r.Output = &v
+			}
 		}
 		r.Read = count(u, "cachedContentTokenCount")
 		if r.Input != nil && r.Read != nil {

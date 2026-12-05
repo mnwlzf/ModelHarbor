@@ -59,5 +59,5 @@ test('newly discovered models are enabled by default without obsolete opt-in con
  assert.match(models, /手动禁用是本 Key 的持久化排除策略，刷新不会重新启用/);
  assert.match(pool, /新发现模型默认启用/);
  assert.match(pool, /只有开启自动维护与真实探测/);
- assert.match(pool, /JSON.stringify\(\{\.\.\.v,enableNew:true\}\)/);
+ assert.match(pool, /JSON.stringify\(v\)/);
 });

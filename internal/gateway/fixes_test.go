@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -174,5 +176,123 @@ func TestModelsListingSkipsIneligibleChannels(t *testing.T) {
 	}
 	if body := listModels(); strings.Contains(body, "public") {
 		t.Fatalf("disabled model still listed: %s", body)
+	}
+}
+
+// A chat request that omits its output limit must reach the model unchanged;
+// injecting max_tokens broke reasoning models that only accept
+// max_completion_tokens.
+func TestChatWithoutOutputLimitIsNotRewritten(t *testing.T) {
+	payloads := make(chan map[string]json.RawMessage, 1)
+	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &body)
+		payloads <- body
+		success(w)
+	}, 1)
+	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","messages":[{"role":"user","content":"hello"}]}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("request=%d %s", w.Code, w.Body.String())
+	}
+	body := <-payloads
+	for _, name := range []string{"max_tokens", "max_completion_tokens"} {
+		if body[name] != nil {
+			t.Fatalf("gateway invented %s: %s", name, body[name])
+		}
+	}
+}
+
+// Requests that never reached an upstream must not exhaust a key's RPM window.
+func TestNoCandidateRequestDoesNotConsumeRpm(t *testing.T) {
+	e, _, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 1)
+	ctx := context.Background()
+	want := int64(999999)
+	_, key, err := e.Store.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "no-candidate", MaxRpm: 1, MaxInflight: 0, TokenIDs: []int64{want}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`
+	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("first request=%d %s", w.Code, w.Body.String())
+	}
+	if w := invoke(e, key, "/v1/chat/completions", body); w.Code == http.StatusTooManyRequests {
+		t.Fatalf("no-candidate request consumed RPM: %d %s", w.Code, w.Body.String())
+	}
+	// A request that did reach an upstream still counts.
+	_, successKey, err := e.Store.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "attempted", MaxRpm: 1, MaxInflight: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := invoke(e, successKey, "/v1/chat/completions", body); w.Code != http.StatusOK {
+		t.Fatalf("successful request=%d %s", w.Code, w.Body.String())
+	}
+	if w := invoke(e, successKey, "/v1/chat/completions", body); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("RPM not enforced after an attempt: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// Unknown models are a client address error, while a known but disabled model
+// entry is a permission outcome.
+func TestModelLookupDistinguishesUnknownAndDisabled(t *testing.T) {
+	e, key, route, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 1)
+	body := `{"model":"%s","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`
+	w := invoke(e, key, "/v1/chat/completions", fmt.Sprintf(body, "missing-model"))
+	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "model_not_found") {
+		t.Fatalf("unknown model=%d %s", w.Code, w.Body.String())
+	}
+	if _, err := e.Store.DB.ExecContext(context.Background(), "UPDATE routes SET enabled=0,version=version+1 WHERE id=?", route.ID); err != nil {
+		t.Fatal(err)
+	}
+	w = invoke(e, key, "/v1/chat/completions", fmt.Sprintf(body, "public"))
+	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "model_disabled") {
+		t.Fatalf("disabled model=%d %s", w.Code, w.Body.String())
+	}
+}
+
+// Gemini can report reasoning tokens without a candidate token count; the
+// output must still be metered.
+func TestGeminiThoughtsOnlyUsage(t *testing.T) {
+	u := ParseUsage([]byte(`{"usageMetadata":{"promptTokenCount":10,"thoughtsTokenCount":7}}`), "gemini", domain.Usage{})
+	if u.Output == nil || *u.Output != 7 || u.Source != "upstream_reported" {
+		t.Fatalf("thoughts-only usage=%+v", u)
+	}
+	u = ParseUsage([]byte(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":3,"thoughtsTokenCount":7}}`), "gemini", domain.Usage{})
+	if u.Output == nil || *u.Output != 10 {
+		t.Fatalf("combined usage=%+v", u)
+	}
+}
+
+// Anthropic may report only one ephemeral cache TTL bucket.
+func TestAnthropicSingleSidedEphemeralCacheWrite(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want int64
+	}{
+		{`{"usage":{"input_tokens":20,"output_tokens":2,"cache_creation":{"ephemeral_1h_input_tokens":9}}}`, 9},
+		{`{"usage":{"input_tokens":20,"output_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":4}}}`, 4},
+		{`{"usage":{"input_tokens":20,"output_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":4,"ephemeral_1h_input_tokens":9}}}`, 13},
+	}
+	for _, tc := range cases {
+		u := ParseUsage([]byte(tc.raw), "messages", domain.Usage{})
+		if u.CacheWrite == nil || *u.CacheWrite != tc.want {
+			t.Fatalf("%s => cache write %v want %d", tc.raw, u.CacheWrite, tc.want)
+		}
+	}
+}
+
+func TestHeaderWaitUsesRouteDeadlineNotAFixedCap(t *testing.T) {
+	client := NewHTTPClient()
+	transport, ok := client.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("unexpected transport %T", client.Transport)
+	}
+	if transport.ResponseHeaderTimeout != 0 {
+		t.Fatalf("fixed header timeout %s", transport.ResponseHeaderTimeout)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	defer cancel()
+	if got := requestDeadline(ctx); got < 29*time.Minute {
+		t.Fatalf("deadline not propagated: %s", got)
 	}
 }

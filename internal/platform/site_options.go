@@ -32,6 +32,11 @@ func ValidateSiteOptions(o domain.SiteOptions) (domain.SiteOptions, error) {
 		if e != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.Fragment != "" {
 			return o, errors.New("代理地址须为 HTTP(S) 或 SOCKS5 地址")
 		}
+		// Proxy credentials would be persisted in site options and returned by
+		// every site listing, so they are not accepted at all.
+		if u.User != nil {
+			return o, errors.New("代理地址不能包含用户名或密码，请使用无需认证的代理")
+		}
 	}
 	seen := map[string]bool{}
 	for i, ep := range o.APIEndpoints {
@@ -169,14 +174,20 @@ type siteTransport struct {
 	options domain.SiteOptions
 }
 
+// siteHeadersDisabled marks a redirect hop whose origin differs from the site
+// address. Site-specific custom headers must not follow it.
+type siteHeadersDisabled struct{}
+
 func (t *siteTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
 
 func (t *siteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	copy := req.Clone(req.Context())
 	copy.Header = req.Header.Clone()
-	for _, h := range t.options.CustomHeaders {
-		if t.options.CustomHeadersOverrideRequestHeaders || copy.Header.Get(h.Key) == "" {
-			copy.Header.Set(h.Key, h.Value)
+	if disabled, _ := req.Context().Value(siteHeadersDisabled{}).(bool); !disabled {
+		for _, h := range t.options.CustomHeaders {
+			if t.options.CustomHeadersOverrideRequestHeaders || copy.Header.Get(h.Key) == "" {
+				copy.Header.Set(h.Key, h.Value)
+			}
 		}
 	}
 	return t.base.RoundTrip(copy)

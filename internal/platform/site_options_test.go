@@ -16,6 +16,7 @@ func TestSiteOptionsValidation(t *testing.T) {
 		{CustomHeaders: []domain.CustomHeader{{Key: "X-Test", Value: "a"}, {Key: "x-test", Value: "b"}}},
 		{ParamOverride: map[string]any{"model": "other"}}, {ParamOverride: map[string]any{"max_tokens": 100}},
 		{ParamOverride: map[string]any{"temperature": nil}}, {GlobalWeight: -1},
+		{ProxyURL: "http://user:pass@127.0.0.1:8080"},
 	} {
 		if _, err := ValidateSiteOptions(o); err == nil {
 			t.Fatalf("accepted unsafe options: %#v", o)
