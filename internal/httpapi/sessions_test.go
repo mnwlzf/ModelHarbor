@@ -25,13 +25,15 @@ func TestSub2APIAccountVerifyConnectAndSkip(t *testing.T) {
 			}
 			data = map[string]any{"id": 42, "username": "user", "status": "active", "balance": 5}
 		case "/api/v1/groups/available":
-			data = []any{}
+			data = []any{map[string]any{"id": 5, "name": "group", "platform": "openai", "status": "active", "subscription_type": "standard", "rate_multiplier": 1}}
 		case "/api/v1/groups/rates":
 			data = map[string]any{}
 		case "/api/v1/usage/dashboard/stats":
 			data = map[string]any{"today_actual_cost": 0, "total_actual_cost": 0, "today_cost": 0, "total_cost": 0, "today_requests": 0, "total_requests": 0, "today_tokens": 0, "total_tokens": 0}
 		case "/api/v1/keys":
-			data = map[string]any{"items": []any{map[string]any{"id": 1, "user_id": 42, "name": "key", "key": "sk-import-secret", "status": "active", "quota": 0, "quota_used": 0}}, "total": 1, "page": 1, "page_size": 100, "pages": 1}
+			// A key without a group has no verifiable billing mode, so the worker
+			// refuses to spend money on it; discovery therefore needs a real group.
+			data = map[string]any{"items": []any{map[string]any{"id": 1, "user_id": 42, "name": "key", "key": "sk-import-secret", "status": "active", "group_id": 5, "quota": 0, "quota_used": 0}}, "total": 1, "page": 1, "page_size": 100, "pages": 1}
 		case "/v1/models":
 			models.Add(1)
 			w.Write([]byte(`{"data":[{"id":"model"}]}`))

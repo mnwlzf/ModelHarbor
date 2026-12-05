@@ -50,12 +50,39 @@ func TestPatchSessionCASRejectsCrossAccountDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a legacy row that already shares the upstream identity.
-	if _, err = s.DB.ExecContext(ctx, `UPDATE account_sessions SET upstream_user_id=? WHERE account_id=?`, 4242, accountB); err != nil {
+	// The duplicate binding the patch must reject cannot exist as data any more:
+	// UNIQUE(site_id, upstream_user_id) refuses it. Clearing the binding keeps
+	// the patch on the same path a fresh account takes.
+	if _, err = s.DB.ExecContext(ctx, `UPDATE account_sessions SET upstream_user_id=NULL WHERE account_id=?`, accountB); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.PatchSessionCAS(ctx, accountB, "access-b", "refresh-b", 4242, nil, nil, false); !errors.Is(err, ErrSessionAccountDuplicate) {
 		t.Fatalf("patch accepted duplicate identity: %v", err)
+	}
+}
+
+// The database, not only the pre-checks, must refuse a second binding of the
+// same upstream user on one site.
+func TestSessionIdentityIsAUniqueIndex(t *testing.T) {
+	s, accountA, _, _ := managementStore(t)
+	ctx := context.Background()
+	site, _, _, err := s.AccountConnection(ctx, accountA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.BindSessionIdentity(ctx, accountA, 4242); err != nil {
+		t.Fatal(err)
+	}
+	accountB, err := s.CreateSessionAccount(ctx, site.ID, "other", "access-b", "refresh-b", nil, intPtr(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE account_sessions SET upstream_user_id=4242 WHERE account_id=?`, accountB)
+	if err == nil {
+		t.Fatal("database accepted a duplicate upstream identity")
+	}
+	if _, err = s.DB.ExecContext(ctx, `UPDATE account_sessions SET upstream_user_id=7 WHERE account_id=?`, accountB); err != nil {
+		t.Fatal("unchanged binding rejected", err)
 	}
 }
 

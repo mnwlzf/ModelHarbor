@@ -39,6 +39,9 @@ func TestUpstreamStatusFreshnessAndIndependentRestrictions(t *testing.T) {
 		{"unlimited", "", func(v *domain.ManagementSnapshot) { zero := 0.0; v.Keys[0].Quota = &zero }},
 		{"subscription", "subscription_not_supported", func(v *domain.ManagementSnapshot) { v.Groups[0].SubscriptionType = "subscription" }},
 		{"group-disabled", "upstream_group_unavailable", func(v *domain.ManagementSnapshot) { v.Groups[0].Status = "disabled" }},
+		// A key removed from its group has no verifiable billing mode; the old
+		// balance verdict must not survive as "healthy".
+		{"key-without-group", "billing_mode_unverified", func(v *domain.ManagementSnapshot) { v.Keys[0].GroupID = nil }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

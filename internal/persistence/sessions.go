@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 type AccountSession struct {
@@ -61,18 +63,67 @@ func (v *AccountSession) Describe(now time.Time) {
 }
 
 func (s *Store) migrateSessions() error {
-	tx, err := s.DB.Begin()
+	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS account_sessions(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,site_id INTEGER NOT NULL DEFAULT 0,refresh TEXT NOT NULL DEFAULT '',expires_at INTEGER,upstream_user_id INTEGER)`); err != nil {
+		return err
+	}
+	if err := s.requireColumns("account_sessions", map[string]string{
+		"metadata": `TEXT NOT NULL DEFAULT '{}'`,
+		"site_id":  `INTEGER NOT NULL DEFAULT 0`,
+	}); err != nil {
+		return err
+	}
+	// The owning site is denormalized so the database itself can enforce one
+	// upstream user per site. Accounts never move between sites, so this only
+	// fills rows written before the column existed.
+	if _, err := s.DB.Exec(`UPDATE account_sessions SET site_id=COALESCE((SELECT a.site_id FROM accounts a WHERE a.id=account_sessions.account_id),0) WHERE site_id=0`); err != nil {
+		return err
+	}
+	return s.ensureSessionIdentityIndex()
+}
+
+// ensureSessionIdentityIndex makes "one upstream user per site" a database
+// invariant instead of a code convention. The explicit checks in
+// CreateSessionAccount/BindSessionIdentity/PatchSessionCAS can still interleave,
+// and a duplicate binding would split one credential across two accounts and
+// therefore across two concurrency, cooldown and balance domains.
+func (s *Store) ensureSessionIdentityIndex() error {
+	rows, err := s.DB.Query(`SELECT site_id,upstream_user_id FROM account_sessions WHERE upstream_user_id IS NOT NULL GROUP BY site_id,upstream_user_id HAVING COUNT(*)>1 ORDER BY site_id,upstream_user_id LIMIT 5`)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS account_sessions(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,refresh TEXT NOT NULL DEFAULT '',expires_at INTEGER,upstream_user_id INTEGER)`); err != nil {
+	conflicts := []string{}
+	for rows.Next() {
+		var site, user int64
+		if err = rows.Scan(&site, &user); err != nil {
+			rows.Close()
+			return err
+		}
+		conflicts = append(conflicts, fmt.Sprintf("site %d / upstream user %d", site, user))
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
+	if len(conflicts) > 0 {
+		return fmt.Errorf("account_sessions already binds one upstream user to several accounts of a site (%s); resolve the duplicates before starting", strings.Join(conflicts, ", "))
 	}
-	return s.requireColumns("account_sessions", map[string]string{"metadata": `TEXT NOT NULL DEFAULT '{}'`})
+	_, err = s.DB.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS account_sessions_site_user_idx ON account_sessions(site_id,upstream_user_id)`)
+	return err
+}
+
+// SQLITE_CONSTRAINT_UNIQUE from sqlite3.h. modernc.org/sqlite enables extended
+// result codes, so Code() reports the specific constraint that failed.
+const sqliteConstraintUnique = 2067
+
+// sessionWriteError turns a duplicate upstream identity into the same error the
+// explicit pre-checks return, so a lost race is never an opaque failure.
+func sessionWriteError(err error) error {
+	var e *sqlite.Error
+	if errors.As(err, &e) && e.Code() == sqliteConstraintUnique {
+		return ErrSessionAccountDuplicate
+	}
+	return err
 }
 func (s *Store) AccountSession(ctx context.Context, id int64) (v AccountSession, resultErr error) {
 	var cipher, metadata string
@@ -158,8 +209,8 @@ func (s *Store) CreateSessionAccount(ctx context.Context, siteID int64, name, ac
 			return 0, err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO account_sessions(account_id,refresh,expires_at,upstream_user_id) VALUES(?,?,?,?)", id, refreshCipher, expiry, userID); err != nil {
-		return 0, err
+	if _, err = tx.ExecContext(ctx, "INSERT INTO account_sessions(account_id,site_id,refresh,expires_at,upstream_user_id) VALUES(?,?,?,?,?)", id, siteID, refreshCipher, expiry, userID); err != nil {
+		return 0, sessionWriteError(err)
 	}
 	return id, tx.Commit()
 }
@@ -230,9 +281,9 @@ func (s *Store) BindSessionIdentity(ctx context.Context, id, userID int64) error
 	if err = ensureUniqueBinding(ctx, tx, id, userID); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO account_sessions(account_id,upstream_user_id) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET upstream_user_id=excluded.upstream_user_id`, id, userID)
+	_, err = tx.ExecContext(ctx, `INSERT INTO account_sessions(account_id,site_id,upstream_user_id) SELECT a.id,a.site_id,? FROM accounts a WHERE a.id=? ON CONFLICT(account_id) DO UPDATE SET upstream_user_id=excluded.upstream_user_id,site_id=excluded.site_id`, userID, id)
 	if err != nil {
-		return err
+		return sessionWriteError(err)
 	}
 	return tx.Commit()
 }

@@ -86,7 +86,7 @@ func (s *Store) UpdateSiteConfiguration(ctx context.Context, id int64, name, bas
 		return e
 	}
 	if old != base || !sameEndpointOptions(oldOptions, string(raw)) {
-		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,status='pending' WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, id); e != nil {
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,fail_count=0,status='pending' WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, id); e != nil {
 			return e
 		}
 		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_config SET catalog_version=catalog_version+1,next_refresh=0,lease_until=0 WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, id); e != nil {

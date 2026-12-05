@@ -89,7 +89,11 @@ func upstreamStatusReason(ctx context.Context, db queryRower, token int64, now t
 			}
 			return "upstream_group_unavailable", nil
 		}
-		return "", nil
+		// A key that was moved out of its group no longer has a verifiable
+		// billing mode. The locally cached balance verdict and its price must
+		// not keep admitting traffic just because the upstream now reports no
+		// group at all.
+		return "billing_mode_unverified", nil
 	}
 	if upstream > 0 {
 		return "upstream_key_missing", nil

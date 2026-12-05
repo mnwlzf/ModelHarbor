@@ -783,7 +783,7 @@ func (s *Store) RefreshTokenModels(ctx context.Context, tokenID int64, names []s
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,status='pending' WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, tokenID, tokenID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,fail_count=0,status='pending' WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, tokenID, tokenID); err != nil {
 		return nil, err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_evidence WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, tokenID, tokenID); err != nil {
@@ -857,6 +857,12 @@ func (s *Store) SetTokenModelsEnabled(ctx context.Context, tokenID int64, names 
 			n, _ := res.RowsAffected()
 			if n == 0 {
 				return ErrInvalidModels
+			}
+			// Re-enabling a model is the operator's explicit "try this again":
+			// clear a parked failure backoff instead of leaving the pair out of
+			// service until its parked re-check comes due.
+			if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET fail_count=0,next_at=0,status=CASE WHEN status='failed' THEN 'pending' ELSE status END WHERE token_id=? AND model=?`, tokenID, name); e != nil {
+				return e
 			}
 		} else {
 			if _, err = tx.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,?,0,0,1) ON CONFLICT(token_id,name) DO UPDATE SET enabled=0,manual_disabled=1`, tokenID, name); err != nil {

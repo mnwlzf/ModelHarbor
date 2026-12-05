@@ -45,7 +45,7 @@ func (s *Store) lifecycleCAS(ctx context.Context, id int64, expectedAccess, expe
 	if subtle.ConstantTimeCompare([]byte(access), []byte(expectedAccess)) != 1 || subtle.ConstantTimeCompare([]byte(refresh), []byte(expectedRefresh)) != 1 {
 		return ErrManagementChanged
 	}
-	if _, err = tx.ExecContext(ctx, "INSERT INTO account_sessions(account_id) VALUES(?) ON CONFLICT(account_id) DO NOTHING", id); err != nil {
+	if _, err = tx.ExecContext(ctx, "INSERT INTO account_sessions(account_id,site_id) SELECT a.id,a.site_id FROM accounts a WHERE a.id=? ON CONFLICT(account_id) DO NOTHING", id); err != nil {
 		return err
 	}
 	if err = apply(tx, metadata); err != nil {
@@ -98,8 +98,8 @@ func (s *Store) PatchSessionCAS(ctx context.Context, id int64, access, oldRefres
 		if err := ensureUniqueBinding(ctx, tx, id, userID); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE account_sessions SET upstream_user_id=? WHERE account_id=?", userID, id); err != nil {
-			return err
+		if _, err := tx.ExecContext(ctx, "UPDATE account_sessions SET upstream_user_id=?,site_id=(SELECT a.site_id FROM accounts a WHERE a.id=account_sessions.account_id) WHERE account_id=?", userID, id); err != nil {
+			return sessionWriteError(err)
 		}
 		if clear {
 			if _, err := tx.ExecContext(ctx, "UPDATE account_sessions SET refresh='' WHERE account_id=?", id); err != nil {

@@ -73,7 +73,39 @@ func (s *Store) migrateModelPool() error {
 	if err = s.requireColumns("model_pool_probes", map[string]string{"endpoint": "TEXT NOT NULL DEFAULT ''"}); err != nil {
 		return err
 	}
-	return nil
+	// fail_count carries the consecutive failures that decide the re-check
+	// delay, so a permanently rejected combination backs off instead of paying
+	// for a probe every half hour.
+	return s.requireColumns("model_pool_probes", map[string]string{"fail_count": "INTEGER NOT NULL DEFAULT 0"})
+}
+
+const (
+	// probeRetryBase is the first re-check delay after an unsuccessful probe.
+	probeRetryBase = 30 * time.Minute
+	// probeFailureLimit is how many consecutive failures a model/protocol pair
+	// may collect on the short cadence before it is treated as permanently
+	// rejected.
+	probeFailureLimit = 6
+	// probeParkDelay is the re-check delay of a permanently rejected
+	// combination. It still gives the pair a bounded recovery attempt without
+	// spending the daily probe budget that untested combinations need.
+	probeParkDelay = 7 * 24 * time.Hour
+)
+
+// probeRetryDelay doubles the re-check delay after every consecutive failure
+// and switches to the parked cadence once the failure limit is reached.
+func probeRetryDelay(failures int) time.Duration {
+	if failures >= probeFailureLimit {
+		return probeParkDelay
+	}
+	if failures < 1 {
+		failures = 1
+	}
+	delay := probeRetryBase
+	for i := 1; i < failures; i++ {
+		delay *= 2
+	}
+	return delay
 }
 
 func defaultPoolConfig() domain.ModelPoolConfig {
@@ -501,7 +533,7 @@ func (s *Store) CommitPoolCatalog(ctx context.Context, w PoolWork, names []strin
 			}
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,status='pending' WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,fail_count=0,status='pending' WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_evidence WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
@@ -551,8 +583,21 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if !active {
 		return ErrModelDisabled
 	}
+	// Consecutive rejections stretch the re-check delay. Without it a model the
+	// upstream rejects permanently would be re-probed every 30 minutes forever
+	// and consume the daily probe budget of combinations that are still unproven.
+	// A transient "retry" (rate limit / 5xx) keeps the base delay so a busy but
+	// healthy combination is not parked.
+	failures := 0
+	err = tx.QueryRowContext(ctx, `SELECT fail_count FROM model_pool_probes WHERE token_id=? AND model=? AND protocol=?`, w.TokenID, w.Model, w.Protocol).Scan(&failures)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
 	valid := int64(0)
-	next := now.Add(30 * time.Minute).Unix()
+	next := now.Add(probeRetryBase).Unix()
+	if status == "failed" {
+		next = now.Add(probeRetryDelay(failures + 1)).Unix()
+	}
 	if status == "passed" {
 		valid = now.Add(time.Duration(w.Config.ProbeValidityHours) * time.Hour).Unix()
 		next = now.Add(time.Duration(w.Config.ProbeValidityHours) * time.Hour / 2).Unix()
@@ -573,7 +618,7 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,valid_until=CASE WHEN ?='retry' AND credential=? THEN valid_until ELSE ? END,next_at=?,error_code=?,usage=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, w.SealedKey, valid, next, code, string(raw), w.SealedKey, snapshot.Endpoint, w.TokenID, w.Model, w.Protocol); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? THEN valid_until ELSE ? END,next_at=?,error_code=?,usage=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, status, status, w.SealedKey, valid, next, code, string(raw), w.SealedKey, snapshot.Endpoint, w.TokenID, w.Model, w.Protocol); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID)
