@@ -326,6 +326,11 @@ func conversionErrorCode(err error) string {
 	}
 }
 
+// streamByteBudget is the per-stream forwarding budget. It stays a variable so
+// the truncation path can be exercised without a 512 MiB payload; production
+// uses the framing ceiling declared in sse.go.
+var streamByteBudget = int64(streamMaxBytes)
+
 func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Response, result RelayResult, protocol, publicModel string, start time.Time) RelayResult {
 	result.Status = "stream_interrupted"
 	result.Code = "upstream_stream_incomplete"
@@ -340,10 +345,11 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	w.WriteHeader(response.StatusCode)
 	result.Committed = true
 	controller := http.NewResponseController(w)
-	scanner := newSSEScanner(io.LimitReader(response.Body, streamMaxBytes+1))
+	scanner := newSSEScanner(io.LimitReader(response.Body, streamByteBudget+1))
 	terminal, streamError, recognized := false, false, false
 	frames := 0
 	postTerminal := 0
+	limited := false
 	stage := "read"
 	failure := "missing_terminal"
 	event := []string{}
@@ -365,9 +371,15 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 		if len(event) == 0 {
 			return nil
 		}
+		// Consume the pending lines before anything can fail. Every event is then
+		// forwarded at most once: a parse or write error must not leave the same
+		// buffer behind for the post-loop flush to send again, and a frame already
+		// flushed at its blank line must not be re-flushed after the loop.
+		lines := event
+		event = nil
 		dataLines := []string{}
 		eventType := ""
-		for _, line := range event {
+		for _, line := range lines {
 			if strings.HasPrefix(line, "data:") {
 				dataLines = append(dataLines, strings.TrimSpace(strings.TrimPrefix(line, "data:")))
 			}
@@ -450,11 +462,11 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 					}
 					obj["response"], _ = json.Marshal(nested)
 					raw, _ := json.Marshal(obj)
-					event = []string{}
+					lines = []string{}
 					if eventType != "" {
-						event = append(event, "event: "+eventType)
+						lines = append(lines, "event: "+eventType)
 					}
-					event = append(event, "data: "+string(raw))
+					lines = append(lines, "data: "+string(raw))
 				}
 			}
 			if typ == "error" || typ == "response.failed" || obj["error"] != nil {
@@ -478,13 +490,22 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 					}
 				}
 			}
+			// Gemini names the upstream model in every streamed chunk; the
+			// non-streaming path already rewrites modelVersion, and leaking the
+			// upstream name here exposed the routed backend to the caller.
+			if protocol == "gemini" {
+				if value, ok := obj["modelVersion"]; ok && !bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+					obj["modelVersion"], _ = json.Marshal(publicModel)
+					rewrittenModel = true
+				}
+			}
 			if rewrittenModel {
 				rewritten, _ := json.Marshal(obj)
-				event = []string{}
+				lines = []string{}
 				if eventType != "" {
-					event = append(event, "event: "+eventType)
+					lines = append(lines, "event: "+eventType)
 				}
-				event = append(event, "data: "+string(rewritten))
+				lines = append(lines, "data: "+string(rewritten))
 			}
 		}
 		if protocol == "chat" && data == "[DONE]" {
@@ -499,7 +520,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			result.TTFTMs = &ms
 			diagnostics.Log(ctx, slog.LevelInfo, "gateway.stream_first_event", "ttft_ms", ms)
 		}
-		wire := strings.Join(event, "\n") + "\n\n"
+		wire := strings.Join(lines, "\n") + "\n\n"
 		_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
 		stage = "write_event"
 		n, err := io.WriteString(w, wire)
@@ -507,7 +528,6 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 		if err == nil {
 			err = controller.Flush()
 		}
-		event = nil
 		if err != nil {
 			failure = "downstream_write_failed"
 			diagnostics.Log(ctx, slog.LevelWarn, "gateway.stream_write_failed", "error_class", diagnostics.ErrorClass(err))
@@ -519,8 +539,9 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	for scanner.Scan() {
 		line := scanner.Text()
 		received += int64(len(line) + 1)
-		if received > streamMaxBytes {
+		if received > streamByteBudget {
 			failure = "stream_size_limit"
+			limited = true
 			break
 		}
 		if line == "" {
@@ -548,14 +569,17 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 		}
 	}
 	// Inspect the read error before handing the trailing partial event to the
-	// client: a truncated frame must not look like a valid final event.
+	// client: a truncated frame must not look like a valid final event. The same
+	// applies to a stream cut off at the byte budget, and to any event already
+	// flushed at its blank line (its buffer was consumed by sendEvent, so nothing
+	// is left to send twice).
 	scanErr := scanner.Err()
-	if scanErr == nil && len(event) > 0 && ctx.Err() == nil {
+	if scanErr == nil && !limited && len(event) > 0 && ctx.Err() == nil {
 		if err := sendEvent(); err != nil {
 			streamError = true
 		}
 	}
-	if terminal && recognized && !streamError && scanErr == nil && ctx.Err() == nil && received <= streamMaxBytes {
+	if terminal && recognized && !streamError && scanErr == nil && !limited && ctx.Err() == nil && received <= streamByteBudget {
 		result.Status = "succeeded"
 		result.Code = ""
 		if observationOK {
