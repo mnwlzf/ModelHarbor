@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tidwall/gjson"
+
 	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/jsonsafe"
@@ -946,112 +948,132 @@ func eligibleCount(candidates []domain.GatewayCandidate) int {
 	return n
 }
 
-// schemaContainers hold type definitions, not request semantics. Walking into
-// them made a tool schema that merely declares a `file_id` or `image` property
-// look like an actual stateful or multimodal request.
-var schemaContainers = map[string]bool{
-	"properties": true, "parameters": true, "input_schema": true, "inputSchema": true,
-	"schema": true, "json_schema": true, "response_schema": true, "responseSchema": true,
-	"$defs": true, "definitions": true, "functionDeclarations": true,
-}
-
+// textCostOnly reports whether a request can be priced from token counts alone.
+//
+// The scan is a path whitelist, not a whole-tree keyword search. Only the
+// positions where a protocol actually carries a payload the upstream bills
+// outside tokens are read, so a tool schema or a tool-call argument that merely
+// mentions `file_id` or `image` no longer looks like a multimodal request.
+// Both scanners run before the request is attributed to a protocol, so the
+// whitelist covers all four dialects at once: chat/messages content blocks,
+// Responses input items, and Gemini contents/tools.
 func textCostOnly(raw []byte) bool {
-	var value any
-	if json.Unmarshal(raw, &value) != nil {
+	if !gjson.ValidBytes(raw) {
 		return false
 	}
-	var walk func(any) bool
-	walk = func(v any) bool {
-		switch x := v.(type) {
-		case map[string]any:
-			if t, ok := x["type"].(string); ok {
-				switch t {
-				case "image", "image_url", "input_image", "audio", "input_audio", "file", "input_file", "computer", "file_search", "code_interpreter":
-					return false
-				}
-			}
-			for k, v := range x {
-				if schemaContainers[k] {
-					continue
-				}
-				// Tool-call arguments are free-form JSON produced by the model; a
-				// key named file_id or image inside them is data, not media.
-				if k == "functionCall" || k == "functionResponse" || k == "input" && x["type"] == "tool_use" {
-					continue
-				}
-				if k == "file_id" || k == "image_url" || k == "audio" || k == "video" || k == "modalities" {
-					return false
-				}
-				if k == "inlineData" || k == "fileData" || k == "cachedContent" {
-					return false
-				}
-				if k == "web_search_options" {
-					// Hosted search is billed per query upstream and is invisible to
-					// the local estimator.
-					if !protocolpkg.PaidServerToolsAllowed() {
-						return false
-					}
-					continue
-				}
-				if k == "tools" {
-					tools, ok := v.([]any)
-					if !ok {
-						return false
-					}
-					for _, t := range tools {
-						obj, ok := t.(map[string]any)
-						if !ok {
-							return false
-						}
-						// Gemini declares either client functions or a hosted tool.
-						// Allowing both in one entry hid the paid tool behind the
-						// function declarations.
-						if obj["functionDeclarations"] != nil {
-							if len(protocolpkg.GeminiPaidToolKeys(obj)) > 0 || len(obj) != 1 {
-								return false
-							}
-							continue
-						}
-						if len(protocolpkg.GeminiPaidToolKeys(obj)) > 0 {
-							if !protocolpkg.PaidServerToolsAllowed() {
-								return false
-							}
-							continue
-						}
-						typ, _ := obj["type"].(string)
-						// Provider-executed tools (web search, read url, ...) are
-						// billed per use by the provider and cannot be priced here,
-						// so they require an explicit operator opt-in.
-						if protocolpkg.IsServerToolType(typ) {
-							if !protocolpkg.PaidServerToolsAllowed() {
-								return false
-							}
-							continue
-						}
-						if typ != "function" && typ != "custom" {
-							if !(obj["name"] != nil && obj["input_schema"] != nil && obj["type"] == nil) {
-								return false
-							}
-						}
-					}
-					// Tool definitions describe schemas; their property names must
-					// not be mistaken for media actually present in the request.
-					continue
-				}
-				if !walk(v) {
-					return false
-				}
-			}
-		case []any:
-			for _, item := range x {
-				if !walk(item) {
-					return false
-				}
-			}
-		}
+	body := gjson.ParseBytes(raw)
+	if !body.IsObject() {
 		return true
 	}
-	return walk(value)
+	// Hosted search is billed per query upstream and is invisible to the local
+	// estimator, so it needs the same explicit operator opt-in as a
+	// provider-executed tool.
+	if body.Get("web_search_options").Exists() && !protocolpkg.PaidServerToolsAllowed() {
+		return false
+	}
+	// Request-level media and cache handles. `cachedContent` names an upstream
+	// cache entry, and the media keys address an upstream-hosted asset.
+	for _, key := range []string{"file_id", "image_url", "audio", "video", "modalities", "inlineData", "fileData", "cachedContent"} {
+		if body.Get(key).Exists() {
+			return false
+		}
+	}
+	// mediaPart is the only place a content block is judged: by its declared
+	// type or by a media payload attached to it.
+	mediaPart := func(part gjson.Result) bool {
+		switch part.Get("type").String() {
+		case "image", "image_url", "input_image", "audio", "input_audio", "file", "input_file",
+			"computer", "file_search", "code_interpreter":
+			return true
+		}
+		return part.Get("image_url").Exists() || part.Get("file_id").Exists() || part.Get("audio").Exists()
+	}
+	// A tool result can carry media back to the model, and the upstream still
+	// prices it per image, so its own content blocks are read as well.
+	toolResultParts := func(part gjson.Result) bool {
+		for _, inner := range part.Get("content").Array() {
+			if mediaPart(inner) {
+				return true
+			}
+		}
+		return false
+	}
+	// Chat and Messages carry content blocks under messages[].content[].
+	for _, message := range body.Get("messages").Array() {
+		for _, part := range message.Get("content").Array() {
+			if mediaPart(part) || toolResultParts(part) {
+				return false
+			}
+		}
+	}
+	// Responses carries input items, each with its own content blocks.
+	for _, item := range body.Get("input").Array() {
+		if mediaPart(item) {
+			return false
+		}
+		for _, part := range item.Get("content").Array() {
+			if mediaPart(part) || toolResultParts(part) {
+				return false
+			}
+		}
+		for _, part := range item.Get("output").Array() {
+			if mediaPart(part) || toolResultParts(part) {
+				return false
+			}
+		}
+	}
+	// Gemini carries inline/file parts under contents[].parts[].
+	for _, content := range body.Get("contents").Array() {
+		for _, part := range content.Get("parts").Array() {
+			if part.Get("inlineData").Exists() || part.Get("fileData").Exists() {
+				return false
+			}
+		}
+	}
+	// Tool declarations are read for their own keys only; their schemas are
+	// never walked, so a property named `file_id` stays a declaration. An
+	// explicit null carries no declaration at all, while a non-array value is
+	// still refused as a malformed declaration list.
+	tools := body.Get("tools")
+	if tools.Exists() && tools.Type != gjson.Null && !tools.IsArray() {
+		return false
+	}
+	for _, tool := range tools.Array() {
+		var declaration map[string]any
+		if json.Unmarshal([]byte(tool.Raw), &declaration) != nil {
+			return false
+		}
+		// Gemini declares either client functions or a hosted tool. Allowing
+		// both in one entry hid the paid tool behind the function declarations.
+		if declaration["functionDeclarations"] != nil {
+			if len(protocolpkg.GeminiPaidToolKeys(declaration)) > 0 || len(declaration) != 1 {
+				return false
+			}
+			continue
+		}
+		if len(protocolpkg.GeminiPaidToolKeys(declaration)) > 0 {
+			if !protocolpkg.PaidServerToolsAllowed() {
+				return false
+			}
+			continue
+		}
+		typ, _ := declaration["type"].(string)
+		// Provider-executed tools (web search, read url, ...) are billed per use
+		// by the provider and cannot be priced here, so they require an explicit
+		// operator opt-in.
+		if protocolpkg.IsServerToolType(typ) {
+			if !protocolpkg.PaidServerToolsAllowed() {
+				return false
+			}
+			continue
+		}
+		if typ != "function" && typ != "custom" {
+			if !(declaration["name"] != nil && declaration["input_schema"] != nil && declaration["type"] == nil) {
+				return false
+			}
+		}
+	}
+	return true
 }
 func (e *Engine) models(w http.ResponseWriter, r *http.Request, p domain.KeyPolicy) {
 	data, err := e.visibleModels(r.Context(), p)
@@ -1189,52 +1211,73 @@ func (e *Engine) modelVisible(ctx context.Context, p domain.KeyPolicy, route dom
 	return false
 }
 
+// hasStateReference reports whether a request addresses upstream server-side
+// state this gateway cannot isolate.
+//
+// Like textCostOnly this is a path whitelist: only the documented positions are
+// read. Tool arguments and tool results are caller data, so a Claude Code tool
+// whose input happens to carry `prompt`, `container` or `file_id` is not a
+// state reference, while a `file_id` in a declared content position still is.
 func hasStateReference(raw []byte) bool {
-	var value any
-	if json.Unmarshal(raw, &value) != nil {
+	if !gjson.ValidBytes(raw) {
 		return true
 	}
-	var walk func(any) bool
-	walk = func(v any) bool {
-		switch x := v.(type) {
-		case map[string]any:
-			for k, item := range x {
-				if schemaContainers[k] {
-					continue
-				}
-				// Tool arguments/results are caller data, not server-side state
-				// handles. Scanning them rejected Claude Code tools whose schema
-				// happens to use `prompt`, `container` or `file_id`.
-				if k == "functionCall" || k == "functionResponse" || k == "input" && x["type"] == "tool_use" {
-					continue
-				}
-				if k == "file_id" || k == "item_reference" || k == "previous_response_id" || k == "conversation_id" {
-					if item != nil {
-						return true
-					}
-				}
-				// Server-side resource handles: the upstream would resolve them
-				// against its own tenant, which this gateway cannot isolate.
-				if k == "container" || k == "mcp_servers" || k == "prompt" {
-					if item != nil {
-						return true
-					}
-				}
-				if k == "type" && item == "item_reference" {
-					return true
-				}
-				if walk(item) {
-					return true
-				}
-			}
-		case []any:
-			for _, item := range x {
-				if walk(item) {
-					return true
-				}
+	body := gjson.ParseBytes(raw)
+	if !body.IsObject() {
+		return false
+	}
+	present := func(value gjson.Result) bool {
+		return value.Exists() && value.Type != gjson.Null
+	}
+	// Server-side resource handles: the upstream would resolve them against its
+	// own tenant. An explicit null means "unspecified", so it is not a handle.
+	for _, key := range []string{"file_id", "item_reference", "previous_response_id", "conversation_id", "container", "mcp_servers", "prompt"} {
+		if present(body.Get(key)) {
+			return true
+		}
+	}
+	if body.Get("type").String() == "item_reference" {
+		return true
+	}
+	// statePart judges one content block. `source.file_id` is where a Messages
+	// image/document block names an upstream file.
+	statePart := func(part gjson.Result) bool {
+		if part.Get("type").String() == "item_reference" {
+			return true
+		}
+		return present(part.Get("file_id")) || present(part.Get("source").Get("file_id"))
+	}
+	// Tool results and function outputs are read for handles only, never for
+	// the free-form payload they return to the model.
+	nestedState := func(part gjson.Result) bool {
+		for _, inner := range part.Get("content").Array() {
+			if statePart(inner) {
+				return true
 			}
 		}
 		return false
 	}
-	return walk(value)
+	for _, message := range body.Get("messages").Array() {
+		for _, part := range message.Get("content").Array() {
+			if statePart(part) || nestedState(part) {
+				return true
+			}
+		}
+	}
+	for _, item := range body.Get("input").Array() {
+		if statePart(item) {
+			return true
+		}
+		for _, part := range item.Get("content").Array() {
+			if statePart(part) || nestedState(part) {
+				return true
+			}
+		}
+		for _, part := range item.Get("output").Array() {
+			if statePart(part) || nestedState(part) {
+				return true
+			}
+		}
+	}
+	return false
 }
