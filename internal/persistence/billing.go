@@ -45,10 +45,19 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 	if _, err := s.DB.ExecContext(ctx, `UPDATE billing_pending SET status='expired',billing=json_set(billing,'$.status','expired','$.reconcileError','reconciliation_window_expired') WHERE status='pending' AND queued_at<?`, now.Add(-7*24*time.Hour).Unix()); err != nil {
 		return err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT a.data,s.id,t.account_id,s.base_url FROM proxy_attempts a
- JOIN account_tokens t ON t.id=a.token_id JOIN accounts ac ON ac.id=t.account_id JOIN sites s ON s.id=ac.site_id JOIN proxy_requests r ON r.id=a.request_id
- LEFT JOIN billing_pending p ON p.request_id=a.request_id AND p.sequence=a.sequence
- WHERE s.platform='sub2api' AND r.status<>'running' AND a.status<>'running' AND p.request_id IS NULL ORDER BY a.rowid LIMIT 500`)
+	// The attempt snapshot carries site/account ids, so a key deleted inside the
+	// reconciliation window still gets its bill queued instead of being dropped
+	// together with its account_tokens row.
+	rows, err := s.DB.QueryContext(ctx, `SELECT a.data,
+	 s.id,
+	 COALESCE(t.account_id, CAST(json_extract(a.data,'$.accountId') AS INTEGER)),
+	 s.base_url FROM proxy_attempts a
+	 LEFT JOIN account_tokens t ON t.id=a.token_id
+	 LEFT JOIN accounts ac ON ac.id=t.account_id
+	 JOIN sites s ON s.id=COALESCE(ac.site_id, CAST(json_extract(a.data,'$.siteId') AS INTEGER))
+	 JOIN proxy_requests r ON r.id=a.request_id
+	 LEFT JOIN billing_pending p ON p.request_id=a.request_id AND p.sequence=a.sequence
+	 WHERE s.platform='sub2api' AND r.status<>'running' AND a.status<>'running' AND p.request_id IS NULL ORDER BY a.rowid LIMIT 500`)
 	if err != nil {
 		return err
 	}
@@ -416,7 +425,11 @@ func (s *Store) AttemptBilling(ctx context.Context, id string, seq int) (domain.
 	err := s.DB.QueryRowContext(ctx, "SELECT billing,status,origin,account_id,model,day FROM billing_pending WHERE request_id=? AND sequence=?", id, seq).Scan(&raw, &status, &origin, &account, &model, &day)
 	if errors.Is(err, sql.ErrNoRows) {
 		var platform string
-		e := s.DB.QueryRowContext(ctx, `SELECT s.platform FROM proxy_attempts p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE p.request_id=? AND p.sequence=?`, id, seq).Scan(&platform)
+		e := s.DB.QueryRowContext(ctx, `SELECT s.platform FROM proxy_attempts p
+		 LEFT JOIN account_tokens t ON t.id=p.token_id
+		 LEFT JOIN accounts a ON a.id=t.account_id
+		 JOIN sites s ON s.id=COALESCE(a.site_id, CAST(json_extract(p.data,'$.siteId') AS INTEGER))
+		 WHERE p.request_id=? AND p.sequence=?`, id, seq).Scan(&platform)
 		if e == nil && platform != "sub2api" {
 			return domain.UpstreamBilling{Status: "not_applicable", ReconcileError: "platform_ledger_not_supported"}, nil
 		}

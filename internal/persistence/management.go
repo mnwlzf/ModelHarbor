@@ -281,6 +281,7 @@ func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, cred
 			return err
 		}
 	}
+	rotated := false
 	if subtle.ConstantTimeCompare([]byte(plain), []byte(credential)) != 1 {
 		sealed, sealErr := s.Vault.Seal(credential, fmt.Sprintf("account:%d", id))
 		if sealErr != nil {
@@ -289,11 +290,27 @@ func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, cred
 		if _, err = tx.ExecContext(ctx, `UPDATE accounts SET credential=? WHERE id=?`, sealed, id); err != nil {
 			return err
 		}
+		rotated = true
+		// The stored refresh token belongs to the previous credential. Keeping it
+		// would let the next refresh overwrite the fresh access token.
+		if _, err = tx.ExecContext(ctx, `UPDATE account_sessions SET refresh='' WHERE account_id=?`, id); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE accounts SET name=? WHERE id=?`, name, id); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if rotated {
+		// A working credential must lift the reconciliation pause that the rejected
+		// one caused, otherwise billing stays frozen until an operator resumes it.
+		if resumeErr := s.ResumeBillingAuthentication(ctx, id); resumeErr != nil {
+			return resumeErr
+		}
+	}
+	return nil
 }
 
 // SaveManagementSnapshot imports only secret-bearing keys into the token vault.
