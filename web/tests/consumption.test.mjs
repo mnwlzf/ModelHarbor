@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {compactTokens,coverage,presetRange,shiftDay,usd,utcToday} from '../src/consumption.ts';
+import {compactTokens,coverage,freshnessState,freshnessText,pauseReason,pauseSummary,presetRange,shiftDay,usd,utcToday} from '../src/consumption.ts';
 
 test('provider USD keeps its decimals and never becomes a rounded float',()=>{
  assert.equal(usd('0.0002663967'),'$0.000266');
@@ -55,6 +55,32 @@ test('date presets follow UTC days',()=>{
  assert.equal(presetRange('custom','2026-12-04'),null);
 });
 
+test('freshness treats a site-level pause as unhealthy instead of green',()=>{
+ // A paused origin stops every account on that site; "pending=0" alone must not
+ // paint the page as healthy while collection is stopped.
+ assert.equal(freshnessState({pending:0,pausedAccounts:0}),'ok');
+ assert.equal(freshnessState({pending:3,pausedAccounts:0}),'pending');
+ assert.equal(freshnessState({pending:0,pausedAccounts:2}),'paused');
+ assert.equal(freshnessState({pending:3,pausedAccounts:2}),'paused','a pause outranks a pending bill');
+ assert.equal(freshnessState(undefined),'ok');
+ assert.equal(freshnessText('paused'),'采集暂停');
+ assert.equal(freshnessText('pending'),'存在待补账');
+ assert.equal(freshnessText('ok'),'补账正常');
+ assert.notEqual(freshnessText('paused'),'补账正常','a paused report must never render as green health');
+});
+
+test('paused accounts name their concrete reason instead of a bare count',()=>{
+ assert.equal(pauseReason('upstream_forbidden'),'上游 403（风控/WAF）');
+ assert.equal(pauseReason('upstream_invalid_usage_payload'),'上游账单格式异常');
+ assert.equal(pauseReason('upstream_invalid_usage_record'),'上游账单格式异常');
+ assert.equal(pauseReason('upstream_unauthorized'),'管理凭证失效（401）');
+ assert.equal(pauseReason(''),'');
+ assert.equal(pauseReason(null),'');
+ assert.equal(pauseReason('some_new_code'),'','unknown codes are not shown as English keys');
+ assert.equal(pauseSummary(['upstream_forbidden','upstream_forbidden','upstream_invalid_cost']),'上游 403（风控/WAF）、上游金额字段无效');
+ assert.equal(pauseSummary(['','some_new_code']),'');
+});
+
 test('the page reads only the local ledger and labels unknown amounts',()=>{
  const page=readFileSync(new URL('../src/pages/Consumption.tsx',import.meta.url),'utf8');
  assert.match(page,/金额数据/);
@@ -66,7 +92,11 @@ test('the page reads only the local ledger and labels unknown amounts',()=>{
  assert.doesNotMatch(page,/\|\|\s*['"]0['"]\s*;/,'missing amounts must not fall back to a zero literal');
  assert.doesNotMatch(page,/Number\([^)]*actualUsd[^)]*\)\s*\|\|\s*0/);
  const paths=[...page.matchAll(/api<[^>]*>\('([^'?]+)/g)].map(match=>match[1]);
- assert.deepEqual([...new Set(paths)].sort(),['/consumption','/consumption/records','/sites','/sites/'],'the page may only read local admin endpoints');
+ assert.deepEqual([...new Set(paths)].sort(),['/billing-sync','/consumption','/consumption/records','/sites','/sites/'],'the page may only read local admin endpoints');
+ assert.match(page,/const state=freshnessState\(f\)/,'health must come from the shared pause-aware helper');
+ assert.match(page,/freshnessText\(state\)/);
+ assert.match(page,/pauseSummary\(\(billing\.data\|\|\[\]\)/,'paused accounts must explain their gate reason');
+ assert.match(page,/enabled:pausedNow/,'billing reasons are only read while a pause is reported');
  assert.match(page,/const modelOptions=useMemo\(\(\)=>\[\.\.\.new Set\(\(data\?\.models\|\|\[\]\)/,'model options must come from the ledger report');
  assert.match(page,/const keyOptions=useMemo/,'key options must include deleted keys, which the admin key list no longer returns');
 });

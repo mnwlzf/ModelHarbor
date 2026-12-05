@@ -377,8 +377,11 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 			// An explicit rejection costs nothing; it neither blocks matching nor
 			// turns the request into "matched". A platform without a usage ledger
 			// is not a rejection: its cost is unknown, so the request total cannot
-			// be certified as a complete provider amount.
+			// be certified as a complete provider amount. Clearing allMatched here
+			// is what keeps a mixed matched+unsupported request from reporting the
+			// known attempts' sum as the whole charge.
 			if b.CostSource != "explicit_rejection" {
+				allMatched = false
 				allExplicitRejection = false
 				amountMissing = true
 			}
@@ -405,8 +408,13 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 		d.Request.Billing = domain.UpstreamBilling{Status: worst.Status, Source: "sub2api_usage_log", ReconcileError: worst.ReconcileError}
 	case anyMatched && amountMissing:
 		// Matched, but at least one amount is absent. No total is claimed so the
-		// consumption page counts the request as unknown instead of pending.
+		// consumption page counts the request as unknown instead of pending. A
+		// derived amount among the matched attempts still marks the source: the
+		// page must not hide quota_derived just because the total is incomplete.
 		d.Request.Billing = domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ReconcileError: "amount_missing"}
+		if quotaDerived {
+			d.Request.Billing.CostSource = "quota_derived"
+		}
 	case allNotApplicable && allExplicitRejection:
 		// Every attempt was an explicit zero-cost rejection from a real ledger row.
 		d.Request.Billing = domain.UpstreamBilling{Status: "not_applicable", Source: "sub2api_usage_log", CostSource: "explicit_rejection"}

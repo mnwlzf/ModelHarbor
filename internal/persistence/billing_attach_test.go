@@ -119,18 +119,7 @@ func TestAttachBillingDoesNotClaimExplicitRejectionForUnsupportedPlatform(t *tes
 	s, _, _, token := managementStore(t)
 	ctx := context.Background()
 	key := attachDownstreamKey(t, s)
-	otherSite, err := s.CreateSite(ctx, domain.Site{Name: "newapi", Platform: "new-api", BaseURL: "https://newapi.test", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherAccount, err := s.CreateAccount(ctx, domain.Account{SiteID: otherSite, Name: "newapi-account", Enabled: true}, "management-newapi")
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherToken, err := s.CreateAccountToken(ctx, otherAccount, "newapi-key", "sk-newapi", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+	otherToken := attachUnsupportedPlatform(t, s)
 	attachSeedRequest(t, s, key, "platform-unsupported", domain.ProxyAttempt{Sequence: 1, TokenID: otherToken, UpstreamModel: "m"})
 	detail, err := s.ProxyRequestDetail(ctx, "platform-unsupported")
 	if err != nil {
@@ -159,6 +148,90 @@ func TestAttachBillingDoesNotClaimExplicitRejectionForUnsupportedPlatform(t *tes
 	}
 }
 
+// attachUnsupportedPlatform adds a live New API site/account/token. Its attempts
+// have no provider usage ledger, so AttemptBilling reports them as
+// not_applicable/platform_ledger_not_supported without any billing row.
+func attachUnsupportedPlatform(t *testing.T, s *Store) int64 {
+	t.Helper()
+	ctx := context.Background()
+	site, err := s.CreateSite(ctx, domain.Site{Name: "newapi", Platform: "new-api", BaseURL: "https://newapi.test", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	account, err := s.CreateAccount(ctx, domain.Account{SiteID: site, Name: "newapi-account", Enabled: true}, "management-newapi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.CreateAccountToken(ctx, account, "newapi-key", "sk-newapi", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return token
+}
+
+// A request may succeed through a Sub2API attempt and fall back to a platform
+// without a usage ledger. The known amount must never be certified as the whole
+// request total: the unknown attempt keeps it out of a complete "matched" total.
+func TestAttachBillingDoesNotCertifyTotalAcrossUnsupportedPlatform(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	key := attachDownstreamKey(t, s)
+	otherToken := attachUnsupportedPlatform(t, s)
+	attachSeedRequest(t, s, key, "mixed-platform",
+		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
+		domain.ProxyAttempt{Sequence: 2, TokenID: otherToken, UpstreamModel: "m"})
+	day := time.Now().UTC().Format("2006-01-02")
+	attachInsertBilling(t, s, "mixed-platform", 1, account, "matched", day,
+		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.5"), CostSource: "actual_cost"})
+	detail, err := s.ProxyRequestDetail(ctx, "mixed-platform")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := detail.Attempts[1].Billing; got.Status != "not_applicable" || got.ReconcileError != "platform_ledger_not_supported" {
+		t.Fatalf("unsupported attempt=%+v", got)
+	}
+	got := detail.Request.Billing
+	if got.ActualCostUSD != nil {
+		t.Fatalf("partial amount certified as a complete total: %+v", got)
+	}
+	if got.Status != "matched" || got.ReconcileError != "amount_missing" {
+		t.Fatalf("matched attempt with an unknown-cost sibling must stay matched/amount_missing: %+v", got)
+	}
+}
+
+// The residual combination from the verification report: exact amounts, derived
+// amounts and an unsupported platform in one request. No total is claimed, but
+// the derived source is still reported so the page does not hide quota_derived.
+func TestAttachBillingKeepsDerivedSourceWhenAmountIncomplete(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	key := attachDownstreamKey(t, s)
+	otherToken := attachUnsupportedPlatform(t, s)
+	attachSeedRequest(t, s, key, "mixed-incomplete",
+		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
+		domain.ProxyAttempt{Sequence: 2, TokenID: token, UpstreamModel: "m"},
+		domain.ProxyAttempt{Sequence: 3, TokenID: otherToken, UpstreamModel: "m"})
+	day := time.Now().UTC().Format("2006-01-02")
+	attachInsertBilling(t, s, "mixed-incomplete", 1, account, "matched", day,
+		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.5"), CostSource: "actual_cost"})
+	attachInsertBilling(t, s, "mixed-incomplete", 2, account, "matched", day,
+		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.25"), CostSource: "quota_derived"})
+	detail, err := s.ProxyRequestDetail(ctx, "mixed-incomplete")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := detail.Request.Billing
+	if got.ActualCostUSD != nil {
+		t.Fatalf("incomplete request claimed a total: %+v", got)
+	}
+	if got.Status != "matched" || got.ReconcileError != "amount_missing" {
+		t.Fatalf("billing=%+v", got)
+	}
+	if got.CostSource != "quota_derived" {
+		t.Fatalf("derived source hidden in incomplete total: %+v", got)
+	}
+}
+
 // Any derived amount makes the request total derived, even when other attempts
 // carry exact provider amounts.
 func TestAttachBillingPreservesDerivedCostSourceInMixedTotals(t *testing.T) {
@@ -183,6 +256,60 @@ func TestAttachBillingPreservesDerivedCostSourceInMixedTotals(t *testing.T) {
 	}
 	if got.ActualCostUSD == nil || *got.ActualCostUSD != "0.750000000000000000" {
 		t.Fatalf("actual=%v", got.ActualCostUSD)
+	}
+}
+
+// When every attempt carries a provider amount the request total is the exact
+// sum, and the source stays the upstream actual charge.
+func TestAttachBillingSumsFullyMatchedRequest(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	key := attachDownstreamKey(t, s)
+	attachSeedRequest(t, s, key, "all-matched",
+		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
+		domain.ProxyAttempt{Sequence: 2, TokenID: token, UpstreamModel: "m"})
+	day := time.Now().UTC().Format("2006-01-02")
+	attachInsertBilling(t, s, "all-matched", 1, account, "matched", day,
+		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.5"), CostSource: "actual_cost"})
+	attachInsertBilling(t, s, "all-matched", 2, account, "matched", day,
+		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.25"), CostSource: "actual_cost"})
+	detail, err := s.ProxyRequestDetail(ctx, "all-matched")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := detail.Request.Billing
+	if got.Status != "matched" || got.CostSource != "actual_cost" {
+		t.Fatalf("billing=%+v", got)
+	}
+	if got.ActualCostUSD == nil || *got.ActualCostUSD != "0.750000000000000000" {
+		t.Fatalf("actual=%v", got.ActualCostUSD)
+	}
+}
+
+// A request whose attempts were all explicitly rejected by a real ledger row is
+// a zero-cost not_applicable request, not a failure to reconcile.
+func TestAttachBillingKeepsAllRejectionsNotApplicable(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	key := attachDownstreamKey(t, s)
+	attachSeedRequest(t, s, key, "all-rejected",
+		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
+		domain.ProxyAttempt{Sequence: 2, TokenID: token, UpstreamModel: "m"})
+	day := time.Now().UTC().Format("2006-01-02")
+	for _, sequence := range []int{1, 2} {
+		attachInsertBilling(t, s, "all-rejected", sequence, account, "not_applicable", day,
+			domain.UpstreamBilling{Status: "not_applicable", ActualCostUSD: money("0"), CostSource: "explicit_rejection"})
+	}
+	detail, err := s.ProxyRequestDetail(ctx, "all-rejected")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := detail.Request.Billing
+	if got.Status != "not_applicable" || got.Source != "sub2api_usage_log" || got.CostSource != "explicit_rejection" || got.ReconcileError != "" {
+		t.Fatalf("billing=%+v", got)
+	}
+	if got.ActualCostUSD != nil {
+		t.Fatalf("rejected request must not claim a total: %v", got.ActualCostUSD)
 	}
 }
 

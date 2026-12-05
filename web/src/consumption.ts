@@ -48,6 +48,50 @@ export function compactTokens(n:number|null|undefined):string{
  return String(n);
 }
 
+// Provider billing pauses stop a whole origin (403/WAF, defense pages, invalid
+// payloads), not just one account. The page must name the reason instead of a
+// bare count, otherwise a site-wide pause looks like an unexplained outage.
+export function pauseReason(code?:string|null):string{
+ switch((code||'').trim()){
+  case 'upstream_forbidden':return '上游 403（风控/WAF）';
+  case 'upstream_defense_or_invalid_response':return '上游风控或无效响应';
+  case 'upstream_invalid_usage_payload':
+  case 'upstream_invalid_usage_record':return '上游账单格式异常';
+  case 'upstream_ignored_date_filter':return '上游忽略日期过滤';
+  case 'upstream_invalid_cost':return '上游金额字段无效';
+  case 'upstream_unauthorized':return '管理凭证失效（401）';
+  case 'management_credential_required':return '缺少账号管理凭证';
+  case 'invalid_site':return '站点地址无效';
+  case 'upstream_unavailable':return '上游暂不可用';
+  case 'upstream_rate_limited':return '上游限流';
+  default:return '';
+ }
+}
+
+// Distinct reasons across paused accounts, in first-seen order.
+export function pauseSummary(codes:(string|null|undefined)[]):string{
+ const seen=new Set<string>();
+ for(const code of codes){const text=pauseReason(code);if(text)seen.add(text)}
+ return [...seen].join('、');
+}
+
+export type FreshnessState='ok'|'paused'|'pending';
+
+// A pause outranks "nothing pending": the page must not stay green while the
+// collector is stopped, whether the gate is account- or origin-scoped.
+export function freshnessState(f?:{pending:number;pausedAccounts:number}|null):FreshnessState{
+ if(!f)return 'ok';
+ if(f.pausedAccounts>0)return 'paused';
+ if(f.pending>0)return 'pending';
+ return 'ok';
+}
+
+export function freshnessText(state:FreshnessState):string{
+ if(state==='paused')return '采集暂停';
+ if(state==='pending')return '存在待补账';
+ return '补账正常';
+}
+
 export function utcToday(now:Date=new Date()):string{return now.toISOString().slice(0,10)}
 
 export function shiftDay(day:string,offset:number):string{

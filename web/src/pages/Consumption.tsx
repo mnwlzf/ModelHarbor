@@ -3,8 +3,8 @@ import {Link} from 'react-router-dom';
 import {Alert,Button,Card,Empty,Input,Select,Space,Table,Tabs,Tag,Tooltip} from 'antd';
 import {ArrowRightOutlined,ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
-import {api,type Account,type ConsumptionDay,type ConsumptionGroup,type ConsumptionRecord,type ConsumptionRecordPage,type ConsumptionReport,type Site} from '../api';
-import {compactTokens as tokens,coverage,presetRange,usd,utcToday} from '../consumption';
+import {api,type Account,type BillingSyncAccount,type ConsumptionDay,type ConsumptionGroup,type ConsumptionRecord,type ConsumptionRecordPage,type ConsumptionReport,type Site} from '../api';
+import {compactTokens as tokens,coverage,freshnessState,freshnessText,pauseSummary,presetRange,usd,utcToday} from '../consumption';
 
 const at=(v:string)=>v?new Date(v).toLocaleString('zh-CN',{hour12:false}):'—';
 const count=(n:number)=>n.toLocaleString('zh-CN');
@@ -36,6 +36,12 @@ export default function Consumption(){
  const siteExists=!!siteId&&(sites.data||[]).some(site=>site.id===siteId);
  const accounts=useQuery({queryKey:['site-accounts',siteId],queryFn:()=>api<Account[]>('/sites/'+siteId+'/accounts'),enabled:siteExists});
  const data=report.data;
+ // A paused gate has no dedicated reason in the report, so only while a pause is
+ // actually reported read the local billing status for the concrete error codes
+ // (origin-scoped 403/WAF/invalid payload pauses stop every account on a site).
+ const pausedNow=(data?.freshness.pausedAccounts||0)>0;
+ const billing=useQuery({queryKey:['billing-sync'],queryFn:()=>api<BillingSyncAccount[]>('/billing-sync'),enabled:pausedNow,staleTime:30000});
+ const pauseText=pauseSummary((billing.data||[]).filter(item=>item.paused).map(item=>item.lastError));
  // Deleted entities must not render as a dangling " / " or an empty label.
  const groupLabel=(detail:string|undefined,name:string|undefined,fallback:string)=>[detail,name].filter(Boolean).join(' / ')||fallback;
  // Filter options come from the report itself: it is the only source that still
@@ -89,7 +95,7 @@ export default function Consumption(){
   <Card className="stat-card" loading={report.isPending}><div className="stat-label">下游请求<span>去重</span></div><div className="stat-value">{count(data?.totals.requests||0)}</div><div className="stat-note">Token 合计 {tokens((data?.totals.input||0)+(data?.totals.output||0)+(data?.totals.cacheRead||0)+(data?.totals.cacheCreation||0))}</div></Card>
   <Card className="stat-card" loading={report.isPending}><div className="stat-label">数据覆盖<span>已匹配 / 应匹配</span></div><div className="stat-value">{coverage(data?.totals)}</div><div className="stat-note">待补账 {count(data?.totals.pending||0)} · 无法对账 {count(data?.totals.unknown||0)} · 无需对账 {count(data?.totals.notApplicable||0)}</div></Card>
  </div>
- <Freshness data={data}/>
+ <Freshness data={data} reason={pauseText}/>
  <Card title="每日实际消费" extra={<Tag color="green">UTC 日账</Tag>}>
   <p className="muted" style={{margin:'0 0 12px'}}>点击日期查看当天明细。未拿到上游金额的日期保留空缺，不按 0 绘制。</p>
   <DailyTrend days={data?.days||[]} onPick={day=>{setPage(1);setRange({preset:'custom',start:day,end:day})}}/>
@@ -120,20 +126,21 @@ export default function Consumption(){
  </Space>;
 }
 
-function Freshness({data}:{data?:ConsumptionReport}){
+function Freshness({data,reason}:{data?:ConsumptionReport;reason?:string}){
  if(!data)return null;
  const f=data.freshness;
  const pendingFor=f.oldestPendingAt?Math.max(0,Math.round((Date.now()-new Date(f.oldestPendingAt).getTime())/60000)):null;
- const healthy=f.pending===0&&f.pausedAccounts===0;
+ const state=freshnessState(f);
+ const tone=state==='ok'?'green':state==='paused'?'red':'orange';
  return <Card size="small" className="consumption-freshness">
   <Space wrap size={[26,10]}>
-   <Tag color={healthy?'green':f.pausedAccounts?'red':'orange'}>{healthy?'补账正常':f.pausedAccounts?'采集暂停':'存在待补账'}</Tag>
+   <Tag color={tone}>{freshnessText(state)}</Tag>
    <span>最近补账 <b>{at(f.lastMatchedAt)}</b></span>
    <span>采集心跳 <b>{at(f.lastCollectionAt)}</b></span>
    <span>最久待补账 <b>{pendingFor==null?'—':pendingFor+' 分钟'}</b></span>
    <span>下次查询 <b>{at(f.nextAttemptAt)}</b></span>
    <span>目标延迟 <b>≤ {Math.round(f.targetSeconds/60)} 分钟</b></span>
-   {f.pausedAccounts>0&&<span className="cost-red">已暂停账号 {f.pausedAccounts}</span>}
+   {f.pausedAccounts>0&&<span className="cost-red">已暂停账号 {f.pausedAccounts}{reason?` · ${reason}`:' · 站点级暂停会停用该站点全部账号'}</span>}
    <Link to="/logs?tab=billing" className="muted">查看采集状态 ↗</Link>
   </Space>
  </Card>;

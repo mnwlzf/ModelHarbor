@@ -511,10 +511,11 @@ func (s *Store) consumptionFreshness(ctx context.Context, now time.Time) (domain
 // pausedAccountCount reports how many accounts are currently stopped by billing
 // pauses: an account-scoped gate covers its own account, while an origin-scoped
 // gate (provider defenses/WAF stop every account on the origin) covers every
-// account whose site resolves to that origin. Paused gates for deleted accounts
-// or deleted sites are stale scopes, not active pauses.
+// account whose site resolves to that origin. Only accounts that take part in
+// ledger collection (Sub2API sites) are counted; paused gates for deleted
+// accounts or deleted sites are stale scopes, not active pauses.
 func (s *Store) pausedAccountCount(ctx context.Context) (int, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT a.id,s.base_url FROM accounts a JOIN sites s ON s.id=a.site_id`)
+	rows, err := s.DB.QueryContext(ctx, `SELECT a.id,s.base_url FROM accounts a JOIN sites s ON s.id=a.site_id WHERE s.platform='sub2api'`)
 	if err != nil {
 		return 0, err
 	}

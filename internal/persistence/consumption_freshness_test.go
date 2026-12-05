@@ -37,6 +37,18 @@ func TestConsumptionFreshnessCountsOriginPauses(t *testing.T) {
 	if got := freshness().PausedAccounts; got != 2 {
 		t.Fatalf("origin pause must cover both accounts: %d", got)
 	}
+	// An account on a platform without ledger collection (same host, New API)
+	// must not inflate the paused-account count: its billing never reads that gate.
+	otherSite, err := s.CreateSite(ctx, domain.Site{Name: "newapi-same-origin", Platform: "new-api", BaseURL: "https://example.test", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CreateAccount(ctx, domain.Account{SiteID: otherSite, Name: "newapi-account", Enabled: true}, "management-newapi"); err != nil {
+		t.Fatal(err)
+	}
+	if got := freshness().PausedAccounts; got != 2 {
+		t.Fatalf("non-ledger account counted as paused: %d", got)
+	}
 	// An account-scoped authentication pause in the same origin is the same
 	// account, so it must not be counted twice.
 	if err := s.BillingReadFailed(ctx, task, now, "upstream_unauthorized", time.Hour, true); err != nil {
