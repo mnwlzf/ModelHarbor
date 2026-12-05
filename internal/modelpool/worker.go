@@ -44,6 +44,7 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 	if err := w.Store.PruneProtocolContexts(ctx, now); err != nil {
 		return err
 	}
+	w.pruneProbeHistory(ctx, now)
 	if err := w.Store.ReconcileModelPools(ctx, now); err != nil {
 		return err
 	}
@@ -63,6 +64,23 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 	}
 	return nil
 }
+
+// pruneProbeHistory trims the probe trail on its own cadence. The store owns the
+// throttle (MODELHARBOR_PROBE_PRUNE_INTERVAL_MINUTES), because this tick runs
+// every 15 seconds and deleting history on every pass would waste the database
+// budget that the actual probes need. A prune failure is reported but never
+// stops scheduling: history is an observability feature, not a precondition.
+func (w *Worker) pruneProbeHistory(ctx context.Context, now time.Time) {
+	events, decisions, pruned, err := w.Store.MaybePruneProbeHistory(ctx, now)
+	if err != nil {
+		w.Logger.Warn("model_pool.probe_prune_failed", "error_class", diagnostics.ErrorClass(err))
+		return
+	}
+	if pruned {
+		w.Logger.Debug("model_pool.probe_pruned", "events", events, "decisions", decisions)
+	}
+}
+
 func (w *Worker) work(ctx context.Context, id int64, now time.Time) (workErr error) {
 	site, account, token, _, err := w.Store.TokenCredential(ctx, id)
 	if err != nil {

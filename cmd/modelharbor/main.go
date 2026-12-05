@@ -97,6 +97,13 @@ func run(logger *slog.Logger) (runErr error) {
 		return err
 	}
 	defer store.DB.Close()
+	// Probe history retention is configuration, not code: the maintenance loop
+	// reads it from the store on every throttled prune pass.
+	store.SetProbeRetention(persistence.ProbeRetention{
+		EventHours:    cfg.ProbeEventRetentionHours,
+		DecisionHours: cfg.ProbeDecisionRetentionHours,
+		PruneInterval: time.Duration(cfg.ProbePruneIntervalMinutes) * time.Minute,
+	})
 	stage = "recover_requests"
 	if err = store.RecoverProxyRequests(context.Background()); err != nil {
 		return err

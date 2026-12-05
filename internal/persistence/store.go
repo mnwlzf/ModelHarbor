@@ -36,6 +36,9 @@ type Store struct {
 	Vault        *secure.Vault
 	accountMu    sync.Mutex
 	accountLocks map[int64]*accountLock
+	// probePrune carries the probe-history retention policy and its throttle
+	// clock (see probe_events.go). Zero value means "use the defaults".
+	probePrune probePruneState
 }
 
 func Open(path string, vault *secure.Vault) (*Store, error) {
@@ -57,7 +60,7 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateAccountEpoch, s.migrateIncrementalBilling, s.migrateConsumption, s.migrateRouteLifecycle, s.migrateModelPool, func() error { return s.EnableDefaultProbing(context.Background()) }, s.migrateContinuation, s.migrateIdentitySequences, s.migrateProtocolRuntime} {
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateAccountEpoch, s.migrateIncrementalBilling, s.migrateConsumption, s.migrateRouteLifecycle, s.migrateModelPool, s.migrateProbeEvents, func() error { return s.EnableDefaultProbing(context.Background()) }, s.migrateContinuation, s.migrateIdentitySequences, s.migrateProtocolRuntime} {
 		if err = migrate(); err != nil {
 			db.Close()
 			return nil, err
