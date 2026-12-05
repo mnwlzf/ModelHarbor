@@ -83,6 +83,13 @@ func (s *Store) migrateModelPool() error {
 	if err = s.requireColumns("model_pool_config", map[string]string{"manual_until": "INTEGER NOT NULL DEFAULT 0"}); err != nil {
 		return err
 	}
+	// backoff_until pauses probing for this key after its catalog could not be
+	// read. Only catalog failures may set it: a rejected model must never take
+	// its siblings offline, which is exactly what the previous key-wide pause
+	// did when a single probe returned 401.
+	if err = s.requireColumns("model_pool_config", map[string]string{"backoff_until": "INTEGER NOT NULL DEFAULT 0"}); err != nil {
+		return err
+	}
 	// config fingerprints the endpoint configuration an evidence row belongs to.
 	// Multi-endpoint sites share it across sibling endpoints, while endpoint
 	// keeps the concrete host that produced the proof.
@@ -220,7 +227,7 @@ func (s *Store) ResetTokenProbes(ctx context.Context, tokenID int64, now time.Ti
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	if _, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=0,lease_until=0,last_error='',manual_until=? WHERE token_id=?`, now.Add(manualProbeWindow).Unix(), tokenID); err != nil {
+	if _, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=0,lease_until=0,last_error='',backoff_until=0,manual_until=? WHERE token_id=?`, now.Add(manualProbeWindow).Unix(), tokenID); err != nil {
 		return 0, err
 	}
 	// A pending first-discovery row or a site-wide gate would otherwise keep the
@@ -525,9 +532,9 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	}
 	defer tx.Rollback()
 	var raw string
-	var next, lease, manualUntil int64
+	var next, lease, manualUntil, backoff int64
 	var active bool
-	err = tx.QueryRowContext(ctx, `SELECT p.version,p.catalog_version,p.config,p.next_refresh,p.lease_until,p.manual_until,t.credential,s.enabled AND a.enabled AND t.enabled FROM model_pool_config p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE p.token_id=?`, token).Scan(&w.Version, &w.CatalogVersion, &raw, &next, &lease, &manualUntil, &w.SealedKey, &active)
+	err = tx.QueryRowContext(ctx, `SELECT p.version,p.catalog_version,p.config,p.next_refresh,p.lease_until,p.manual_until,p.backoff_until,t.credential,s.enabled AND a.enabled AND t.enabled FROM model_pool_config p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE p.token_id=?`, token).Scan(&w.Version, &w.CatalogVersion, &raw, &next, &lease, &manualUntil, &backoff, &w.SealedKey, &active)
 	if err != nil {
 		return w, false, err
 	}
@@ -535,6 +542,13 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 		return w, false, err
 	}
 	if !active || !w.Config.Enabled || lease > now.Unix() || w.SealedKey == "" {
+		return w, false, nil
+	}
+	// A catalog failure pauses this key for a while: re-reading a catalog that
+	// just failed only repeats the failing call, and its models cannot be
+	// scheduled meanwhile. The pause is per key, so nothing else on the site
+	// waits for it, and an operator reset clears it at once.
+	if backoff > now.Unix() {
 		return w, false, nil
 	}
 	var firstPending int
@@ -791,7 +805,7 @@ func (s *Store) CommitPoolCatalog(ctx context.Context, w PoolWork, names []strin
 	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_states WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, w.TokenID, w.TokenID); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=?,last_refresh=?,last_error='',catalog_version=catalog_version+1,lease_until=0 WHERE token_id=?`, now.Add(time.Duration(w.Config.RefreshMinutes)*time.Minute).Unix(), now.Unix(), w.TokenID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=?,last_refresh=?,last_error='',catalog_version=catalog_version+1,lease_until=0,backoff_until=0 WHERE token_id=?`, now.Add(time.Duration(w.Config.RefreshMinutes)*time.Minute).Unix(), now.Unix(), w.TokenID); err != nil {
 		return err
 	}
 	// A normal catalog visit already in flight when the import queued its first
@@ -871,7 +885,9 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND endpoint=? THEN valid_until ELSE ? END,next_at=?,error_code=?,usage=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, status, status, w.SealedKey, probeEndpoint, valid, next, code, string(raw), w.SealedKey, probeEndpoint, w.TokenID, w.Model, w.Protocol); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID)
+	// A passing probe proves the key is serving again, so a catalog-caused pause
+	// must not outlive the evidence that the credential works.
+	_, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,backoff_until=CASE WHEN ?='passed' THEN 0 ELSE backoff_until END WHERE token_id=?`, code, status, w.TokenID)
 	if err != nil {
 		return err
 	}
@@ -908,6 +924,18 @@ func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now
 		return nil
 	} else if err != nil {
 		return err
+	}
+	// A catalog read failure is the only failure that concerns the whole key:
+	// none of its models can be trusted while the listing is unreadable, and
+	// re-reading it immediately just repeats the failing call. Pause this key
+	// alone so the pause covers catalog reads and probes alike, without closing
+	// the shared origin gate or touching a sibling key.
+	if catalogFailure(code) {
+		until := now.Add(delay).Unix()
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,backoff_until=MAX(backoff_until,?),next_refresh=MAX(next_refresh,?) WHERE token_id=? AND version=?`, code, until, until, w.TokenID, w.Version); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	// A single model/protocol rejection must not freeze the whole origin: the
 	// per-combination backoff already records it.

@@ -41,25 +41,36 @@ func recoveryScopes(ctx context.Context, tx *sql.Tx, w PoolWork, now time.Time) 
 	return out, blocked, rows.Err()
 }
 
+// catalogFailure reports a failure of the catalog read itself. Every model of an
+// unreadable catalog is unproven at once, so this is the one failure that may
+// pause the whole key; it is still not a site or channel problem.
+func catalogFailure(code string) bool {
+	switch code {
+	case "catalog_unavailable", "catalog_invalid":
+		return true
+	}
+	return false
+}
+
 // modelLevelFailure reports failures caused by one model/protocol rather than by
 // the site, account or key. Such a rejection must not freeze the whole origin,
 // and must not extend account/key cooldowns.
 func modelLevelFailure(code string) bool {
 	switch code {
-	case "upstream_request_rejected", "probe_feature_not_observed", "catalog_invalid", "model_disabled", "model_missing":
+	case "upstream_request_rejected", "probe_feature_not_observed", "model_disabled", "model_missing":
 		return true
 	}
 	return false
 }
 
 // keyLevelFailure reports failures that concern the key/credential (a rejected
-// credential or an unreadable catalog), not the site as a whole. They must back
-// off this key only: writing the shared origin gate would silence every other
-// account/key on the site, and extending account/key cooldowns from a capability
-// probe would punish unrelated models.
+// credential), not the site as a whole. They must back off this key only:
+// writing the shared origin gate would silence every other account/key on the
+// site, and extending account/key cooldowns from a capability probe would
+// punish unrelated models.
 func keyLevelFailure(code string) bool {
 	switch code {
-	case "upstream_auth_rejected", "catalog_unavailable":
+	case "upstream_auth_rejected":
 		return true
 	}
 	return false
@@ -118,6 +129,7 @@ func reserveRecovery(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time
 func finishRecovery(ctx context.Context, tx *sql.Tx, w PoolWork, status, code string, now time.Time) error {
 	modelLevel := status != "passed" && modelLevelFailure(code)
 	keyLevel := status != "passed" && keyLevelFailure(code)
+	catalog := status != "passed" && catalogFailure(code)
 	for _, c := range w.Recovery {
 		switch {
 		case status == "passed":
@@ -125,6 +137,11 @@ func finishRecovery(ctx context.Context, tx *sql.Tx, w PoolWork, status, code st
 			if _, err := tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=? AND until_at=? AND reason=?`, c.Scope, c.Until, c.Reason); err != nil {
 				return err
 			}
+		case catalog:
+			// An unreadable catalog says nothing about this model or this
+			// channel; PoolWorkFailed pauses the key instead, so every existing
+			// cooldown expires on its own schedule.
+			continue
 		case keyLevel:
 			// Key-level failures are recorded as this key's own backoff by
 			// PoolWorkFailed; a model probe must not extend account or channel
