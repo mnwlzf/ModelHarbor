@@ -33,7 +33,7 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+	logger := slog.New(diagnostics.NewDedupeHandler(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level})))
 	runID, err := secure.Token("run_")
 	if err != nil {
 		logger.Error("process.startup_failed", "stage", "run_id", "error_class", diagnostics.ErrorClass(err))

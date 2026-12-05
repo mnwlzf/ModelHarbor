@@ -1075,40 +1075,61 @@ func textCostOnly(raw []byte) bool {
 	}
 	return true
 }
+
+// listingClients is the dialect set /v1/models advertises: a model is listed
+// when any of the four client protocols can carry it.
+var listingClients = []string{"chat", "messages", "responses", "gemini"}
+
 func (e *Engine) models(w http.ResponseWriter, r *http.Request, p domain.KeyPolicy) {
-	data, err := e.visibleModels(r.Context(), p)
+	listed, err := e.visibleModels(r.Context(), p, listingClients)
 	if err != nil {
 		proxyError(w, "", 503, "storage_unavailable")
 		return
+	}
+	data := make([]map[string]any, 0, len(listed))
+	for _, m := range listed {
+		data = append(data, map[string]any{"id": m.Name, "object": "model", "owned_by": "modelharbor"})
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
 }
 
-// visibleModels is the single source of truth for both model listing
-// dialects, so the OpenAI and Gemini lists cannot drift apart.
-func (e *Engine) visibleModels(ctx context.Context, p domain.KeyPolicy) ([]map[string]any, error) {
+type listedModel struct {
+	Name string
+	// Streaming is true when some reachable path passed streaming evidence; the
+	// Gemini dialect derives supportedGenerationMethods from it.
+	Streaming bool
+}
+
+// visibleModels lists the models this key can call through at least one of the
+// given client protocols. /v1/models passes every dialect because a model only
+// needs one usable path; /v1beta/models passes only "gemini", because a Gemini
+// SDK reads that list as "what generateContent accepts" and must not be handed
+// a chat-only model the gateway would reject with no_eligible_upstream.
+func (e *Engine) visibleModels(ctx context.Context, p domain.KeyPolicy, clients []string) ([]listedModel, error) {
 	routes, err := e.Store.Routes(ctx)
 	if err != nil {
 		return nil, err
 	}
-	data := []map[string]any{}
+	listed := []listedModel{}
 	for _, route := range routes {
 		if !route.Enabled || !p.RouteAllowed(route) {
 			continue
 		}
 		// Visibility only needs one statically eligible protocol path. Running a
-		// full Plan for all four protocols multiplied the query count by 4×C.
-		if e.modelVisible(ctx, p, route, *route.Gateway) {
-			data = append(data, map[string]any{"id": route.Name, "object": "model", "owned_by": "modelharbor"})
+		// full Plan for every dialect multiplied the query count by 4×C.
+		visible, streaming := e.modelVisibility(ctx, p, route, *route.Gateway, clients)
+		if visible {
+			listed = append(listed, listedModel{Name: route.Name, Streaming: streaming})
 		}
 	}
-	return data, nil
+	return listed, nil
 }
 
-// geminiModels serves the Gemini SDK's list endpoint. It is the same catalog as
-// /v1/models, only shaped as ListModels. Pagination is bounded so a client can
-// never ask the gateway to materialise an unbounded page.
+// geminiModels serves the Gemini SDK's list endpoint. It is the same catalog
+// /v1/models exposes, narrowed to the models the Gemini dialect can actually
+// reach, and shaped as ListModels. Pagination is bounded so a client can never
+// ask the gateway to materialise an unbounded page.
 func (e *Engine) geminiModels(w http.ResponseWriter, r *http.Request, p domain.KeyPolicy) {
 	query := r.URL.Query()
 	pageSize := 50
@@ -1129,7 +1150,7 @@ func (e *Engine) geminiModels(w http.ResponseWriter, r *http.Request, p domain.K
 		}
 		offset = n
 	}
-	data, err := e.visibleModels(r.Context(), p)
+	data, err := e.visibleModels(r.Context(), p, []string{"gemini"})
 	if err != nil {
 		proxyError(w, "gemini", 503, "storage_unavailable")
 		return
@@ -1147,8 +1168,13 @@ func (e *Engine) geminiModels(w http.ResponseWriter, r *http.Request, p domain.K
 	}
 	models := []map[string]any{}
 	for _, item := range data[offset:end] {
-		name := item["id"].(string)
-		models = append(models, map[string]any{"name": "models/" + name, "displayName": name, "supportedGenerationMethods": []string{"generateContent", "streamGenerateContent"}})
+		// A Gemini SDK calls streamGenerateContent when the method is advertised,
+		// so promote it only where streaming evidence actually passed.
+		methods := []string{"generateContent"}
+		if item.Streaming {
+			methods = append(methods, "streamGenerateContent")
+		}
+		models = append(models, map[string]any{"name": "models/" + item.Name, "displayName": item.Name, "supportedGenerationMethods": methods})
 	}
 	body := map[string]any{"models": models}
 	if next != "" {
@@ -1158,16 +1184,19 @@ func (e *Engine) geminiModels(w http.ResponseWriter, r *http.Request, p domain.K
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// modelVisible answers "may this key call this model at all" without loading
-// attempt history, cooldowns, concurrency or site options.
-func (e *Engine) modelVisible(ctx context.Context, p domain.KeyPolicy, route domain.Route, cfg domain.RouteGatewaySettings) bool {
+// modelVisibility answers "may this key call this model through one of these
+// client protocols" without loading attempt history, cooldowns, concurrency or
+// site options. It also reports whether any reachable path passed streaming
+// evidence, which is what the Gemini dialect gates streamGenerateContent on.
+func (e *Engine) modelVisibility(ctx context.Context, p domain.KeyPolicy, route domain.Route, cfg domain.RouteGatewaySettings, clients []string) (bool, bool) {
 	if !p.Enabled || p.Revoked || p.ExpiresAt != "" && !fresh(p.ExpiresAt) {
-		return false
+		return false, false
 	}
 	settings := map[int64]domain.ChannelGatewaySettings{}
 	for _, v := range cfg.Channels {
 		settings[v.ChannelID] = v
 	}
+	visible, streaming := false, false
 	for _, c := range route.Channels {
 		if c.Disabled || !c.SiteEnabled || !c.AccountEnabled || !c.TokenEnabled || !c.HasKey || c.ModelDisabled {
 			continue
@@ -1198,17 +1227,25 @@ func (e *Engine) modelVisible(ctx context.Context, p domain.KeyPolicy, route dom
 		if err != nil || !model.Enabled || !model.Available {
 			continue
 		}
-		for _, client := range []string{"chat", "messages", "responses", "gemini"} {
+		for _, client := range clients {
 			upstream, _, err := e.candidateProtocol(ctx, c, s, client, cfg.AllowConversion, nil)
-			if err != nil {
+			if err != nil || upstream == "" {
 				continue
 			}
-			if upstream != "" {
-				return true
+			visible = true
+			if streaming {
+				continue
+			}
+			evidence, err := e.Store.ProtocolEvidence(ctx, c.TokenID, c.UpstreamModel, client, upstream, "streaming")
+			if err == nil && evidence.Status == "passed" {
+				streaming = true
 			}
 		}
+		if visible && streaming {
+			return true, true
+		}
 	}
-	return false
+	return visible, streaming
 }
 
 // hasStateReference reports whether a request addresses upstream server-side
