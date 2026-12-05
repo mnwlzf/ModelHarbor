@@ -19,7 +19,7 @@ export default function SiteEditor({ site, onClose, onSaved }: { site?:Site; onC
  const headers = Form.useWatch('customHeaders',form) ?? [];
  const override = Form.useWatch('customHeadersOverrideRequestHeaders',form);
  const browser = headers.some(h=>h.key?.toLowerCase()==='user-agent'&&h.value===browserUA)&&override;
- useEffect(()=>{ form.setFieldsValue({name:site?.name??'',baseUrl:site?.baseUrl??'',platform:site?.platform??undefined,proxyUrl:site?.proxyUrl??'',globalWeight:site?.globalWeight??1,apiEndpoints:site?.apiEndpoints??[],customHeaders:site?.customHeaders??[],customHeadersOverrideRequestHeaders:site?.customHeadersOverrideRequestHeaders??false,paramOverrideText:site?.paramOverride?JSON.stringify(site.paramOverride,null,2):''}); },[form,site]);
+ useEffect(()=>{ form.setFieldsValue({name:site?.name??'',baseUrl:site?.baseUrl??'',platform:site?.platform??undefined,proxyUrl:site?.proxyUrl??'',globalWeight:site?.globalWeight??1,apiEndpoints:site?.apiEndpoints??[],customHeaders:site?.customHeaders??[],customHeadersOverrideRequestHeaders:site?.customHeadersOverrideRequestHeaders??false,autoProbeDefault:site?.autoProbeDefault??true,paramOverrideText:site?.paramOverride?JSON.stringify(site.paramOverride,null,2):''}); },[form,site]);
 
  const detect = async (silent:boolean) => {
   const url=(form.getFieldValue('baseUrl')??'').trim();
@@ -95,6 +95,9 @@ export default function SiteEditor({ site, onClose, onSaved }: { site?:Site; onC
    <Row gutter={16}>
     <Col xs={24} sm={12}><Form.Item name="proxyUrl" label="站点代理（可选）" style={{marginBottom:8}}><Input placeholder="如 http://127.0.0.1:7890 或 socks5://127.0.0.1:1080" autoComplete="off"/></Form.Item><Typography.Paragraph type="secondary" style={{fontSize:12,lineHeight:1.6}}>HTTP / SOCKS 代理地址，填写后该站点的出站请求将通过此代理。留空则直连。</Typography.Paragraph></Col>
     <Col xs={24} sm={12}><Form.Item name="globalWeight" label="站点全局权重" rules={[{required:true}]} style={{marginBottom:8}}><InputNumber min={0.01} max={100} step={0.1} style={{width:'100%'}}/></Form.Item><Typography.Paragraph type="secondary" style={{fontSize:12,lineHeight:1.6}}>越大越容易被路由选中。建议 0.5–3，默认 1；参与支持权重的调度策略，不改变费用倍率。</Typography.Paragraph></Col>
+   </Row>
+   <Row gutter={16}>
+    <Col xs={24}><Form.Item name="autoProbeDefault" label="新 Key 默认自动探测" valuePropName="checked" style={{marginBottom:8}}><Switch checkedChildren="开启" unCheckedChildren="关闭"/></Form.Item><Typography.Paragraph type="secondary" style={{fontSize:12,lineHeight:1.6}}>开启后，该站点新建或同步导入的 Key 会自动拉取模型目录并按每日限额探测；关闭则该站点的 Key 需要在「模型池」里手动开启。此开关只影响调度策略，不会让已有探测证据失效；画图/音视频/嵌入等非文本模型始终不探测。</Typography.Paragraph></Col>
    </Row>
    {!!site?.accountCount&&<Alert type="info" showIcon title="已有账号的站点不能直接修改主站点地址与平台，避免管理凭证误发其它来源。" />}
   </Form>

@@ -25,7 +25,7 @@ Object.assign(reasonLabels,{request_capability_unverified:'本次所需能力尚
 Object.assign(reasonLabels,{continuation_state_unavailable:'会话状态不存在、已过期或原来源已变化',continuation_source_mismatch:'会话只能由原Key与原模型继续',continuation_not_enabled:'此模型尚未允许Responses会话续接',continuation_context_limit:'续接上下文超过配置预算'});
 export const reasonText=(v:string)=>reasonLabels[v]||v||'—';
 
-export type SiteOptions = {proxyUrl:string;apiEndpoints:{url:string;enabled:boolean}[];customHeaders:{key:string;value:string}[];customHeadersOverrideRequestHeaders:boolean;paramOverride:Record<string,unknown>|null;globalWeight:number};
+export type SiteOptions = {proxyUrl:string;apiEndpoints:{url:string;enabled:boolean}[];customHeaders:{key:string;value:string}[];customHeadersOverrideRequestHeaders:boolean;paramOverride:Record<string,unknown>|null;globalWeight:number;autoProbeDefault?:boolean};
 export type Site = SiteOptions & { id:number;name:string;platform:string;baseUrl:string;enabled:boolean;accountCount:number;keyCount:number;balance:number|null;todayCost:number|null;todayCostPartial:boolean;createdAt:string };
 export type Account = {id:number;siteId:number;name:string;enabled:boolean;hasManagementToken:boolean;keyCount:number;balance:number|null;todayCost:number|null;costSyncedAt:string;createdAt:string};
 export type AccountToken = {id:number;accountId:number;name:string;enabled:boolean;isDefault:boolean;hasKey:boolean;secretHint:string;siteName:string;groupId:number|null;groupName:string;groupPlatform:string;groupRate:number|null;upstreamId:number;upstreamStatus:string;upstreamExpiresAt:string;quota:number|null;quotaUsed:number|null;upstreamSyncedAt:string;updatedAt:string;createdAt:string};
