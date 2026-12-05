@@ -14,9 +14,10 @@ export default function ModelPool({tokenId,onDirtyChange}:{tokenId:number;onDirt
  const key=['model-pool',tokenId];
  const q=useQuery({queryKey:key,queryFn:()=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`),refetchInterval:editing?false:15000});
  const setEdit=(value:boolean)=>{setEditing(value);onDirtyChange?.(value)};
- const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`,{method:'PUT',body:JSON.stringify(v)}),onSuccess:data=>{client.setQueryData(key,data);setEdit(false);client.invalidateQueries({queryKey:['routes']});client.invalidateQueries({queryKey:['model-pools']});message.success('模型池配置已保存');},onError:e=>message.error(e.message)});
+ const resetProbes=useMutation({mutationFn:()=>api<{reset:number}>(`/tokens/${tokenId}/probe-reset`,{method:'POST'}),onSuccess:r=>{client.invalidateQueries({queryKey:key});message.success(`已重置 ${r.reset} 个探测，10 分钟内优先执行`);},onError:e=>message.error(e.message)});
+const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`,{method:'PUT',body:JSON.stringify(v)}),onSuccess:data=>{client.setQueryData(key,data);setEdit(false);client.invalidateQueries({queryKey:['routes']});client.invalidateQueries({queryKey:['model-pools']});message.success('模型池配置已保存');},onError:e=>message.error(e.message)});
  const cfg=q.data?.config;
- return <Card title="此 Key 的自动维护与探测" size="small" extra={<Button size="small" onClick={()=>q.refetch()} disabled={editing} loading={q.isFetching}>刷新状态</Button>}>
+ return <Card title="此 Key 的自动维护与探测" size="small" extra={<Space><Button size="small" loading={resetProbes.isPending} disabled={editing} onClick={()=>resetProbes.mutate()}>重新探测</Button><Button size="small" onClick={()=>q.refetch()} disabled={editing} loading={q.isFetching}>刷新状态</Button></Space>}>
   <Alert type="warning" showIcon title="基础对话通过不代表编程工具或完整客户端兼容；真实验证会消耗余额" description="开启真实探测后也会在冷却结束后执行受限恢复验证，成功后才重新参与路由。基础探测最多输出 32 Token；编程验证每项最多输出 256 Token，工具调用与回传分次执行。常规复测、恢复和高级验证共用同源分钟间隔、每小时30次及每日次数上限；新导入Key的首次探测使用独立一次性队列。真实客户端验收仍待完成。"/>
   <Alert type="info" showIcon title="新发现模型默认启用" description="目录刷新保留手动禁用名单；新模型无需额外启用开关。只有开启自动维护与真实探测，才会按所选协议、间隔和次数上限执行付费探测；进入模型池仍需满足有效探测等条件。"/>
   {q.error&&<Alert type="error" title={q.error.message}/>}
