@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,14 +48,31 @@ func (f ConsumptionFilter) Normalize(now time.Time) (ConsumptionFilter, time.Tim
 	if start.After(end) {
 		return f, today, fmt.Errorf("start day is after end day")
 	}
-	if end.After(today) {
+	// A browser is not necessarily on the server's UTC day: a client east of UTC
+	// (or merely a day ahead) legitimately asks for "today" before the server has
+	// rolled over. Accept one day of slack and clamp the window into what the
+	// ledger can answer, instead of failing the whole page.
+	slack := 24 * time.Hour
+	oldest := today.AddDate(0, 0, -ConsumptionWindowDays)
+	if end.After(today.Add(slack)) {
 		return f, today, fmt.Errorf("end day is in the future")
+	}
+	if start.Before(oldest.Add(-slack)) {
+		return f, today, fmt.Errorf("window starts before the allowed range")
+	}
+	if end.After(today) {
+		end = today
+	}
+	if start.Before(oldest) {
+		start = oldest
+	}
+	if start.After(end) {
+		// The requested day had not happened yet on the server; the clamped
+		// window collapses onto the newest day the ledger can answer.
+		start = end
 	}
 	if int(end.Sub(start).Hours()/24)+1 > ConsumptionWindowDays {
 		return f, today, fmt.Errorf("window exceeds %d days", ConsumptionWindowDays)
-	}
-	if start.Before(today.AddDate(0, 0, -(ConsumptionWindowDays - 1))) {
-		return f, today, fmt.Errorf("window starts before the allowed range")
 	}
 	if f.SiteID < 0 || f.AccountID < 0 || f.TokenID < 0 || f.KeyID < 0 {
 		return f, today, fmt.Errorf("invalid identifier filter")
@@ -474,11 +492,11 @@ func (s *Store) consumptionFreshness(ctx context.Context, now time.Time) (domain
  AND (t.active_until>? OR t.head_id>0 OR EXISTS(SELECT 1 FROM billing_pending p WHERE p.account_id=t.account_id AND p.model=t.model AND p.day=t.day AND p.status='pending'))`, now.Unix(), now.Unix()).Scan(&next); err != nil {
 		return v, err
 	}
-	// Paused gates for deleted accounts are stale scopes, not active pauses.
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM billing_gates g WHERE g.paused=1 AND g.scope LIKE 'account:%'
- AND EXISTS(SELECT 1 FROM accounts a WHERE a.id=CAST(substr(g.scope,9) AS INTEGER))`).Scan(&v.PausedAccounts); err != nil {
+	paused, err := s.pausedAccountCount(ctx)
+	if err != nil {
 		return v, err
 	}
+	v.PausedAccounts = paused
 	stamp := func(n int64) string {
 		if n <= 0 {
 			return ""
@@ -488,6 +506,69 @@ func (s *Store) consumptionFreshness(ctx context.Context, now time.Time) (domain
 	v.LastMatchedAt, v.LastCollectionAt = stamp(matched), stamp(collection)
 	v.OldestPendingAt, v.NextAttemptAt = stamp(oldest), stamp(next)
 	return v, nil
+}
+
+// pausedAccountCount reports how many accounts are currently stopped by billing
+// pauses: an account-scoped gate covers its own account, while an origin-scoped
+// gate (provider defenses/WAF stop every account on the origin) covers every
+// account whose site resolves to that origin. Paused gates for deleted accounts
+// or deleted sites are stale scopes, not active pauses.
+func (s *Store) pausedAccountCount(ctx context.Context) (int, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT a.id,s.base_url FROM accounts a JOIN sites s ON s.id=a.site_id`)
+	if err != nil {
+		return 0, err
+	}
+	accounts := map[int64]struct{}{}
+	byOrigin := map[string][]int64{}
+	for rows.Next() {
+		var id int64
+		var base string
+		if err = rows.Scan(&id, &base); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		accounts[id] = struct{}{}
+		u, err := url.Parse(base)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		origin := u.Scheme + "://" + u.Host
+		byOrigin[origin] = append(byOrigin[origin], id)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return 0, err
+	}
+	gates, err := s.DB.QueryContext(ctx, `SELECT scope FROM billing_gates WHERE paused<>0`)
+	if err != nil {
+		return 0, err
+	}
+	defer gates.Close()
+	paused := map[int64]struct{}{}
+	for gates.Next() {
+		var scope string
+		if err = gates.Scan(&scope); err != nil {
+			return 0, err
+		}
+		if id, ok := strings.CutPrefix(scope, "account:"); ok {
+			if n, err := strconv.ParseInt(id, 10, 64); err == nil {
+				if _, live := accounts[n]; live {
+					paused[n] = struct{}{}
+				}
+			}
+			continue
+		}
+		if origin, ok := strings.CutPrefix(scope, "origin:"); ok {
+			for _, id := range byOrigin[origin] {
+				paused[id] = struct{}{}
+			}
+		}
+	}
+	if err = gates.Err(); err != nil {
+		return 0, err
+	}
+	return len(paused), nil
 }
 
 // ConsumptionRecords returns individual reconciled rows for the drill-down.
@@ -543,6 +624,15 @@ func (s *Store) migrateConsumption() error {
 	}
 	defer tx.Rollback()
 	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS billing_pending_day_idx ON billing_pending(day,status)`); err != nil {
+		return err
+	}
+	// The page aggregates the whole window every 30 seconds and then joins the
+	// drill-down by site/account/token. Leading those lookups with the day range
+	// keeps the scan on the smallest slice the filter allows.
+	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS billing_pending_site_day_idx ON billing_pending(site_id,day)`); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS billing_pending_account_day_idx ON billing_pending(account_id,day)`); err != nil {
 		return err
 	}
 	var applied int

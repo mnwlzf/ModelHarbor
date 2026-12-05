@@ -19,9 +19,14 @@ type KeyRow = AccountToken & { account: Account };
 
 // Upstream facts come from the last management snapshot. An empty status means
 // "not synced yet", which must not read as healthy.
-const upstreamStates: Record<string, { label: string; color?: string }> = { active: { label: '启用', color: 'green' }, disabled: { label: '停用', color: 'red' }, expired: { label: '已到期', color: 'red' }, exhausted: { label: '额度耗尽', color: 'orange' } };
+const upstreamStates: Record<string, { label: string; color?: string }> = { active: { label: '启用', color: 'green' }, inactive: { label: '未激活', color: 'red' }, disabled: { label: '停用', color: 'red' }, expired: { label: '已到期', color: 'red' }, exhausted: { label: '额度耗尽', color: 'orange' } };
 const upstreamState = (value: string) => upstreamStates[value] || (value ? { label: value } : { label: '未同步' });
-const quotaText = (key: AccountToken) => key.quota == null ? (key.upstreamSyncedAt ? '不限' : '—') : `$${(key.quotaUsed ?? 0).toFixed(2)} / $${key.quota.toFixed(2)}`;
+// Sub2API treats quota 0 as "unlimited", so it must never read as a spent $0.00
+// budget; only a synced key can report it, an unsynced one stays unknown.
+const quotaText = (key: AccountToken) => {
+ if (key.quota == null || key.quota === 0) return key.upstreamSyncedAt ? '不限' : '—';
+ return `$${(key.quotaUsed ?? 0).toFixed(2)} / $${key.quota.toFixed(2)}`;
+};
 const expiryText = (key: AccountToken) => key.upstreamExpiresAt ? new Date(key.upstreamExpiresAt).toLocaleString() : key.upstreamSyncedAt ? '长期有效' : '—';
 
 export default function Sites() {
@@ -133,9 +138,9 @@ export default function Sites() {
           { title: '上游状态', width: 110, render: (_, k) => { const state = upstreamState(k.upstreamStatus); return <Tooltip title={k.upstreamSyncedAt ? `上游快照同步于 ${new Date(k.upstreamSyncedAt).toLocaleString()}` : '尚未同步上游账号，状态未知'}><Tag color={state.color}>{state.label}</Tag></Tooltip>; } },
           { title: '额度', width: 160, render: (_, k) => <span className={k.quota == null ? 'muted' : undefined}>{quotaText(k)}</span> },
           { title: '有效期', width: 170, render: (_, k) => <span className="muted">{expiryText(k)}</span> },
-          { title: '状态', width: 96, render: (_, k) => <Tooltip title="仅在本系统启用或禁用该 Key 参与调度；不会修改上游 Sub2API 中的 Key 状态"><Switch checked={k.enabled} loading={toggle.isPending} checkedChildren="启用" unCheckedChildren="禁用" onChange={enabled => toggle.mutate({ path: `/tokens/${k.id}`, enabled })} /></Tooltip> },
+          { title: '状态', width: 96, render: (_, k) => <Tooltip title="仅在本系统启用或禁用该 Key 参与调度；不会修改上游站点中的 Key 状态"><Switch checked={k.enabled} loading={toggle.isPending} checkedChildren="启用" unCheckedChildren="禁用" onChange={enabled => toggle.mutate({ path: `/tokens/${k.id}`, enabled })} /></Tooltip> },
           { title: '更新时间', width: 172, render: (_, k) => <span className="muted">{k.updatedAt ? new Date(k.updatedAt).toLocaleString() : '—'}</span> },
-          { title: '操作', key: 'ops', fixed: 'right', width: 240, className: 'table-action-cell', render: (_, k) => <Space size={10} wrap={false}><Button type="link" onClick={() => openKey(k,'models')}>模型</Button><Button type="link" onClick={() => openKey(k,'pool')}>维护 / 探测</Button><Button type="link" onClick={() => setKeyEditing(k)}>编辑</Button><Popconfirm title="删除此调用 Key？" description="会先删除上游 Sub2API 中的该 Key，再删除本地记录；仍被路由引用时不允许删除。" okText="删除" cancelText="取消" onConfirm={() => removeKey.mutate(k.id)}><Button type="link" danger disabled={removeKey.isPending}>删除</Button></Popconfirm></Space> },
+          { title: '操作', key: 'ops', fixed: 'right', width: 240, className: 'table-action-cell', render: (_, k) => <Space size={10} wrap={false}><Button type="link" onClick={() => openKey(k,'models')}>模型</Button><Button type="link" onClick={() => openKey(k,'pool')}>维护 / 探测</Button><Button type="link" onClick={() => setKeyEditing(k)}>编辑</Button><Popconfirm title="删除此调用 Key？" description="会先删除上游站点中的该 Key（按站点平台执行），再删除本地记录；仍被路由引用时不允许删除。" okText="删除" cancelText="取消" onConfirm={() => removeKey.mutate(k.id)}><Button type="link" danger disabled={removeKey.isPending}>删除</Button></Popconfirm></Space> },
         ]} />}
       </div>
       {site && <Alert className="section-note" type={site.enabled ? 'info' : 'warning'} showIcon title={site.enabled ? '账号和调用 Key 分开管理' : '站点已停用'} description="管理凭证不作为调用 Key 使用。模型禁用名单独立保存在每个 Key 下，停用上级不会改写下级开关。" />}

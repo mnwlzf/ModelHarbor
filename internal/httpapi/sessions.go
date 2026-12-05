@@ -205,6 +205,8 @@ func (s *Server) sessionError(w http.ResponseWriter, err error) {
 		s.managementError(w, err)
 	case errors.Is(err, sql.ErrNoRows):
 		problem(w, 404, "account_not_found", "账号不存在")
+	case errors.Is(err, persistence.ErrSessionAccountDuplicate):
+		problem(w, 409, "duplicate_session_account", "同站点已存在绑定此上游用户的账号，不能重复接入")
 	default:
 		problem(w, 502, "session_update_failed", "会话更新或身份验证失败；现有凭证保持不变，请稍后重试")
 	}

@@ -3,7 +3,7 @@ import {Alert,App,Button,Card,Form,Input,InputNumber,Select,Space,Typography} fr
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,type AccountToken,type TokenGatewaySettings} from '../api';
 export default function TokenGateway({token}:{token:AccountToken}){
- const[form]=Form.useForm();const[upstreamId,setUpstreamId]=useState<number|null>(null);const{message}=App.useApp();const client=useQueryClient();
+ const[form]=Form.useForm();const[upstreamId,setUpstreamId]=useState<number|null>(token.upstreamId>0?token.upstreamId:null);const{message}=App.useApp();const client=useQueryClient();
  const q=useQuery({queryKey:['token-gateway',token.id],queryFn:()=>api<TokenGatewaySettings>('/tokens/'+token.id+'/gateway')});
  const refresh=(v:TokenGatewaySettings)=>{client.setQueryData(['token-gateway',token.id],v);client.invalidateQueries({queryKey:['model-pools']});form.setFieldsValue(v);message.success('计费信息已保存');};
  const save=useMutation({mutationFn:(v:TokenGatewaySettings)=>api<TokenGatewaySettings>('/tokens/'+token.id+'/gateway',{method:'PUT',body:JSON.stringify({...v,billingSource:'manual'})}),onSuccess:refresh,onError:e=>message.error(e.message)});

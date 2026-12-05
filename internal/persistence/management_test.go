@@ -268,47 +268,48 @@ func TestManagementFailuresAndIdentityPreserveSnapshot(t *testing.T) {
 	}
 }
 
-func TestManagementCredentialRotationClearsSnapshotAndRejectsOldWorker(t *testing.T) {
+func TestUnprovenCredentialChangeCannotInheritKeys(t *testing.T) {
 	s, id, management, _ := managementStore(t)
 	ctx := context.Background()
-	snap := domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: 77}, Keys: []domain.ManagementKey{{ID: 1, Name: "old", Secret: "old-key"}}}
-	if err := s.SaveManagementSnapshot(ctx, id, snap, management); err != nil {
-		t.Fatal(err)
-	}
 	rotated := "management-secret-2"
-	if err := s.UpdateAccountDetails(ctx, id, "renamed", &rotated); err != nil {
-		t.Fatal(err)
+	// managementStore's account already owns a key, so the keys (and their
+	// upstream ids, bills and cooldowns) belong to the bound identity. A
+	// credential whose identity is not proven may not adopt them.
+	if err := s.UpdateAccountDetails(ctx, id, "renamed", &rotated); !errors.Is(err, ErrAccountHasKeys) {
+		t.Fatalf("unproven credential replaced an account with keys: %v", err)
 	}
-	site, account, current, err := s.AccountConnection(ctx, id)
-	if err != nil || site.Name != "site" || account.Name != "renamed" || current != rotated {
-		t.Fatalf("connection=%+v %+v %q %v", site, account, current, err)
-	}
-	state, err := s.ManagementState(ctx, id)
-	if err != nil || state.Snapshot != nil {
-		t.Fatalf("rotation retained snapshot: %+v %v", state, err)
-	}
-	var bound int64
-	if err = s.DB.QueryRow(`SELECT upstream_id FROM account_tokens WHERE account_id=?`, id).Scan(&bound); err != nil || bound != 0 {
-		t.Fatalf("old upstream identity retained after credential rebind: %d %v", bound, err)
-	}
-	if err = s.SaveManagementSnapshot(ctx, id, snap, management); !errors.Is(err, ErrManagementChanged) {
-		t.Fatalf("stale sync accepted: %v", err)
-	}
-	if err = s.SaveManagementSnapshot(ctx, id, snap, rotated); err != nil {
-		t.Fatalf("new identity should bind after explicit rotation: %v", err)
+	_, account, current, err := s.AccountConnection(ctx, id)
+	if err != nil || current != management || account.Name != "account" {
+		t.Fatalf("rejected update mutated the account: %+v %q %v", account, current, err)
 	}
 	if err = s.UpdateAccountDetails(ctx, id, "renamed again", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, current, err = s.AccountConnection(ctx, id); err != nil || current != rotated {
+	if _, _, current, err = s.AccountConnection(ctx, id); err != nil || current != management {
 		t.Fatal("nil update cleared management credential", err)
 	}
 	empty := ""
 	if err = s.UpdateAccountDetails(ctx, id, "renamed again", &empty); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, current, err = s.AccountConnection(ctx, id); err != nil || current != rotated {
+	if _, _, current, err = s.AccountConnection(ctx, id); err != nil || current != management {
 		t.Fatal("empty update cleared management credential", err)
+	}
+	// An account with nothing to inherit may adopt a replacement credential.
+	siteID := int64(1)
+	fresh, err := s.CreateAccount(ctx, domain.Account{SiteID: siteID, Name: "fresh", Enabled: true}, "old-management")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.UpdateAccountDetails(ctx, fresh, "fresh", &rotated); err != nil {
+		t.Fatalf("keyless account rejected a replacement credential: %v", err)
+	}
+	if _, _, current, err = s.AccountConnection(ctx, fresh); err != nil || current != rotated {
+		t.Fatalf("keyless replacement not stored: %q %v", current, err)
+	}
+	site, _, _, err := s.AccountConnection(ctx, id)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if err = s.UpdateSiteDetails(ctx, site.ID, "updated", site.BaseURL); err != nil {
 		t.Fatal(err)

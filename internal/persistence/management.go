@@ -76,6 +76,16 @@ func (s *Store) AccountConnection(ctx context.Context, id int64) (domain.Site, d
 	if err != nil {
 		return site, account, "", err
 	}
+	// Every caller that talks to the upstream needs the site's own transport
+	// configuration. Loading it here keeps identity verification, /auth/me and
+	// management sync on the same proxy and custom headers the gateway uses;
+	// without them a proxied or WAF-protected site looks unreachable, which used
+	// to make the identity check silently pass.
+	options, err := s.SiteOptions(ctx, site.ID)
+	if err != nil {
+		return site, account, "", err
+	}
+	site.SiteOptions = options
 	if credential == "" {
 		return site, account, "", nil
 	}
@@ -141,7 +151,30 @@ func (s *Store) UpdateSiteDetails(ctx context.Context, id int64, name, base stri
 	return tx.Commit()
 }
 
+// UpdateAccountDetails renames an account and, when a replacement credential is
+// supplied, applies it only when nothing of the old identity would be inherited.
 func (s *Store) UpdateAccountDetails(ctx context.Context, id int64, name string, management *string) error {
+	return s.setAccountCredential(ctx, id, name, management, true)
+}
+
+// SetAccountManagementCredential replaces the management credential as a *new*
+// upstream identity: snapshot, sessions, upstream key ids and the billing epoch
+// are reset so nothing from the old user survives. Operator endpoints only reach
+// this reset for accounts without keys (and verify same-user renewals through
+// RenewAccountCredential), so callers of this method state that intent
+// explicitly.
+func (s *Store) SetAccountManagementCredential(ctx context.Context, id int64, plain string) error {
+	return s.setAccountCredential(ctx, id, "", &plain, false)
+}
+
+// ResetAccountCredential renames an account and replaces its credential as a new
+// identity in one transaction, without the key guard. Only callers that own the
+// identity decision (and have already refused a keyed account) may use it.
+func (s *Store) ResetAccountCredential(ctx context.Context, id int64, name, credential string) error {
+	return s.setAccountCredential(ctx, id, name, &credential, false)
+}
+
+func (s *Store) setAccountCredential(ctx context.Context, id int64, name string, management *string, guardKeys bool) error {
 	unlock, err := s.LockAccount(ctx, id)
 	if err != nil {
 		return err
@@ -173,6 +206,20 @@ func (s *Store) UpdateAccountDetails(ctx context.Context, id int64, name string,
 			}
 		}
 		if subtle.ConstantTimeCompare([]byte(plain), []byte(*management)) != 1 {
+			// A credential string alone never proves which upstream user it
+			// belongs to. Keys, sessions and bills of an account carry the old
+			// identity, so an unproven replacement may only be applied when
+			// there is nothing to inherit. A verified same-user renewal goes
+			// through RenewAccountCredential instead.
+			if guardKeys {
+				var keys int
+				if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_tokens WHERE account_id=?`, id).Scan(&keys); err != nil {
+					return err
+				}
+				if keys > 0 {
+					return ErrAccountHasKeys
+				}
+			}
 			encrypted, err = s.Vault.Seal(*management, fmt.Sprintf("account:%d", id))
 			if err != nil {
 				return err
@@ -197,6 +244,54 @@ func (s *Store) UpdateAccountDetails(ctx context.Context, id int64, name string,
 				return err
 			}
 		}
+	}
+	return tx.Commit()
+}
+
+// RenewAccountCredential replaces the management credential of an account whose
+// upstream user is already verified as unchanged (a re-issued JWT, for example).
+// Only the secret and the name move: the management snapshot, the session row,
+// the upstream ids stored on keys and every billing association stay attached to
+// the same identity. The management epoch is deliberately not bumped, so
+// reconciliation queued under this identity is not detached by a renewal.
+func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, credential string) error {
+	if credential == "" || len(credential) > 8192 || strings.ContainsAny(credential, "\r\n\x00") {
+		return errors.New("invalid management credential")
+	}
+	unlock, err := s.LockAccount(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var encrypted, currentName string
+	if err = tx.QueryRowContext(ctx, `SELECT credential,name FROM accounts WHERE id=?`, id).Scan(&encrypted, &currentName); err != nil {
+		return err
+	}
+	if name == "" {
+		name = currentName
+	}
+	plain := ""
+	if encrypted != "" {
+		if plain, err = s.Vault.Open(encrypted, fmt.Sprintf("account:%d", id)); err != nil {
+			return err
+		}
+	}
+	if subtle.ConstantTimeCompare([]byte(plain), []byte(credential)) != 1 {
+		sealed, sealErr := s.Vault.Seal(credential, fmt.Sprintf("account:%d", id))
+		if sealErr != nil {
+			return sealErr
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE accounts SET credential=? WHERE id=?`, sealed, id); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE accounts SET name=? WHERE id=?`, name, id); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

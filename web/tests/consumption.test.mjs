@@ -14,6 +14,14 @@ test('provider USD keeps its decimals and never becomes a rounded float',()=>{
  assert.equal(usd('1.100000'),'$1.10');
 });
 
+test('a sub-resolution amount keeps its integer part in the upper bound',()=>{
+ // The bound must never swallow the whole-dollar digits: 12.00005 is not <$0.0001.
+ assert.equal(usd('0.00005',4),'<$0.0001','a truncated amount below the shown precision is a bound, not a zero');
+ assert.equal(usd('12.00005',4),'<$12.0001','the integer part survives the bound');
+ assert.equal(usd('5.0000001',6),'<$5.000001','the bound keeps the requested precision');
+ assert.equal(usd('0'),'$0.00','an exact zero is not a bound');
+});
+
 test('unknown amounts render as a dash instead of zero',()=>{
  assert.equal(usd(null),'—');
  assert.equal(usd(undefined),'—');

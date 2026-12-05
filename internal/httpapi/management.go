@@ -176,6 +176,8 @@ func (s *Server) managementError(w http.ResponseWriter, err error) {
 		problem(w, 409, "site_address_bound", "站点已有账号，不能直接修改根地址；请先迁移账号或仅修改名称")
 	case errors.Is(err, persistence.ErrManagementChanged), errors.Is(err, persistence.ErrManagementIdentity):
 		problem(w, 409, "sync_identity_changed", "同步期间凭证或上游账号身份发生变化，请检查管理凭证后重试")
+	case errors.Is(err, persistence.ErrSessionAccountDuplicate):
+		problem(w, 409, "duplicate_session_account", "同站点已存在绑定此上游用户的账号，不能重复接入")
 	default:
 		problem(w, 502, "management_sync_failed", "同步未完成，已保留上次有效数据。请检查管理凭证、接口版本和权限")
 	}
@@ -255,29 +257,89 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || len(in.Name) > 200 || in.AccessToken != nil && (len(*in.AccessToken) > 8192 || strings.ContainsAny(*in.AccessToken, "\r\n")) {
+	if in.Name == "" || len(in.Name) > 200 {
 		problem(w, 400, "invalid_account", "名称或管理凭证无效")
 		return
 	}
 	if in.AccessToken != nil {
-		if err := s.ensureCredentialIdentity(r.Context(), id, strings.TrimSpace(*in.AccessToken)); err != nil {
+		// Validate, verify and store the trimmed value. Passing the raw pointer
+		// through let a whitespace-only credential bypass both the length check
+		// and the identity comparison.
+		credential := strings.TrimSpace(*in.AccessToken)
+		if credential == "" || len(credential) > 8192 || strings.ContainsAny(credential, "\r\n") {
+			problem(w, 400, "invalid_account", "名称或管理凭证无效")
+			return
+		}
+		rotation, err := s.ensureCredentialIdentity(r.Context(), id, credential)
+		if err != nil {
 			if errors.Is(err, persistence.ErrManagementIdentity) {
 				problem(w, http.StatusConflict, "management_identity_mismatch", "新凭证属于另一个上游用户，请先删除该账号下已有的调用 Key 或改用原账号凭证")
+				return
+			}
+			if errors.Is(err, persistence.ErrSessionAccountDuplicate) {
+				problem(w, http.StatusConflict, "duplicate_session_account", "同站点已存在绑定此上游用户的账号，不能重复接入")
 				return
 			}
 			s.managementError(w, err)
 			return
 		}
-	}
-	if err := s.Store.UpdateAccountDetails(r.Context(), id, in.Name, in.AccessToken); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			s.managementError(w, err)
-		} else {
-			s.internal(w, err)
+		switch rotation {
+		case rotationRenew:
+			// Verified same upstream user: a renewed credential keeps the
+			// snapshot, sessions, upstream ids and billing metadata intact.
+			if err = s.Store.RenewAccountCredential(r.Context(), id, in.Name, credential); err != nil {
+				s.accountEditError(w, err)
+				return
+			}
+			write(w, 200, map[string]bool{"ok": true})
+			return
+		case rotationUnproven:
+			// The credential could not be tied to the bound user, so it may only
+			// replace an account that has no upstream keys to inherit.
+			if err = s.Store.UpdateAccountDetails(r.Context(), id, in.Name, &credential); err != nil {
+				s.accountEditError(w, err)
+				return
+			}
+			write(w, 200, map[string]bool{"ok": true})
+			return
+		case rotationLegacy:
+			// A platform without an upstream identity: keep the historical
+			// reset path, in one transaction with the rename.
+			if err = s.Store.ResetAccountCredential(r.Context(), id, in.Name, credential); err != nil {
+				s.accountEditError(w, err)
+				return
+			}
+			write(w, 200, map[string]bool{"ok": true})
+			return
+		default:
+			// The same secret is being written back: only the name may change.
+			if err = s.Store.UpdateAccountDetails(r.Context(), id, in.Name, nil); err != nil {
+				s.accountEditError(w, err)
+				return
+			}
+			write(w, 200, map[string]bool{"ok": true})
+			return
 		}
+	}
+	if err := s.Store.UpdateAccountDetails(r.Context(), id, in.Name, nil); err != nil {
+		s.accountEditError(w, err)
 		return
 	}
 	write(w, 200, map[string]bool{"ok": true})
+}
+
+// accountEditError maps the write-side identity rules onto HTTP. An account that
+// already owns upstream keys cannot silently adopt an unproven credential: the
+// keys, their upstream ids and their bills belong to the bound user.
+func (s *Server) accountEditError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, persistence.ErrAccountHasKeys):
+		problem(w, http.StatusConflict, "account_has_keys", "账号下已有调用 Key，不能直接更换上游身份；请用原身份凭证续期，或先删除该账号下的调用 Key")
+	case errors.Is(err, sql.ErrNoRows):
+		s.managementError(w, err)
+	default:
+		s.internal(w, err)
+	}
 }
 func (s *Server) editSite(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)

@@ -313,8 +313,8 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 		return nil
 	}
 	sum := new(big.Rat)
-	allMatched, anyMatched, allNotApplicable := true, false, true
-	quotaDerived, allQuotaDerived := false, true
+	allMatched, anyMatched, allNotApplicable, allExplicitRejection := true, false, true, true
+	quotaDerived, amountMissing := false, false
 	worst := domain.UpstreamBilling{}
 	worstRank := -1
 	rank := func(status string) int {
@@ -329,6 +329,10 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 			return 2
 		case "pending":
 			return 1
+		case "not_queued":
+			// Not queued yet is weaker than pending: an attempt that has not
+			// reached the provider ledger must never hide a real unsettled bill.
+			return 0
 		case "not_applicable":
 			return 0
 		}
@@ -346,7 +350,10 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 			anyMatched = true
 			allNotApplicable = false
 			if b.ActualCostUSD == nil {
+				// The ledger matched the attempt but recorded no amount. That is a
+				// terminal state, not a reason to stay pending forever.
 				allMatched = false
+				amountMissing = true
 			} else {
 				amount, ok := new(big.Rat).SetString(*b.ActualCostUSD)
 				if !ok {
@@ -356,16 +363,19 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 			}
 			if b.CostSource == "quota_derived" {
 				quotaDerived = true
-			} else {
-				allQuotaDerived = false
 			}
 		case "not_applicable":
 			// An explicit rejection costs nothing; it neither blocks matching nor
-			// turns the request into "matched".
+			// turns the request into "matched". A platform without a usage ledger
+			// is not a rejection: its cost is unknown, so the request total cannot
+			// be certified as a complete provider amount.
+			if b.CostSource != "explicit_rejection" {
+				allExplicitRejection = false
+				amountMissing = true
+			}
 		default:
 			allMatched = false
 			allNotApplicable = false
-			allQuotaDerived = false
 			if r := rank(b.Status); r > worstRank {
 				worstRank, worst = r, b
 			}
@@ -375,16 +385,26 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 	case anyMatched && allMatched:
 		v := sum.FloatString(18)
 		d.Request.Billing = domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: &v, CostSource: "actual_cost"}
-		if quotaDerived && allQuotaDerived {
+		if quotaDerived {
+			// Any derived amount makes the aggregate derived; calling a mixed
+			// total an upstream actual charge would overstate its precision.
 			d.Request.Billing.CostSource = "quota_derived"
 		}
-	case allNotApplicable:
-		// Every attempt was an explicit zero-cost rejection.
-		d.Request.Billing = domain.UpstreamBilling{Status: "not_applicable", Source: "sub2api_usage_log", CostSource: "explicit_rejection"}
 	case worstRank >= 0:
 		// Report the most severe outstanding state instead of the first attempt's
 		// benign one, so a pending/paused attempt is never hidden.
 		d.Request.Billing = domain.UpstreamBilling{Status: worst.Status, Source: "sub2api_usage_log", ReconcileError: worst.ReconcileError}
+	case anyMatched && amountMissing:
+		// Matched, but at least one amount is absent. No total is claimed so the
+		// consumption page counts the request as unknown instead of pending.
+		d.Request.Billing = domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ReconcileError: "amount_missing"}
+	case allNotApplicable && allExplicitRejection:
+		// Every attempt was an explicit zero-cost rejection from a real ledger row.
+		d.Request.Billing = domain.UpstreamBilling{Status: "not_applicable", Source: "sub2api_usage_log", CostSource: "explicit_rejection"}
+	case allNotApplicable:
+		// No ledger exists for this platform, so no source and no cost source are
+		// claimed; a successful non-sub2api request is not a rejection.
+		d.Request.Billing = domain.UpstreamBilling{Status: "not_applicable", ReconcileError: "platform_ledger_not_supported"}
 	default:
 		d.Request.Billing = domain.UpstreamBilling{Status: "pending", Source: "sub2api_usage_log"}
 	}
@@ -575,10 +595,6 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 		}
 	}
 	return items, nil
-}
-
-func (s *Store) SetAccountManagementCredential(ctx context.Context, id int64, plain string) error {
-	return s.UpdateAccountDetails(ctx, id, "", &plain)
 }
 
 func (s *Store) SetBillingPageSize(ctx context.Context, id int64, size int) error {

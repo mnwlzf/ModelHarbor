@@ -74,10 +74,15 @@ func TestManagementSyncRoutesAndAtomicFailure(t *testing.T) {
 	if w := request(h, "PUT", base+"/management", `{"autoSync":true,"intervalMinutes":30,"notes":"local"}`, true); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
+	// The upstream recovers; replacing the credential with one that verifies as
+	// the same upstream user is a renewal, not a new identity.
+	fail.Store(false)
 	if w := request(h, "PUT", base, `{"name":"renamed","accessToken":"replacement-secret"}`, true); w.Code != 200 {
 		t.Fatal(w.Code, w.Body.String())
 	}
-	if w := request(h, "GET", base+"/management", "", true); !strings.Contains(w.Body.String(), `"snapshot":null`) {
-		t.Fatal(w.Body.String())
+	// The replacement credential verifies as the same upstream user, so this is a
+	// renewal: the snapshot (and the synced balance it carries) must survive.
+	if w := request(h, "GET", base+"/management", "", true); strings.Contains(w.Body.String(), `"snapshot":null`) || !strings.Contains(w.Body.String(), `"balance":12.5`) {
+		t.Fatal("same-user renewal dropped the snapshot", w.Body.String())
 	}
 }

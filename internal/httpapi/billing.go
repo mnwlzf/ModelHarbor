@@ -98,17 +98,38 @@ func (s *Server) managementCredential(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_credential", "请填写有效的账号管理凭证")
 		return
 	}
-	if err := s.ensureCredentialIdentity(r.Context(), id, in.AccessToken); err != nil {
-		if errors.Is(err, persistence.ErrManagementIdentity) {
+	rotation, err := s.ensureCredentialIdentity(r.Context(), id, in.AccessToken)
+	if err != nil {
+		switch {
+		case errors.Is(err, persistence.ErrManagementIdentity):
 			problem(w, http.StatusConflict, "management_identity_mismatch", "新凭证属于另一个上游用户，请先删除该账号下已有的调用 Key 或改用原账号凭证")
-			return
+		case errors.Is(err, persistence.ErrSessionAccountDuplicate):
+			problem(w, http.StatusConflict, "duplicate_session_account", "同站点已存在绑定此上游用户的账号，不能重复接入")
+		case errors.Is(err, sql.ErrNoRows):
+			problem(w, 404, "account_not_found", "账号不存在")
+		default:
+			s.internal(w, err)
 		}
-		s.managementError(w, err)
 		return
 	}
-	err := s.Store.SetAccountManagementCredential(r.Context(), id, in.AccessToken)
+	switch rotation {
+	case rotationRenew:
+		err = s.Store.RenewAccountCredential(r.Context(), id, "", in.AccessToken)
+	case rotationUnproven:
+		// Not proven to be the same upstream user: only an account with nothing
+		// to inherit may apply it.
+		err = s.Store.UpdateAccountDetails(r.Context(), id, "", &in.AccessToken)
+	case rotationLegacy:
+		err = s.Store.SetAccountManagementCredential(r.Context(), id, in.AccessToken)
+	default:
+		// Writing back the current secret is a no-op.
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		problem(w, 404, "account_not_found", "账号不存在")
+		return
+	}
+	if errors.Is(err, persistence.ErrAccountHasKeys) {
+		problem(w, http.StatusConflict, "account_has_keys", "账号下已有调用 Key，不能直接更换上游身份；请用原身份凭证续期，或先删除该账号下的调用 Key")
 		return
 	}
 	if err != nil {

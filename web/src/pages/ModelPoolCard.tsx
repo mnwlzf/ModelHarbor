@@ -8,9 +8,12 @@ import ProtocolCapabilities from '../components/ProtocolCapabilities';
 // capability was never proven, "受阻" means something concrete stops it, and
 // only "可用" means the key can serve requests right now.
 const states:Record<string,{label:string;color:string}>={ready:{label:'有可用通道',color:'green'},pending:{label:'待验证',color:'processing'},blocked:{label:'受阻（详见来源原因）',color:'default'},conflict:{label:'受阻（名称冲突）',color:'red'},failed:{label:'受阻（探测失败）',color:'orange'},retired:{label:'无来源',color:'default'}};
-const sourceStates:Record<string,string>={ready:'可用（已入池）',probe_required:'未验证（尚未探测）',awaiting_join:'未验证（入口未同步）',billing_required:'未验证（余额计费未确认）',upstream_recovery_pending:'未验证（冷却结束待复测）',request_capability_unverified:'未验证（该能力未验证）',upstream_cooldown:'受阻（上游冷却中）',probe_failed:'受阻（探测失败）',name_conflict:'受阻（名称冲突）',route_disabled:'受阻（入口停用）',source_disabled:'受阻（来源停用）',model_disabled:'受阻（模型排除）',model_missing:'受阻（上游未列出）',pool_disabled:'受阻（自动维护关闭）',protocol_disabled:'受阻（协议未选）',request_capability_failed:'受阻（该能力曾失败）'};
-const blockedStates=new Set(['upstream_cooldown','probe_failed','name_conflict','route_disabled','source_disabled','model_disabled','model_missing','pool_disabled','protocol_disabled','request_capability_failed']);
+const sourceStates:Record<string,string>={ready:'可用（已入池）',probe_required:'未验证（尚未探测）',awaiting_join:'未验证（入口未同步）',billing_required:'未验证（余额计费未确认）',upstream_recovery_pending:'未验证（冷却结束待复测）',upstream_status_unverified:'未验证（上游状态未核验）',upstream_status_expired:'未验证（上游状态快照已过期）',request_capability_unverified:'未验证（该能力未验证）',upstream_cooldown:'受阻（上游冷却中）',probe_failed:'受阻（探测失败）',name_conflict:'受阻（名称冲突）',route_disabled:'受阻（入口停用）',source_disabled:'受阻（来源停用）',model_disabled:'受阻（模型排除）',model_missing:'受阻（上游未列出）',pool_disabled:'受阻（自动维护关闭）',protocol_disabled:'受阻（协议未选）',upstream_account_unavailable:'受阻（上游账号不可用）',upstream_balance_exhausted:'受阻（上游余额不足）',request_capability_failed:'受阻（该能力曾失败）'};
+const blockedStates=new Set(['upstream_cooldown','probe_failed','name_conflict','route_disabled','source_disabled','model_disabled','model_missing','pool_disabled','protocol_disabled','upstream_account_unavailable','upstream_balance_exhausted','request_capability_failed']);
 const probeTagColor=(state:string)=>state==='ready'?'green':blockedStates.has(state)?'orange':'default';
+// A source whose site/account rows are gone must read as one natural phrase,
+// never with a dangling separator or placeholder.
+const sourceTitle=(info:PoolSourceSummary|undefined)=>{const names=[info?.siteName,info?.accountName].filter((name):name is string=>!!name);return names.length?names.join(' / '):'来源已删除';};
 const stamp=(v:string)=>v?new Date(v).toLocaleString():'—';
 const protocolName=(p:string)=>protocolOptions.find(v=>v.value===p)?.label||p;
 
@@ -40,7 +43,7 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
    {model.sources.length?<div className="model-pool-source-grid">{[...holders,...others].map(source=>{
     const info=sources.get(source.tokenId);const url=info?`/sites?siteId=${info.siteId}&segment=keys&modelKey=${info.tokenId}&keyTab=pool`:'/sites';
     return <section className={'model-pool-source-card'+(source.holds?'':' is-excluded')} key={source.tokenId}>
-     <div className="model-pool-source-heading"><div><strong>{info?.siteName||'站点已移除'} / {info?.accountName||'—'}</strong><span>{info?.tokenName||`Key #${source.tokenId}`} · {source.available?'目录已列出':'目录未列出'}{source.holds?'':' · 不含此模型'}</span></div><Link to={url} className="model-pool-source-link">管理此 Key<RightOutlined/></Link></div>
+     <div className="model-pool-source-heading"><div><strong>{sourceTitle(info)}</strong><span>{info?.tokenName||`Key #${source.tokenId}`} · {source.available?'目录已列出':'目录未列出'}{source.holds?'':' · 不含此模型'}</span></div><Link to={url} className="model-pool-source-link">管理此 Key<RightOutlined/></Link></div>
      {source.holds?<div className="model-pool-probe-list">{source.protocols.map(p=><div className="model-pool-probe" key={p.protocol}>
       <div className="model-pool-probe-title"><strong>{protocolName(p.protocol)}</strong><Tag color={probeTagColor(p.routeState)}>{sourceStates[p.routeState]||reasonText(p.routeState)}</Tag></div>
       <div className="model-pool-probe-caps"><ProtocolCapabilities probe={p}/></div>

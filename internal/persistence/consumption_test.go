@@ -294,7 +294,7 @@ func TestConsumptionWindowValidation(t *testing.T) {
 	s, _, _, _, _ := consumptionStore(t)
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
 	for _, filter := range []ConsumptionFilter{
-		{Start: "2026-12-05", End: "2026-12-05"},
+		{Start: "2026-12-06", End: "2026-12-06"},
 		{Start: "2026-12-03", End: "2026-12-01"},
 		{Start: "2026-10-01", End: "2026-12-04"},
 		{Start: "not-a-day", End: "2026-12-04"},
@@ -303,6 +303,15 @@ func TestConsumptionWindowValidation(t *testing.T) {
 		if _, err := s.ConsumptionReport(context.Background(), filter, now); err == nil {
 			t.Fatalf("expected rejection for %+v", filter)
 		}
+	}
+	// One day of clock/timezone skew is tolerated and clamped to the server day,
+	// so a client that already rolled over does not lose the whole page.
+	report, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-12-05", End: "2026-12-05"}, now)
+	if err != nil {
+		t.Fatalf("one-day client skew rejected: %v", err)
+	}
+	if report.Window.Start != "2026-12-04" || report.Window.End != "2026-12-04" {
+		t.Fatalf("skewed window not clamped to the server day: %+v", report.Window)
 	}
 	if _, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-11-04", End: "2026-12-04"}, now); err != nil {
 		t.Fatalf("31 day window rejected: %v", err)

@@ -23,7 +23,7 @@ export default function KeyEditor({ token, onClose, onSaved }: { token: AccountT
     onError: e => message.error(e.message),
   });
   return <Modal title={`编辑调用 Key · ${token.name}`} open onCancel={onClose} onOk={() => form.submit()} confirmLoading={save.isPending} okText="保存" cancelText="取消" destroyOnHidden>
-    <Alert type="info" showIcon style={{ marginBottom: 16 }} title="保存会同步到上游 Sub2API" description="已绑定的 Key 通过账号管理凭证直接修改上游；未绑定或缺少管理凭证时只改本地并给出提示。调用密钥本身不能在上游原地轮换。" />
+    <Alert type="info" showIcon style={{ marginBottom: 16 }} title="保存会同步到上游站点（按站点平台执行）" description="已绑定的 Key 通过账号管理凭证按该站点平台直接修改上游；未绑定或缺少管理凭证时只改本地并给出提示。调用密钥本身不能在上游原地轮换。" />
     <Form form={form} layout="vertical" onFinish={v => save.mutate(v)} initialValues={{ name: token.name, quota: null, changeExpiry: false, expiresAt: null }}>
       <Form.Item name="name" label="令牌名称" rules={[{ required: true, message: '请填写名称' }, { max: 200 }]}><Input /></Form.Item>
       <Form.Item name="quota" label="额度 USD（0 = 不限，留空不修改）" extra="上游额度是累计上限；此处留空表示保持原值。"><InputNumber min={0} max={1000000000} precision={2} style={{ width: '100%' }} placeholder="留空保持不变" /></Form.Item>

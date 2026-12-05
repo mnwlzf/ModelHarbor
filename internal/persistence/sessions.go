@@ -78,7 +78,61 @@ func (s *Store) migrateSessions() error {
 	if _, err := s.DB.Exec(`UPDATE account_sessions SET site_id=COALESCE((SELECT a.site_id FROM accounts a WHERE a.id=account_sessions.account_id),0) WHERE site_id=0`); err != nil {
 		return err
 	}
+	if err := s.backfillSessionIdentities(); err != nil {
+		return err
+	}
 	return s.ensureSessionIdentityIndex()
+}
+
+// backfillSessionIdentities learns the upstream owner of a session from the last
+// management snapshot. Rows written before the identity column existed have no
+// upstream user id, which used to disable both the uniqueness guard and the
+// credential-identity check for session-bound accounts. A snapshot that would
+// duplicate an identity another account of the same site already owns is left
+// unbound rather than making startup fail: the next sync of the owning account
+// reports the conflict.
+func (s *Store) backfillSessionIdentities() error {
+	rows, err := s.DB.Query(`SELECT se.account_id,COALESCE(a.site_id,0),json_extract(m.snapshot,'$.profile.id')
+ FROM account_sessions se JOIN accounts a ON a.id=se.account_id
+ LEFT JOIN account_management m ON m.account_id=se.account_id
+ WHERE se.upstream_user_id IS NULL AND m.snapshot<>'' AND json_valid(m.snapshot)`)
+	if err != nil {
+		return err
+	}
+	type pending struct {
+		account, site, user int64
+	}
+	items := []pending{}
+	for rows.Next() {
+		var v pending
+		var user sql.NullInt64
+		if err = rows.Scan(&v.account, &v.site, &user); err != nil {
+			rows.Close()
+			return err
+		}
+		if user.Valid && user.Int64 > 0 {
+			v.user = user.Int64
+			items = append(items, v)
+		}
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	for _, v := range items {
+		var bound int
+		if err = s.DB.QueryRow(`SELECT COUNT(*) FROM account_sessions se JOIN accounts a ON a.id=se.account_id WHERE se.account_id<>? AND se.upstream_user_id=? AND a.site_id=?`, v.account, v.user, v.site).Scan(&bound); err != nil {
+			return err
+		}
+		if bound > 0 {
+			continue
+		}
+		if _, err = s.DB.Exec(`UPDATE account_sessions SET upstream_user_id=? WHERE account_id=? AND upstream_user_id IS NULL`, v.user, v.account); err != nil {
+			return sessionWriteError(err)
+		}
+	}
+	return nil
 }
 
 // ensureSessionIdentityIndex makes "one upstream user per site" a database
@@ -303,4 +357,21 @@ func ensureUniqueBinding(ctx context.Context, tx *sql.Tx, accountID, userID int6
 		return ErrSessionAccountDuplicate
 	}
 	return nil
+}
+
+// IdentityBoundElsewhere reports whether another account of the same site
+// already owns an upstream user, through a session row or a management
+// snapshot. A credential is only ever bound to one local account per site, so a
+// verified identity that is already connected must not be attached again.
+func (s *Store) IdentityBoundElsewhere(ctx context.Context, siteID, userID, accountID int64) (bool, error) {
+	if userID <= 0 {
+		return false, nil
+	}
+	var bound int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts a
+ WHERE a.site_id=? AND a.id<>? AND (
+   EXISTS(SELECT 1 FROM account_sessions se WHERE se.account_id=a.id AND se.upstream_user_id=?)
+   OR EXISTS(SELECT 1 FROM account_management m WHERE m.account_id=a.id AND m.snapshot<>'' AND json_valid(m.snapshot) AND json_extract(m.snapshot,'$.profile.id')=?)
+ )`, siteID, accountID, userID, userID).Scan(&bound)
+	return bound > 0, err
 }

@@ -354,9 +354,17 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 			}
 			ready := false
 			for k := range source.Protocols {
-				if src.RuntimeReason != "" {
+				switch {
+				case source.Protocols[k].RouteState == "probe_required":
+					// The probe is stale, credential-changed or was never run.
+					// A key-level runtime reason explains the obstacle but must
+					// not make the probe look verified: attachPoolCapabilities
+					// only withholds basic=passed for "probe_required", so the
+					// state stays "未验证" until a fresh probe proves the
+					// capability on the current credential.
+				case src.RuntimeReason != "":
 					source.Protocols[k].RouteState = src.RuntimeReason
-				} else if source.Protocols[k].RouteState == "ready" {
+				case source.Protocols[k].RouteState == "ready":
 					scopes, blocked, e := recoveryScopes(ctx, tx, PoolWork{TokenID: source.TokenID, Model: m.Name}, now)
 					if e != nil {
 						return out, e

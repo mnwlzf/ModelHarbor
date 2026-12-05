@@ -19,6 +19,7 @@ export default function Consumption(){
  const[range,setRange]=useState(()=>{const next=presetRange('7d',utcToday());return{preset:'7d',start:next?.start||utcToday(),end:next?.end||utcToday()}});
  const[siteId,setSiteId]=useState<number>();
  const[accountId,setAccountId]=useState<number>();
+ const[accountLabel,setAccountLabel]=useState('');
  const[tokenId,setTokenId]=useState<number>();
  const[model,setModel]=useState<string>();
  const[keyId,setKeyId]=useState<number>();
@@ -29,8 +30,14 @@ export default function Consumption(){
  const report=useQuery({queryKey:['consumption',params],queryFn:()=>api<ConsumptionReport>('/consumption?'+params),refetchInterval:30000});
  const records=useQuery({queryKey:['consumption-records',params,page],queryFn:()=>api<ConsumptionRecordPage>('/consumption/records?'+params+'&page='+page+'&pageSize=20')});
  const sites=useQuery({queryKey:['sites'],queryFn:()=>api<Site[]>('/sites')});
- const accounts=useQuery({queryKey:['site-accounts',siteId],queryFn:()=>api<Account[]>('/sites/'+siteId+'/accounts'),enabled:!!siteId});
+ // A ledger group can still point at a site that was deleted afterwards. Its
+ // accounts no longer exist, so the site-scoped admin list would answer 404 and
+ // blank the whole drill-down; those rows fall back to the ledger's own groups.
+ const siteExists=!!siteId&&(sites.data||[]).some(site=>site.id===siteId);
+ const accounts=useQuery({queryKey:['site-accounts',siteId],queryFn:()=>api<Account[]>('/sites/'+siteId+'/accounts'),enabled:siteExists});
  const data=report.data;
+ // Deleted entities must not render as a dangling " / " or an empty label.
+ const groupLabel=(detail:string|undefined,name:string|undefined,fallback:string)=>[detail,name].filter(Boolean).join(' / ')||fallback;
  // Filter options come from the report itself: it is the only source that still
  // knows keys and models already deleted upstream but present in the ledger.
  const modelOptions=useMemo(()=>[...new Set((data?.models||[]).map(g=>g.name))].sort().map(name=>({value:name,label:name})),[data?.models]);
@@ -38,17 +45,24 @@ export default function Consumption(){
   const list=(data?.keys||[]).map(g=>({value:g.keyId,label:g.name}));
   return keyId&&!list.some(option=>option.value===keyId)?[{value:keyId,label:keyLabel||'分发 Key #'+keyId},...list]:list;
  },[data?.keys,keyId,keyLabel]);
+ // The account drill-down must stay usable without picking a site first. Options
+ // still follow the page's data sources: the site-scoped admin list while that
+ // site exists, otherwise the ledger's own account groups.
+ const accountOptions=useMemo(()=>{
+  const list=siteExists?(accounts.data||[]).map(a=>({value:a.id,label:a.name})):(data?.accounts||[]).map(g=>({value:g.accountId,label:groupLabel(g.detail,g.name,'账号 #'+g.accountId)}));
+  return accountId&&!list.some(option=>option.value===accountId)?[{value:accountId,label:accountLabel||'账号 #'+accountId},...list]:list;
+ },[siteExists,accounts.data,data?.accounts,accountId,accountLabel]);
  const anyFilter=!!(siteId||accountId||tokenId||model||keyId);
  const pickPreset=(value:string)=>{
   const next=presetRange(value,today);
   setPage(1);
   setRange(current=>next?{preset:value,...next}:{...current,preset:'custom'});
  };
- const clearFilters=()=>{setSiteId(undefined);setAccountId(undefined);setTokenId(undefined);setModel(undefined);setKeyId(undefined);setKeyLabel('');setPage(1)};
+ const clearFilters=()=>{setSiteId(undefined);setAccountId(undefined);setAccountLabel('');setTokenId(undefined);setModel(undefined);setKeyId(undefined);setKeyLabel('');setPage(1)};
  const filterBy=(kind:string,row:ConsumptionGroup)=>{
   setPage(1);
-  if(kind==='sites'){setSiteId(row.siteId||undefined);setAccountId(undefined);setTokenId(undefined)}
-  else if(kind==='accounts'){setSiteId(row.siteId||siteId);setAccountId(row.accountId||undefined);setTokenId(undefined)}
+  if(kind==='sites'){setSiteId(row.siteId||undefined);setAccountId(undefined);setAccountLabel('');setTokenId(undefined)}
+  else if(kind==='accounts'){setSiteId(row.siteId||siteId);setAccountId(row.accountId||undefined);setAccountLabel(row.name||'');setTokenId(undefined)}
   else if(kind==='tokens'){setTokenId(row.tokenId||undefined)}
   else if(kind==='keys'){setKeyId(row.keyId||undefined);setKeyLabel(row.name)}
   else setModel(row.name);
@@ -62,8 +76,8 @@ export default function Consumption(){
  <Space wrap size={12} className="consumption-filters">
   <Select value={range.preset} options={presets} style={{width:118}} onChange={pickPreset}/>
   {range.preset==='custom'&&<Space size={6}><Input type="date" value={range.start} max={range.end>today?today:range.end} onChange={e=>{setPage(1);setRange({...range,start:e.target.value})}}/><span className="muted">至</span><Input type="date" value={range.end} min={range.start} max={today} onChange={e=>{setPage(1);setRange({...range,end:e.target.value})}}/></Space>}
-  <Select allowClear placeholder="全部站点" style={{width:160}} value={siteId} options={(sites.data||[]).map(s=>({value:s.id,label:s.name}))} onChange={v=>{setSiteId(v);setAccountId(undefined);setPage(1)}}/>
-  <Select allowClear disabled={!siteId} placeholder={siteId?'全部账号':'先选择站点'} style={{width:170}} value={accountId} options={(accounts.data||[]).map(a=>({value:a.id,label:a.name}))} onChange={v=>{setAccountId(v);setPage(1)}}/>
+  <Select allowClear placeholder="全部站点" style={{width:160}} value={siteId} options={(sites.data||[]).map(s=>({value:s.id,label:s.name}))} onChange={v=>{setSiteId(v);setAccountId(undefined);setAccountLabel('');setPage(1)}}/>
+  <Select allowClear showSearch placeholder="全部账号" style={{width:170}} value={accountId} options={accountOptions} onChange={v=>{setAccountId(v);setAccountLabel(accountOptions.find(option=>option.value===v)?.label||'');setPage(1)}}/>
   <Select allowClear showSearch placeholder="全部模型（上游名称）" style={{width:210}} value={model} options={modelOptions} onChange={v=>{setModel(v);setPage(1)}}/>
   <Select allowClear showSearch placeholder="全部分发 Key" style={{width:190}} value={keyId} options={keyOptions} onChange={v=>{setKeyId(v);setKeyLabel(keyOptions.find(option=>option.value===v)?.label||'');setPage(1)}}/>
   {tokenId&&<Tag closable onClose={()=>{setTokenId(undefined);setPage(1)}}>上游 Key #{tokenId}</Tag>}
