@@ -2,6 +2,14 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-05 · 模型池「Key 可用」分母口径
+
+- 用户指出“N / M Key可用”的 M 把不含该模型的Key也算进去了：目录里没有这个模型、已被上游下架或已被手动排除的Key不该纳入，M 应当是“有这个模型的Key的数量”。
+- 根因：`PoolModelOverview` 的每模型来源来自 `token_models` 中该模型名的**所有**历史行，`readySources` 的分母直接取来源条数。手动排除只改 `enabled/manual_disabled`、保留 `available=1`，下架只改 `available=0`，两种历史行都会留在列表里，于是出现“0/2”这种把不含此模型的Key算进分母的数字。
+- 后端 `internal/persistence/modelpool_overview.go`：`PoolSourceModel` 新增 `holds`（= `available && enabled`，即最新目录仍列出且未被人工排除），`PoolModelSummary` 新增 `holderSources`；`readySources` 只在 `holds` 成立时累加，保证 `readySources ≤ holderSources`。不含此模型的来源仍返回，用于解释原因，但不再参与计数。
+- 前端 `web/src/pages/ModelPoolCard.tsx`：分母改用 `holderSources`，进度条按同一分母；卡片说明改为“仅统计目录含此模型的 Key”。详情弹窗先排含此模型的Key并保留完整探测信息，再把不含的Key单列为虚线卡片，只写“已手动排除该模型 / 上游目录不包含该模型，不计入可用 Key 统计”，仍可跳到对应上游Key。
+- 验证：`go test ./internal/persistence`（新增 `TestOverviewCountsOnlyKeysThatCarryTheModel`：目录下架后不再计入、手动排除后不再计入、只有别的模型的第三把Key不会成为来源、`holds` 与目录状态一致）；`npm run typecheck`、前端 18 项测试（新增卡片分母口径断言）、Vite 生产构建通过。重启 `127.0.0.1:18080` 后实测该实例 8 个模型由“0/2”变为“0/1”，被手动排除的Key已从分母移出，但仍以“不含此模型”出现在详情里。
+
 ## 2026-12-04 · Sub2API 金额数据页
 
 - 用户指出上游日志级消费记录已可准确取得、最多延迟约 5 分钟，要求参考 metapi 的消费页与 sub2api 的 usage 管理视图，为 Sub2API 实例补一个金额数据页。新增 `GET /api/v1/admin/consumption`、`GET /api/v1/admin/consumption/records` 与前端「金额数据」页（导航第 6 项，`/consumption`）。

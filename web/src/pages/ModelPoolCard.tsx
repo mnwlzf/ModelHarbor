@@ -16,31 +16,37 @@ const protocolName=(p:string)=>protocolOptions.find(v=>v.value===p)?.label||p;
 
 export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedule,id}:{model:PoolModelSummary;sources:Map<number,PoolSourceSummary>;expanded:boolean;onToggle:()=>void;onSchedule:()=>void;id:string}){
  const state=states[model.state]||states.blocked;
- const protocols=[...new Set(model.sources.flatMap(s=>s.protocols.filter(p=>p.routeState==='ready').map(p=>p.protocol)))];
- const sites=[...new Set(model.sources.map(s=>sources.get(s.tokenId)?.siteName).filter(Boolean))];
- const last=model.sources.flatMap(s=>s.protocols).map(p=>p.testedAt).filter(Boolean).sort().at(-1);
- const readyPercent=model.sources.length?Math.round(model.readySources/model.sources.length*100):0;
+ // "N / M Key 可用" only makes sense when M counts the keys that actually carry
+ // this model. Keys that never listed it, lost it upstream or excluded it stay
+ // in the detail list as explanations, but never in the denominator.
+ const holders=model.sources.filter(s=>s.holds);
+ const others=model.sources.filter(s=>!s.holds);
+ const holderCount=model.holderSources;
+ const protocols=[...new Set(holders.flatMap(s=>s.protocols.filter(p=>p.routeState==='ready').map(p=>p.protocol)))];
+ const sites=[...new Set(holders.map(s=>sources.get(s.tokenId)?.siteName).filter(Boolean))];
+ const last=holders.flatMap(s=>s.protocols).map(p=>p.testedAt).filter(Boolean).sort().at(-1);
+ const readyPercent=holderCount?Math.round(model.readySources/holderCount*100):0;
  return <article className={`model-pool-tile state-${model.state}`}>
   <button type="button" className="model-pool-tile-toggle" onClick={onToggle} aria-haspopup="dialog" aria-label={model.name+'，查看模型详情'} id={id+'-heading'}>
    <span className="model-pool-tile-top"><span className="model-pool-glyph"><BranchesOutlined/></span><span className="model-pool-title"><strong>{model.name}</strong><span>{model.routeId?`入口 #${model.routeId} · v${model.routeVersion}`:'通过探测后自动生成入口'}</span></span><Tag className="model-pool-state" color={state.color}>{state.label}</Tag><span className="model-pool-expand-icon"><RightOutlined/></span></span>
-   <span className="model-pool-tile-status"><span className="model-pool-ready"><strong>{model.readySources}</strong><em>/ {model.sources.length}</em><span>Key 可用</span></span><span className="model-pool-ready-note">（至少一个协议 ready）</span><span className="model-pool-meter"><i style={{width:readyPercent+'%'}}/></span></span>
+   <span className="model-pool-tile-status"><span className="model-pool-ready"><strong>{model.readySources}</strong><em>/ {holderCount}</em><span>Key 可用</span></span><span className="model-pool-ready-note">{holderCount?'（仅统计目录含此模型的 Key）':'（没有 Key 目录含此模型）'}</span><span className="model-pool-meter"><i style={{width:readyPercent+'%'}}/></span></span>
    <span className="model-pool-protocols"><span className="model-pool-row-label">协议</span>{protocols.length?protocols.map(p=><Tag key={p} color="blue">{protocolName(p)} · 基础对话</Tag>):<span className="model-pool-empty">尚无通过基础验证的协议</span>}</span>
    <span className="model-pool-tile-meta"><span><span>来源站点</span><strong title={sites.join('、')}>{sites.join('、')||'—'}</strong></span><span><span>调度策略</span><strong>{strategies.find(s=>s.value===model.strategy)?.label||'待生成'}</strong></span></span>
    <span className="model-pool-tile-bottom"><span>{last?'最近探测 '+stamp(last):'尚未探测'}</span><span>查看详情 <RightOutlined/></span></span>
   </button>
   <Modal className="model-pool-modal" title={<span className="model-pool-modal-title"><BranchesOutlined/><span>{model.name}</span><Tag color={state.color}>{state.label}</Tag></span>} open={expanded} onCancel={onToggle} width={1000} style={{top:64}} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} destroyOnHidden footer={<><Button onClick={onToggle}>关闭</Button><Button type="primary" disabled={!model.routeId} onClick={()=>{onToggle();onSchedule()}}>调度与分发</Button></>}>
   <section className="model-pool-tile-detail" id={id+'-detail'}>
-   <div className="model-pool-detail-toolbar"><div><strong>来源与协议详情</strong><span>{model.sources.length} 把 Key · 探测配置在对应上游 Key 管理</span></div></div>
-   {model.sources.length?<div className="model-pool-source-grid">{model.sources.map(source=>{
+   <div className="model-pool-detail-toolbar"><div><strong>来源与协议详情</strong><span>{holderCount} 把 Key 含此模型{others.length?` · 另有 ${others.length} 把不含，不计入可用统计`:''} · 探测配置在对应上游 Key 管理</span></div></div>
+   {model.sources.length?<div className="model-pool-source-grid">{[...holders,...others].map(source=>{
     const info=sources.get(source.tokenId);const url=info?`/sites?siteId=${info.siteId}&segment=keys&modelKey=${info.tokenId}&keyTab=pool`:'/sites';
-    return <section className="model-pool-source-card" key={source.tokenId}>
-     <div className="model-pool-source-heading"><div><strong>{info?.siteName||'站点已移除'} / {info?.accountName||'—'}</strong><span>{info?.tokenName||`Key #${source.tokenId}`} · {source.available?'目录已列出':'目录未列出'}</span></div><Link to={url} className="model-pool-source-link">管理此 Key<RightOutlined/></Link></div>
-     <div className="model-pool-probe-list">{source.protocols.map(p=><div className="model-pool-probe" key={p.protocol}>
+    return <section className={'model-pool-source-card'+(source.holds?'':' is-excluded')} key={source.tokenId}>
+     <div className="model-pool-source-heading"><div><strong>{info?.siteName||'站点已移除'} / {info?.accountName||'—'}</strong><span>{info?.tokenName||`Key #${source.tokenId}`} · {source.available?'目录已列出':'目录未列出'}{source.holds?'':' · 不含此模型'}</span></div><Link to={url} className="model-pool-source-link">管理此 Key<RightOutlined/></Link></div>
+     {source.holds?<div className="model-pool-probe-list">{source.protocols.map(p=><div className="model-pool-probe" key={p.protocol}>
       <div className="model-pool-probe-title"><strong>{protocolName(p.protocol)}</strong><Tag color={probeTagColor(p.routeState)}>{sourceStates[p.routeState]||reasonText(p.routeState)}</Tag></div>
       <div className="model-pool-probe-caps"><ProtocolCapabilities probe={p}/></div>
       <dl><div><dt>最近探测</dt><dd>{stamp(p.testedAt)}</dd></div><div><dt>有效至</dt><dd>{stamp(p.validUntil)}</dd></div><div><dt>HTTP / 用时</dt><dd>{p.testedAt?`${p.httpStatus||'—'} / ${p.durationMs} ms`:'—'}</dd></div><div><dt>用量（入 / 出）</dt><dd>{p.testedAt?`${num(p.input)} / ${num(p.output)}`:'—'}</dd></div></dl>
       {p.errorCode&&<p className="pool-probe-error">{reasonText(p.errorCode)}</p>}
-     </div>)}</div>
+     </div>)}</div>:<p className="model-pool-excluded">{source.available?'此 Key 已手动排除该模型':'此 Key 的上游目录不包含该模型'}，不计入可用 Key 统计。</p>}
     </section>;
    })}</div>:<Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="当前没有 Key 来源，等待上游重新发现并探测"/>}
   </section>

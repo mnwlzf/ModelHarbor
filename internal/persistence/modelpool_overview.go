@@ -30,20 +30,28 @@ type PoolSourceSummary struct {
 	LastError     string `json:"lastError"`
 }
 type PoolSourceModel struct {
-	TokenID   int64                   `json:"tokenId"`
-	Enabled   bool                    `json:"enabled"`
-	Available bool                    `json:"available"`
+	TokenID   int64 `json:"tokenId"`
+	Enabled   bool  `json:"enabled"`
+	Available bool  `json:"available"`
+	// Holds is true only when this key currently carries the model: the row is
+	// listed by its latest catalog and the operator did not exclude it. Keys
+	// that never listed the model, lost it upstream or excluded it are still
+	// returned for the "why" explanation, but they are not part of the pool's
+	// key count, because "1/2 keys usable" must mean "1 of the 2 keys that have
+	// this model can serve it".
+	Holds     bool                    `json:"holds"`
 	Protocols []domain.ModelPoolProbe `json:"protocols"`
 }
 type PoolModelSummary struct {
-	RouteVersion int64             `json:"routeVersion"`
-	Strategy     string            `json:"strategy"`
-	Name         string            `json:"name"`
-	RouteID      int64             `json:"routeId"`
-	RouteEnabled bool              `json:"routeEnabled"`
-	State        string            `json:"state"`
-	ReadySources int               `json:"readySources"`
-	Sources      []PoolSourceModel `json:"sources"`
+	RouteVersion  int64             `json:"routeVersion"`
+	Strategy      string            `json:"strategy"`
+	Name          string            `json:"name"`
+	RouteID       int64             `json:"routeId"`
+	RouteEnabled  bool              `json:"routeEnabled"`
+	State         string            `json:"state"`
+	ReadySources  int               `json:"readySources"`
+	HolderSources int               `json:"holderSources"`
+	Sources       []PoolSourceModel `json:"sources"`
 }
 type PoolOverview struct {
 	Sources       []PoolSourceSummary `json:"sources"`
@@ -272,6 +280,14 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		pending, failed, conflict := false, false, conflicts[m.Name]
 		for j := range m.Sources {
 			source := &m.Sources[j]
+			// Catalog-listed and not operator-excluded is the only combination
+			// that means "this key has the model". Everything else is history:
+			// available=0 means the last refresh dropped it and enabled=0 means
+			// the operator took it out of this key's pool.
+			source.Holds = source.Available && source.Enabled
+			if source.Holds {
+				m.HolderSources++
+			}
 			view, loaded := views[source.TokenID]
 			if !loaded {
 				snapshot, e := protocolSnapshot(ctx, tx, source.TokenID)
@@ -340,7 +356,10 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 					conflict = true
 				}
 			}
-			if ready {
+			// A source that no longer carries the model can never be ready, but
+			// keep the invariant readySources <= holderSources explicit anyway so
+			// the card can never print "2 / 1".
+			if ready && source.Holds {
 				m.ReadySources++
 			}
 		}

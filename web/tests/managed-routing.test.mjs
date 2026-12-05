@@ -17,6 +17,18 @@ test('candidate replacement, deletion, duplication and invalid priorities are re
  assert.throws(()=>managedRouteUpdate({...route,managed:false},channels));
 });
 test('empty automatic pools remain maintainable',()=>assert.deepEqual(managedRouteUpdate({...route,channels:[]},[]).channels,[]));
+test('model pool key count only counts keys that carry the model',()=>{
+  const card=readFileSync(new URL('../src/pages/ModelPoolCard.tsx',import.meta.url),'utf8');
+  // "N / M Key 可用" must divide by the keys that hold the model, never by every
+  // source row the model ever had.
+  assert.match(card,/const holderCount=model\.holderSources/);
+  assert.match(card,/<em>\/ \{holderCount\}<\/em>/);
+  assert.doesNotMatch(card,/model\.readySources\/model\.sources\.length/);
+  assert.match(card,/is-excluded/);
+  const api=readFileSync(new URL('../src/api.ts',import.meta.url),'utf8');
+  assert.match(api,/holderSources:number/);
+  assert.match(api,/holds:boolean/);
+});
 test('routing exposes automatic maintenance only, deletion is versioned, health reset remains',()=>{
  const source=readFileSync(new URL('../src/pages/Routing.tsx',import.meta.url),'utf8');
  assert.doesNotMatch(source,/ManualRouting|人工路由|key:'manual'/);

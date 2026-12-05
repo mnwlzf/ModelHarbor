@@ -62,8 +62,8 @@ export type ModelPoolCapabilities={basic:string;streaming:string;tools:string;to
 export type ModelPoolProbe={model:string;protocol:string;status:string;routeState:string;testedAt:string;validUntil:string;nextAt:string;errorCode:string;input:number|null;output:number|null;httpStatus:number;durationMs:number;upstreamRequestId:string;upstreamClientRequestId:string;capabilities?:ModelPoolCapabilities;compatibility?:ProtocolEvidence[];evidence?:ProtocolEvidence[]};
 export type ModelPoolStatus={config:ModelPoolConfig;probes:ModelPoolProbe[]};
 export type PoolSourceSummary={tokenId:number;siteId:number;accountId:number;tokenName:string;siteName:string;accountName:string;active:boolean;hasKey:boolean;enabled:boolean;autoProbe:boolean;billingReady:boolean;runtimeReason?:string;modelCount:number;lastRefresh:string;lastError:string};
-export type PoolSourceModel={tokenId:number;enabled:boolean;available:boolean;protocols:ModelPoolProbe[]};
-export type PoolModelSummary={name:string;routeId:number;routeVersion:number;strategy:string;routeEnabled:boolean;state:string;readySources:number;sources:PoolSourceModel[]};
+export type PoolSourceModel={tokenId:number;enabled:boolean;available:boolean;holds:boolean;protocols:ModelPoolProbe[]};
+export type PoolModelSummary={name:string;routeId:number;routeVersion:number;strategy:string;routeEnabled:boolean;state:string;readySources:number;holderSources:number;sources:PoolSourceModel[]};
 export type PoolOverview={sources:PoolSourceSummary[];models:PoolModelSummary[];total:number;managedModels:number;page:number;pageSize:number};
 
 Object.assign(reasonLabels,{upstream_status_unverified:'上游状态待核实',upstream_status_expired:'上游状态快照已过期，请同步账号',upstream_account_unavailable:'上游账号不可用',upstream_balance_exhausted:'上游余额不足',upstream_key_identity_unverified:'上游 Key 身份待核验',upstream_key_unavailable:'上游 Key 已停用',upstream_key_expired:'上游 Key 已到期',upstream_quota_exhausted:'上游 Key 配额已耗尽',upstream_group_unavailable:'上游分组不可用',upstream_key_missing:'上游 Key 已不存在',upstream_cooldown:'上游正在冷却',upstream_recovery_pending:'冷却已结束，等待受限恢复探测',management_identity_changed:'管理身份已变化，旧补账已隔离',account_deleted:'账号已删除，保留历史账目'});
