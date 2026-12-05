@@ -186,6 +186,18 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			payload["store"] = json.RawMessage("true")
 		}
+	} else if val := payload["store"]; val != nil && string(val) != "null" {
+		// `store` outside Responses asks the provider to keep the conversation;
+		// this gateway cannot isolate or later address that state.
+		var enabled bool
+		if json.Unmarshal(val, &enabled) != nil {
+			reject(400, "invalid_store")
+			return
+		}
+		if enabled {
+			reject(400, "stateful_feature_not_supported")
+			return
+		}
 	}
 	output := int64(0)
 	found := false
@@ -200,7 +212,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if cfg == nil {
 			cfg = map[string]json.RawMessage{}
 		}
-		if n, ok := cfg["maxOutputTokens"]; ok {
+		if n, ok := cfg["maxOutputTokens"]; ok && string(n) != "null" {
 			if json.Unmarshal(n, &output) != nil || output < 1 || output > 1000000 {
 				reject(400, "invalid_output_limit")
 				return
@@ -625,7 +637,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			localRetries++
 			continue
 		}
-		attemptPayload := platform.ApplyParamOverride(converted, site.SiteOptions)
+		// The body about to be sent speaks the upstream protocol, so overrides
+		// must use that protocol's parameter names and accepted subset. The
+		// protocol is passed explicitly: guessing it from payload keys let a
+		// forged Chat body select the Gemini path.
+		attemptPayload := platform.ApplyParamOverrideFor(v.UpstreamProtocol, converted, site.SiteOptions)
 		// Providers that only accept text/thinking/tool blocks reject replayed
 		// server-tool blocks with 400, which would break the whole conversation.
 		// Anthropic-native models keep them (their signature restores pages).
@@ -774,14 +790,18 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if explicitNoCost(result) && reserve > 0 {
 			// Nothing was charged, so give the reservation back to the running
 			// total as well; otherwise a retry would double-count it and could trip
-			// the per-request limit or the budget.
-			totalReserve -= reserve
-			if totalReserve < 0 {
-				totalReserve = 0
-			}
-			request.ReservedMicro = totalReserve
-			if adjustErr := e.Store.AdjustRequestReserve(logctx, id, reserve); adjustErr != nil && e.Logger != nil {
-				e.Logger.Warn("gateway.reservation_release_failed", "request_id", id, "attempt", seq, "error_class", diagnostics.ErrorClass(adjustErr))
+			// the per-request limit or the budget. The in-memory total only shrinks
+			// after the durable adjustment succeeded, so the two never diverge.
+			if adjustErr := e.Store.AdjustRequestReserve(logctx, id, reserve); adjustErr != nil {
+				if e.Logger != nil {
+					e.Logger.Warn("gateway.reservation_release_failed", "request_id", id, "attempt", seq, "error_class", diagnostics.ErrorClass(adjustErr))
+				}
+			} else {
+				totalReserve -= reserve
+				if totalReserve < 0 {
+					totalReserve = 0
+				}
+				request.ReservedMicro = totalReserve
 			}
 		}
 		saveErr := e.Store.SaveAttempt(logctx, attempt)
@@ -851,9 +871,10 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !committed {
-		if request.HTTPStatus < 400 || request.HTTPStatus > 599 {
-			request.HTTPStatus = downstreamStatus(request.ErrorCode, request.HTTPStatus)
-		}
+		// The pre-seeded 503 is only a placeholder. Mapping must be unconditional:
+		// gating it on an out-of-range status left budget and continuation codes
+		// with a 503 even though downstreamStatus knows their real status.
+		request.HTTPStatus = downstreamStatus(request.ErrorCode, request.HTTPStatus)
 		if request.HTTPStatus == 429 {
 			w.Header().Set("Retry-After", "30")
 		}
@@ -952,7 +973,7 @@ func textCostOnly(raw []byte) bool {
 				}
 				// Tool-call arguments are free-form JSON produced by the model; a
 				// key named file_id or image inside them is data, not media.
-				if (k == "input" || k == "args") && (x["type"] == "tool_use" || x["functionCall"] != nil) {
+				if k == "functionCall" || k == "functionResponse" || k == "input" && x["type"] == "tool_use" {
 					continue
 				}
 				if k == "file_id" || k == "image_url" || k == "audio" || k == "video" || k == "modalities" {
@@ -960,6 +981,14 @@ func textCostOnly(raw []byte) bool {
 				}
 				if k == "inlineData" || k == "fileData" || k == "cachedContent" {
 					return false
+				}
+				if k == "web_search_options" {
+					// Hosted search is billed per query upstream and is invisible to
+					// the local estimator.
+					if !protocolpkg.PaidServerToolsAllowed() {
+						return false
+					}
+					continue
 				}
 				if k == "tools" {
 					tools, ok := v.([]any)
@@ -971,14 +1000,33 @@ func textCostOnly(raw []byte) bool {
 						if !ok {
 							return false
 						}
+						// Gemini declares either client functions or a hosted tool.
+						// Allowing both in one entry hid the paid tool behind the
+						// function declarations.
+						if obj["functionDeclarations"] != nil {
+							if len(protocolpkg.GeminiPaidToolKeys(obj)) > 0 {
+								return false
+							}
+							continue
+						}
+						if len(protocolpkg.GeminiPaidToolKeys(obj)) > 0 {
+							if !protocolpkg.PaidServerToolsAllowed() {
+								return false
+							}
+							continue
+						}
 						typ, _ := obj["type"].(string)
 						// Provider-executed tools (web search, read url, ...) are
-						// forwarded verbatim: they add no local token accounting.
+						// billed per use by the provider and cannot be priced here,
+						// so they require an explicit operator opt-in.
 						if protocolpkg.IsServerToolType(typ) {
+							if !protocolpkg.PaidServerToolsAllowed() {
+								return false
+							}
 							continue
 						}
 						if typ != "function" && typ != "custom" {
-							if obj["functionDeclarations"] == nil && !(obj["name"] != nil && obj["input_schema"] != nil && obj["type"] == nil) {
+							if !(obj["name"] != nil && obj["input_schema"] != nil && obj["type"] == nil) {
 								return false
 							}
 						}
@@ -1149,6 +1197,12 @@ func hasStateReference(raw []byte) bool {
 		case map[string]any:
 			for k, item := range x {
 				if schemaContainers[k] {
+					continue
+				}
+				// Tool arguments/results are caller data, not server-side state
+				// handles. Scanning them rejected Claude Code tools whose schema
+				// happens to use `prompt`, `container` or `file_id`.
+				if k == "functionCall" || k == "functionResponse" || k == "input" && x["type"] == "tool_use" {
 					continue
 				}
 				if k == "file_id" || k == "item_reference" || k == "previous_response_id" || k == "conversation_id" {

@@ -59,18 +59,11 @@ func ValidateSiteOptions(o domain.SiteOptions) (domain.SiteOptions, error) {
 			}
 		}
 		lower := strings.ToLower(key)
-		switch lower {
-		case "authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key",
-			"x-request-id", "x-client-request-id", "host", "cookie", "set-cookie", "connection",
-			"keep-alive", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade",
-			"content-length", "content-type", "accept", "anthropic-version", "expect":
+		if forbiddenCustomHeader(lower) {
 			// x-goog-api-key carries the Gemini credential, and the request-id
 			// headers are our billing correlation keys; a custom header must not
 			// be able to replace either.
 			return o, errors.New("禁止覆盖鉴权、协议或逐跳请求头")
-		}
-		if strings.HasPrefix(lower, "x-forwarded-") || lower == "forwarded" {
-			return o, errors.New("禁止伪造转发来源")
 		}
 		seen[lower] = true
 		o.CustomHeaders[i].Key = key
@@ -180,11 +173,30 @@ type siteHeadersDisabled struct{}
 
 func (t *siteTransport) CloseIdleConnections() { t.base.CloseIdleConnections() }
 
+// forbiddenCustomHeader reports headers a site override must never set: they
+// carry authentication, protocol negotiation, hop-by-hop semantics or our own
+// billing correlation. Validation rejects them at save time and the transport
+// re-checks at send time, because options persisted before this rule existed
+// still reach the wire.
+func forbiddenCustomHeader(lower string) bool {
+	switch lower {
+	case "authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key",
+		"x-request-id", "x-client-request-id", "host", "cookie", "set-cookie", "connection",
+		"keep-alive", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade",
+		"content-length", "content-type", "accept", "anthropic-version", "expect", "forwarded":
+		return true
+	}
+	return strings.HasPrefix(lower, "x-forwarded-")
+}
+
 func (t *siteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	copy := req.Clone(req.Context())
 	copy.Header = req.Header.Clone()
 	if disabled, _ := req.Context().Value(siteHeadersDisabled{}).(bool); !disabled {
 		for _, h := range t.options.CustomHeaders {
+			if forbiddenCustomHeader(strings.ToLower(strings.TrimSpace(h.Key))) {
+				continue
+			}
 			if t.options.CustomHeadersOverrideRequestHeaders || copy.Header.Get(h.Key) == "" {
 				copy.Header.Set(h.Key, h.Value)
 			}
@@ -193,10 +205,23 @@ func (t *siteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.base.RoundTrip(copy)
 }
 
-// ApplyParamOverride merges the site's sampling overrides into the outgoing
-// body. Gemini carries sampling parameters inside generationConfig, so they are
-// nested there instead of being added as unknown top-level fields.
+// ApplyParamOverride keeps the historical two-argument shape for standalone
+// tooling. It guesses Gemini from payload fields, which a malicious body can
+// forge (a Chat request carrying `generationConfig: null`); gateway traffic must
+// use ApplyParamOverrideFor with the negotiated protocol instead.
 func ApplyParamOverride(payload map[string]json.RawMessage, options domain.SiteOptions) map[string]json.RawMessage {
+	protocol := "chat"
+	if payload["contents"] != nil {
+		protocol = "gemini"
+	}
+	return ApplyParamOverrideFor(protocol, payload, options)
+}
+
+// ApplyParamOverrideFor merges the site's sampling overrides into the outgoing
+// body for one explicit protocol. Each protocol accepts a different subset:
+// Messages rejects presence/frequency penalties, Responses only takes
+// temperature/top_p, and Gemini nests camelCase names inside generationConfig.
+func ApplyParamOverrideFor(protocol string, payload map[string]json.RawMessage, options domain.SiteOptions) map[string]json.RawMessage {
 	out := make(map[string]json.RawMessage, len(payload)+len(options.ParamOverride))
 	for k, v := range payload {
 		out[k] = v
@@ -204,25 +229,43 @@ func ApplyParamOverride(payload map[string]json.RawMessage, options domain.SiteO
 	if len(options.ParamOverride) == 0 {
 		return out
 	}
-	gemini := payload["contents"] != nil || payload["generationConfig"] != nil
-	if !gemini {
+	if protocol == "gemini" {
+		config := map[string]any{}
+		if raw := payload["generationConfig"]; raw != nil && string(raw) != "null" {
+			// `null` unmarshals into a nil map, and writing that nil map panics.
+			if err := json.Unmarshal(raw, &config); err != nil || config == nil {
+				config = map[string]any{}
+			}
+		}
 		for k, v := range options.ParamOverride {
-			out[k], _ = json.Marshal(v)
+			switch k {
+			case "temperature":
+				config["temperature"] = v
+			case "top_p":
+				config["topP"] = v
+			case "top_k":
+				config["topK"] = v
+			}
+		}
+		if encoded, err := json.Marshal(config); err == nil {
+			out["generationConfig"] = encoded
 		}
 		return out
 	}
-	config := map[string]any{}
-	if raw := payload["generationConfig"]; raw != nil {
-		_ = json.Unmarshal(raw, &config)
+	allowed := map[string]bool{"temperature": true, "top_p": true}
+	switch protocol {
+	case "messages":
+		allowed["top_k"] = true
+	case "responses":
+		// Responses accepts neither penalties nor top_k.
+	default:
+		allowed["top_k"], allowed["frequency_penalty"], allowed["presence_penalty"] = true, true, true
 	}
 	for k, v := range options.ParamOverride {
-		switch k {
-		case "temperature", "top_p", "top_k":
-			config[k] = v
+		if !allowed[k] {
+			continue
 		}
-	}
-	if encoded, err := json.Marshal(config); err == nil {
-		out["generationConfig"] = encoded
+		out[k], _ = json.Marshal(v)
 	}
 	return out
 }

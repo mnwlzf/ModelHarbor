@@ -799,7 +799,7 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 			o["system"] = r.System
 		}
 		for _, t := range r.Tools {
-			tools = append(tools, Obj{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]})
+			tools = append(tools, toolDescription(Obj{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}))
 		}
 		if v, e := encodeToolChoice("messages", choice); e != nil {
 			return nil, e
@@ -833,7 +833,7 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 			o["instructions"] = r.System
 		}
 		for _, t := range r.Tools {
-			tools = append(tools, Obj{"type": "function", "name": t["name"], "description": t["description"], "parameters": t["parameters"], "strict": t["strict"]})
+			tools = append(tools, toolDescription(Obj{"type": "function", "name": t["name"], "description": t["description"], "parameters": t["parameters"], "strict": t["strict"]}))
 		}
 		if v, e := encodeToolChoice("responses", choice); e != nil {
 			return nil, e
@@ -896,7 +896,7 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 		}
 		o["generationConfig"] = cfg
 		for _, t := range r.Tools {
-			tools = append(tools, Obj{"name": t["name"], "description": t["description"], "parameters": t["parameters"]})
+			tools = append(tools, toolDescription(Obj{"name": t["name"], "description": t["description"], "parameters": t["parameters"]}))
 		}
 		if v, e := encodeToolChoice("gemini", choice); e != nil {
 			return nil, e
@@ -1162,7 +1162,7 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 	if r.ID == "" {
 		r.ID = "converted"
 	}
-	if r.Finish != "stop" && r.Finish != "length" && r.Finish != "tool_calls" {
+	if r.Finish != "stop" && r.Finish != "length" && r.Finish != "tool_calls" && r.Finish != "content_filter" {
 		return r, fmt.Errorf("finish reason cannot be translated")
 	}
 	if len(r.Calls) > 0 && r.Finish == "stop" {
@@ -1174,6 +1174,31 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 		}
 	}
 	return r, nil
+}
+
+// toolDescription removes a missing description instead of rendering it as a
+// JSON null, which providers reject as an invalid tool declaration.
+func toolDescription(o Obj) Obj {
+	if _, ok := o["description"].(string); !ok {
+		delete(o, "description")
+	}
+	return o
+}
+
+// withUsage attaches usage only when the provider reported something. Emitting
+// an empty `"usage": {}` makes strict clients reject an otherwise valid reply.
+// Gemini names the object usageMetadata instead of usage.
+func withUsage(o Obj, p string, r Response) Obj {
+	u := usage(p, r)
+	if len(u) == 0 {
+		return o
+	}
+	if p == "gemini" {
+		o["usageMetadata"] = u
+	} else {
+		o["usage"] = u
+	}
+	return o
 }
 
 // usage renders provider usage. Only Messages can report a separate cache
@@ -1250,7 +1275,7 @@ func EncodeResponse(p string, r Response) (Obj, error) {
 		if len(calls) > 0 {
 			m["tool_calls"] = calls
 		}
-		return Obj{"id": r.ID, "object": "chat.completion", "model": r.Model, "choices": []any{Obj{"index": 0, "message": m, "finish_reason": r.Finish}}, "usage": usage(p, r)}, nil
+		return withUsage(Obj{"id": r.ID, "object": "chat.completion", "model": r.Model, "choices": []any{Obj{"index": 0, "message": m, "finish_reason": r.Finish}}}, p, r), nil
 	case "messages":
 		blocks := []any{}
 		if r.Reasoning != "" {
@@ -1274,7 +1299,7 @@ func EncodeResponse(p string, r Response) (Obj, error) {
 		if r.Finish == "content_filter" {
 			reason = "refusal"
 		}
-		return Obj{"id": r.ID, "type": "message", "role": "assistant", "model": r.Model, "content": blocks, "stop_reason": reason, "stop_sequence": nil, "usage": usage(p, r)}, nil
+		return withUsage(Obj{"id": r.ID, "type": "message", "role": "assistant", "model": r.Model, "content": blocks, "stop_reason": reason, "stop_sequence": nil}, p, r), nil
 	case "responses":
 		output := []any{}
 		if r.Reasoning != "" {
@@ -1289,10 +1314,14 @@ func EncodeResponse(p string, r Response) (Obj, error) {
 			output = append(output, Obj{"id": fmt.Sprintf("fc_%s_%d", r.ID, i), "type": "function_call", "status": "completed", "call_id": c.ID, "name": c.Name, "arguments": c.Arguments})
 		}
 		status := "completed"
-		o := Obj{"id": r.ID, "object": "response", "model": r.Model, "status": status, "output": output, "usage": usage(p, r)}
+		o := withUsage(Obj{"id": r.ID, "object": "response", "model": r.Model, "status": status, "output": output}, p, r)
 		if r.Finish == "length" {
 			o["status"] = "incomplete"
 			o["incomplete_details"] = Obj{"reason": "max_output_tokens"}
+		}
+		if r.Finish == "content_filter" {
+			o["status"] = "incomplete"
+			o["incomplete_details"] = Obj{"reason": "content_filter"}
 		}
 		return o, nil
 	case "gemini":
@@ -1309,7 +1338,7 @@ func EncodeResponse(p string, r Response) (Obj, error) {
 		if r.Finish == "length" {
 			finish = "MAX_TOKENS"
 		}
-		return Obj{"responseId": r.ID, "modelVersion": r.Model, "candidates": []any{Obj{"index": 0, "content": Obj{"role": "model", "parts": parts}, "finishReason": finish}}, "usageMetadata": usage(p, r)}, nil
+		return withUsage(Obj{"responseId": r.ID, "modelVersion": r.Model, "candidates": []any{Obj{"index": 0, "content": Obj{"role": "model", "parts": parts}, "finishReason": finish}}}, p, r), nil
 	}
 	return nil, fmt.Errorf("unsupported target")
 }

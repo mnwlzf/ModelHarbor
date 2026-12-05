@@ -109,7 +109,9 @@ func TestVisibleReasoningConversionNeverLogsBody(t *testing.T) {
 					return
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"private-reasoning\"}}]}\n\ndata: [DONE]\n\n"))
+				// A real OpenAI stream always names a finish reason; the gateway now
+				// refuses to invent "stop" for a stream that never reported one.
+				_, _ = w.Write([]byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"private-reasoning\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))
 			}, 1)
 			cfg, err := e.Store.RouteGatewaySettings(context.Background(), route)
 			if err != nil {

@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"bufio"
-	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -87,7 +86,7 @@ func boundedSSESplit(next bufio.SplitFunc) bufio.SplitFunc {
 			}
 			return advance, token, nil
 		}
-		if len(bytes.TrimRight(token, "\r\n")) == 0 {
+		if len(trailingNewline(token)) == 0 {
 			used, lines = 0, 0
 			return advance, token, nil
 		}
@@ -104,10 +103,29 @@ func transportLimit() error {
 	return fmt.Errorf("%w: %w", ErrSSETransportLimit, bufio.ErrTooLong)
 }
 
+// trailingNewline strips exactly one line terminator. Trimming every trailing
+// CR/LF treated a blank line written as "\r\r\n" as an empty line and reset the
+// per-event counters in the middle of an event.
+func trailingNewline(line []byte) []byte {
+	if n := len(line); n > 0 && line[n-1] == '\n' {
+		line = line[:n-1]
+	}
+	if n := len(line); n > 0 && line[n-1] == '\r' {
+		line = line[:n-1]
+	}
+	return line
+}
+
 // streamFailureCode maps a scanner error to the client-visible code.
 func streamFailureCode(err error, fallback string) string {
-	if errors.Is(err, ErrSSETransportLimit) {
+	if isTransportLimit(err) {
 		return "upstream_stream_line_too_large"
 	}
 	return fallback
+}
+
+// isTransportLimit covers both our wrapped limit error and bufio's own
+// line-limit error, which the scanner raises without our wrapper.
+func isTransportLimit(err error) bool {
+	return errors.Is(err, ErrSSETransportLimit) || errors.Is(err, bufio.ErrTooLong)
 }

@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"os"
 	"strings"
 )
 
@@ -19,6 +20,35 @@ var serverToolTypes = map[string]bool{
 // IsServerToolType reports whether a tools[].type value is a provider-executed
 // tool rather than a client function.
 func IsServerToolType(t string) bool { return serverToolTypes[strings.ToLower(strings.TrimSpace(t))] }
+
+// PaidServerToolsAllowed reports whether the operator explicitly accepted
+// provider-executed tools that are billed per use. The gateway prices tokens
+// only, so these tools would otherwise pass a cost gate that estimates zero.
+// The switch is intentionally opt-in: no request body can enable it.
+func PaidServerToolsAllowed() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MODELHARBOR_ALLOW_PAID_SERVER_TOOLS"))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
+// geminiPaidToolKeys are the camelCase siblings Gemini uses to declare a
+// provider-executed, per-use billed tool next to functionDeclarations.
+var geminiPaidToolKeys = []string{"googleSearch", "googleSearchRetrieval", "codeExecution", "urlContext"}
+
+// GeminiPaidToolKeys lists the provider-executed tool keys of one Gemini tool
+// object. A tool entry that mixes them with functionDeclarations is rejected:
+// the declarations would shield the paid tool from the hosted-tool gate.
+func GeminiPaidToolKeys(tool map[string]any) []string {
+	out := []string{}
+	for _, key := range geminiPaidToolKeys {
+		if tool[key] != nil {
+			out = append(out, key)
+		}
+	}
+	return out
+}
 
 // ServerToolBlockTypes are content blocks a provider may return for its own
 // tools. They are not client functions and carry no local execution.

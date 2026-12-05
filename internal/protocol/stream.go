@@ -19,6 +19,10 @@ type Stream struct {
 	closed            bool
 	reasoningOpen     bool
 	sawContent        bool
+	// finishSeen records that the upstream actually reported a terminal reason.
+	// Without it the zero value ("stop") would invent a clean ending for a
+	// truncated stream.
+	finishSeen bool
 }
 
 func NewStream(from, to, model string) *Stream {
@@ -263,6 +267,7 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 			}
 			if finish := str(c["finish_reason"]); finish != "" {
 				s.Response.Finish = finish
+				s.finishSeen = true
 			}
 		}
 	case "messages":
@@ -330,11 +335,19 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 			}
 		case "message_delta":
 			s.takeUsage("messages", o)
-			switch str(object(o["delta"])["stop_reason"]) {
+			switch stop := str(object(o["delta"])["stop_reason"]); stop {
+			case "":
+				// Usage-only message_delta without a stop reason.
+			case "end_turn", "stop_sequence":
+				s.Response.Finish, s.finishSeen = "stop", true
 			case "tool_use":
-				s.Response.Finish = "tool_calls"
+				s.Response.Finish, s.finishSeen = "tool_calls", true
 			case "max_tokens":
-				s.Response.Finish = "length"
+				s.Response.Finish, s.finishSeen = "length", true
+			case "refusal":
+				s.Response.Finish, s.finishSeen = "content_filter", true
+			default:
+				return nil, fmt.Errorf("unsupported stop reason %q", stop)
 			}
 		case "message_stop":
 			s.Terminal = true
@@ -391,6 +404,7 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 			}
 			s.takeUsage("responses", object(o["response"]))
 			s.Response.Finish = final.Finish
+			s.finishSeen = true
 			if !strings.HasPrefix(final.Reasoning, s.Response.Reasoning) {
 				return nil, fmt.Errorf("stream final reasoning disagrees")
 			}
@@ -442,6 +456,7 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 				}
 			}
 			if finish := str(c["finishReason"]); finish != "" {
+				s.finishSeen = true
 				switch finish {
 				case "STOP":
 				case "MAX_TOKENS":
@@ -460,6 +475,11 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 func (s *Stream) End() ([]string, error) {
 	if !s.Terminal {
 		return nil, fmt.Errorf("incomplete upstream stream")
+	}
+	// Terminal transport framing is not a terminal outcome: the upstream must
+	// have named a finish reason, or the zero value would report "stop".
+	if !s.finishSeen {
+		return nil, fmt.Errorf("upstream stream ended without a finish reason")
 	}
 	// A terminal frame without any content, tool call, reasoning or usage means
 	// the upstream produced nothing usable; reporting success would hide an
@@ -494,14 +514,22 @@ func (s *Stream) End() ([]string, error) {
 	}
 	switch s.To {
 	case "chat":
-		out = append(out, wire("", Obj{"id": r.ID, "object": "chat.completion.chunk", "model": s.Model, "choices": []any{Obj{"index": 0, "delta": Obj{}, "finish_reason": r.Finish}}}), wire("", Obj{"id": r.ID, "object": "chat.completion.chunk", "model": s.Model, "choices": []any{}, "usage": usage("chat", r)}), "data: [DONE]\n\n")
+		out = append(out, wire("", Obj{"id": r.ID, "object": "chat.completion.chunk", "model": s.Model, "choices": []any{Obj{"index": 0, "delta": Obj{}, "finish_reason": r.Finish}}}))
+		if u := usage("chat", r); len(u) > 0 {
+			out = append(out, wire("", Obj{"id": r.ID, "object": "chat.completion.chunk", "model": s.Model, "choices": []any{}, "usage": u}))
+		}
+		out = append(out, "data: [DONE]\n\n")
 	case "messages":
 		for i := 0; i < s.nextIndex; i++ {
 			if !s.stopped[i] {
 				out = append(out, wire("content_block_stop", Obj{"type": "content_block_stop", "index": i}))
 			}
 		}
-		out = append(out, wire("message_delta", Obj{"type": "message_delta", "delta": Obj{"stop_reason": final["stop_reason"], "stop_sequence": nil}, "usage": usage("messages", r)}), wire("message_stop", Obj{"type": "message_stop"}))
+		delta := Obj{"type": "message_delta", "delta": Obj{"stop_reason": final["stop_reason"], "stop_sequence": nil}}
+		if u := usage("messages", r); len(u) > 0 {
+			delta["usage"] = u
+		}
+		out = append(out, wire("message_delta", delta), wire("message_stop", Obj{"type": "message_stop"}))
 	case "responses":
 		if s.textOpen {
 			idx := s.outIndex["text"]
@@ -537,7 +565,9 @@ func (s *Stream) End() ([]string, error) {
 		}
 		final["output"] = ordered
 		typ := "response.completed"
-		if r.Finish == "length" {
+		if r.Finish == "length" || r.Finish == "content_filter" {
+			// Responses has no content_filter status; "completed" would hide a
+			// blocked answer, so the closest truthful state is incomplete.
 			typ = "response.incomplete"
 		}
 		out = append(out, wire(typ, Obj{"type": typ, "response": final}))

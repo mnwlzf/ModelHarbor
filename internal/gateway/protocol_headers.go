@@ -22,7 +22,7 @@ func withProtocolHeaders(ctx context.Context, p string, h http.Header) context.C
 	}
 	for _, name := range names {
 		values := h.Values(name)
-		if len(values) == 1 && len(values[0]) <= 4096 && !strings.ContainsAny(values[0], "\r\n") {
+		if len(values) == 1 && strings.TrimSpace(values[0]) != "" && len(values[0]) <= 4096 && !strings.ContainsAny(values[0], "\r\n") {
 			out.Set(name, values[0])
 		}
 	}

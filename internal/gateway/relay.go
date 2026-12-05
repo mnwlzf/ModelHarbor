@@ -232,8 +232,10 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		_ = json.Unmarshal(object["object"], &obj)
 		validEnvelope = obj == "response"
 	case "gemini":
-		var candidates []json.RawMessage
-		validEnvelope = json.Unmarshal(object["candidates"], &candidates) == nil && len(candidates) > 0
+		var candidates []map[string]json.RawMessage
+		// A JSON `null` candidate decoded into a nil map and the response then
+		// passed validation with no content at all.
+		validEnvelope = json.Unmarshal(object["candidates"], &candidates) == nil && len(candidates) > 0 && candidates[0] != nil && candidates[0]["content"] != nil
 	}
 	if !validEnvelope {
 		// Truncated tool arguments (usually a too-small max_tokens) are a
@@ -341,6 +343,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	scanner := newSSEScanner(io.LimitReader(response.Body, streamMaxBytes+1))
 	terminal, streamError, recognized := false, false, false
 	frames := 0
+	postTerminal := 0
 	stage := "read"
 	failure := "missing_terminal"
 	event := []string{}
@@ -413,11 +416,17 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			}
 			if protocol == "gemini" && obj["candidates"] != nil {
 				recognized = true
-				// Gemini has no [DONE]; a non-empty finishReason ends the stream.
+				// Gemini has no [DONE]; a finishReason ends the content stream but
+				// usageMetadata usually arrives in a trailing frame, so the reader
+				// keeps going until EOF instead of breaking on the finish.
 				var candidates []map[string]json.RawMessage
 				if json.Unmarshal(obj["candidates"], &candidates) == nil {
 					for _, candidate := range candidates {
-						if candidate["finishReason"] != nil && string(candidate["finishReason"]) != `""` && string(candidate["finishReason"]) != "null" {
+						var reason string
+						_ = json.Unmarshal(candidate["finishReason"], &reason)
+						// FINISH_REASON_UNSPECIFIED means the model has not finished;
+						// treating it as terminal dropped the rest of the answer.
+						if reason != "" && reason != "FINISH_REASON_UNSPECIFIED" {
 							terminal = true
 						}
 					}
@@ -520,7 +529,16 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 				break
 			}
 			if terminal {
-				break
+				if protocol != "gemini" {
+					break
+				}
+				// Gemini's terminal frame is followed by usageMetadata; a bounded
+				// number of trailing frames keeps a chatty upstream from hanging
+				// the read while still capturing the usage frame.
+				postTerminal++
+				if postTerminal > 8 {
+					break
+				}
 			}
 		} else {
 			event = append(event, line)
@@ -532,7 +550,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	// Inspect the read error before handing the trailing partial event to the
 	// client: a truncated frame must not look like a valid final event.
 	scanErr := scanner.Err()
-	if scanErr == nil && len(event) > 0 {
+	if scanErr == nil && len(event) > 0 && ctx.Err() == nil {
 		if err := sendEvent(); err != nil {
 			streamError = true
 		}
@@ -549,7 +567,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	}
 	if scanErr != nil {
 		result.Code = streamFailureCode(scanErr, result.Code)
-		if errors.Is(scanErr, ErrSSETransportLimit) {
+		if isTransportLimit(scanErr) {
 			failure = "sse_transport_limit"
 		}
 	}

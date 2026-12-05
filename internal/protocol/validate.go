@@ -366,6 +366,13 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 					names[name]--
 					continue
 				}
+				// A replayable reasoning part may carry only the opaque signature;
+				// Gemini restores the thought from it and rejects nothing.
+				if sig, exists := b["thoughtSignature"]; exists {
+					if _, ok := sig.(string); ok {
+						continue
+					}
+				}
 				return bad()
 			}
 		}
@@ -418,11 +425,22 @@ func validateTools(p string, v any) error {
 				valid = IsServerToolType(str(t["type"]))
 			}
 		case "gemini":
-			decl, ok := items(t["functionDeclarations"])
-			valid = ok
-			for _, v := range decl {
-				f, ok := obj(v)
-				valid = valid && ok && check(f, "parameters")
+			// A Gemini tool entry is either a list of client function
+			// declarations or exactly one provider-executed tool. Mixing them let
+			// `codeExecution`/`googleSearch` ride along with declarations and skip
+			// the hosted-tool gate, so the two forms are mutually exclusive.
+			paid := GeminiPaidToolKeys(t)
+			decl, hasDecl := t["functionDeclarations"]
+			if hasDecl {
+				valid = len(paid) == 0
+				decls, ok := items(decl)
+				valid = valid && ok
+				for _, v := range decls {
+					f, ok := obj(v)
+					valid = valid && ok && check(f, "parameters")
+				}
+			} else {
+				valid = len(paid) == 1 && len(t) == 1
 			}
 		}
 		if !valid {

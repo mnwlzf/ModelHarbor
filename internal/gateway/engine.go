@@ -185,9 +185,12 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 	}
 	d := domain.GatewayDecision{RouteID: route.ID, RouteVersion: route.Version, Model: route.Name, Protocol: protocol, Strategy: strategy, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano), Candidates: []domain.GatewayCandidate{}}
 	// Remaining total allowance: expensive candidates that no longer fit must be
-	// filtered while planning, not discovered as ErrBudget after admission.
-	remaining := int64(-1)
-	if p.BudgetMicro != nil {
+	// filtered while planning, not discovered as ErrBudget after admission. The
+	// boolean is the sentinel: an over-spent key has a negative remainder, and a
+	// numeric sentinel let that case skip the filter entirely.
+	remaining := int64(0)
+	hasBudget := p.BudgetMicro != nil
+	if hasBudget {
 		used, err := e.Store.KeyBudgetUsed(ctx, p.ID)
 		if err != nil {
 			return d, err
@@ -292,7 +295,7 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		if v.Reason == "eligible" && p.BudgetMicro != nil && v.ReserveMicro == nil {
 			v.Reason = "budget_requires_known_price"
 		}
-		if v.Reason == "eligible" && remaining >= 0 && v.ReserveMicro != nil && *v.ReserveMicro > remaining {
+		if v.Reason == "eligible" && hasBudget && v.ReserveMicro != nil && *v.ReserveMicro > remaining {
 			v.Reason = "budget_exceeded"
 		}
 		history, err := e.Store.ChannelHistoryStats(ctx, c.ID)
@@ -551,16 +554,9 @@ func (e *Engine) Admit(ctx context.Context, p domain.KeyPolicy, r domain.ProxyRe
 			return fmt.Errorf("key_budget_exhausted")
 		}
 	}
-	if p.MaxRpm > 0 {
-		since := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
-		recent, err := e.Store.CountRecentAccepted(ctx, p.ID, since)
-		if err != nil {
-			return err
-		}
-		if recent >= p.MaxRpm {
-			return fmt.Errorf("key_rpm_limit")
-		}
-	}
+	// The rate window is checked inside BeginProxyRequest's transaction: a
+	// pre-check here ran in a separate statement, so concurrent admissions all
+	// observed the old count and could exceed MaxRpm together.
 	e.mu.Lock()
 	if p.MaxInflight > 0 && e.keyInflight[p.ID] >= p.MaxInflight {
 		e.mu.Unlock()

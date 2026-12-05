@@ -62,6 +62,9 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	}
 	flush := func() error {
 		if len(data) == 0 {
+			// A frame that ended without a data line must not leak its event name
+			// into the next frame.
+			eventType = ""
 			return nil
 		}
 		body := strings.Join(data, "\n")
@@ -116,7 +119,7 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 			result.Code = streamFailureCode(streamErr, result.Code)
 		}
 	}
-	if streamErr == nil && len(data) > 0 {
+	if streamErr == nil && len(data) > 0 && ctx.Err() == nil {
 		streamErr = flush()
 	}
 	if streamErr == nil && ctx.Err() == nil {

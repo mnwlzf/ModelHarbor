@@ -17,6 +17,7 @@ import (
 
 var ErrBudget = errors.New("budget exceeded or unknown consumption remains reserved")
 var ErrKeyDisabled = errors.New("downstream key disabled")
+var ErrRPM = errors.New("downstream key rate limit exceeded")
 
 func canonicalRequestTime(raw string) (string, error) {
 	t, err := time.Parse(time.RFC3339Nano, raw)
@@ -344,6 +345,24 @@ func (s *Store) BeginProxyRequest(ctx context.Context, v domain.ProxyRequest) er
 			return ErrBudget
 		}
 	}
+	// The RPM window is evaluated inside the same transaction that inserts the
+	// admission row. A separate pre-check let concurrent requests all count the
+	// old window and pass together. Requests admitted but never sent upstream
+	// (no attempt) are excluded; a still-running admission counts so a burst
+	// cannot slip past the limit while earlier requests are still planning.
+	if p.MaxRpm > 0 {
+		since, stampErr := canonicalRequestTime(time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano))
+		if stampErr != nil {
+			return stampErr
+		}
+		var recent int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM proxy_requests r WHERE r.key_id=? AND r.started_at>=? AND (r.status='running' OR EXISTS(SELECT 1 FROM proxy_attempts a WHERE a.request_id=r.id))`, v.KeyID, since).Scan(&recent); err != nil {
+			return err
+		}
+		if recent >= p.MaxRpm {
+			return ErrRPM
+		}
+	}
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -450,13 +469,39 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 	if !active {
 		return ErrAttemptStale
 	}
-	var live int
-	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM gateway_cooldowns WHERE until_at>? AND scope IN (?,?,?)`,
-		now.UTC().Format(time.RFC3339Nano), fmt.Sprintf("account:%d", a.AccountID), fmt.Sprintf("token:%d", a.TokenID), fmt.Sprintf("channel:%d", a.ChannelID)).Scan(&live)
+	// Cooldown instants are compared in Go. until_at is stored as RFC3339Nano
+	// with variable-arity fractions, so a string comparison both accepted live
+	// cooldowns with fractional seconds and rejected expired whole-second ones.
+	rows, err := tx.QueryContext(ctx, `SELECT scope,until_at FROM gateway_cooldowns WHERE scope IN (?,?,?)`,
+		fmt.Sprintf("account:%d", a.AccountID), fmt.Sprintf("token:%d", a.TokenID), fmt.Sprintf("channel:%d", a.ChannelID))
 	if err != nil {
 		return err
 	}
-	if live > 0 {
+	for rows.Next() {
+		var scope, until string
+		if err = rows.Scan(&scope, &until); err != nil {
+			rows.Close()
+			return err
+		}
+		at, parseErr := time.Parse(time.RFC3339Nano, until)
+		if parseErr != nil || now.Before(at) {
+			rows.Close()
+			return ErrAttemptStale
+		}
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	// Capability evidence can change between planning and the durable attempt
+	// (a probe revokes it, the credential or endpoint rotates). Re-check it in
+	// the same transaction that records the attempt.
+	ready, err := modelProtocolReadyTx(ctx, tx, a.TokenID, a.UpstreamModel, a.Protocol, a.UpstreamProtocol, now)
+	if err != nil {
+		return err
+	}
+	if !ready {
 		return ErrAttemptStale
 	}
 	var settings string
@@ -481,6 +526,36 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 		return ErrAttemptStale
 	}
 	return nil
+}
+
+// poolProtocolReadyTx is PoolProtocolReady evaluated inside an open transaction.
+func poolProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, protocol, endpoint string, now time.Time) (bool, error) {
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND (x.endpoint='' OR x.endpoint=?) AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`, endpoint, token, model, protocol, now.Unix()).Scan(&count)
+	return count > 0, err
+}
+
+// modelProtocolReadyTx mirrors ModelProtocolReady (pool membership for native
+// paths, then basic protocol evidence) without leaving the attempt transaction.
+func modelProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, client, upstream string, now time.Time) (bool, error) {
+	if client == "" || upstream == "" || model == "" {
+		return false, nil
+	}
+	snapshot, err := protocolSnapshot(ctx, tx, token)
+	if err != nil {
+		return false, err
+	}
+	if client == upstream {
+		ready, err := poolProtocolReadyTx(ctx, tx, token, model, upstream, snapshot.Endpoint, now)
+		if err != nil || ready {
+			return ready, err
+		}
+	}
+	evidence, err := protocolEvidence(ctx, tx, token, model, client, upstream, "basic", snapshot, now)
+	if err != nil {
+		return false, err
+	}
+	return evidence.Status == "passed", nil
 }
 
 // RecordAttemptStart atomically persists the budget reservation, request
@@ -668,22 +743,6 @@ func (s *Store) RecentAccepted(ctx context.Context, keyID int64, since string) (
 		items = append(items, v)
 	}
 	return items, rows.Err()
-}
-
-// CountRecentAccepted counts the same RPM window without materialising rows.
-// Reading every started_at into Go made the per-request cost grow with the
-// configured RPM limit. Requests that were admitted but never reached an
-// upstream (no candidate, rejected before any attempt) must not consume the
-// key's RPM allowance; a still-running admission does count so a burst cannot
-// slip past the limit while earlier requests are still planning.
-func (s *Store) CountRecentAccepted(ctx context.Context, keyID int64, since string) (int, error) {
-	canonical, err := canonicalRequestTime(since)
-	if err != nil {
-		return 0, err
-	}
-	var n int
-	err = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM proxy_requests r WHERE r.key_id=? AND r.started_at>=? AND (r.status='running' OR EXISTS(SELECT 1 FROM proxy_attempts a WHERE a.request_id=r.id))`, keyID, canonical).Scan(&n)
-	return n, err
 }
 
 type RequestFilter struct {

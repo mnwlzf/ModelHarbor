@@ -8,9 +8,10 @@ import (
 	"testing"
 )
 
-// A provider-executed tool declaration must be forwarded, not rejected as a
-// non-token feature.
+// A provider-executed tool declaration is forwarded once the operator explicitly
+// accepts per-use billing; it must not be rejected as an unsupported feature.
 func TestServerToolDeclarationIsForwarded(t *testing.T) {
+	t.Setenv("MODELHARBOR_ALLOW_PAID_SERVER_TOOLS", "true")
 	var mu sync.Mutex
 	var received string
 	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
@@ -30,6 +31,21 @@ func TestServerToolDeclarationIsForwarded(t *testing.T) {
 	defer mu.Unlock()
 	if !strings.Contains(received, `"web_search"`) {
 		t.Fatalf("server tool not forwarded: %s", received)
+	}
+}
+
+// Without the explicit opt-in, a hosted tool would be executed and billed by the
+// provider while the local estimator counts zero, so the request is refused.
+func TestServerToolDeclarationRequiresExplicitOptIn(t *testing.T) {
+	e, key, _, _ := setup(t, func(http.ResponseWriter, *http.Request) { t.Fatal("hosted tool reached upstream") }, 1)
+	payload := `{"model":"public","max_tokens":32,"messages":[{"role":"user","content":"search"}],"tools":[{"type":"web_search"}]}`
+	w := invoke(e, key, "/v1/chat/completions", payload)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "non_token_feature_not_supported") {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	options := `{"model":"public","max_tokens":32,"messages":[{"role":"user","content":"search"}],"web_search_options":{}}`
+	if w := invoke(e, key, "/v1/chat/completions", options); w.Code != http.StatusBadRequest {
+		t.Fatalf("web_search_options accepted: %d %s", w.Code, w.Body.String())
 	}
 }
 
