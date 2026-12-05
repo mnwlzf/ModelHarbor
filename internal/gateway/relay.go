@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"modelharbor/internal/diagnostics"
@@ -41,16 +42,26 @@ type RelayResult struct {
 // (TimeoutSeconds is 180–1800s) was exhausted.
 type idleBody struct {
 	io.ReadCloser
-	timeout time.Duration // <= 0 means the request context alone bounds the read
+	timeout  time.Duration // <= 0 means the request context alone bounds the read
+	timedOut atomic.Bool
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	if b.timeout <= 0 {
 		return b.ReadCloser.Read(p)
 	}
-	timer := time.AfterFunc(b.timeout, func() { _ = b.ReadCloser.Close() })
+	timer := time.AfterFunc(b.timeout, func() {
+		b.timedOut.Store(true)
+		_ = b.ReadCloser.Close()
+	})
 	defer timer.Stop()
-	return b.ReadCloser.Read(p)
+	n, err := b.ReadCloser.Read(p)
+	if err != nil && b.timedOut.Load() {
+		// Closing the body only yields "read on closed response body"; report the
+		// route deadline so callers can classify the timeout precisely.
+		return n, context.DeadlineExceeded
+	}
+	return n, err
 }
 
 // requestDeadline returns the time left for the configured route timeout. The
@@ -138,9 +149,15 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	response, err := client.Do(req)
 	if err != nil {
 		diagnostics.Log(ctx, slog.LevelWarn, "gateway.upstream_transport_failed", "error_class", diagnostics.ErrorClass(err), "context_error", diagnostics.ErrorClass(ctx.Err()), "duration_ms", time.Since(start).Milliseconds())
-		if errors.Is(ctx.Err(), context.Canceled) {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
 			result.Status = "cancelled"
 			result.Code = "request_cancelled"
+		case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+			// The route deadline elapsed while waiting for headers. The upstream
+			// may already have executed the request, so the outcome stays unknown
+			// but the timeout must not be reported as a generic transport error.
+			result.Code = "request_deadline_exceeded"
 		}
 		return result
 	}
@@ -202,8 +219,21 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	}
 	phase = "read_body"
 	body, err := io.ReadAll(io.LimitReader(response.Body, nonStreamBodyMaxBytes+1))
-	if err != nil || int64(len(body)) > nonStreamBodyMaxBytes {
-		diagnostics.Log(ctx, slog.LevelWarn, "gateway.upstream_body_failed", "error_class", diagnostics.ErrorClass(err), "received_bytes", len(body), "limit_exceeded", int64(len(body)) > nonStreamBodyMaxBytes)
+	if err != nil {
+		diagnostics.Log(ctx, slog.LevelWarn, "gateway.upstream_body_failed", "error_class", diagnostics.ErrorClass(err), "received_bytes", len(body), "limit_exceeded", false)
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled), errors.Is(err, context.Canceled):
+			result.Status = "cancelled"
+			result.Code = "request_cancelled"
+		case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+			result.Code = "request_deadline_exceeded"
+		default:
+			result.Code = "upstream_body_incomplete"
+		}
+		return result
+	}
+	if int64(len(body)) > nonStreamBodyMaxBytes {
+		diagnostics.Log(ctx, slog.LevelWarn, "gateway.upstream_body_failed", "error_class", "body_limit_exceeded", "received_bytes", len(body), "limit_exceeded", true)
 		result.Code = "upstream_body_incomplete"
 		return result
 	}
@@ -599,6 +629,11 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 		result.Status = "cancelled"
 		result.Code = "request_cancelled"
 	} else {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(scanErr, context.DeadlineExceeded) {
+			// The route deadline, not an upstream framing problem, ended the
+			// stream. Converted streams already use the same code.
+			result.Code = "request_deadline_exceeded"
+		}
 		// Emit only a sanitized protocol error; never disclose upstream error text.
 		code := result.Code
 		if code == "" {

@@ -45,7 +45,14 @@ func (s *Stream) start() []string {
 	case "chat":
 		return []string{wire("", Obj{"id": r.ID, "object": "chat.completion.chunk", "model": s.Model, "choices": []any{Obj{"index": 0, "delta": Obj{"role": "assistant"}, "finish_reason": nil}}})}
 	case "messages":
-		return []string{wire("message_start", Obj{"type": "message_start", "message": Obj{"id": r.ID, "type": "message", "role": "assistant", "model": s.Model, "content": []any{}, "stop_reason": nil, "usage": Obj{}}})}
+		message := Obj{"id": r.ID, "type": "message", "role": "assistant", "model": s.Model, "content": []any{}, "stop_reason": nil}
+		// Only emit usage once the upstream has reported it. A literal
+		// `"usage": {}` makes strict Anthropic clients reject an otherwise valid
+		// stream; the terminal message_delta carries the counts when they arrive.
+		if u := usage("messages", r); len(u) > 0 {
+			message["usage"] = u
+		}
+		return []string{wire("message_start", Obj{"type": "message_start", "message": message})}
 	case "responses":
 		return []string{wire("response.created", Obj{"type": "response.created", "response": Obj{"id": r.ID, "object": "response", "model": s.Model, "status": "in_progress", "output": []any{}}})}
 	}

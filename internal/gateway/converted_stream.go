@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -143,7 +144,7 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 		result.Code = "request_cancelled"
 		return result
 	}
-	if ctx.Err() != nil {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(streamErr, context.DeadlineExceeded) {
 		result.Code = "request_deadline_exceeded"
 	} else if streamErr != nil && strings.HasPrefix(streamErr.Error(), "conversion:") {
 		result.DiagnosticCode = strings.Replace(conversionErrorCode(streamErr), "upstream_response_conversion_", "upstream_stream_conversion_", 1)
