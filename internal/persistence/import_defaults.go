@@ -12,6 +12,13 @@ import (
 	"modelharbor/internal/domain"
 )
 
+// manualBillingWindow bounds a sync-derived confirmation on an account without
+// background sync. It is long on purpose: the operator asked for manual sync,
+// and a short window turned "no background refresh" into an hourly outage of the
+// whole pool. The next manual sync, credential change or probe error still
+// invalidates it.
+const manualBillingWindow = 30 * 24 * time.Hour
+
 // initializeImportedKeyDefaults is only for newly imported, secret-bearing keys
 // after SaveManagementSnapshot has verified the management credential and account
 // identity. It neither fetches upstream data nor stores the invocation secret.
@@ -58,7 +65,7 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_config(token_id,version,config) VALUES(?,?,?) ON CONFLICT(token_id) DO NOTHING`, tokenID, cfg.Version, string(raw)); err != nil {
 		return err
 	}
-	billing := importedKeyBilling(key, snapshot, now, cfg.RefreshMinutes)
+	billing := importedKeyBilling(key, snapshot, now, cfg.RefreshMinutes, accountAutoSync(ctx, tx, tokenID))
 	raw, err = json.Marshal(billing)
 	if err != nil {
 		return err
@@ -106,7 +113,7 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 			return nil
 		}
 	}
-	next := importedKeyBilling(key, snapshot, now, poolRefreshMinutes(ctx, tx, tokenID))
+	next := importedKeyBilling(key, snapshot, now, poolRefreshMinutes(ctx, tx, tokenID), accountAutoSync(ctx, tx, tokenID))
 	if exists {
 		// Preserve operator concurrency limits, including an explicit 0 (unlimited).
 		next.MaxAccountInflight, next.MaxKeyInflight = current.MaxAccountInflight, current.MaxKeyInflight
@@ -218,17 +225,38 @@ func poolRefreshMinutes(ctx context.Context, tx *sql.Tx, tokenID int64) int {
 	return cfg.RefreshMinutes
 }
 
-func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time, intervalMinutes int) domain.TokenGatewaySettings {
+// accountAutoSync reports whether a token's account is refreshed in the
+// background. The answer decides how long a sync-derived confirmation may live:
+// a background-refreshed account needs a short window (a stalled sync must show
+// up as stale), while a manually synced account must not go dark between two
+// operator syncs.
+func accountAutoSync(ctx context.Context, tx *sql.Tx, tokenID int64) bool {
+	var settings string
+	err := tx.QueryRowContext(ctx, `SELECT m.settings FROM account_tokens t JOIN account_management m ON m.account_id=t.account_id WHERE t.id=?`, tokenID).Scan(&settings)
+	if err != nil {
+		return false
+	}
+	var cfg domain.ManagementSettings
+	return json.Unmarshal([]byte(settings), &cfg) == nil && cfg.AutoSync
+}
+
+func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time, intervalMinutes int, autoSync bool) domain.TokenGatewaySettings {
 	v := domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "sub2api_management_import", MaxAccountInflight: 2, MaxKeyInflight: 2}
 	if snapshot.Source != "sub2api-management" || snapshot.Profile.ID <= 0 || snapshot.Profile.Status != "active" || key.ID <= 0 || key.Status != "active" || key.GroupID == nil || *key.GroupID <= 0 {
 		return v
 	}
-	// The confirmation must outlive at least two catalog intervals, otherwise a
-	// slow maintenance cadence lets it lapse between syncs.
-	window := time.Hour
-	if intervalMinutes > 0 {
-		if doubled := time.Duration(intervalMinutes) * 2 * time.Minute; doubled > window {
-			window = doubled
+	// A background-refreshed account confirms at least two catalog intervals
+	// ahead, so a slow maintenance cadence cannot let the confirmation lapse
+	// between syncs. A manually synced account has no background refresh: a
+	// one-hour window used to turn every healthy key into "billing_required" an
+	// hour after each manual sync, which surfaced as a whole-pool 503.
+	window := manualBillingWindow
+	if autoSync {
+		window = time.Hour
+		if intervalMinutes > 0 {
+			if doubled := time.Duration(intervalMinutes) * 2 * time.Minute; doubled > window {
+				window = doubled
+			}
 		}
 	}
 	until := now.Add(window)

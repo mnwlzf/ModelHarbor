@@ -50,7 +50,7 @@ func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 			snap, k := base, key
 			snap.Groups = append([]domain.ManagementGroup(nil), base.Groups...)
 			tt.mutate(&snap, &k)
-			v := importedKeyBilling(k, snap, now, 30)
+			v := importedKeyBilling(k, snap, now, 30, true)
 			if v.BillingMode != tt.want || v.EffectiveRate != nil || v.BillingSource != "sub2api_management_import" || v.MaxAccountInflight != 2 || v.MaxKeyInflight != 2 {
 				t.Fatalf("billing=%+v", v)
 			}
@@ -65,10 +65,39 @@ func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 	}
 	base.Groups[0].Rate = ptrFloat(math.Inf(1))
 	key.ExpiresAt = now.Add(10 * time.Minute).Format(time.RFC3339)
-	v := importedKeyBilling(key, base, now, 30)
+	v := importedKeyBilling(key, base, now, 30, true)
 	if v.GroupRate != nil || v.ValidUntil != key.ExpiresAt {
 		t.Fatalf("invalid rate or expiry: %+v", v)
 	}
+}
+
+// A manually synced account has no background refresh. Its confirmation must not
+// expire an hour after the operator synced, because that turned a healthy pool
+// into "billing_required" and 503s until someone synced again.
+func TestImportedKeyBillingKeepsManualConfirmationUsable(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	groupID := int64(4)
+	key := domain.ManagementKey{ID: 2, GroupID: &groupID, Status: "active"}
+	snap := domain.ManagementSnapshot{Source: "sub2api-management", Profile: domain.ManagementProfile{ID: 77, Status: "active"}, Groups: []domain.ManagementGroup{{ID: groupID, Status: "active", SubscriptionType: "standard"}}}
+
+	manual := importedKeyBilling(key, snap, now, 30, false)
+	until, err := time.Parse(time.RFC3339, manual.ValidUntil)
+	require.NoError(t, err)
+	require.Equal(t, now.Add(manualBillingWindow), until, "manual sync keeps a long window")
+	require.False(t, until.Before(now.Add(2*time.Hour)), "manual window must outlive an operator's hour")
+
+	// An explicit key expiry still caps the window: the upstream key really does
+	// stop working at that moment, whatever the sync policy says.
+	key.ExpiresAt = now.Add(48 * time.Hour).Format(time.RFC3339)
+	capped := importedKeyBilling(key, snap, now, 30, false)
+	require.Equal(t, key.ExpiresAt, capped.ValidUntil)
+
+	// Background sync keeps the bounded window: a stalled sync must surface, even
+	// when the upstream key itself would live longer.
+	auto := importedKeyBilling(key, snap, now, 30, true)
+	require.Equal(t, now.Add(time.Hour).Format(time.RFC3339), auto.ValidUntil)
+	auto = importedKeyBilling(domain.ManagementKey{ID: 2, GroupID: &groupID, Status: "active"}, snap, now, 30, true)
+	require.Equal(t, now.Add(time.Hour).Format(time.RFC3339), auto.ValidUntil)
 }
 
 func TestInitializeImportedKeyDefaultsPreservesExplicitSettings(t *testing.T) {

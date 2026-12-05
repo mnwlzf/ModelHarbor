@@ -36,12 +36,20 @@ func upstreamStatusReason(ctx context.Context, db queryRower, token int64, now t
 	if json.Unmarshal([]byte(raw), &snap) != nil || json.Unmarshal([]byte(settings), &cfg) != nil {
 		return "upstream_status_unverified", nil
 	}
-	ttl := time.Duration(cfg.IntervalMinutes*2) * time.Minute
-	if ttl < 15*time.Minute {
-		ttl = 15 * time.Minute
-	}
-	if ttl > 24*time.Hour {
-		ttl = 24 * time.Hour
+	// A background-refreshed account keeps a bounded-age snapshot: a stalled sync
+	// must surface as stale instead of authorizing traffic forever. A manually
+	// synced account has no refresh at all, so the same TTL would freeze the key
+	// between two syncs; its snapshot stays authoritative until the operator
+	// syncs again or a probe disproves it.
+	ttl := manualBillingWindow
+	if cfg.AutoSync {
+		ttl = time.Duration(cfg.IntervalMinutes*2) * time.Minute
+		if ttl < 15*time.Minute {
+			ttl = 15 * time.Minute
+		}
+		if ttl > 24*time.Hour {
+			ttl = 24 * time.Hour
+		}
 	}
 	at, e := time.Parse(time.RFC3339Nano, snap.SyncedAt)
 	if e != nil || at.After(now.Add(time.Minute)) || !now.Before(at.Add(ttl)) {

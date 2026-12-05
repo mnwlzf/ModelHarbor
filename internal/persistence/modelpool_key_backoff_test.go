@@ -187,7 +187,10 @@ func TestPoolStatusReportsExpiredUpstreamStatus(t *testing.T) {
 		Source:   "sub2api-management",
 	})
 	require.NoError(t, err)
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,snapshot,settings) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot,settings=excluded.settings`, account, string(snapshot), `{"autoSync":false,"intervalMinutes":30,"notes":""}`)
+	// Background sync is what bounds the snapshot's age; without it the snapshot
+	// stays authoritative until the operator syncs again. The case under test is
+	// a background-synced account whose sync stalled.
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,snapshot,settings) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot,settings=excluded.settings`, account, string(snapshot), `{"autoSync":true,"intervalMinutes":30,"notes":""}`)
 	require.NoError(t, err)
 	got, code := state()
 	require.NotEqualValues(t, "ready", got, "stale upstream status shown as ready")
