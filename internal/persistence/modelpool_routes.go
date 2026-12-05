@@ -185,18 +185,19 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 			id, token int64
 			model     string
 			auto      bool
+			retired   bool
 		}
 		previous := []identity{}
 		// Include retired channels: a channel that stopped qualifying on an
 		// earlier tick is already retired, and reading only live rows would drop
 		// its stored weight/prices on the next tick and rewrite them away.
-		rows, err = tx.QueryContext(ctx, `SELECT id,token_id,upstream_model,auto_managed FROM route_channels WHERE route_id=? ORDER BY id`, id)
+		rows, err = tx.QueryContext(ctx, `SELECT id,token_id,upstream_model,auto_managed,retired FROM route_channels WHERE route_id=? ORDER BY id`, id)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			var c identity
-			if err = rows.Scan(&c.id, &c.token, &c.model, &c.auto); err != nil {
+			if err = rows.Scan(&c.id, &c.token, &c.model, &c.auto, &c.retired); err != nil {
 				rows.Close()
 				return err
 			}
@@ -248,8 +249,15 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 		changed := false
 		for _, c := range previous {
 			if c.auto {
-				if !desired[c.id] {
+				live := desired[c.id]
+				// Only a real state transition bumps the route version. Without this
+				// check a route that keeps one retired channel rewrote its settings
+				// and incremented routes.version on every tick, so any operator edit
+				// collided with 409 within 15 seconds.
+				if live == c.retired {
 					changed = true
+				}
+				if !live {
 					// Preserve the operator's weight/price for a temporarily
 					// retired channel: the runtime already filters retired rows, so
 					// keeping the settings restores intent when the channel returns.
@@ -262,6 +270,7 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 				cfg.Channels = append(cfg.Channels, keep)
 			}
 		}
+		// Anything still desired is a channel that did not exist before.
 		if len(desired) > 0 {
 			changed = true
 		}

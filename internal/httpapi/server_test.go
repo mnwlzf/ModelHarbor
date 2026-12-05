@@ -114,6 +114,12 @@ func TestAdminAuthentication(t *testing.T) {
 
 func TestModelsUseTheSelectedAccountKey(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Account creation verifies the management credential identity first.
+		if r.URL.Path == "/api/v1/auth/me" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 11, "username": "owner", "status": "active"}})
+			return
+		}
 		if r.URL.Path != "/v1/models" {
 			t.Errorf("unexpected path %s", r.URL.Path)
 		}

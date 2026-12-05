@@ -580,10 +580,13 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 			w = recovery
 			kind, count = "recovery", 1
 		} else {
-			filter, filterArgs := endpointAllowedSQL("p.endpoint", endpoints)
+			// A probe recorded against another endpoint is not evidence for this one,
+			// but it must stay schedulable: the row is exactly what needs a fresh
+			// probe. Excluding it here parked the model forever after any site edit.
+			stale, staleArgs := endpointStaleSQL("p.endpoint", endpoints)
 			args := []any{token, now.Unix(), w.SealedKey}
-			args = append(args, filterArgs...)
-			rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND (p.next_at<=? OR p.credential<>?)`+filter+` ORDER BY p.tested_at,p.model,p.protocol`, args...)
+			args = append(args, staleArgs...)
+			rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND (p.next_at<=? OR p.credential<>?`+stale+`) ORDER BY p.tested_at,p.model,p.protocol`, args...)
 			if e != nil {
 				return w, false, e
 			}

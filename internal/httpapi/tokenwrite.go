@@ -239,10 +239,8 @@ func (s *Server) deleteAccountToken(w http.ResponseWriter, r *http.Request) {
 		s.tokenWriteError(w, err)
 		return
 	}
-	if err == nil {
-		synced = true
-	} else {
-		// The upstream no longer has this key; there is nothing left to sync.
+	if errors.Is(err, platform.ErrKeyGone) {
+		// Nothing left to delete upstream; the local removal is the whole job.
 		synced = true
 	}
 	if err = s.Store.DeleteAccountToken(r.Context(), id); err != nil {

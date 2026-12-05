@@ -156,6 +156,22 @@ func endpointAllowedSQL(column string, hashes []string) (string, []any) {
 	return " AND (" + column + "='' OR " + column + " IN (" + strings.Join(marks, ",") + "))", args
 }
 
+// endpointStaleSQL matches rows whose recorded endpoint is neither empty nor one
+// of the current hashes: such a row needs a fresh probe instead of being dropped
+// from scheduling.
+func endpointStaleSQL(column string, hashes []string) (string, []any) {
+	if len(hashes) == 0 {
+		return "", nil
+	}
+	marks := make([]string, len(hashes))
+	args := make([]any, len(hashes))
+	for i, h := range hashes {
+		marks[i] = "?"
+		args[i] = h
+	}
+	return " OR (" + column + "<>'' AND " + column + " NOT IN (" + strings.Join(marks, ",") + "))", args
+}
+
 func (s *Store) ProtocolSnapshot(ctx context.Context, token int64) (ProtocolSnapshot, error) {
 	return protocolSnapshot(ctx, s.DB, token)
 }

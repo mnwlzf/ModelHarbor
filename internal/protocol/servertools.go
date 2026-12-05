@@ -33,9 +33,17 @@ func PaidServerToolsAllowed() bool {
 	return false
 }
 
-// geminiPaidToolKeys are the camelCase siblings Gemini uses to declare a
-// provider-executed, per-use billed tool next to functionDeclarations.
-var geminiPaidToolKeys = []string{"googleSearch", "googleSearchRetrieval", "codeExecution", "urlContext"}
+// geminiPaidToolKeys are the siblings Gemini uses to declare a provider-executed,
+// per-use billed tool next to functionDeclarations. ProtoJSON accepts both the
+// camelCase and the snake_case spelling, so both must be gated; `retrieval` is the
+// legacy semantic-retriever entry and is billed the same way.
+var geminiPaidToolKeys = []string{
+	"googleSearch", "google_search",
+	"googleSearchRetrieval", "google_search_retrieval",
+	"codeExecution", "code_execution",
+	"urlContext", "url_context",
+	"retrieval",
+}
 
 // GeminiPaidToolKeys lists the provider-executed tool keys of one Gemini tool
 // object. A tool entry that mixes them with functionDeclarations is rejected:

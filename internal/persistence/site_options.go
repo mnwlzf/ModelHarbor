@@ -138,7 +138,7 @@ func (s *Store) UpdateSiteConfiguration(ctx context.Context, id int64, name, bas
 	}
 	if old != base || !sameEndpointOptions(oldOptions, string(raw)) {
 		tokenWhere := `token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`
-		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,fail_count=0,tested_at=0,status='pending' WHERE `+tokenWhere, id); e != nil {
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,fail_count=0,tested_at=0,status='pending',endpoint='' WHERE `+tokenWhere, id); e != nil {
 			return e
 		}
 		// Catalog availability belongs to the previous endpoint as well: force a

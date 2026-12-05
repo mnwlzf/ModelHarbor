@@ -314,10 +314,11 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
+	var site domain.Site
 	found := false
-	for _, site := range sites {
-		if site.ID == siteID {
-			found = true
+	for _, candidate := range sites {
+		if candidate.ID == siteID {
+			site, found = candidate, true
 			break
 		}
 	}
@@ -325,10 +326,34 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 		problem(w, 404, "site_not_found", "站点不存在")
 		return
 	}
+	// A Sub2API account created with a management credential must not split one
+	// upstream user across two local accounts: that would fork concurrency,
+	// cooldowns and billing. Verification is best effort (an unreachable upstream
+	// still allows creating the account), but a verified identity is enforced.
+	identity := int64(0)
+	if site.Platform == "sub2api" && in.AccessToken != "" {
+		if profile, verifyErr := platform.VerifySub2APISession(r.Context(), site, in.AccessToken); verifyErr == nil {
+			identity = profile.ID
+			bound, boundErr := s.Store.IdentityBoundElsewhere(r.Context(), siteID, identity, 0)
+			if boundErr != nil {
+				s.internal(w, boundErr)
+				return
+			}
+			if bound {
+				problem(w, 409, "session_identity_bound", "该上游用户已在同站点绑定其它账号，请复用原账号或先解除绑定")
+				return
+			}
+		}
+	}
 	id, e := s.Store.CreateAccount(r.Context(), domain.Account{SiteID: siteID, Name: in.Name, Enabled: true}, in.AccessToken)
 	if e != nil {
 		s.internal(w, e)
 		return
+	}
+	if identity > 0 {
+		if bindErr := s.Store.BindSessionIdentity(r.Context(), id, identity); bindErr != nil {
+			s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.account_identity_bind_failed", "account_id", id, "error_class", diagnostics.ErrorClass(bindErr))
+		}
 	}
 	write(w, 201, map[string]int64{"id": id})
 }

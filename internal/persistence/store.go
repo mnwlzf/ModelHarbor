@@ -637,9 +637,12 @@ func (s *Store) TokenOwner(ctx context.Context, id int64) (domain.Site, domain.A
 
 // TokenRouted reports whether a live route channel still depends on this key.
 // Retired channels and archived routes are history and do not block deletion.
+// TokenRouted reports whether a live *manual* route channel still depends on this
+// key. Auto-managed channels are system-owned: the delete flow disables the key and
+// reconciles the pool, so they must not block removal forever.
 func (s *Store) TokenRouted(ctx context.Context, id int64) (bool, error) {
 	var n int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.token_id=? AND rc.retired=0 AND r.deleted_at=''`, id).Scan(&n); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.token_id=? AND rc.retired=0 AND rc.auto_managed=0 AND r.deleted_at=''`, id).Scan(&n); err != nil {
 		return false, err
 	}
 	return n > 0, nil
@@ -652,10 +655,12 @@ func (s *Store) DeleteAccountToken(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback()
-	// Only live references block deletion. Retired rows are history and, once
-	// their route is archived too, they no longer hold the key in place.
+	// Only a live manual reference blocks deletion. Auto-managed channels are
+	// system-owned and get retired by the delete flow's reconcile pass; retired
+	// rows are history and, once their route is archived too, they no longer hold
+	// the key in place.
 	var routed int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.token_id=? AND rc.retired=0 AND r.deleted_at=''`, id).Scan(&routed); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.token_id=? AND rc.retired=0 AND rc.auto_managed=0 AND r.deleted_at=''`, id).Scan(&routed); err != nil {
 		return err
 	}
 	if routed > 0 {

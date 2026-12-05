@@ -432,7 +432,9 @@ func validateTools(p string, v any) error {
 			paid := GeminiPaidToolKeys(t)
 			decl, hasDecl := t["functionDeclarations"]
 			if hasDecl {
-				valid = len(paid) == 0
+				// Declarations must be the only key in the entry: any extra field
+				// (paid tool, retrieval, ...) would ride along ungated.
+				valid = len(paid) == 0 && len(t) == 1
 				decls, ok := items(decl)
 				valid = valid && ok
 				for _, v := range decls {

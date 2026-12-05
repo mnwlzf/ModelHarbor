@@ -1004,7 +1004,7 @@ func textCostOnly(raw []byte) bool {
 						// Allowing both in one entry hid the paid tool behind the
 						// function declarations.
 						if obj["functionDeclarations"] != nil {
-							if len(protocolpkg.GeminiPaidToolKeys(obj)) > 0 {
+							if len(protocolpkg.GeminiPaidToolKeys(obj)) > 0 || len(obj) != 1 {
 								return false
 							}
 							continue

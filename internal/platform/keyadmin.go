@@ -191,7 +191,13 @@ func sub2apiKeyRequest(ctx context.Context, site domain.Site, access, method, pa
 		return nil, ErrManagementUnauthorized
 	case http.StatusNoContent:
 		return nil, nil
-	case http.StatusNotFound, http.StatusConflict:
+	case http.StatusNotFound:
+		// The key no longer exists upstream, whatever call we made: a GET identity
+		// check or a PATCH must not look like a transport failure, otherwise a key
+		// deleted on the upstream side can never be removed locally.
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64*1024))
+		return nil, ErrKeyGone
+	case http.StatusConflict:
 		if method == http.MethodDelete {
 			_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64*1024))
 			return nil, ErrKeyGone

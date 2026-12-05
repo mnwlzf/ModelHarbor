@@ -20,8 +20,11 @@ func identityUpstream(t *testing.T) *httptest.Server {
 			return
 		}
 		id := 7
-		if credential == "other-user-secret" {
+		switch credential {
+		case "other-user-secret":
 			id = 8
+		case "second-management":
+			id = 9
 		}
 		var data any
 		switch r.URL.Path {

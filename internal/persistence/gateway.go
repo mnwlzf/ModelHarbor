@@ -561,9 +561,15 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 }
 
 // poolProtocolReadyTx is PoolProtocolReady evaluated inside an open transaction.
-func poolProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, protocol, endpoint string, now time.Time) (bool, error) {
+// It accepts every endpoint hash the site currently exposes: a site with custom
+// apiEndpoints probes those URLs, so matching only the primary base URL made every
+// attempt look stale and failed 100% of requests on such sites.
+func poolProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, protocol string, endpoints []string, now time.Time) (bool, error) {
+	filter, filterArgs := endpointAllowedSQL("x.endpoint", endpoints)
+	args := []any{token, model, protocol, now.Unix()}
+	args = append(args, filterArgs...)
 	var count int
-	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND (x.endpoint='' OR x.endpoint=?) AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`, endpoint, token, model, protocol, now.Unix()).Scan(&count)
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`+filter, args...).Scan(&count)
 	return count > 0, err
 }
 
@@ -578,7 +584,11 @@ func modelProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, c
 		return false, err
 	}
 	if client == upstream {
-		ready, err := poolProtocolReadyTx(ctx, tx, token, model, upstream, snapshot.Endpoint, now)
+		endpoints, hashErr := protocolEndpointHashes(ctx, tx, token)
+		if hashErr != nil {
+			return false, hashErr
+		}
+		ready, err := poolProtocolReadyTx(ctx, tx, token, model, upstream, endpoints, now)
 		if err != nil || ready {
 			return ready, err
 		}
