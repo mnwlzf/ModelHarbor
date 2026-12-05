@@ -1,0 +1,14 @@
+name: 健康检查返回 200
+project: modelharbor
+suite: smoke
+layer: api
+tags: [smoke, fast]
+vars:
+  base: http://127.0.0.1:18080
+steps:
+  - http.request:
+      url: ${base}/healthz
+      timeout_ms: 3000
+    expect:
+      - path: $.status
+        equals: 200

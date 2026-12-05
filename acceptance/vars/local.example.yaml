@@ -1,0 +1,6 @@
+# 验收变量模板：只放变量名与示例值，**不要**写真实管理员令牌或上游 Key。
+# 用法：da run acceptance/cases --vars-file acceptance/vars/local.example.yaml ...
+# 真实值请用 --var adminToken=... 或 ${env:...} 传入。
+base: http://127.0.0.1:18080
+dbPath: data/modelharbor.db
+adminToken: replace-with-admin-token

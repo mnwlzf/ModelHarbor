@@ -1,0 +1,25 @@
+name: 本地库含路由与探测表且不存在没有通道行的托管路由
+project: modelharbor
+suite: route
+layer: db
+tags: [smoke, fast]
+vars:
+  dbPath: data/modelharbor.db
+steps:
+  - db.query:
+      url: sqlite:${dbPath}
+      sql: >-
+        SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table'
+        AND name IN ('routes','route_channels','model_pool_probes','token_models')
+    expect:
+      - path: $.rows[0].n
+        equals: 4
+  # 托管路由只会因为有来源才被创建，通道行退休后也保留；没有通道行说明数据被破坏。
+  - db.query:
+      url: sqlite:${dbPath}
+      sql: >-
+        SELECT COUNT(*) AS n FROM routes r WHERE r.managed=1 AND r.deleted_at=''
+        AND NOT EXISTS (SELECT 1 FROM route_channels c WHERE c.route_id=r.id)
+    expect:
+      - path: $.rows[0].n
+        equals: 0

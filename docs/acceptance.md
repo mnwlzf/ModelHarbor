@@ -45,15 +45,16 @@ acceptance/
 
 ```powershell
 # 1) 提交前门槛：用例必须合法，退出码 0
-.\bin\da.exe lint acceptance\cases
+#    用例只用 --var 注入 ${adminToken}；门槛不读真实令牌，给占位值即可
+.\bin\da.exe lint acceptance\cases --var adminToken=unused
 
-# 2) 隔离实例上跑（不要打正在使用的 18080）
-.\bin\da.exe run acceptance\cases --var base=http://127.0.0.1:18082 `
-  --var adminToken=$env:MH_ADMIN_TOKEN --var gatewayKey=$env:MH_GATEWAY_KEY `
-  --record acceptance\evidence\20261205-2200
+# 2) 实例上跑（只读用例可打正在使用的 18080；破坏性用例必须换成 18082 隔离实例）
+.\bin\da.exe run acceptance\cases --layer api --layer db `
+  --var adminToken=(Get-Content .\data\admin.token -Raw).Trim() `
+  --record acceptance\evidence\20261205-2315
 
 # 3) 生成离线报告
-.\bin\da.exe report acceptance\evidence\20261205-2200 -o acceptance\evidence\20261205-2200\report.html
+.\bin\da.exe report acceptance\evidence\20261205-2315 -o acceptance\evidence\20261205-2315\report.html
 ```
 
 - 判定只看退出码：`0` 通过、`1` 断言失败、`2` 用法错误、`3` 用例非法、`4` 环境错误（服务没起来/端口不对）、`5` 超时。**只有 0 算验收通过**；`4` 必须修环境后重跑，不能改断言绕过。
@@ -80,6 +81,8 @@ acceptance/
 5. **变量与密钥。** 地址、令牌、Key 一律走 `--var` 或 `${env:NAME}`；`${env:…}` 的取值会在输出与 bundle 中脱敏，但**任何真实上游 Key 都不得写进用例仓库**。`vars/` 只放变量名和示例值。
 6. **数据隔离。** `destructive`/`restart` 用例只跑在独立实例：`MODELHARBOR_DATA_DIR=.tmp\acceptance-<date>`、`MODELHARBOR_ADDRESS=127.0.0.1:18082`、独立 `MODELHARBOR_ADMIN_TOKEN`。禁止对正在使用的 18080 实例做破坏性验收。
 7. **并行与观察者。** 默认串行；只有彼此不共享数据的用例才用 `--jobs N`。需要“接口调完、日志里真有一行”这类跨层证据时用 `observe: log.file`，把日志增量作为一步的 `observed.<name>` 再断言。
+8. **“不存在违反项”用 `exists: false` 表达。** `da` 的 JSONPath 过滤器无匹配时报 `<missing>`，`equals: []` 会失败；因此“没有任何模型满足坏条件”写成 `path: "$.body.models[?(@.readySources > @.holderSources)]"` + `exists: false`。断言器只有 `equals`/`not_equals`/`contains`/`exists` 四种，没有比较或循环，跨元素的数值比较要么写成 SQL，要么写成过滤器存在性。
+9. **变量必须在 `vars:` 或 `--var` 里声明。** 只由 `--var` 注入的令牌（如 `adminToken`）在 `da lint` 时也要给一个占位值，否则 lint 报“undefined variable”并以 3 退出；这不是用例错误。
 
 ## 5. 必须覆盖的验收矩阵
 
@@ -105,11 +108,11 @@ acceptance/
 - 没跑就不得勾选；`da lint` 通过不等于验收通过；用例全绿但数据来自模拟上游时，结论必须写明“模拟”。
 - 验收报告统一写进 `docs/reports/`，标题带日期，正文给出：固定版本（`modelharbor` 二进制 + `da` 版本）、实例地址与数据目录、运行命令、退出码、失败 bundle 相对路径、未覆盖项。
 
-## 7. 落地步骤（未完成）
+## 7. 落地步骤
 
-- [ ] ACC-01 安装并固定 `da` v0.2.3，Windows 校验 `SHA256SUMS`；`scripts/acceptance/install-da.ps1` 负责下载、校验、落到 `bin/`。
-- [ ] ACC-02 建立 `acceptance/cases` 骨架与证据目录约定；把现有 smoke（`/healthz`、登录、模型池分页/搜索、详情不含此模型分组）转成首批用例；`da lint` 纳入提交前检查。
+- [x] ACC-01 安装并固定 `da` v0.2.3，Windows 校验 `SHA256SUMS`；`scripts/acceptance/install-da.ps1` 负责下载、校验、落到 `bin/`（`-Proxy` 支持受限网络，已实测 `05277d98…` 校验一致、`da --version` 为 `da 0.2.3`）。
+- [x] ACC-02 建立 `acceptance/cases` 骨架与证据目录约定，首批 api/db 用例通过（`health`、`admin-auth`、`model-pools`、`db/schema`，4 例 7 步，退出码 0）；`da lint acceptance\cases --var adminToken=unused` 为 0 错误，纳入提交前检查。`web` 层用例尚未建立。
 - [ ] ACC-03 把 POOL-UI-01、UI-06、KEY-06 的检查项写成可执行用例，替换纯人工点击清单。
 - [ ] ACC-04 CI：`da lint` + 无浏览器、无真实上游的 `api`/`db` 子集；`live`、`slow`、`restart` 标签仅手动触发。
 
-在 ACC-02 完成前，本轮验收仍按清单既有的人工实测方式执行，但新写的实测报告应开始按本文第 6 节格式记录版本、命令与证据路径。
+ACC-02 已落地后，新写的实测报告按本文第 6 节格式记录版本、命令与证据路径；`web` 层与 CI 仍未接入，浏览器点击验收继续由人工执行。

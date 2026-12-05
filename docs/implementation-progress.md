@@ -7,7 +7,14 @@
 - 用户要求先把 [do-anything](https://github.com/LnYo-Cly/do-anything) 纳入项目验收规范。新增[验收规范](acceptance.md)：执行器 `da`、固定 v0.2.3、Windows 校验 `SHA256SUMS`、`acceptance/cases` 与不入库的证据目录、退出码 0～5 的判定（只有 0 通过）、`project/suite/layer/tags` 分层、`http.request`/`cli.run`/`db.query`/`browser.*`/`observe: log.file` 的用途边界、只读复核落库、重启类验收由外部脚本启停、`--var`/`${env:…}` 脱敏与 18082 隔离实例要求。
 - 规范同时写明工具边界：`da` 从不启停被测服务；`browser.*` 需要本机已装 Chrome/Chromium 且从不下载浏览器；模拟用例通过不等于真实上游验收，POOL-LIVE-01、POOL-UI-01、UI-06、LOG-34、SYNC-05 等仍按原状态保留。
 - 清单新增 2026-12-05 小节与 ACC-01～04（安装固定版本、用例骨架与 smoke、把 POOL-UI-01/UI-06/KEY-06 写成可执行用例、CI 接 lint 与无上游子集），全部为 `[ ]`；README 与清单“当前阶段”已链接该规范。
-- 本轮**未安装 `da`、未写用例、未接 CI、未改任何验收结论**；下一轮按 ACC-01 → ACC-02 顺序落地。规范中的版本、资产名与校验和取自该仓库 2026-12-05 的 v0.2.3 发布（`SHA256SUMS` 随发布提供），实际安装时以发布页为准。
+- 该轮**未安装 `da`、未写用例、未接 CI、未改任何验收结论**（随后 ACC-01/ACC-02 已落地，见下条）。规范中的版本、资产名与校验和取自该仓库 2026-12-05 的 v0.2.3 发布（`SHA256SUMS` 随发布提供），实际安装时以发布页为准。
+
+## 2026-12-05 · do-anything 落地 ACC-01 / ACC-02
+
+- 用户提供本机代理 `127.0.0.1:10809` 后完成安装：`scripts/acceptance/install-da.ps1` 下载 `da-v0.2.3-x86_64-pc-windows-msvc.zip`，按发布 `SHA256SUMS` 校验 `05277d981d9be85c5e4162352c5dd0da23993d029ed8f0982b349f75206eb62e` 后落到 `bin/da.exe`（`bin/` 已忽略），`da --version` 为 `da 0.2.3`；脚本幂等（已安装同版本直接返回），`-Force -Proxy` 重装路径也验证通过。
+- 新增 `acceptance/` 用例骨架与说明：`cases/api/health.yaml`（`/healthz` 200）、`cases/api/admin-auth.yaml`（无令牌 401、有效令牌 200 且分页默认 `page=1&pageSize=20`、`models`/`sources` 存在）、`cases/api/model-pools.yaml`（`pageSize=50` 生效、`pageSize=51` 返回 `invalid_page`、`readySources > holderSources` 的模型必须不存在）、`cases/db/schema.yaml`（路由/通道/探测/目录表齐全、托管路由不存在没有通道行的记录）、`vars/local.example.yaml`（只放变量名与示例值）。
+- 用例写成时的三点实测结论已回写规范第 4 节：`da` 对 JSONPath 过滤器无匹配报 `<missing>`，所以“不存在违反项”要用 `exists: false` 而不是 `equals: []`；断言器只有 `equals`/`not_equals`/`contains`/`exists`；只由 `--var` 注入的 `adminToken` 在 `da lint` 时也要给占位值（`--var adminToken=unused`），否则 lint 以 3 退出。
+- 验证：`da lint acceptance\cases --var adminToken=unused` → 0 错误；对运行中的 `127.0.0.1:18080` 只读执行 `--layer api --layer db` → 4 例 7 步全通过、退出码 0；`--record` + `da report` 生成 384 KB 离线报告；把令牌换成错值时同一用例 5 条断言全红（证明断言不是空转）。本轮未测 `web` 层（需本机 Chrome），未接 CI，未改任何既有验收结论。
 
 ## 2026-12-05 · 模型池「Key 可用」分母口径
 

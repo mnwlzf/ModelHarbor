@@ -1,0 +1,29 @@
+name: 管理接口拒绝无令牌并接受有效令牌
+project: modelharbor
+suite: smoke
+layer: api
+tags: [smoke, fast]
+vars:
+  base: http://127.0.0.1:18080
+steps:
+  # 没有令牌时必须 401，不能落到任何默认身份。
+  - http.request:
+      url: ${base}/api/v1/admin/model-pools
+    expect:
+      - path: $.status
+        equals: 401
+  - http.request:
+      url: ${base}/api/v1/admin/model-pools
+      headers:
+        Authorization: Bearer ${adminToken}
+    expect:
+      - path: $.status
+        equals: 200
+      - path: $.body.page
+        equals: 1
+      - path: $.body.pageSize
+        equals: 20
+      - path: $.body.models
+        exists: true
+      - path: $.body.sources
+        exists: true

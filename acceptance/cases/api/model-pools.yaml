@@ -1,0 +1,30 @@
+name: 模型池分页边界与“可用数不超过含模型 Key 数”不变式
+project: modelharbor
+suite: pool
+layer: api
+tags: [smoke, fast]
+vars:
+  base: http://127.0.0.1:18080
+steps:
+  - http.request:
+      url: ${base}/api/v1/admin/model-pools?page=1&pageSize=50
+      headers:
+        Authorization: Bearer ${adminToken}
+    expect:
+      - path: $.status
+        equals: 200
+      - path: $.body.pageSize
+        equals: 50
+      # 分母是“含此模型的 Key”，分子不可能比它大；破坏这条就说明计数口径被改坏了。
+      # 过滤器无匹配时 da 报 <missing>，所以用 exists:false 表达“不存在违反者”。
+      - path: "$.body.models[?(@.readySources > @.holderSources)]"
+        exists: false
+  - http.request:
+      url: ${base}/api/v1/admin/model-pools?pageSize=51
+      headers:
+        Authorization: Bearer ${adminToken}
+    expect:
+      - path: $.status
+        equals: 400
+      - path: $.body.error.code
+        equals: invalid_page

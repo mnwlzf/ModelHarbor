@@ -24,7 +24,7 @@
 
 当前交付范围：个人/小团队、Sub2API余额消耗型上游、多站点/多账号/多Key、探测生成的自动模型池与渠道调度、下游Key动态筛选分发、Chat Completions / Messages / Responses、Docker与Windows桌面端。不提供人工创建路由；历史人工入口停用并按自动池规则接管。已有Gemini文本/函数工具入口保留，真实Gemini原生能力单列后续。New API、One API及订阅执行线不在当前计划，不占排期、工期或发布门槛。日志按近似增量覆盖和一天必要字段缓存验收，费用必须精确ID关联。
 
-验收执行层（2026-12-05）：执行器选定 [do-anything](https://github.com/LnYo-Cly/do-anything)（`da`，YAML 用例 + 退出码 + 失败 bundle），规范见[验收规范](acceptance.md)。工具尚未安装、用例与 CI 尚未落地（ACC-01～04），在此之前验收仍按本文既有的人工实测方式执行，不得把“写了规范”当成验收通过。
+验收执行层（2026-12-05）：执行器选定 [do-anything](https://github.com/LnYo-Cly/do-anything)（`da`，YAML 用例 + 退出码 + 失败 bundle），规范见[验收规范](acceptance.md)。`da 0.2.3` 已固定在 `bin/`，首批 api/db 用例已在运行实例上只读通过（ACC-02）；`web` 层用例、CI 与浏览器点击验收仍待 ACC-03/ACC-04，在此之前浏览器验收仍按本文既有的人工实测方式执行，不得把“写了规范”或“接口用例全绿”当成整体验收通过。
 
 上游计费范围（2026-12-03已确认）：**只开发余额按调用消耗型 Key**。Sub2API 类型按 Key 的 group.subscription_type 判断；订阅 Key 排除，同账号中的余额 Key 可继续使用。既有New API人工确认入口仅保留兼容，不纳入当前开发/验收。不开发套餐、周期额度/重置、临期优先、订阅摊销或混合计费。该预留不等于已支持订阅，订阅功能不作为首发待完成任务。
 
@@ -416,10 +416,10 @@ LOG-01～06是通用采集内核；Sub2API补账已有11条真实精确回填。
 ## 2026-12-05 验收执行规范（do-anything）
 
 - 用户要求将 [do-anything](https://github.com/LnYo-Cly/do-anything) 纳入项目验收规范。规范已写入[验收规范](acceptance.md)：固定 `da` v0.2.3、Windows 校验 `SHA256SUMS`、`acceptance/cases` 目录与证据不入库、退出码 0 才通过、用例分层与标签、只读 `db.query` 复核、重启类验收由外部脚本启停、变量脱敏与隔离实例（18082）要求。
-- 下列任务均为 `[ ]`：本轮只落规范与选型，未安装工具、未写用例、未接 CI，不得据此勾选任何既有验收项。
-- [ ] ACC-01 安装并固定 `da` v0.2.3（Windows 校验 `SHA256SUMS`，落到 `bin/`），提供 `scripts/acceptance/install-da.ps1` 供复现。
-- [ ] ACC-02 建立 `acceptance/cases` 骨架；把 smoke（`/healthz`、登录、模型池分页/搜索、详情“不含此模型”分组）转成首批用例；`da lint` 纳入提交前检查。
+- 本轮已落地 ACC-01、ACC-02：`da 0.2.3` 装到 `bin/`（校验 `05277d98…`），首批 api/db 用例对运行中的 `127.0.0.1:18080` 只读执行 4 例 7 步全通过（退出码 0），`da lint acceptance\cases --var adminToken=unused` 0 错误；`web` 层、CI 与浏览器点击验收仍未接入。
+- [x] ACC-01 安装并固定 `da` v0.2.3（Windows 校验 `SHA256SUMS`，落到 `bin/`），提供 `scripts/acceptance/install-da.ps1` 供复现。证据：脚本幂等与 `-Force -Proxy http://127.0.0.1:10809` 重装均校验通过，`da --version` 输出 `da 0.2.3`。
+- [x] ACC-02 建立 `acceptance/cases` 骨架；首批用例为 `api/health`、`api/admin-auth`、`api/model-pools`、`db/schema`（`/healthz`、管理鉴权 401/200、分页上限与非法分页、`readySources ≤ holderSources`、托管路由必有通道行）；`da lint` 纳入提交前检查。证据：4 例 7 步全通过，`--record` + `da report` 生成 384 KB 报告；错令牌用例可红（5 条断言失败）。模型池详情“不含此模型”分组与浏览器点击仍属 ACC-03。
 - [ ] ACC-03 把 POOL-UI-01、UI-06、KEY-06 的检查项写成可执行用例，替换纯人工点击清单。
 - [ ] ACC-04 CI 接入 `da lint` 与无浏览器、无真实上游的 `api`/`db` 子集；`live`/`slow`/`restart` 仅手动触发。
-- 验收矩阵与任务对应关系见[验收规范](acceptance.md)第 5 节；规范本身不改变 POOL-LIVE-01、POOL-UI-01、UI-06、LOG-34、SYNC-05 等待验收状态。
+- 验收矩阵与任务对应关系见[验收规范](acceptance.md)第 5 节；规范与首批用例不改变 POOL-LIVE-01、POOL-UI-01、UI-06、LOG-34、SYNC-05 等待验收状态。
 
