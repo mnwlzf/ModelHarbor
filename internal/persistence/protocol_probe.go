@@ -482,6 +482,9 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 			// reasoning_tools works, so it must neither overwrite the stored
 			// verdict nor advance tested_at (which would push the follow-up
 			// behind the half-life re-check and leave the chain unfinished).
+			if err = s.recordProbeOutcome(ctx, tx, w, status, code, "", observationUsage(observations), observationPool(observations), now); err != nil {
+				return err
+			}
 			return tx.Commit()
 		}
 	}
@@ -521,7 +524,26 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 			return err
 		}
 	}
+	if err = s.recordProbeOutcome(ctx, tx, w, status, code, "", observationUsage(observations), observationPool(observations), now); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+// observationUsage / observationPool read the optional observation argument of
+// the commit functions without repeating the nil check in every branch.
+func observationUsage(obs []domain.ProtocolProbeObservation) domain.Usage {
+	if len(obs) == 0 {
+		return domain.Usage{}
+	}
+	return obs[0].Usage
+}
+
+func observationPool(obs []domain.ProtocolProbeObservation) domain.PoolObservation {
+	if len(obs) == 0 {
+		return domain.PoolObservation{}
+	}
+	return obs[0].PoolObservation
 }
 
 // transientProbeFailure lists failures that do not disprove the capability: a

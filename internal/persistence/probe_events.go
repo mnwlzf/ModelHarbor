@@ -139,15 +139,37 @@ func (s *Store) migrateProbeEvents() error {
 	})
 }
 
+// probeExecer is the subset of *sql.DB / *sql.Tx an event write needs. The
+// scheduler writes its event inside the same transaction as the evidence it
+// describes, so a crash can never leave a probe row without its trace or a
+// trace for a probe that was rolled back.
+type probeExecer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+const insertProbeEventSQL = `INSERT INTO model_pool_probe_events(site_id,account_id,token_id,model,upstream_protocol,client_protocol,feature,tier,started_at,finished_at,status,http_status,error_code,failure_class,duration_ms,request_bytes,response_bytes,state_before,state_after,detail,visit_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+
 // RecordProbeEvent stores one probe attempt and returns its row id, which the
 // scheduler keeps as model_pool_probes.last_event_id.
 func (s *Store) RecordProbeEvent(ctx context.Context, ev ProbeEvent) (int64, error) {
-	res, err := s.DB.ExecContext(ctx, `INSERT INTO model_pool_probe_events(site_id,account_id,token_id,model,upstream_protocol,client_protocol,feature,tier,started_at,finished_at,status,http_status,error_code,failure_class,duration_ms,request_bytes,response_bytes,state_before,state_after,detail,visit_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	return recordProbeEvent(ctx, s.DB, ev)
+}
+
+func recordProbeEvent(ctx context.Context, db probeExecer, ev ProbeEvent) (int64, error) {
+	res, err := db.ExecContext(ctx, insertProbeEventSQL,
 		ev.SiteID, ev.AccountID, ev.TokenID, ev.Model, ev.UpstreamProtocol, ev.ClientProtocol, ev.Feature, ev.Tier, ev.StartedAt, ev.FinishedAt, ev.Status, ev.HTTPStatus, ev.ErrorCode, ev.FailureClass, ev.DurationMS, ev.RequestBytes, ev.ResponseBytes, ev.StateBefore, ev.StateAfter, clampProbeDetail(ev.Detail), ev.VisitID)
 	if err != nil {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// tokenScope resolves the site and account a token belongs to. The history
+// tables denormalize both ids because the timeline is read by site/account and a
+// later deletion must not change what the operator already saw.
+func tokenScope(ctx context.Context, db queryRower, token int64) (siteID, accountID int64, err error) {
+	err = db.QueryRowContext(ctx, `SELECT s.id,a.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&siteID, &accountID)
+	return siteID, accountID, err
 }
 
 // clampProbeDetail bounds the JSON summary without breaking UTF-8. A probe that
