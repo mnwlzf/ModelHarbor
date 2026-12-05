@@ -1,0 +1,46 @@
+name: 窄屏下侧栏折叠且模型池仍可读
+project: modelharbor
+suite: web
+layer: web
+tags: [web, slow]
+vars:
+  base: http://127.0.0.1:18082
+steps:
+  - browser.open:
+      url: ${base}/
+      width: 390
+      height: 844
+      locale: zh-CN
+      timezone: Asia/Shanghai
+  - browser.wait:
+      text: 欢迎回来
+  - browser.type:
+      css: "input[type='password']"
+      value: ${adminToken}
+  - browser.click:
+      text: 进入控制台
+  - browser.wait:
+      role: heading
+      name: 运行概览
+      timeout_ms: 10000
+  # antd Sider 的 lg 断点：390px 宽时必须折叠，否则内容区被挤到不可用。
+  - browser.wait:
+      css: ".ant-layout-sider-collapsed"
+      timeout_ms: 10000
+  # 折叠后菜单只剩图标，从概览页的向导行进入模型池（同一页面内导航，不改视口）。
+  - browser.click:
+      text: 查看自动模型池
+  - browser.wait:
+      role: heading
+      name: 模型池与路由
+      timeout_ms: 10000
+  - browser.read:
+      css: ".model-pool-ready-note"
+      nth: 0
+      timeout_ms: 10000
+    expect:
+      - path: $.text
+        equals: （仅统计目录含此模型的 Key）
+  # 卡片网格仍然渲染（横向不重叠由人工视觉验收补充，浏览器步骤读不到布局尺寸）。
+  - browser.wait:
+      css: ".model-pool-card-grid"

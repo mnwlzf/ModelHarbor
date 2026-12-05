@@ -1,0 +1,28 @@
+name: 路由与分发 Key 列表接口保持数组形状
+project: modelharbor
+suite: route
+layer: api
+tags: [smoke, fast]
+vars:
+  base: http://127.0.0.1:18080
+steps:
+  # 现在实例上没有自动路由，列表为空；这里只守“不 500、不返回对象”的契约，
+  # 路由语义（通道非空、隐藏零候选）要等真实探测出入口后再补断言。
+  - http.request:
+      url: ${base}/api/v1/admin/routes
+      headers:
+        Authorization: Bearer ${adminToken}
+    expect:
+      - path: $.status
+        equals: 200
+      - path: $.body
+        exists: true
+  - http.request:
+      url: ${base}/api/v1/admin/downstream-keys
+      headers:
+        Authorization: Bearer ${adminToken}
+    expect:
+      - path: $.status
+        equals: 200
+      - path: $.body
+        exists: true

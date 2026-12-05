@@ -1,0 +1,44 @@
+name: 搜索无结果时显示空状态
+project: modelharbor
+suite: web
+layer: web
+tags: [web, slow]
+vars:
+  base: http://127.0.0.1:18082
+steps:
+  - browser.open:
+      url: ${base}/
+      locale: zh-CN
+      timezone: Asia/Shanghai
+  - browser.wait:
+      text: 欢迎回来
+  - browser.type:
+      css: "input[type='password']"
+      value: ${adminToken}
+  - browser.click:
+      text: 进入控制台
+  - browser.wait:
+      role: heading
+      name: 运行概览
+      timeout_ms: 10000
+  - browser.click:
+      text: 模型池与路由
+  - browser.wait:
+      role: heading
+      name: 模型池与路由
+      timeout_ms: 10000
+  # 搜一个必然不存在的名字：空状态必须说明“没有匹配”，不能显示成“尚无目录”。
+  - browser.type:
+      css: "input[placeholder='搜索模型名称']"
+      value: zzz-acceptance-not-a-model
+  - browser.press:
+      key: Enter
+  - browser.wait:
+      text: 没有匹配的模型
+      timeout_ms: 10000
+  - browser.read:
+      css: ".ant-empty-description"
+      nth: 0
+    expect:
+      - path: $.text
+        equals: 没有匹配的模型

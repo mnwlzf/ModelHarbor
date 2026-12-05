@@ -416,11 +416,13 @@ LOG-01～06是通用采集内核；Sub2API补账已有11条真实精确回填。
 ## 2026-12-05 验收执行规范（do-anything）
 
 - 用户要求将 [do-anything](https://github.com/LnYo-Cly/do-anything) 纳入项目验收规范。规范已写入[验收规范](acceptance.md)：固定 `da` v0.2.3、Windows 校验 `SHA256SUMS`、`acceptance/cases` 目录与证据不入库、退出码 0 才通过、用例分层与标签、只读 `db.query` 复核、重启类验收由外部脚本启停、变量脱敏与隔离实例（18082）要求。
-- 本轮已落地 ACC-01、ACC-02、ACC-03a：`da 0.2.3` 装到 `bin/`（校验 `05277d98…`），`api`/`db` 用例对运行中的 `127.0.0.1:18080` 只读执行，`web` 用例对 18082 数据副本执行，6 例 30 步全通过（退出码 0），`da lint acceptance\cases --var adminToken=unused` 0 错误；本机无 Chrome，`da` 自动落到 Edge。ACC-03b（抽屉/窄屏/空态）、ACC-04（CI）未接入，浏览器其余路径仍按人工验收。
+- 本轮已落地 ACC-01、ACC-02、ACC-03a/03b/03d：`da 0.2.3` 装到 `bin/`（校验 `05277d98…`），12 个用例（api 7 / db 1 / web 4）对 18082 数据副本执行 59 步全通过（退出码 0），`da lint acceptance\cases --var adminToken=unused` 0 错误，`scripts/acceptance/run.ps1` 一条命令跑完整轮；本机无 Chrome，`da` 自动落到 Edge。ACC-03c（抽屉草稿/加载错误态）、ACC-04（CI）未接入，其余浏览器路径仍按人工验收。
 - [x] ACC-01 安装并固定 `da` v0.2.3（Windows 校验 `SHA256SUMS`，落到 `bin/`），提供 `scripts/acceptance/install-da.ps1` 供复现。证据：脚本幂等与 `-Force -Proxy http://127.0.0.1:10809` 重装均校验通过，`da --version` 输出 `da 0.2.3`。
 - [x] ACC-02 建立 `acceptance/cases` 骨架；首批用例为 `api/health`、`api/admin-auth`、`api/model-pools`、`db/schema`（`/healthz`、管理鉴权 401/200、分页上限与非法分页、`readySources ≤ holderSources`、托管路由必有通道行）；`da lint` 纳入提交前检查。证据：4 例 7 步全通过，`--record` + `da report` 生成 384 KB 报告；错令牌用例可红（5 条断言失败）。模型池详情“不含此模型”分组与浏览器点击仍属 ACC-03。
 - [x] ACC-03a 浏览器用例落地：`web/login`（登录 → 运行概览 → 退出）与 `web/model-pool-cards`（卡片分母说明、`Key 可用` 文本、详情“N 把 Key 含此模型 · 另有 M 把不含，不计入可用统计”、不含此模型的排除卡片）在 18082 数据副本上通过；`scripts/acceptance/start-isolated.ps1` 负责起停隔离实例。证据：6 例 30 步全绿、退出码 0、报告 772 KB；反证：把分母说明改成“（全部 Key）”后同一用例立即红。
-- [ ] ACC-03b 浏览器用例仍缺：调度抽屉草稿冲突提示、窄屏单列、加载/空/错误态，以及 POOL-UI-01 的完整点击路径；这些继续按人工验收，不得用已通过的两条用例替代。
+- [x] ACC-03b 窄屏与空状态用例：`web/narrow`（390px → 侧栏折叠 → 经概览向导进入模型池 → 分母说明仍正确）、`web/empty-state`（搜索不存在模型 → “没有匹配的模型”）；另补 `api/status`、`api/gateway-auth`（三个网关入口 401 `invalid_api_key` 且不触上游）、`api/consumption`（形状 + `invalid_range`）、`api/routes-keys`（数组契约）。证据：12 例 59 步全绿、退出码 0、报告 1.2 MB / 4 张截图。横向重叠等布局细节仍属人工视觉验收。
+- [ ] ACC-03c 浏览器用例仍缺：调度抽屉草稿冲突提示、加载/错误态、POOL-UI-01 完整点击路径（需要真实自动入口），继续人工验收。
+- [x] ACC-03d 一键验收入口：`scripts/acceptance/run.ps1` 串起 lint → 18082 副本 → 用例 → 报告 → 停实例，退出码即判定；`-Layer api,db -SkipIsolated` 只跑只读层。实测 12 例 59 步、退出码 0。
 - [ ] ACC-04 CI 接入 `da lint` 与无浏览器、无真实上游的 `api`/`db` 子集；`live`/`slow`/`restart` 仅手动触发。
 - 验收矩阵与任务对应关系见[验收规范](acceptance.md)第 5 节；规范与首批用例不改变 POOL-LIVE-01、POOL-UI-01、UI-06、LOG-34、SYNC-05 等待验收状态。
 

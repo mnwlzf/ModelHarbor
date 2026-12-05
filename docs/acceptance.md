@@ -41,7 +41,14 @@ acceptance/
 ```
 
 - 用例入库；**证据不入库**。证据写到 `acceptance/evidence/<yyyyMMdd-HHmmss>/` 或 `.tmp/acceptance-<date>/`，随报告引用，不提交。
-- 标准命令序列：
+- **一条命令跑完整轮**（lint → 起 18082 副本 → 跑用例 → 出报告 → 停实例，退出码即判定）：
+
+```powershell
+.\scripts\acceptance\run.ps1                 # 全部 12 个用例
+.\scripts\acceptance\run.ps1 -Layer api,db   # 只跑只读接口/数据库用例（可 -SkipIsolated）
+```
+
+- 需要拆开手工执行时：
 
 ```powershell
 # 1) 提交前门槛：用例必须合法，退出码 0
@@ -58,8 +65,9 @@ acceptance/
 .\bin\da.exe run acceptance\cases --layer web `
   --var adminToken=(Get-Content .\data\admin.token -Raw).Trim()
 
-# 2c) 三层一起跑（api/db 打 18080，web 打 18082）
+# 2c) 全部用例打新构建（验收刚拉取的代码时用这组变量）
 .\bin\da.exe run acceptance\cases --var adminToken=(Get-Content .\data\admin.token -Raw).Trim() `
+  --var base=http://127.0.0.1:18082 --var dbPath=.tmp/acceptance-data/modelharbor.db `
   --record acceptance\evidence\20261205-2350
 
 # 3) 生成离线报告
@@ -114,7 +122,24 @@ acceptance/
 | 前端关键路径 | web | 登录、模型池卡片与详情、调度抽屉草稿提示、窄屏单列、加载/空/错误态 | UI-06、POOL-UI-01 |
 | 交付与运行 | cli | `/healthz` 200、二进制冷启动、数据目录权限、旧库升级 | OPS-04、DEPLOY-ARM-ACCEPT-02 |
 
-已写好的用例覆盖：`api/health`、`api/admin-auth`、`api/model-pools`、`db/schema`、`web/login`、`web/model-pool-cards`（登录、模型卡分母说明、“不含此模型”分组与排除文案）。矩阵其余行仍待写用例。
+已写好的用例（12 个，59 步）：
+
+| 用例 | 层 | 断言要点 |
+| --- | --- | --- |
+| `api/health` | api | `/healthz` 200 |
+| `api/status` | api | `name=ModelHarbor`、`database=ready`、`capabilities` 存在 |
+| `api/admin-auth` | api | 无令牌 401；有效令牌 200 且分页默认 `page=1&pageSize=20` |
+| `api/gateway-auth` | api | 三个网关入口在无 Key / 假 Key 时都是 401 `invalid_api_key`，不触上游 |
+| `api/model-pools` | api | `pageSize=50` 生效、`pageSize=51` → `invalid_page`、不存在 `readySources > holderSources` |
+| `api/consumption` | api | `window`/`totals`/`freshness`/`days`/`generatedAt` 存在；结束日早于开始日 → `invalid_range` |
+| `api/routes-keys` | api | `/routes`、`/downstream-keys` 返回数组而非对象（语义断言待有真实入口后补） |
+| `db/schema` | db | 四张表齐全；托管路由不存在没有通道行的记录 |
+| `web/login` | web | 登录 → 运行概览 → 面包屑 → 退出回登录页 |
+| `web/model-pool-cards` | web | 分母说明文案、`Key 可用`、详情“N 把含 / M 把不含，不计入可用统计”、排除卡片 |
+| `web/empty-state` | web | 搜索不存在的模型 → “没有匹配的模型”（不是“尚无上游模型目录”） |
+| `web/narrow` | web | 390px 下侧栏折叠、模型池仍渲染且分母说明正确 |
+
+矩阵其余行（自动入口生成/撤销、重启一致性、上游状态时效、真实转发与错误分类、金额精确关联、抽屉草稿提示）仍待写用例。
 
 ## 6. 与现有验收的关系
 
@@ -128,7 +153,9 @@ acceptance/
 - [x] ACC-01 安装并固定 `da` v0.2.3，Windows 校验 `SHA256SUMS`；`scripts/acceptance/install-da.ps1` 负责下载、校验、落到 `bin/`（`-Proxy` 支持受限网络，已实测 `05277d98…` 校验一致、`da --version` 为 `da 0.2.3`）。
 - [x] ACC-02 建立 `acceptance/cases` 骨架与证据目录约定，首批 api/db 用例通过（`health`、`admin-auth`、`model-pools`、`db/schema`，4 例 7 步，退出码 0）；`da lint acceptance\cases --var adminToken=unused` 为 0 错误，纳入提交前检查。`web` 层用例尚未建立。
 - [x] ACC-03a 浏览器用例：`web/login`（登录 → 运行概览 → 退出回登录页，9 步）与 `web/model-pool-cards`（分母说明文案、`Key 可用` 文本、详情工具栏“N 把 Key 含此模型 · 另有 M 把不含，不计入可用统计”、不含此模型的排除卡片，14 步）在 18082 数据副本上通过。证据：6 例 30 步全绿、退出码 0，`--record` 报告 772 KB。
-- [ ] ACC-03b 仍缺的浏览器检查项：调度抽屉的草稿冲突提示、窄屏单列、加载/空/错误态，以及 POOL-UI-01 的完整点击路径；这些继续由人工验收。
+- [x] ACC-03b 窄屏与空状态：`web/narrow`（390px 视口 → 侧栏折叠 → 经概览向导进入模型池 → 分母说明仍正确）与 `web/empty-state`（搜索不存在模型 → “没有匹配的模型”）。证据：12 例 59 步全绿、退出码 0，报告 1.2 MB / 4 张内嵌截图。横向重叠等布局细节仍属人工视觉验收。
+- [ ] ACC-03c 仍缺的浏览器检查项：调度抽屉的草稿冲突提示、加载/错误态，以及 POOL-UI-01 的完整点击路径——这些需要真实自动入口，继续由人工验收。
+- [x] ACC-03d 一条命令跑完整轮：`scripts/acceptance/run.ps1`（lint → 起 18082 副本 → 跑用例 → 出报告 → 停实例，退出码即判定；`-Layer api,db -SkipIsolated` 可只跑只读层）。
 - [ ] ACC-04 CI：`da lint` + 无浏览器、无真实上游的 `api`/`db` 子集；`live`、`slow`、`restart` 标签仅手动触发。
 
 ACC-02/ACC-03a 落地后，新写的实测报告按本文第 6 节格式记录版本、命令与证据路径；浏览器验收已覆盖登录与模型池主视图，其余浏览器路径与 CI 仍未接入。

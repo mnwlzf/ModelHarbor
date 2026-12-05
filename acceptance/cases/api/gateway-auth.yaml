@@ -1,0 +1,51 @@
+name: 网关拒绝没有分发 Key 的请求
+project: modelharbor
+suite: gateway
+layer: api
+tags: [smoke, fast]
+vars:
+  base: http://127.0.0.1:18080
+steps:
+  # 不带任何凭证：必须是 401，不能落到默认身份或默认路由。
+  - http.request:
+      method: POST
+      url: ${base}/v1/chat/completions
+      json:
+        model: acceptance-probe
+        messages:
+          - role: user
+            content: hi
+    expect:
+      - path: $.status
+        equals: 401
+      - path: $.body.error.code
+        equals: invalid_api_key
+  # 带一个不存在的 Key：同样 401，且不消耗任何上游配额。
+  - http.request:
+      method: POST
+      url: ${base}/v1/chat/completions
+      headers:
+        Authorization: Bearer sk-acceptance-does-not-exist
+      json:
+        model: acceptance-probe
+        messages:
+          - role: user
+            content: hi
+    expect:
+      - path: $.status
+        equals: 401
+      - path: $.body.error.code
+        equals: invalid_api_key
+  # Messages 与 Responses 走同一套分发鉴权。
+  - http.request:
+      method: POST
+      url: ${base}/v1/messages
+      json:
+        model: acceptance-probe
+        max_tokens: 8
+        messages:
+          - role: user
+            content: hi
+    expect:
+      - path: $.status
+        equals: 401

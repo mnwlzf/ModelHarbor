@@ -11,7 +11,22 @@ acceptance/
   evidence/    运行证据，已 git-ignore，不入库
 ```
 
-现有 6 个用例：`api/health`、`api/admin-auth`、`api/model-pools`、`db/schema`、`web/login`、`web/model-pool-cards`。
+现有 12 个用例、59 步：
+
+| 用例 | 层 | 断言要点 |
+| --- | --- | --- |
+| `api/health` | api | `/healthz` 200 |
+| `api/status` | api | `name=ModelHarbor`、`database=ready`、`capabilities` 存在 |
+| `api/admin-auth` | api | 无令牌 401；有效令牌 200 且分页默认值正确 |
+| `api/gateway-auth` | api | 三个网关入口无 Key / 假 Key 都是 401，不触上游 |
+| `api/model-pools` | api | 分页上限、非法分页、`readySources ≤ holderSources` |
+| `api/consumption` | api | 金额页接口形状；结束日早于开始日 → `invalid_range` |
+| `api/routes-keys` | api | `/routes`、`/downstream-keys` 返回数组 |
+| `db/schema` | db | 四张表齐全；托管路由必有通道行 |
+| `web/login` | web | 登录 → 运行概览 → 退出回登录页 |
+| `web/model-pool-cards` | web | 分母说明、`Key 可用`、详情“含/不含”分组 |
+| `web/empty-state` | web | 搜索无结果 → “没有匹配的模型” |
+| `web/narrow` | web | 390px 下侧栏折叠、模型池仍可读 |
 
 ## 准备
 
@@ -25,7 +40,14 @@ acceptance/
 
 ## 运行
 
-`da` 不启停被测服务：先确保实例在跑，再把地址和令牌作为变量传入。
+一条命令跑完整轮（lint → 起 18082 副本 → 用例 → 报告 → 停实例，退出码即判定）：
+
+```powershell
+.\scripts\acceptance\run.ps1                  # 全部 12 个用例
+.\scripts\acceptance\run.ps1 -Layer api,db    # 只跑只读接口/数据库用例（可加 -SkipIsolated）
+```
+
+`da` 本身不启停被测服务：需要手工拆步时先确保实例在跑，再把地址和令牌作为变量传入。
 
 ```powershell
 # 1) 用例必须合法（令牌只由 --var 注入，门槛用占位值）

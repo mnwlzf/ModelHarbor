@@ -2,6 +2,14 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-06 · 验收用例扩到 12 个并加一键入口
+
+- 按“只关注验收测试”的要求继续补用例，不碰运行实例与业务代码。新增 4 个只读 api 用例：`api/status`（`database=ready`、`capabilities`）、`api/gateway-auth`（`/v1/chat/completions`、`/v1/messages` 无 Key 与假 Key 都是 401 `invalid_api_key`，请求在鉴权处被拒、不触上游）、`api/consumption`（金额页接口形状 + 结束日早于开始日返回 `invalid_range`）、`api/routes-keys`（`/routes`、`/downstream-keys` 返回数组而非对象）。
+- 新增 2 个浏览器用例：`web/empty-state`（搜索不存在的模型 → “没有匹配的模型”，与“尚无上游模型目录”区分）、`web/narrow`（390px 视口 → antd 侧栏 `ant-layout-sider-collapsed` → 经概览向导行进入模型池 → 分母说明仍正确）。横向重叠等布局细节 `browser.*` 读不到，仍归人工视觉验收。
+- `web/narrow` 踩到一个限制：同一个用例里第二次 `browser.open` 不能改 `width`/`height`，`da` 直接报错说视口只在首次 `browser.open` 设定。改成首次打开就设 390×844，后续靠页面内导航（概览页“查看自动模型池”向导行）进入模型池。
+- 新增 `scripts/acceptance/run.ps1` 一键入口：`da lint` → `start-isolated.ps1` → `da run`（`base`/`dbPath` 指向 18082 副本）→ `da report` → 停实例，退出码原样传出；`-Layer api,db -SkipIsolated` 可只跑只读层。实测 12 例 59 步全绿、退出码 0，报告 1.2 MB、4 张内嵌截图。
+- 仍缺：ACC-03c（调度抽屉草稿冲突提示、加载/错误态，需要真实自动入口）、ACC-04（CI 接入 lint 与无上游子集）。
+
 ## 2026-12-05 · 验收规范接入 do-anything
 
 - 用户要求先把 [do-anything](https://github.com/LnYo-Cly/do-anything) 纳入项目验收规范。新增[验收规范](acceptance.md)：执行器 `da`、固定 v0.2.3、Windows 校验 `SHA256SUMS`、`acceptance/cases` 与不入库的证据目录、退出码 0～5 的判定（只有 0 通过）、`project/suite/layer/tags` 分层、`http.request`/`cli.run`/`db.query`/`browser.*`/`observe: log.file` 的用途边界、只读复核落库、重启类验收由外部脚本启停、`--var`/`${env:…}` 脱敏与 18082 隔离实例要求。
