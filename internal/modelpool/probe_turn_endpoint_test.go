@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	protocolpkg "modelharbor/internal/protocol"
@@ -60,17 +62,13 @@ func TestToolProbeTurnIsContinuedOnItsOwnEndpoint(t *testing.T) {
 
 	vault, _ := secure.New(make([]byte, 32))
 	store, err := persistence.Open(filepath.Join(t.TempDir(), "probe-turn.db"), vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.DB.Close()
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
 	must := func(err error) {
 		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	}
 	site, err := store.CreateSite(ctx, domain.Site{Name: "mock", Platform: "sub2api", BaseURL: serverA.URL, Enabled: true})
 	must(err)
@@ -96,9 +94,8 @@ func TestToolProbeTurnIsContinuedOnItsOwnEndpoint(t *testing.T) {
 	must(err)
 	var sealed, options string
 	must(store.DB.QueryRowContext(ctx, `SELECT t.credential,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&sealed, &options))
-	if _, err = store.DB.ExecContext(ctx, `INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint) VALUES(?,?,?,'passed',?,?,?,'',?,?) ON CONFLICT(token_id,model,protocol) DO UPDATE SET status='passed',tested_at=excluded.tested_at,valid_until=excluded.valid_until,next_at=excluded.next_at,error_code='',credential=excluded.credential,endpoint=excluded.endpoint`, token, "m", "chat", now.Unix(), now.Add(2*time.Hour).Unix(), now.Add(2*time.Hour).Unix(), sealed, snapshotA.Endpoint); err != nil {
-		t.Fatal(err)
-	}
+	_, err = store.DB.ExecContext(ctx, `INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint) VALUES(?,?,?,'passed',?,?,?,'',?,?) ON CONFLICT(token_id,model,protocol) DO UPDATE SET status='passed',tested_at=excluded.tested_at,valid_until=excluded.valid_until,next_at=excluded.next_at,error_code='',credential=excluded.credential,endpoint=excluded.endpoint`, token, "m", "chat", now.Unix(), now.Add(2*time.Hour).Unix(), now.Add(2*time.Hour).Unix(), sealed, snapshotA.Endpoint)
+	require.NoError(t, err)
 	must(store.ReconcileModelPools(ctx, now))
 	// Streaming capability is already proven; tool_roundtrip is the visit under
 	// test and its first half (the stored turn) is seeded explicitly.
@@ -119,18 +116,10 @@ func TestToolProbeTurnIsContinuedOnItsOwnEndpoint(t *testing.T) {
 	}())
 	worker := New(store)
 	must(worker.Tick(ctx, now.Add(2*time.Minute)))
-	if hitsA.Load() != 1 {
-		t.Fatalf("follow-up not sent to the endpoint that owns the turn: A=%d B=%d", hitsA.Load(), hitsB.Load())
-	}
-	if hitsB.Load() != 0 {
-		t.Fatalf("follow-up replayed on the sibling endpoint: B=%d", hitsB.Load())
-	}
-	if !sawToolResult.Load() {
-		t.Fatal("follow-up did not carry the stored tool result")
-	}
+	require.EqualValues(t, 1, hitsA.Load(), "follow-up not sent to the endpoint that owns the turn: A=%d B=%d", hitsA.Load(), hitsB.Load())
+	require.EqualValues(t, 0, hitsB.Load(), "follow-up replayed on the sibling endpoint: B=%d", hitsB.Load())
+	require.True(t, sawToolResult.Load(), "follow-up did not carry the stored tool result")
 	evidence, err := store.ProtocolEvidence(ctx, token, "m", "chat", "chat", "tool_roundtrip")
 	must(err)
-	if evidence.Status != "passed" {
-		t.Fatalf("tool_roundtrip not proven after the pinned follow-up: %+v", evidence)
-	}
+	require.EqualValues(t, "passed", evidence.Status, "tool_roundtrip not proven after the pinned follow-up: %+v", evidence)
 }

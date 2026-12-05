@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestInvalidConversationsNeverReachUpstream(t *testing.T) {
@@ -22,9 +24,7 @@ func TestInvalidConversationsNeverReachUpstream(t *testing.T) {
 	} {
 		t.Run(tc.body, func(t *testing.T) {
 			w := invoke(e, key, tc.path, tc.body)
-			if w.Code != 400 {
-				t.Fatal(w.Code, w.Body.String())
-			}
+			require.EqualValues(t, 400, w.Code, "%v %v", w.Code, w.Body.String())
 		})
 	}
 }
@@ -39,13 +39,12 @@ func TestAmbiguousHeadersNeverLogOrRelay(t *testing.T) {
 		r.Header[name] = []string{value, value}
 		w := httptest.NewRecorder()
 		e.ServeHTTP(w, r)
-		if w.Code != 401 {
-			t.Fatal(name, w.Code)
-		}
+		require.EqualValues(t, 401, w.Code, "%v %v", name, w.Code)
 	}
 	p, err := e.Store.ProxyRequestPage(t.Context(), 1, 20, 0, "")
 	if err != nil || p.Total != 0 {
 		raw, _ := json.Marshal(p)
-		t.Fatal(string(raw), err)
+		require.NoError(t, err, "%v %v", string(raw), err)
+		require.EqualValues(t, 0, p.Total, "%v %v", string(raw), err)
 	}
 }

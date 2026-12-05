@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestGatewayUsesSiteEndpointHeadersAndSampling(t *testing.T) {
@@ -28,36 +30,26 @@ func TestGatewayUsesSiteEndpointHeadersAndSampling(t *testing.T) {
 	}))
 	defer endpoint.Close()
 	sites, err := e.Store.Sites(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	o := domain.SiteOptions{GlobalWeight: 2, APIEndpoints: []domain.APIEndpoint{{URL: endpoint.URL, Enabled: true}}, CustomHeaders: []domain.CustomHeader{{Key: "X-Site", Value: "yes"}}, ParamOverride: map[string]any{"temperature": 0}}
-	if err = e.Store.UpdateSiteConfiguration(context.Background(), sites[0].ID, sites[0].Name, sites[0].BaseURL, o); err != nil {
-		t.Fatal(err)
-	}
+	err = e.Store.UpdateSiteConfiguration(context.Background(), sites[0].ID, sites[0].Name, sites[0].BaseURL, o)
+	require.NoError(t, err)
 	// An endpoint change voids catalog availability and probe evidence; a real
 	// maintenance tick would re-read the catalog and re-probe. Simulate that.
-	if _, err = e.Store.RefreshTokenModels(context.Background(), tokens[0], []string{"actual"}); err != nil {
-		t.Fatal(err)
-	}
+	_, err = e.Store.RefreshTokenModels(context.Background(), tokens[0], []string{"actual"})
+	require.NoError(t, err)
 	// Changing endpoint/settings invalidates prior probe evidence: re-probe.
 	snapshot, err := e.Store.ProtocolSnapshot(context.Background(), tokens[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = e.Store.SaveProtocolEvidence(context.Background(), tokens[0], "actual", "chat", "chat", "basic", "passed", "", "test", snapshot, time.Now(), time.Hour); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	err = e.Store.SaveProtocolEvidence(context.Background(), tokens[0], "actual", "chat", "chat", "basic", "passed", "", "test", snapshot, time.Now(), time.Hour)
+	require.NoError(t, err)
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","messages":[{"role":"user","content":"hello"}],"max_tokens":2,"temperature":1}`)
-	if w.Code != 200 || called != 1 {
-		t.Fatal(w.Code, w.Body.String(), called)
-	}
+	require.EqualValues(t, 200, w.Code, "%v %v %v", w.Code, w.Body.String(), called)
+	require.EqualValues(t, 1, called, "%v %v %v", w.Code, w.Body.String(), called)
 	o.APIEndpoints[0].Enabled = false
-	if err = e.Store.UpdateSiteConfiguration(context.Background(), sites[0].ID, sites[0].Name, sites[0].BaseURL, o); err != nil {
-		t.Fatal(err)
-	}
+	err = e.Store.UpdateSiteConfiguration(context.Background(), sites[0].ID, sites[0].Name, sites[0].BaseURL, o)
+	require.NoError(t, err)
 	w = invoke(e, key, "/v1/chat/completions", `{"model":"public","messages":[{"role":"user","content":"hello"}],"max_tokens":2}`)
-	if w.Code == 200 || called != 1 {
-		t.Fatal("disabled endpoint was used", w.Code, called)
-	}
+	require.NotEqualValues(t, 200, w.Code, "disabled endpoint was used %v %v", w.Code, called)
+	require.EqualValues(t, 1, called, "disabled endpoint was used %v %v", w.Code, called)
 }

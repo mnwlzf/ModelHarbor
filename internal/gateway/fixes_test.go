@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 )
 
@@ -34,7 +36,7 @@ func TestDownstreamStatusMapping(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := downstreamStatus(tc.code, tc.upstream); got != tc.want {
-			t.Fatalf("%s(%d) => %d want %d", tc.code, tc.upstream, got, tc.want)
+			require.EqualValues(t, tc.want, got, "%s(%d) => %d want %d", tc.code, tc.upstream, got, tc.want)
 		}
 	}
 }
@@ -48,23 +50,14 @@ func TestUpstreamRejectionReleasesReservation(t *testing.T) {
 		_, _ = io.WriteString(w, `{"error":{"message":"invalid request"}}`)
 	}, 1)
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("client status=%d body=%s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusBadRequest, w.Code, "client status=%d body=%s", w.Code, w.Body.String())
 	detail := lastDetail(t, e)
-	if detail.Request.ReservedMicro != 0 {
-		t.Fatalf("reservation not released: %d", detail.Request.ReservedMicro)
-	}
-	if detail.Request.CostMicro == nil || *detail.Request.CostMicro != 0 {
-		t.Fatalf("cost should settle at zero: %+v", detail.Request.CostMicro)
-	}
-	if detail.Request.CostSource != "explicit_rejection" {
-		t.Fatalf("cost source=%q", detail.Request.CostSource)
-	}
+	require.EqualValues(t, 0, detail.Request.ReservedMicro, "reservation not released: %d", detail.Request.ReservedMicro)
+	require.NotNil(t, detail.Request.CostMicro, "cost should settle at zero: %+v", detail.Request.CostMicro)
+	require.EqualValues(t, 0, *detail.Request.CostMicro, "cost should settle at zero: %+v", detail.Request.CostMicro)
+	require.EqualValues(t, "explicit_rejection", detail.Request.CostSource, "cost source=%q", detail.Request.CostSource)
 	// The stored status must equal the status the client received.
-	if detail.Request.HTTPStatus != http.StatusBadRequest {
-		t.Fatalf("recorded status=%d", detail.Request.HTTPStatus)
-	}
+	require.EqualValues(t, http.StatusBadRequest, detail.Request.HTTPStatus, "recorded status=%d", detail.Request.HTTPStatus)
 }
 
 func TestUpstreamStatusMapsToClientStatus(t *testing.T) {
@@ -89,12 +82,8 @@ func TestUpstreamStatusMapsToClientStatus(t *testing.T) {
 				_, _ = io.WriteString(w, `{"error":{"message":"upstream"}}`)
 			}, 1)
 			w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
-			if w.Code != tc.client {
-				t.Fatalf("status=%d want=%d body=%s", w.Code, tc.client, w.Body.String())
-			}
-			if tc.client == http.StatusTooManyRequests && w.Header().Get("Retry-After") == "" {
-				t.Fatal("429 without Retry-After")
-			}
+			require.EqualValues(t, tc.client, w.Code, "status=%d want=%d body=%s", w.Code, tc.client, w.Body.String())
+			require.False(t, tc.client == http.StatusTooManyRequests && w.Header().Get("Retry-After") == "", "429 without Retry-After")
 		})
 	}
 }
@@ -107,22 +96,20 @@ func TestToolSchemaDefinitionsDoNotRejectRequest(t *testing.T) {
 		`"tools":[{"type":"function","function":{"name":"lookup","description":"d",` +
 		`"parameters":{"type":"object","properties":{"file_id":{"type":"string"},"image":{"type":"image"}}}}}]}`
 	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != http.StatusOK {
-		t.Fatalf("schema definition rejected: %d %s", w.Code, w.Body.String())
+		require.EqualValues(t, http.StatusOK, w.Code, "schema definition rejected: %d %s", w.Code, w.Body.String())
 	}
 }
 
 func TestRecentAcceptedCountEnforcesRpm(t *testing.T) {
 	e, _, route, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 1)
 	_, key, err := e.Store.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "rpm", RouteIDs: []int64{route.ID}, MaxRpm: 1, MaxInflight: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	body := `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`
 	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != http.StatusOK {
-		t.Fatalf("first request=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, http.StatusOK, w.Code, "first request=%d %s", w.Code, w.Body.String())
 	}
 	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("rpm not enforced: %d %s", w.Code, w.Body.String())
+		require.EqualValues(t, http.StatusTooManyRequests, w.Code, "rpm not enforced: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -132,14 +119,12 @@ func TestUnlimitedInflightDoesNotLeak(t *testing.T) {
 	e, secret, route, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 1)
 	ctx := context.Background()
 	p, err := e.Store.AuthenticateDownstream(ctx, secret)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	p.MaxRpm, p.MaxInflight = 0, 0
 	for i := 0; i < 5; i++ {
 		r := domain.ProxyRequest{ID: "unlimited-" + string(rune('a'+i)), KeyID: p.ID, RouteID: route.ID, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}
 		if err := e.Admit(ctx, p, r); err != nil {
-			t.Fatalf("admit %d: %v", i, err)
+			require.NoError(t, err, "admit %d: %v", i, err)
 		}
 	}
 	for i := 0; i < 5; i++ {
@@ -148,9 +133,7 @@ func TestUnlimitedInflightDoesNotLeak(t *testing.T) {
 	e.mu.Lock()
 	remaining := e.keyInflight[p.ID]
 	e.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("inflight leaked: %d", remaining)
-	}
+	require.EqualValues(t, 0, remaining, "inflight leaked: %d", remaining)
 }
 
 func TestModelsListingSkipsIneligibleChannels(t *testing.T) {
@@ -161,21 +144,17 @@ func TestModelsListingSkipsIneligibleChannels(t *testing.T) {
 		r.Header.Set("Authorization", "Bearer "+key)
 		w := httptest.NewRecorder()
 		e.ServeHTTP(w, r)
-		if w.Code != http.StatusOK {
-			t.Fatalf("models=%d %s", w.Code, w.Body.String())
-		}
+		require.EqualValues(t, http.StatusOK, w.Code, "models=%d %s", w.Code, w.Body.String())
 		return w.Body.String()
 	}
 	if body := listModels(); !strings.Contains(body, "public") {
-		t.Fatalf("eligible model missing: %s", body)
+		require.True(t, strings.Contains(body, "public"), "eligible model missing: %s", body)
 	}
 	for _, token := range tokens {
-		if err := e.Store.SetTokenModelsEnabled(ctx, token, []string{"actual"}, false); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, e.Store.SetTokenModelsEnabled(ctx, token, []string{"actual"}, false))
 	}
 	if body := listModels(); strings.Contains(body, "public") {
-		t.Fatalf("disabled model still listed: %s", body)
+		require.False(t, strings.Contains(body, "public"), "disabled model still listed: %s", body)
 	}
 }
 
@@ -192,14 +171,10 @@ func TestChatWithoutOutputLimitIsNotRewritten(t *testing.T) {
 		success(w)
 	}, 1)
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","messages":[{"role":"user","content":"hello"}]}`)
-	if w.Code != http.StatusOK {
-		t.Fatalf("request=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusOK, w.Code, "request=%d %s", w.Code, w.Body.String())
 	body := <-payloads
 	for _, name := range []string{"max_tokens", "max_completion_tokens"} {
-		if body[name] != nil {
-			t.Fatalf("gateway invented %s: %s", name, body[name])
-		}
+		require.Nil(t, body[name], "gateway invented %s: %s", name, body[name])
 	}
 }
 
@@ -209,26 +184,22 @@ func TestNoCandidateRequestDoesNotConsumeRpm(t *testing.T) {
 	ctx := context.Background()
 	want := int64(999999)
 	_, key, err := e.Store.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "no-candidate", MaxRpm: 1, MaxInflight: 0, TokenIDs: []int64{want}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	body := `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`
 	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("first request=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, http.StatusServiceUnavailable, w.Code, "first request=%d %s", w.Code, w.Body.String())
 	}
 	if w := invoke(e, key, "/v1/chat/completions", body); w.Code == http.StatusTooManyRequests {
-		t.Fatalf("no-candidate request consumed RPM: %d %s", w.Code, w.Body.String())
+		require.NotEqualValues(t, http.StatusTooManyRequests, w.Code, "no-candidate request consumed RPM: %d %s", w.Code, w.Body.String())
 	}
 	// A request that did reach an upstream still counts.
 	_, successKey, err := e.Store.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "attempted", MaxRpm: 1, MaxInflight: 0})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if w := invoke(e, successKey, "/v1/chat/completions", body); w.Code != http.StatusOK {
-		t.Fatalf("successful request=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, http.StatusOK, w.Code, "successful request=%d %s", w.Code, w.Body.String())
 	}
 	if w := invoke(e, successKey, "/v1/chat/completions", body); w.Code != http.StatusTooManyRequests {
-		t.Fatalf("RPM not enforced after an attempt: %d %s", w.Code, w.Body.String())
+		require.EqualValues(t, http.StatusTooManyRequests, w.Code, "RPM not enforced after an attempt: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -238,29 +209,26 @@ func TestModelLookupDistinguishesUnknownAndDisabled(t *testing.T) {
 	e, key, route, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 1)
 	body := `{"model":"%s","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`
 	w := invoke(e, key, "/v1/chat/completions", fmt.Sprintf(body, "missing-model"))
-	if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "model_not_found") {
-		t.Fatalf("unknown model=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusNotFound, w.Code, "unknown model=%d %s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "model_not_found"), "unknown model=%d %s", w.Code, w.Body.String())
 	if _, err := e.Store.DB.ExecContext(context.Background(), "UPDATE routes SET enabled=0,version=version+1 WHERE id=?", route.ID); err != nil {
-		t.Fatal(err)
+		require.NoError(t, err)
 	}
 	w = invoke(e, key, "/v1/chat/completions", fmt.Sprintf(body, "public"))
-	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "model_disabled") {
-		t.Fatalf("disabled model=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusForbidden, w.Code, "disabled model=%d %s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "model_disabled"), "disabled model=%d %s", w.Code, w.Body.String())
 }
 
 // Gemini can report reasoning tokens without a candidate token count; the
 // output must still be metered.
 func TestGeminiThoughtsOnlyUsage(t *testing.T) {
 	u := ParseUsage([]byte(`{"usageMetadata":{"promptTokenCount":10,"thoughtsTokenCount":7}}`), "gemini", domain.Usage{})
-	if u.Output == nil || *u.Output != 7 || u.Source != "upstream_reported" {
-		t.Fatalf("thoughts-only usage=%+v", u)
-	}
+	require.NotNil(t, u.Output, "thoughts-only usage=%+v", u)
+	require.EqualValues(t, 7, *u.Output, "thoughts-only usage=%+v", u)
+	require.EqualValues(t, "upstream_reported", u.Source, "thoughts-only usage=%+v", u)
 	u = ParseUsage([]byte(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":3,"thoughtsTokenCount":7}}`), "gemini", domain.Usage{})
-	if u.Output == nil || *u.Output != 10 {
-		t.Fatalf("combined usage=%+v", u)
-	}
+	require.NotNil(t, u.Output, "combined usage=%+v", u)
+	require.EqualValues(t, 10, *u.Output, "combined usage=%+v", u)
 }
 
 // Anthropic may report only one ephemeral cache TTL bucket.
@@ -275,24 +243,19 @@ func TestAnthropicSingleSidedEphemeralCacheWrite(t *testing.T) {
 	}
 	for _, tc := range cases {
 		u := ParseUsage([]byte(tc.raw), "messages", domain.Usage{})
-		if u.CacheWrite == nil || *u.CacheWrite != tc.want {
-			t.Fatalf("%s => cache write %v want %d", tc.raw, u.CacheWrite, tc.want)
-		}
+		require.NotNil(t, u.CacheWrite, "%s => cache write %v want %d", tc.raw, u.CacheWrite, tc.want)
+		require.EqualValues(t, tc.want, *u.CacheWrite, "%s => cache write %v want %d", tc.raw, u.CacheWrite, tc.want)
 	}
 }
 
 func TestHeaderWaitUsesRouteDeadlineNotAFixedCap(t *testing.T) {
 	client := NewHTTPClient()
 	transport, ok := client.Transport.(*http.Transport)
-	if !ok {
-		t.Fatalf("unexpected transport %T", client.Transport)
-	}
-	if transport.ResponseHeaderTimeout != 0 {
-		t.Fatalf("fixed header timeout %s", transport.ResponseHeaderTimeout)
-	}
+	require.True(t, ok, "unexpected transport %T", client.Transport)
+	require.EqualValues(t, 0, transport.ResponseHeaderTimeout, "fixed header timeout %s", transport.ResponseHeaderTimeout)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
 	if got := requestDeadline(ctx); got < 29*time.Minute {
-		t.Fatalf("deadline not propagated: %s", got)
+		require.GreaterOrEqual(t, got, 29*time.Minute, "deadline not propagated: %s", got)
 	}
 }

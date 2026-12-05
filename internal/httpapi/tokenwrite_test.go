@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 )
@@ -37,87 +39,65 @@ func TestTokenWritesMirrorToUpstream(t *testing.T) {
 	h, store := handler(t)
 	ctx := context.Background()
 	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: upstream.URL, Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "management-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	token, err := store.CreateAccountToken(ctx, account, "local-key", "sk-local-secret", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	groupID := int64(2)
 	snap := domain.ManagementSnapshot{
 		Profile: domain.ManagementProfile{ID: 5},
 		Groups:  []domain.ManagementGroup{{ID: groupID, Name: "g", Platform: "openai", Status: "active"}},
 		Keys:    []domain.ManagementKey{{ID: 77, Name: "local-key", GroupID: &groupID, Status: "active", Secret: "sk-local-secret"}},
 	}
-	if err = store.SaveManagementSnapshot(ctx, account, snap, "management-secret"); err != nil {
-		t.Fatal(err)
-	}
+	err = store.SaveManagementSnapshot(ctx, account, snap, "management-secret")
+	require.NoError(t, err)
 	if upstreamID, _ := store.TokenUpstreamID(ctx, token); upstreamID != 77 {
-		t.Fatalf("upstream id not bound: %d", upstreamID)
+		require.EqualValues(t, 77, upstreamID, "upstream id not bound: %d", upstreamID)
 	}
 
 	// Enable/disable stays local: no upstream request may be sent.
 	w := request(h, "PATCH", "/api/v1/admin/tokens/"+itoa(token), `{"enabled":false}`, true)
-	if w.Code != 200 {
-		t.Fatalf("toggle=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "toggle=%d %s", w.Code, w.Body.String())
 	var toggle struct {
 		LocalOnly bool `json:"localOnly"`
 	}
-	if json.Unmarshal(w.Body.Bytes(), &toggle) != nil || !toggle.LocalOnly {
-		t.Fatalf("toggle should be local only: %s", w.Body.String())
-	}
+	require.Nil(t, json.Unmarshal(w.Body.Bytes(), &toggle), "toggle should be local only: %s", w.Body.String())
+	require.True(t, toggle.LocalOnly, "toggle should be local only: %s", w.Body.String())
 	if calls := strings.Join(rec.snapshot(), "|"); strings.Contains(calls, "PUT /api/v1/keys/77") {
-		t.Fatalf("toggle must not touch upstream: %v", calls)
+		require.False(t, strings.Contains(calls, "PUT /api/v1/keys/77"), "toggle must not touch upstream: %v", calls)
 	}
 	if items, _ := store.AccountTokens(ctx, account); len(items) != 1 || items[0].Enabled {
-		t.Fatalf("local disable failed: %+v", items)
+		require.EqualValues(t, 1, len(items), "local disable failed: %+v", items)
+		require.False(t, items[0].Enabled, "local disable failed: %+v", items)
 	}
 
 	// Edit name and quota upstream, then locally.
 	w = request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), `{"name":"renamed","quota":25}`, true)
-	if w.Code != 200 {
-		t.Fatalf("edit=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "edit=%d %s", w.Code, w.Body.String())
 	items, err := store.AccountTokens(ctx, account)
-	if err != nil || items[0].Name != "renamed" {
-		t.Fatalf("local name not updated: %+v %v", items, err)
-	}
+	require.NoError(t, err, "local name not updated: %+v %v", items, err)
+	require.EqualValues(t, "renamed", items[0].Name, "local name not updated: %+v %v", items, err)
 
 	// A key still referenced by a route must be refused before any upstream call.
 	routeID, err := store.CreateRoute(ctx, domain.Route{Name: "r", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: token, UpstreamModel: "m", Priority: 1}}})
-	if err != nil || routeID == 0 {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NotEqualValues(t, 0, routeID, err)
 	w = request(h, "DELETE", "/api/v1/admin/tokens/"+itoa(token), "", true)
-	if w.Code != 409 {
-		t.Fatalf("routed delete=%d %s", w.Code, w.Body.String())
-	}
-	if strings.Contains(w.Body.String(), "upstream_write_failed") {
-		t.Fatal(w.Body.String())
-	}
-	if _, err = store.DB.Exec(`DELETE FROM routes`); err != nil {
-		t.Fatal(err)
-	}
+	require.EqualValues(t, 409, w.Code, "routed delete=%d %s", w.Code, w.Body.String())
+	require.False(t, strings.Contains(w.Body.String(), "upstream_write_failed"), w.Body.String())
+	_, err = store.DB.Exec(`DELETE FROM routes`)
+	require.NoError(t, err)
 
 	w = request(h, "DELETE", "/api/v1/admin/tokens/"+itoa(token), "", true)
-	if w.Code != 200 {
-		t.Fatalf("delete=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "delete=%d %s", w.Code, w.Body.String())
 	if remaining, _ := store.AccountTokens(ctx, account); len(remaining) != 0 {
-		t.Fatalf("local key not removed: %+v", remaining)
+		require.EqualValues(t, 0, len(remaining), "local key not removed: %+v", remaining)
 	}
 	calls := rec.snapshot()
 	joined := strings.Join(calls, "|")
 	for _, want := range []string{"PUT /api/v1/keys/77", "DELETE /api/v1/keys/77"} {
-		if !strings.Contains(joined, want) {
-			t.Fatalf("missing upstream call %q in %v", want, calls)
-		}
+		require.True(t, strings.Contains(joined, want), "missing upstream call %q in %v", want, calls)
 	}
 }
 
@@ -128,29 +108,26 @@ func TestTokenWriteRejectsUnsafeEditAndMissingAccount(t *testing.T) {
 	account, _ := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "a", Enabled: true}, "")
 	token, _ := store.CreateAccountToken(ctx, account, "k", "sk-x", false)
 	if w := request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), `{"name":"  "}`, true); w.Code != 400 {
-		t.Fatalf("blank name=%d", w.Code)
+		require.EqualValues(t, 400, w.Code, "blank name=%d", w.Code)
 	}
 	if w := request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), `{"expiresAt":"tomorrow"}`, true); w.Code != 400 {
-		t.Fatalf("bad expiry=%d", w.Code)
+		require.EqualValues(t, 400, w.Code, "bad expiry=%d", w.Code)
 	}
 	if w := request(h, "PUT", "/api/v1/admin/tokens/999", `{"name":"x"}`, true); w.Code != 404 {
-		t.Fatalf("missing=%d", w.Code)
+		require.EqualValues(t, 404, w.Code, "missing=%d", w.Code)
 	}
 	// No management credential: the local name still changes and the response says why.
 	w := request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), `{"name":"local-only"}`, true)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), `"upstreamSynced":false`) {
-		t.Fatalf("local-only edit=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "local-only edit=%d %s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), `"upstreamSynced":false`), "local-only edit=%d %s", w.Code, w.Body.String())
 	// Quota and expiry exist only upstream. Without an upstream write the edit
 	// must not report success.
 	for _, body := range []string{`{"quota":25}`, `{"expiresAt":"2030-01-01T00:00:00Z"}`} {
-		if w = request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), body, true); w.Code != 409 || !strings.Contains(w.Body.String(), "upstream_sync_required") {
-			t.Fatalf("unsynced %s=%d %s", body, w.Code, w.Body.String())
-		}
+		w = request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), body, true)
+		require.EqualValues(t, 409, w.Code, "unsynced %s=%d %s", body, w.Code, w.Body.String())
+		require.True(t, strings.Contains(w.Body.String(), "upstream_sync_required"), "unsynced %s=%d %s", body, w.Code, w.Body.String())
 	}
-	if err := store.DeleteAccountToken(ctx, token); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.DeleteAccountToken(ctx, token))
 }
 
 var _ = persistence.ErrTokenRouted

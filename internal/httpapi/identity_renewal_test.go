@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // identityUpstream answers /auth/me for two distinct upstream users plus one
@@ -55,21 +57,19 @@ func TestWhitespaceCredentialIsRejected(t *testing.T) {
 	h := testHandler(t)
 	body, _ := json.Marshal(map[string]string{"name": "site", "platform": "sub2api", "baseUrl": upstream.URL})
 	if w := post(h, "/api/v1/admin/sites", string(body)); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/sites/1/accounts", `{"name":"account","accessToken":"management-secret"}`); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/accounts/1/sync", ""); w.Code != 200 {
-		t.Fatalf("sync=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "sync=%d %s", w.Code, w.Body.String())
 	}
 	w := request(h, "PUT", "/api/v1/admin/accounts/1", `{"name":"account","accessToken":"   "}`, true)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("whitespace credential accepted: %d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusBadRequest, w.Code, "whitespace credential accepted: %d %s", w.Code, w.Body.String())
 	// The original credential still works, so nothing was overwritten.
 	if w := post(h, "/api/v1/admin/accounts/1/sync", ""); w.Code != 200 {
-		t.Fatalf("credential damaged by rejected update: %d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "credential damaged by rejected update: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -81,25 +81,24 @@ func TestUnverifiableCredentialCannotAdoptKeyedAccount(t *testing.T) {
 	h := testHandler(t)
 	body, _ := json.Marshal(map[string]string{"name": "site", "platform": "sub2api", "baseUrl": upstream.URL})
 	if w := post(h, "/api/v1/admin/sites", string(body)); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/sites/1/accounts", `{"name":"account","accessToken":"management-secret"}`); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/accounts/1/sync", ""); w.Code != 200 {
-		t.Fatalf("sync=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "sync=%d %s", w.Code, w.Body.String())
 	}
 	w := request(h, "PUT", "/api/v1/admin/accounts/1", `{"name":"account","accessToken":"unreachable-secret"}`, true)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "account_has_keys") {
-		t.Fatalf("unverifiable credential adopted a keyed account: %d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusConflict, w.Code, "unverifiable credential adopted a keyed account: %d %s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "account_has_keys"), "unverifiable credential adopted a keyed account: %d %s", w.Code, w.Body.String())
 	// The snapshot survived the refused write.
 	if w := request(h, "GET", "/api/v1/admin/accounts/1/management", "", true); strings.Contains(w.Body.String(), `"snapshot":null`) {
-		t.Fatalf("refused update damaged the snapshot: %s", w.Body.String())
+		require.False(t, strings.Contains(w.Body.String(), `"snapshot":null`), "refused update damaged the snapshot: %s", w.Body.String())
 	}
 	// The credential endpoint owns the same rule.
 	if w := request(h, "PUT", "/api/v1/admin/accounts/1/credential", `{"accessToken":"unreachable-secret"}`, true); w.Code != http.StatusConflict {
-		t.Fatalf("credential endpoint accepted an unproven identity: %d %s", w.Code, w.Body.String())
+		require.EqualValues(t, http.StatusConflict, w.Code, "credential endpoint accepted an unproven identity: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -112,21 +111,20 @@ func TestVerifiedIdentityBoundElsewhereIsRejected(t *testing.T) {
 	h := testHandler(t)
 	body, _ := json.Marshal(map[string]string{"name": "site", "platform": "sub2api", "baseUrl": upstream.URL})
 	if w := post(h, "/api/v1/admin/sites", string(body)); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/sites/1/accounts", `{"name":"bound","accessToken":"management-secret"}`); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/accounts/1/sync", ""); w.Code != 200 {
-		t.Fatalf("sync=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "sync=%d %s", w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/sites/1/accounts", `{"name":"second","accessToken":"second-management"}`); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	w := request(h, "PUT", "/api/v1/admin/accounts/2", `{"name":"second","accessToken":"management-secret"}`, true)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "duplicate_session_account") {
-		t.Fatalf("duplicate upstream identity accepted: %d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusConflict, w.Code, "duplicate upstream identity accepted: %d %s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "duplicate_session_account"), "duplicate upstream identity accepted: %d %s", w.Code, w.Body.String())
 }
 
 // An account that owns no upstream key has nothing to inherit, so an unproven
@@ -137,15 +135,15 @@ func TestUnprovenCredentialAcceptedWithoutKeys(t *testing.T) {
 	h := testHandler(t)
 	body, _ := json.Marshal(map[string]string{"name": "site", "platform": "sub2api", "baseUrl": upstream.URL})
 	if w := post(h, "/api/v1/admin/sites", string(body)); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/sites/1/accounts", `{"name":"fresh","accessToken":"management-secret"}`); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := request(h, "PUT", "/api/v1/admin/accounts/1", `{"name":"fresh","accessToken":"unreachable-secret"}`, true); w.Code != 200 {
-		t.Fatalf("keyless replacement rejected: %d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "keyless replacement rejected: %d %s", w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/accounts/1/sync", ""); w.Code == 200 {
-		t.Fatal("unverifiable credential unexpectedly synced")
+		require.NotEqualValues(t, 200, w.Code, "unverifiable credential unexpectedly synced")
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 )
@@ -16,17 +18,11 @@ func keyTableFixture(t *testing.T) (http.Handler, *persistence.Store, int64) {
 	h, store := handler(t)
 	ctx := context.Background()
 	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "management-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	token, err := store.CreateAccountToken(ctx, account, "workbuddy-deepseek", "sk-7efabc123456789a5b1", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	groupID := int64(3)
 	rate := 0.05
 	snapshot := domain.ManagementSnapshot{
@@ -35,55 +31,46 @@ func keyTableFixture(t *testing.T) (http.Handler, *persistence.Store, int64) {
 		Groups:  []domain.ManagementGroup{{ID: groupID, Name: "deepseek", Platform: "deepseek", Status: "active", Rate: &rate}},
 		Keys:    []domain.ManagementKey{{ID: 9, Name: "upstream", GroupID: &groupID, Status: "active", Secret: "sk-7efabc123456789a5b1"}},
 	}
-	if err = store.SaveManagementSnapshot(ctx, account, snapshot, "management-secret"); err != nil {
-		t.Fatal(err)
-	}
+	err = store.SaveManagementSnapshot(ctx, account, snapshot, "management-secret")
+	require.NoError(t, err)
 	// Keep these assertions local-only: without a management credential the
 	// toggle must not attempt an upstream write.
-	if _, err = store.DB.Exec(`UPDATE accounts SET credential='' WHERE id=?`, account); err != nil {
-		t.Fatal(err)
-	}
+	_, err = store.DB.Exec(`UPDATE accounts SET credential='' WHERE id=?`, account)
+	require.NoError(t, err)
 	return h, store, token
 }
 
 func TestTokenListShowsMaskedSecretAndUpstreamGroup(t *testing.T) {
 	h, _, tokenID := keyTableFixture(t)
 	w := request(h, "GET", "/api/v1/admin/accounts/1/tokens", "", true)
-	if w.Code != 200 {
-		t.Fatalf("%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "%d %s", w.Code, w.Body.String())
 	body := w.Body.String()
-	if strings.Contains(body, "sk-7efabc123456789a5b1") {
-		t.Fatal("list leaked the full credential")
-	}
+	require.False(t, strings.Contains(body, "sk-7efabc123456789a5b1"), "list leaked the full credential")
 	var items []domain.AccountToken
 	if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil || len(items) != 1 {
-		t.Fatal(err, body)
+		require.NoError(t, err, "%v %v", err, body)
+		require.EqualValues(t, 1, len(items), "%v %v", err, body)
 	}
 	item := items[0]
-	if item.SecretHint != "sk-7ef****a5b1" {
-		t.Fatalf("hint=%q", item.SecretHint)
-	}
-	if item.SiteName != "site" || item.GroupName != "deepseek" || item.GroupPlatform != "deepseek" {
-		t.Fatalf("metadata missing: %+v", item)
-	}
-	if item.GroupRate == nil || *item.GroupRate != 0.05 || item.GroupID == nil || *item.GroupID != 3 {
-		t.Fatalf("group rate missing: %+v", item)
-	}
-	if item.UpdatedAt == "" {
-		t.Fatal("updatedAt missing")
-	}
-	if w = request(h, "GET", "/api/v1/admin/accounts/1/tokens", "", false); w.Code != 401 {
-		t.Fatalf("unauthorized list=%d", w.Code)
-	}
+	require.EqualValues(t, "sk-7ef****a5b1", item.SecretHint, "hint=%q", item.SecretHint)
+	require.EqualValues(t, "site", item.SiteName, "metadata missing: %+v", item)
+	require.EqualValues(t, "deepseek", item.GroupName, "metadata missing: %+v", item)
+	require.EqualValues(t, "deepseek", item.GroupPlatform, "metadata missing: %+v", item)
+	require.NotNil(t, item.GroupRate, "group rate missing: %+v", item)
+	require.EqualValues(t, 0.05, *item.GroupRate, "group rate missing: %+v", item)
+	require.NotNil(t, item.GroupID, "group rate missing: %+v", item)
+	require.EqualValues(t, 3, *item.GroupID, "group rate missing: %+v", item)
+	require.NotEqualValues(t, "", item.UpdatedAt, "updatedAt missing")
+	w = request(h, "GET", "/api/v1/admin/accounts/1/tokens", "", false)
+	require.EqualValues(t, 401, w.Code, "unauthorized list=%d", w.Code)
 	// Toggling the key must move its update time forward.
 	before := item.UpdatedAt
-	if w = request(h, "PATCH", "/api/v1/admin/tokens/"+itoa(tokenID), `{"enabled":false}`, true); w.Code != 200 {
-		t.Fatal(w.Body.String())
-	}
+	w = request(h, "PATCH", "/api/v1/admin/tokens/"+itoa(tokenID), `{"enabled":false}`, true)
+	require.EqualValues(t, 200, w.Code, w.Body.String())
 	w = request(h, "GET", "/api/v1/admin/accounts/1/tokens", "", true)
 	if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil || items[0].UpdatedAt < before {
-		t.Fatalf("updatedAt not advanced: %s -> %s", before, items[0].UpdatedAt)
+		require.NoError(t, err, "updatedAt not advanced: %s -> %s", before, items[0].UpdatedAt)
+		require.GreaterOrEqual(t, items[0].UpdatedAt, before, "updatedAt not advanced: %s -> %s", before, items[0].UpdatedAt)
 	}
 }
 
@@ -93,14 +80,16 @@ func TestTokenSecretIsNotRetrievable(t *testing.T) {
 	h, store, tokenID := keyTableFixture(t)
 	path := "/api/v1/admin/tokens/" + itoa(tokenID) + "/secret"
 	if w := request(h, "GET", path, "", true); w.Code != 404 {
-		t.Fatalf("secret endpoint still served: %d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 404, w.Code, "secret endpoint still served: %d %s", w.Code, w.Body.String())
 	}
 	if w := request(h, "GET", "/api/v1/admin/accounts/1/tokens", "", true); w.Code != 200 || strings.Contains(w.Body.String(), "sk-7efabc123456789a5b1") {
-		t.Fatalf("list leaked the credential: %s", w.Body.String())
+		require.EqualValues(t, 200, w.Code, "list leaked the credential: %s", w.Body.String())
+		require.False(t, strings.Contains(w.Body.String(), "sk-7efabc123456789a5b1"), "list leaked the credential: %s", w.Body.String())
 	}
 	var hints int
 	if err := store.DB.QueryRow(`SELECT COUNT(*) FROM account_tokens WHERE credential<>''`).Scan(&hints); err != nil || hints == 0 {
-		t.Fatalf("credential storage missing: %d %v", hints, err)
+		require.NoError(t, err, "credential storage missing: %d %v", hints, err)
+		require.NotEqualValues(t, 0, hints, "credential storage missing: %d %v", hints, err)
 	}
 }
 

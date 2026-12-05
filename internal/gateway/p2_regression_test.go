@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 // P2: the route timeout must bound the wait for response headers. A fixed
@@ -30,14 +32,10 @@ func TestRelayRouteDeadlineBoundsSlowHeaders(t *testing.T) {
 	started := time.Now()
 	result := Relay(ctx, server.Client(), recorder, server.URL, "key", "chat", "public", payload, false, "chat")
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("header wait ignored the route deadline: %s", elapsed)
+		require.LessOrEqual(t, elapsed, 2*time.Second, "header wait ignored the route deadline: %s", elapsed)
 	}
-	if result.Code != "request_deadline_exceeded" {
-		t.Fatalf("status=%s code=%s", result.Status, result.Code)
-	}
-	if result.Committed {
-		t.Fatal("timeout before headers must not commit a response")
-	}
+	require.EqualValues(t, "request_deadline_exceeded", result.Code, "status=%s code=%s", result.Status, result.Code)
+	require.False(t, result.Committed, "timeout before headers must not commit a response")
 }
 
 // P2: a stalled SSE body is bounded by the route deadline and is reported as a
@@ -63,14 +61,10 @@ func TestRelayRouteDeadlineBoundsStalledStreamBody(t *testing.T) {
 	started := time.Now()
 	result := Relay(ctx, server.Client(), recorder, server.URL, "key", "chat", "public", payload, true, "chat")
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("stalled body ignored the route deadline: %s", elapsed)
+		require.LessOrEqual(t, elapsed, 2*time.Second, "stalled body ignored the route deadline: %s", elapsed)
 	}
-	if result.Code != "request_deadline_exceeded" {
-		t.Fatalf("status=%s code=%s body=%s", result.Status, result.Code, recorder.Body.String())
-	}
-	if !strings.Contains(recorder.Body.String(), `"request_deadline_exceeded"`) {
-		t.Fatalf("client was not told the stream timed out: %s", recorder.Body.String())
-	}
+	require.EqualValues(t, "request_deadline_exceeded", result.Code, "status=%s code=%s body=%s", result.Status, result.Code, recorder.Body.String())
+	require.True(t, strings.Contains(recorder.Body.String(), `"request_deadline_exceeded"`), "client was not told the stream timed out: %s", recorder.Body.String())
 }
 
 // P2: a non-streaming body that stalls mid-payload is bounded by the route
@@ -97,14 +91,10 @@ func TestRelayRouteDeadlineBoundsStalledNonStreamBody(t *testing.T) {
 	started := time.Now()
 	result := Relay(ctx, server.Client(), recorder, server.URL, "key", "chat", "public", payload, false, "chat")
 	if elapsed := time.Since(started); elapsed > 2*time.Second {
-		t.Fatalf("stalled body ignored the route deadline: %s", elapsed)
+		require.LessOrEqual(t, elapsed, 2*time.Second, "stalled body ignored the route deadline: %s", elapsed)
 	}
-	if result.Code != "request_deadline_exceeded" {
-		t.Fatalf("status=%s code=%s", result.Status, result.Code)
-	}
-	if result.Committed {
-		t.Fatal("a stalled body must not be committed")
-	}
+	require.EqualValues(t, "request_deadline_exceeded", result.Code, "status=%s code=%s", result.Status, result.Code)
+	require.False(t, result.Committed, "a stalled body must not be committed")
 }
 
 // P2: a Messages cache_creation_input_tokens count must be folded into the
@@ -120,41 +110,29 @@ func TestConvertedStreamCacheWriteFoldsBeforeTerminalFrame(t *testing.T) {
 		_, _ = io.WriteString(w, "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
 	}, 1)
 	cfg, err := e.Store.RouteGatewaySettings(context.Background(), route)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg.AllowConversion = true
 	for i := range cfg.Channels {
 		cfg.Channels[i].Protocol = "messages"
 		cfg.Channels[i].Protocols = []string{"messages"}
 	}
-	if err := e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg))
 
 	body := `{"model":"public","stream":true,"messages":[{"role":"user","content":"hello"}]}`
 	w := invoke(e, key, "/v1/chat/completions", body)
-	if w.Code != http.StatusOK {
-		t.Fatalf("%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusOK, w.Code, "%d %s", w.Code, w.Body.String())
 	wire := w.Body.String()
-	if strings.Contains(wire, "event: error") || strings.Contains(wire, "conversion_failed") || strings.Contains(wire, "cache_usage_unrepresentable") {
-		t.Fatalf("cache write surfaced as a late stream error: %s", wire)
-	}
-	if !strings.Contains(wire, `"prompt_tokens":22`) {
-		t.Fatalf("cache creation was not folded into chat usage: %s", wire)
-	}
+	require.False(t, strings.Contains(wire, "event: error"), "cache write surfaced as a late stream error: %s", wire)
+	require.False(t, strings.Contains(wire, "conversion_failed"), "cache write surfaced as a late stream error: %s", wire)
+	require.False(t, strings.Contains(wire, "cache_usage_unrepresentable"), "cache write surfaced as a late stream error: %s", wire)
+	require.True(t, strings.Contains(wire, `"prompt_tokens":22`), "cache creation was not folded into chat usage: %s", wire)
 	if got := strings.Count(wire, `"content":"OK"`); got != 1 {
-		t.Fatalf("converted content delivered %d times: %s", got, wire)
+		require.EqualValues(t, 1, got, "converted content delivered %d times: %s", got, wire)
 	}
-	if strings.Contains(wire, `"usage":{}`) {
-		t.Fatalf("converted stream emitted empty usage: %s", wire)
-	}
+	require.False(t, strings.Contains(wire, `"usage":{}`), "converted stream emitted empty usage: %s", wire)
 	d := lastDetail(t, e)
-	if d.Request.Status != "succeeded" || len(d.Attempts) != 1 {
-		t.Fatalf("request status=%s attempts=%d", d.Request.Status, len(d.Attempts))
-	}
-	if d.Attempts[0].Usage.CacheWrite == nil || *d.Attempts[0].Usage.CacheWrite != 4 {
-		t.Fatalf("native cache write lost from billing usage: %+v", d.Attempts[0].Usage)
-	}
+	require.EqualValues(t, "succeeded", d.Request.Status, "request status=%s attempts=%d", d.Request.Status, len(d.Attempts))
+	require.EqualValues(t, 1, len(d.Attempts), "request status=%s attempts=%d", d.Request.Status, len(d.Attempts))
+	require.NotNil(t, d.Attempts[0].Usage.CacheWrite, "native cache write lost from billing usage: %+v", d.Attempts[0].Usage)
+	require.EqualValues(t, 4, *d.Attempts[0].Usage.CacheWrite, "native cache write lost from billing usage: %+v", d.Attempts[0].Usage)
 }

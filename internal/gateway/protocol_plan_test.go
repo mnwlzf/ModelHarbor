@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	protocolpkg "modelharbor/internal/protocol"
 )
@@ -21,11 +23,13 @@ func TestNativeTierPrecedesPriorityAndPrice(t *testing.T) {
 				{Eligible: true, Channel: domain.Channel{ID: 2, SiteID: 1, AccountID: 1, Priority: 9}, ExpectedMicro: ptr(100), SuccessRate: 1, Settings: domain.ChannelGatewaySettings{Weight: 1}},
 			}}
 			if c := e.Select(d, false); c == nil || c.Channel.ID != 2 {
-				t.Fatalf("converted candidate beat native: %+v", c)
+				require.NotNil(t, c, "converted candidate beat native: %+v", c)
+				require.EqualValues(t, 2, c.Channel.ID, "converted candidate beat native: %+v", c)
 			}
 			d.Candidates[1].Eligible = false
 			if c := e.Select(d, false); c == nil || c.Channel.ID != 1 {
-				t.Fatal("conversion fallback lost", c)
+				require.NotNil(t, c, "conversion fallback lost %v", c)
+				require.EqualValues(t, 1, c.Channel.ID, "conversion fallback lost %v", c)
 			}
 		})
 	}
@@ -55,9 +59,7 @@ func TestNativeHeadersAndBodySurviveForwardingWithoutCallerAuth(t *testing.T) {
 	r.Header.Set("X-Private", "private")
 	w := httptest.NewRecorder()
 	e.ServeHTTP(w, r)
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "%v %v", w.Code, w.Body.String())
 }
 
 func TestProtocolPreflightTriesAnotherEndpointAndPreservesNativeBody(t *testing.T) {
@@ -65,24 +67,19 @@ func TestProtocolPreflightTriesAnotherEndpointAndPreservesNativeBody(t *testing.
 	var payload map[string]json.RawMessage
 	json.Unmarshal([]byte(`{"model":"public","messages":[{"role":"user","content":"hi"}],"max_tokens":5,"stop":["END"]}`), &payload)
 	request, err := protocolpkg.PrepareRequest("chat", payload)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg := *route.Gateway
 	cfg.AllowConversion = true
 	cfg.Channels[0].Protocols = []string{"responses", "messages"}
 	cfg.Channels[0].Protocol = "responses"
 	d, err := e.Plan(context.Background(), domain.KeyPolicy{Enabled: true, RouteIDs: []int64{route.ID}}, route, cfg, "chat", 1, 1, nil, request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	// Responses cannot express stop sequences, while Messages can.
-	if !d.Candidates[0].Eligible || d.Candidates[0].UpstreamProtocol != "messages" || !d.Candidates[0].Conversion {
-		t.Fatalf("did not try the second endpoint: %+v", d)
-	}
+	require.True(t, d.Candidates[0].Eligible, "did not try the second endpoint: %+v", d)
+	require.EqualValues(t, "messages", d.Candidates[0].UpstreamProtocol, "did not try the second endpoint: %+v", d)
+	require.True(t, d.Candidates[0].Conversion, "did not try the second endpoint: %+v", d)
 	cfg.Channels[0].Protocols = []string{"chat", "messages"}
 	d, err = e.Plan(context.Background(), domain.KeyPolicy{Enabled: true, RouteIDs: []int64{route.ID}}, route, cfg, "chat", 1, 1, nil, request)
-	if err != nil || d.Candidates[0].Conversion {
-		t.Fatal("native path lost", err, d)
-	}
+	require.NoError(t, err, "native path lost %v %v", err, d)
+	require.False(t, d.Candidates[0].Conversion, "native path lost %v %v", err, d)
 }

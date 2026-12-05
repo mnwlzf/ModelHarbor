@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/platform"
 )
@@ -46,43 +48,29 @@ func TestAccountTokensExposeUpstreamKeyFacts(t *testing.T) {
 	h, store := handler(t)
 	ctx := context.Background()
 	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: upstream.URL, Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "management-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	token, err := store.CreateAccountToken(ctx, account, "local-key", "sk-local-secret", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	snap, err := platform.SyncSub2APIForSite(ctx, domain.Site{ID: site, BaseURL: upstream.URL, Platform: "sub2api"}, "management-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(snap.Keys) != 1 {
-		t.Fatalf("snapshot not collected: %+v", snap.Keys)
-	}
-	if err = store.SaveManagementSnapshot(ctx, account, snap, "management-secret"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.EqualValues(t, 1, len(snap.Keys), "snapshot not collected: %+v", snap.Keys)
+	err = store.SaveManagementSnapshot(ctx, account, snap, "management-secret")
+	require.NoError(t, err)
 	w := request(h, "GET", "/api/v1/admin/accounts/"+itoa(account)+"/tokens", "", true)
-	if w.Code != http.StatusOK {
-		t.Fatalf("list=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusOK, w.Code, "list=%d %s", w.Code, w.Body.String())
 	var items []domain.AccountToken
-	if err = json.Unmarshal(w.Body.Bytes(), &items); err != nil || len(items) != 1 {
-		t.Fatalf("decode=%v %s", err, w.Body.String())
-	}
+	err = json.Unmarshal(w.Body.Bytes(), &items)
+	require.NoError(t, err, "decode=%v %s", err, w.Body.String())
+	require.EqualValues(t, 1, len(items), "decode=%v %s", err, w.Body.String())
 	got := items[0]
-	if got.ID != token || got.UpstreamStatus != "active" || got.UpstreamExpiresAt != "2026-12-20T00:00:00Z" {
-		t.Fatalf("upstream status/expiry not exposed: %+v", got)
-	}
-	if got.Quota == nil || *got.Quota != 5.0 || got.QuotaUsed == nil || *got.QuotaUsed != 1.2 {
-		t.Fatalf("quota not exposed: %+v", got)
-	}
-	if got.UpstreamSyncedAt == "" {
-		t.Fatalf("snapshot time missing, upstream facts cannot be aged: %+v", got)
-	}
+	require.EqualValues(t, token, got.ID, "upstream status/expiry not exposed: %+v", got)
+	require.EqualValues(t, "active", got.UpstreamStatus, "upstream status/expiry not exposed: %+v", got)
+	require.EqualValues(t, "2026-12-20T00:00:00Z", got.UpstreamExpiresAt, "upstream status/expiry not exposed: %+v", got)
+	require.NotNil(t, got.Quota, "quota not exposed: %+v", got)
+	require.EqualValues(t, 5.0, *got.Quota, "quota not exposed: %+v", got)
+	require.NotNil(t, got.QuotaUsed, "quota not exposed: %+v", got)
+	require.EqualValues(t, 1.2, *got.QuotaUsed, "quota not exposed: %+v", got)
+	require.NotEqualValues(t, "", got.UpstreamSyncedAt, "snapshot time missing, upstream facts cannot be aged: %+v", got)
 }

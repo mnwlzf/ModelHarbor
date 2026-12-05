@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestGatewayAllProtocolPairsAndStreams(t *testing.T) {
@@ -84,14 +86,10 @@ func TestGatewayAllProtocolPairsAndStreams(t *testing.T) {
 						cfg.Channels[i].Protocol = up
 						cfg.Channels[i].Protocols = []string{up}
 					}
-					if err := e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg))
 					input := protocolpkg.Request{Model: "public", Max: 32, Stream: stream, Messages: []protocolpkg.Message{{Role: "user", Text: "hello"}}}
 					o, err := protocolpkg.EncodeRequest(down, input)
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 					path := map[string]string{"chat": "/v1/chat/completions", "messages": "/v1/messages", "responses": "/v1/responses"}[down]
 					if down == "gemini" {
 						path = "/v1beta/models/public:generateContent"
@@ -102,24 +100,25 @@ func TestGatewayAllProtocolPairsAndStreams(t *testing.T) {
 					raw, _ := json.Marshal(o)
 					w := invoke(e, key, path, string(raw))
 					d := lastDetail(t, e)
-					if d.Attempts[0].UpstreamRequestID != "billing-id" || d.Attempts[0].UpstreamClientRequestID != "client-correlation-id" {
-						t.Fatalf("correlation lost across protocols: %+v", d.Attempts[0])
-					}
-					if w.Code != 200 || d.Request.Status != "succeeded" || len(d.Attempts) != 1 || d.Attempts[0].UpstreamProtocol != up || d.Attempts[0].Protocol != down || !strings.Contains(w.Body.String(), "OK") {
-						t.Fatalf("%d %s %+v", w.Code, w.Body.String(), d)
-					}
-					if d.Attempts[0].Usage.Input == nil || *d.Attempts[0].Usage.Input != 10 || d.Attempts[0].Usage.Output == nil || *d.Attempts[0].Usage.Output != 2 {
-						t.Fatalf("usage missing %+v", d.Attempts[0])
-					}
+					require.EqualValues(t, "billing-id", d.Attempts[0].UpstreamRequestID, "correlation lost across protocols: %+v", d.Attempts[0])
+					require.EqualValues(t, "client-correlation-id", d.Attempts[0].UpstreamClientRequestID, "correlation lost across protocols: %+v", d.Attempts[0])
+					require.EqualValues(t, 200, w.Code, "%d %s %+v", w.Code, w.Body.String(), d)
+					require.EqualValues(t, "succeeded", d.Request.Status, "%d %s %+v", w.Code, w.Body.String(), d)
+					require.EqualValues(t, 1, len(d.Attempts), "%d %s %+v", w.Code, w.Body.String(), d)
+					require.EqualValues(t, up, d.Attempts[0].UpstreamProtocol, "%d %s %+v", w.Code, w.Body.String(), d)
+					require.EqualValues(t, down, d.Attempts[0].Protocol, "%d %s %+v", w.Code, w.Body.String(), d)
+					require.True(t, strings.Contains(w.Body.String(), "OK"), "%d %s %+v", w.Code, w.Body.String(), d)
+					require.NotNil(t, d.Attempts[0].Usage.Input, "usage missing %+v", d.Attempts[0])
+					require.EqualValues(t, 10, *d.Attempts[0].Usage.Input, "usage missing %+v", d.Attempts[0])
+					require.NotNil(t, d.Attempts[0].Usage.Output, "usage missing %+v", d.Attempts[0])
+					require.EqualValues(t, 2, *d.Attempts[0].Usage.Output, "usage missing %+v", d.Attempts[0])
 					if !stream {
 						var body protocolpkg.Obj
-						if json.Unmarshal(w.Body.Bytes(), &body) != nil {
-							t.Fatal(w.Body.String())
-						}
+						require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body), w.Body.String())
 						r, err := protocolpkg.DecodeResponse(down, body)
-						if err != nil || r.Text != "OK" || r.Model != "public" {
-							t.Fatal(r, err, w.Body.String())
-						}
+						require.NoError(t, err, "%v %v %v", r, err, w.Body.String())
+						require.EqualValues(t, "OK", r.Text, "%v %v %v", r, err, w.Body.String())
+						require.EqualValues(t, "public", r.Model, "%v %v %v", r, err, w.Body.String())
 					}
 				})
 			}
@@ -133,40 +132,30 @@ func TestConversionDisabledAndUnsupportedFieldsNeverCallUpstream(t *testing.T) {
 		cfg.Channels[i].Protocol = "chat"
 		cfg.Channels[i].Protocols = []string{"chat"}
 	}
-	if err := e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg))
 	if w := invoke(e, key, "/v1/messages", `{"model":"public","max_tokens":32,"messages":[{"role":"user","content":"hello"}]}`); w.Code != 503 {
-		t.Fatal(w.Code, w.Body.String())
+		require.EqualValues(t, 503, w.Code, "%v %v", w.Code, w.Body.String())
 	}
 	cfg, err := e.Store.RouteGatewaySettings(context.Background(), route)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg.AllowConversion = true
-	if err := e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, e.Store.SetRouteGatewaySettings(context.Background(), route.ID, cfg))
 	w := invoke(e, key, "/v1/messages", `{"model":"public","max_tokens":32,"thinking":{"type":"enabled","budget_tokens":16},"messages":[{"role":"user","content":"hello"}]}`)
-	if w.Code != 400 {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 400, w.Code, "%v %v", w.Code, w.Body.String())
 	d := lastDetail(t, e)
-	if d.Request.AttemptCount != 0 {
-		t.Fatal(d)
-	}
+	require.EqualValues(t, 0, d.Request.AttemptCount, d)
 }
 func TestGeminiParseUsageAndNullCounters(t *testing.T) {
 	u := ParseUsage([]byte(`{"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":3,"thoughtsTokenCount":4,"cachedContentTokenCount":5}}`), "gemini", domain.Usage{})
-	if u.Input == nil || *u.Input != 15 || u.Output == nil || *u.Output != 7 || *u.CacheRead != 5 {
-		t.Fatal(u)
-	}
+	require.NotNil(t, u.Input, u)
+	require.EqualValues(t, 15, *u.Input, u)
+	require.NotNil(t, u.Output, u)
+	require.EqualValues(t, 7, *u.Output, u)
+	require.EqualValues(t, 5, *u.CacheRead, u)
 	u = ParseUsage([]byte(`{"usage":{"input_tokens":null,"output_tokens":null}}`), "messages", domain.Usage{})
-	if u.Input != nil || u.Output != nil {
-		t.Fatal("null became zero")
-	}
+	require.Nil(t, u.Input, "null became zero")
+	require.Nil(t, u.Output, "null became zero")
 	u = ParseUsage([]byte(`{"usage":{"input_tokens":10,"output_tokens":2,"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":4}}}`), "messages", domain.Usage{})
-	if u.CacheWrite == nil || *u.CacheWrite != 7 {
-		t.Fatal(u)
-	}
+	require.NotNil(t, u.CacheWrite, u)
+	require.EqualValues(t, 7, *u.CacheWrite, u)
 }

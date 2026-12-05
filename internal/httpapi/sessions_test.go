@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/modelpool"
 	"net/http"
 	"net/http/httptest"
@@ -51,41 +53,38 @@ func TestSub2APIAccountVerifyConnectAndSkip(t *testing.T) {
 	post(h, "/api/v1/admin/sites", string(body))
 	base := "/api/v1/admin/sites/1/accounts"
 	if w := request(h, "POST", base+"/verify", `{"accessToken":"session-secret"}`, false); w.Code != 401 {
-		t.Fatal(w.Code)
+		require.EqualValues(t, 401, w.Code, w.Code)
 	}
 	if w := post(h, base+"/verify", `{"accessToken":"session-secret"}`); w.Code != 200 || !strings.Contains(w.Body.String(), `"id":42`) || strings.Contains(w.Body.String(), "session-secret") {
-		t.Fatal(w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "%v %v", w.Code, w.Body.String())
+		require.True(t, strings.Contains(w.Body.String(), `"id":42`), "%v %v", w.Code, w.Body.String())
+		require.False(t, strings.Contains(w.Body.String(), "session-secret"), "%v %v", w.Code, w.Body.String())
 	}
 	if w := post(h, base+"/connect", `{"accessToken":"bad-token","skipModelFetch":true}`); w.Code != 400 {
-		t.Fatal("skip bypassed auth", w.Code)
+		require.EqualValues(t, 400, w.Code, "skip bypassed auth %v", w.Code)
 	}
 	if w := post(h, base+"/connect", `{"accessToken":"session-secret","skipModelFetch":true,"refreshToken":"refresh-secret","tokenExpiresAt":253402300799000}`); w.Code != 201 || !strings.Contains(w.Body.String(), `"initialized":true`) || !strings.Contains(w.Body.String(), `"modelInitialization":"skipped_first_check"`) {
-		t.Fatal(w.Code, w.Body.String())
+		require.EqualValues(t, 201, w.Code, "%v %v", w.Code, w.Body.String())
+		require.True(t, strings.Contains(w.Body.String(), `"initialized":true`), "%v %v", w.Code, w.Body.String())
+		require.True(t, strings.Contains(w.Body.String(), `"modelInitialization":"skipped_first_check"`), "%v %v", w.Code, w.Body.String())
 	}
-	if err := modelpool.New(store).TickFirst(context.Background(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if models.Load() != 0 {
-		t.Fatal("skip fetched models through fast queue")
-	}
+	require.NoError(t, modelpool.New(store).TickFirst(context.Background(), time.Now()))
+	require.EqualValues(t, 0, models.Load(), "skip fetched models through fast queue")
 	// A separate site permits a second connection to the same upstream user.
 	post(h, "/api/v1/admin/sites", string(body))
 	if w := post(h, "/api/v1/admin/sites/2/accounts/connect", `{"accessToken":"session-secret"}`); w.Code != 201 || !strings.Contains(w.Body.String(), `"modelInitialization":"background_first_check"`) {
-		t.Fatal(w.Code, w.Body.String())
+		require.EqualValues(t, 201, w.Code, "%v %v", w.Code, w.Body.String())
+		require.True(t, strings.Contains(w.Body.String(), `"modelInitialization":"background_first_check"`), "%v %v", w.Code, w.Body.String())
 	}
-	if models.Load() != 0 {
-		t.Fatal("HTTP request synchronously fetched models")
-	}
-	if err := modelpool.New(store).TickFirst(context.Background(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if models.Load() != 1 {
-		t.Fatal("independent worker failed to fetch first catalog", models.Load())
-	}
+	require.EqualValues(t, 0, models.Load(), "HTTP request synchronously fetched models")
+	require.NoError(t, modelpool.New(store).TickFirst(context.Background(), time.Now()))
+	require.EqualValues(t, 1, models.Load(), "independent worker failed to fetch first catalog %v", models.Load())
 	if w := post(h, base+"/connect", `{"name":"duplicate","accessToken":"session-secret"}`); w.Code != 409 {
-		t.Fatal(w.Code, w.Body.String())
+		require.EqualValues(t, 409, w.Code, "%v %v", w.Code, w.Body.String())
 	}
 	if w := request(h, "GET", "/api/v1/admin/accounts/1/session", "", true); w.Code != 200 || strings.Contains(w.Body.String(), "refresh-secret") || !strings.Contains(w.Body.String(), `"hasRefreshToken":true`) {
-		t.Fatal(w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "%v %v", w.Code, w.Body.String())
+		require.False(t, strings.Contains(w.Body.String(), "refresh-secret"), "%v %v", w.Code, w.Body.String())
+		require.True(t, strings.Contains(w.Body.String(), `"hasRefreshToken":true`), "%v %v", w.Code, w.Body.String())
 	}
 }

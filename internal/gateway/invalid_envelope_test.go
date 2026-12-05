@@ -4,6 +4,8 @@ import (
 	"io"
 	"net/http"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestInvalidEnvelopeCannotReleaseUnknownReservation(t *testing.T) {
@@ -12,7 +14,9 @@ func TestInvalidEnvelopeCannotReleaseUnknownReservation(t *testing.T) {
 	}, 1)
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
 	d := lastDetail(t, e)
-	if w.Code != 502 || d.Request.Status != "outcome_unknown" || d.Request.CostMicro != nil || d.Request.ReservedMicro <= 0 || d.Attempts[0].Usage.Input != nil {
-		t.Fatalf("%d %+v %+v", w.Code, d.Request, d.Attempts)
-	}
+	require.EqualValues(t, 502, w.Code, "%d %+v %+v", w.Code, d.Request, d.Attempts)
+	require.EqualValues(t, "outcome_unknown", d.Request.Status, "%d %+v %+v", w.Code, d.Request, d.Attempts)
+	require.Nil(t, d.Request.CostMicro, "%d %+v %+v", w.Code, d.Request, d.Attempts)
+	require.Positive(t, d.Request.ReservedMicro, "%d %+v %+v", w.Code, d.Request, d.Attempts)
+	require.Nil(t, d.Attempts[0].Usage.Input, "%d %+v %+v", w.Code, d.Request, d.Attempts)
 }

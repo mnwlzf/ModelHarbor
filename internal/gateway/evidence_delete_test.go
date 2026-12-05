@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	protocolpkg "modelharbor/internal/protocol"
 )
@@ -14,24 +16,15 @@ import (
 func TestReplyEvidenceSeparatesCapabilities(t *testing.T) {
 	streamed := replyEvidence(protocolpkg.Response{Text: "hello", Finish: "stop"}, true)
 	for _, f := range streamed.Features {
-		if f == "basic" {
-			t.Fatalf("streamed reply certified basic: %+v", streamed.Features)
-		}
+		require.NotEqualValues(t, "basic", f, "streamed reply certified basic: %+v", streamed.Features)
 	}
-	if !hasFeature(streamed.Features, "streaming") {
-		t.Fatalf("streamed reply missing streaming: %+v", streamed.Features)
-	}
+	require.True(t, hasFeature(streamed.Features, "streaming"), "streamed reply missing streaming: %+v", streamed.Features)
 	toolOnly := replyEvidence(protocolpkg.Response{Calls: []protocolpkg.ToolCall{{ID: "call_1", Name: "f", Arguments: "{}"}}, Finish: "tool_calls"}, false)
-	if hasFeature(toolOnly.Features, "basic") {
-		t.Fatalf("tool-only reply certified basic: %+v", toolOnly.Features)
-	}
-	if !hasFeature(toolOnly.Features, "tools") {
-		t.Fatalf("tool-only reply missing tools: %+v", toolOnly.Features)
-	}
+	require.False(t, hasFeature(toolOnly.Features, "basic"), "tool-only reply certified basic: %+v", toolOnly.Features)
+	require.True(t, hasFeature(toolOnly.Features, "tools"), "tool-only reply missing tools: %+v", toolOnly.Features)
 	plain := replyEvidence(protocolpkg.Response{Text: "hi", Finish: "stop"}, false)
-	if !hasFeature(plain.Features, "basic") || hasFeature(plain.Features, "streaming") {
-		t.Fatalf("plain reply features wrong: %+v", plain.Features)
-	}
+	require.True(t, hasFeature(plain.Features, "basic"), "plain reply features wrong: %+v", plain.Features)
+	require.False(t, hasFeature(plain.Features, "streaming"), "plain reply features wrong: %+v", plain.Features)
 }
 
 func hasFeature(list []string, want string) bool {
@@ -48,7 +41,7 @@ func TestNullOutputLimitIsAccepted(t *testing.T) {
 	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 1)
 	body := `{"model":"public","max_tokens":null,"messages":[{"role":"user","content":"hi"}]}`
 	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+		require.EqualValues(t, http.StatusOK, w.Code, "status=%d body=%s", w.Code, w.Body.String())
 	}
 }
 
@@ -57,29 +50,25 @@ func TestTokenDeleteAllowsRetiredReferences(t *testing.T) {
 	e, _, _, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 1)
 	ctx := context.Background()
 	current, err := e.Store.Routes(ctx)
-	if err != nil || len(current) != 1 {
-		t.Fatalf("routes=%d err=%v", len(current), err)
-	}
+	require.NoError(t, err, "routes=%d err=%v", len(current), err)
+	require.EqualValues(t, 1, len(current), "routes=%d err=%v", len(current), err)
 	// The maintenance path retires channels before rebuilding a route; simulate
 	// that state directly because a route cannot be saved without candidates.
-	if _, err = e.Store.DB.Exec(`UPDATE route_channels SET retired=1 WHERE token_id=?`, tokens[0]); err != nil {
-		t.Fatal(err)
-	}
+	_, err = e.Store.DB.Exec(`UPDATE route_channels SET retired=1 WHERE token_id=?`, tokens[0])
+	require.NoError(t, err)
 	loaded := current[0]
 	routed, err := e.Store.TokenRouted(ctx, tokens[0])
-	if err != nil || routed {
-		t.Fatalf("retired reference still counted: %v %v", routed, err)
-	}
-	if err = e.Store.DeleteAccountToken(ctx, tokens[0]); err != nil {
-		t.Fatalf("delete refused: %v", err)
-	}
+	require.NoError(t, err, "retired reference still counted: %v %v", routed, err)
+	require.False(t, routed, "retired reference still counted: %v %v", routed, err)
+	err = e.Store.DeleteAccountToken(ctx, tokens[0])
+	require.NoError(t, err, "delete refused: %v", err)
 	var left int
-	if err = e.Store.DB.QueryRow(`SELECT COUNT(*) FROM route_channels WHERE token_id=?`, tokens[0]).Scan(&left); err != nil || left != 0 {
-		t.Fatalf("historical channel rows left: %d %v", left, err)
-	}
+	err = e.Store.DB.QueryRow(`SELECT COUNT(*) FROM route_channels WHERE token_id=?`, tokens[0]).Scan(&left)
+	require.NoError(t, err, "historical channel rows left: %d %v", left, err)
+	require.EqualValues(t, 0, left, "historical channel rows left: %d %v", left, err)
 	var settings int
-	if err = e.Store.DB.QueryRow(`SELECT COUNT(*) FROM route_gateway_settings WHERE route_id=?`, loaded.ID).Scan(&settings); err != nil || settings != 1 {
-		t.Fatalf("route settings damaged: %d %v", settings, err)
-	}
+	err = e.Store.DB.QueryRow(`SELECT COUNT(*) FROM route_gateway_settings WHERE route_id=?`, loaded.ID).Scan(&settings)
+	require.NoError(t, err, "route settings damaged: %d %v", settings, err)
+	require.EqualValues(t, 1, settings, "route settings damaged: %d %v", settings, err)
 	_ = domain.KeyPolicy{}
 }

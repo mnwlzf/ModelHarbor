@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 )
 
@@ -13,27 +15,19 @@ func TestCreatedKeyEnablesProbingByDefault(t *testing.T) {
 	h, store := handler(t)
 	ctx := context.Background()
 	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if w := post(h, "/api/v1/admin/accounts/"+itoa(account)+"/tokens", `{"name":"k","apiKey":"sk-call-secret"}`); w.Code != 201 {
-		t.Fatalf("create=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 201, w.Code, "create=%d %s", w.Code, w.Body.String())
 	}
 	tokens, err := store.AccountTokens(ctx, account)
-	if err != nil || len(tokens) != 1 {
-		t.Fatalf("tokens=%d err=%v", len(tokens), err)
-	}
+	require.NoError(t, err, "tokens=%d err=%v", len(tokens), err)
+	require.EqualValues(t, 1, len(tokens), "tokens=%d err=%v", len(tokens), err)
 	cfg, err := store.PoolConfig(ctx, tokens[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !cfg.Enabled || !cfg.AutoProbe {
-		t.Fatalf("new key not probed by default: %+v", cfg)
-	}
+	require.NoError(t, err)
+	require.True(t, cfg.Enabled, "new key not probed by default: %+v", cfg)
+	require.True(t, cfg.AutoProbe, "new key not probed by default: %+v", cfg)
 }
 
 // A site can opt out; keys created there stay idle until an operator enables them.
@@ -41,29 +35,20 @@ func TestSiteCanOptOutOfDefaultProbing(t *testing.T) {
 	h, store := handler(t)
 	ctx := context.Background()
 	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	off := false
-	if err = store.UpdateSiteConfiguration(ctx, site, "site", "https://example.test", domain.SiteOptions{AutoProbeDefault: &off}); err != nil {
-		t.Fatal(err)
-	}
+	err = store.UpdateSiteConfiguration(ctx, site, "site", "https://example.test", domain.SiteOptions{AutoProbeDefault: &off})
+	require.NoError(t, err)
 	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if w := post(h, "/api/v1/admin/accounts/"+itoa(account)+"/tokens", `{"name":"k","apiKey":"sk-call-secret"}`); w.Code != 201 {
-		t.Fatalf("create=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 201, w.Code, "create=%d %s", w.Code, w.Body.String())
 	}
 	tokens, err := store.AccountTokens(ctx, account)
-	if err != nil || len(tokens) != 1 {
-		t.Fatalf("tokens=%d err=%v", len(tokens), err)
-	}
+	require.NoError(t, err, "tokens=%d err=%v", len(tokens), err)
+	require.EqualValues(t, 1, len(tokens), "tokens=%d err=%v", len(tokens), err)
 	cfg, err := store.PoolConfig(ctx, tokens[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if cfg.Enabled || cfg.AutoProbe {
-		t.Fatalf("opted-out site still probes: %+v", cfg)
-	}
+	require.NoError(t, err)
+	require.False(t, cfg.Enabled, "opted-out site still probes: %+v", cfg)
+	require.False(t, cfg.AutoProbe, "opted-out site still probes: %+v", cfg)
 }

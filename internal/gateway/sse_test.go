@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 )
 
@@ -24,16 +26,12 @@ func TestLargeStreamLineIsForwarded(t *testing.T) {
 	}, 1)
 	body := `{"model":"public","max_tokens":30,"stream":true,"messages":[{"role":"user","content":"hello"}]}`
 	res := invoke(e, key, "/v1/chat/completions", body)
-	if res.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", res.Code, res.Body.String())
-	}
+	require.EqualValues(t, http.StatusOK, res.Code, "status=%d body=%s", res.Code, res.Body.String())
 	detail := lastDetail(t, e)
-	if detail.Request.Status != "succeeded" || detail.Request.ErrorCode != "" {
-		t.Fatalf("large line rejected: %+v", detail.Request)
-	}
-	if detail.Attempts[0].Usage.Output == nil || *detail.Attempts[0].Usage.Output != 5 {
-		t.Fatalf("usage lost: %+v", detail.Attempts[0].Usage)
-	}
+	require.EqualValues(t, "succeeded", detail.Request.Status, "large line rejected: %+v", detail.Request)
+	require.EqualValues(t, "", detail.Request.ErrorCode, "large line rejected: %+v", detail.Request)
+	require.NotNil(t, detail.Attempts[0].Usage.Output, "usage lost: %+v", detail.Attempts[0].Usage)
+	require.EqualValues(t, 5, *detail.Attempts[0].Usage.Output, "usage lost: %+v", detail.Attempts[0].Usage)
 }
 
 // The event budget is the real defense: many small lines without a blank
@@ -53,16 +51,10 @@ func TestOversizedEventIsRejectedWithFramingCode(t *testing.T) {
 	}, 1)
 	body := `{"model":"public","max_tokens":30,"stream":true,"messages":[{"role":"user","content":"hello"}]}`
 	res := invoke(e, key, "/v1/chat/completions", body)
-	if res.Code != http.StatusOK {
-		t.Fatalf("status=%d", res.Code)
-	}
+	require.EqualValues(t, http.StatusOK, res.Code, "status=%d", res.Code)
 	detail := lastDetail(t, e)
-	if detail.Request.ErrorCode != "upstream_stream_line_too_large" {
-		t.Fatalf("code=%q status=%q", detail.Request.ErrorCode, detail.Request.Status)
-	}
-	if !strings.Contains(res.Body.String(), "upstream_stream_line_too_large") {
-		t.Fatalf("client not told about framing limit: %s", res.Body.String())
-	}
+	require.EqualValues(t, "upstream_stream_line_too_large", detail.Request.ErrorCode, "code=%q status=%q", detail.Request.ErrorCode, detail.Request.Status)
+	require.True(t, strings.Contains(res.Body.String(), "upstream_stream_line_too_large"), "client not told about framing limit: %s", res.Body.String())
 }
 
 // Many events that each stay inside the budget must still stream normally.
@@ -79,36 +71,27 @@ func TestManySmallEventsStillStream(t *testing.T) {
 	}, 1)
 	body := `{"model":"public","max_tokens":30,"stream":true,"messages":[{"role":"user","content":"hello"}]}`
 	res := invoke(e, key, "/v1/chat/completions", body)
-	if res.Code != http.StatusOK {
-		t.Fatalf("status=%d", res.Code)
-	}
+	require.EqualValues(t, http.StatusOK, res.Code, "status=%d", res.Code)
 	detail := lastDetail(t, e)
-	if detail.Request.Status != "succeeded" {
-		t.Fatalf("many events failed: %+v", detail.Request)
-	}
+	require.EqualValues(t, "succeeded", detail.Request.Status, "many events failed: %+v", detail.Request)
 	var frames int
 	for _, line := range strings.Split(res.Body.String(), "\n") {
 		if strings.HasPrefix(line, "data: ") && !strings.Contains(line, "[DONE]") {
 			frames++
 		}
 	}
-	if frames < 500 {
-		t.Fatalf("only %d frames forwarded", frames)
-	}
+	require.GreaterOrEqual(t, frames, 500, "only %d frames forwarded", frames)
 }
 
 func TestParseUsageMatchesParsedObject(t *testing.T) {
 	raw := []byte(`{"choices":[],"usage":{"prompt_tokens":30,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":10}}}`)
 	fromBytes := ParseUsage(raw, "chat", domain.Usage{})
 	var object map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &object); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(raw, &object))
 	fromObject := parseUsageObject(object, "chat", domain.Usage{})
-	if fromBytes.Input == nil || fromObject.Input == nil || *fromBytes.Input != *fromObject.Input {
-		t.Fatalf("mismatch %+v %+v", fromBytes, fromObject)
-	}
-	if *fromBytes.Output != *fromObject.Output || *fromBytes.CacheRead != *fromObject.CacheRead {
-		t.Fatalf("mismatch %+v %+v", fromBytes, fromObject)
-	}
+	require.NotNil(t, fromBytes.Input, "mismatch %+v %+v", fromBytes, fromObject)
+	require.NotNil(t, fromObject.Input, "mismatch %+v %+v", fromBytes, fromObject)
+	require.EqualValues(t, *fromObject.Input, *fromBytes.Input, "mismatch %+v %+v", fromBytes, fromObject)
+	require.EqualValues(t, *fromObject.Output, *fromBytes.Output, "mismatch %+v %+v", fromBytes, fromObject)
+	require.EqualValues(t, *fromObject.CacheRead, *fromBytes.CacheRead, "mismatch %+v %+v", fromBytes, fromObject)
 }

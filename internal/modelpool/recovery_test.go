@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/secure"
@@ -31,17 +33,13 @@ func TestRecoveryVisitRunsThroughWorkerWhenDailyBudgetExhausted(t *testing.T) {
 	defer upstream.Close()
 	vault, _ := secure.New(make([]byte, 32))
 	s, err := persistence.Open(filepath.Join(t.TempDir(), "recovery.db"), vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer s.DB.Close()
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
 	must := func(err error) {
 		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	}
 	site, err := s.CreateSite(ctx, domain.Site{Name: "mock", Platform: "sub2api", BaseURL: upstream.URL, Enabled: true})
 	must(err)
@@ -67,29 +65,23 @@ func TestRecoveryVisitRunsThroughWorkerWhenDailyBudgetExhausted(t *testing.T) {
 	must(s.DB.QueryRow(`SELECT p.catalog_version,t.credential,p.lease_visit FROM model_pool_config p JOIN account_tokens t ON t.id=p.token_id WHERE p.token_id=?`, token).Scan(&job.CatalogVersion, &job.SealedKey, &job.VisitID))
 	job.Model, job.Protocol = "m", "chat"
 	must(s.CommitPoolProbe(ctx, job, "passed", "", domain.Usage{}, now))
-	if _, err = s.DB.ExecContext(ctx, `INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'`+upstream.URL+`',?,'probe',1)`, token, now.Unix()); err != nil {
-		t.Fatal(err)
-	}
-	if err = s.SetCooldown(ctx, "token:"+strconv.FormatInt(token, 10), "upstream_rate_limited", now.Add(-time.Minute)); err != nil {
-		t.Fatal(err)
-	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'`+upstream.URL+`',?,'probe',1)`, token, now.Unix())
+	require.NoError(t, err)
+	err = s.SetCooldown(ctx, "token:"+strconv.FormatInt(token, 10), "upstream_rate_limited", now.Add(-time.Minute))
+	require.NoError(t, err)
 	worker := New(s)
-	if err = worker.Tick(ctx, now.Add(2*time.Minute)); err != nil {
-		t.Fatal(err)
-	}
-	if requests.Load() != 1 {
-		t.Fatalf("recovery probe did not reach upstream: %d", requests.Load())
-	}
+	err = worker.Tick(ctx, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	require.EqualValues(t, 1, requests.Load(), "recovery probe did not reach upstream: %d", requests.Load())
 	var kind string
-	if err = s.DB.QueryRow(`SELECT kind FROM model_pool_visits WHERE token_id=? AND kind='recovery'`, token).Scan(&kind); err != nil {
-		t.Fatalf("recovery visit not committed: %v", err)
-	}
+	err = s.DB.QueryRow(`SELECT kind FROM model_pool_visits WHERE token_id=? AND kind='recovery'`, token).Scan(&kind)
+	require.NoError(t, err, "recovery visit not committed: %v", err)
 	var cooldowns int
-	if err = s.DB.QueryRow(`SELECT COUNT(*) FROM gateway_cooldowns WHERE scope=?`, "token:"+strconv.FormatInt(token, 10)).Scan(&cooldowns); err != nil || cooldowns != 0 {
-		t.Fatalf("successful recovery did not clear cooldown: %d %v", cooldowns, err)
-	}
+	err = s.DB.QueryRow(`SELECT COUNT(*) FROM gateway_cooldowns WHERE scope=?`, "token:"+strconv.FormatInt(token, 10)).Scan(&cooldowns)
+	require.NoError(t, err, "successful recovery did not clear cooldown: %d %v", cooldowns, err)
+	require.EqualValues(t, 0, cooldowns, "successful recovery did not clear cooldown: %d %v", cooldowns, err)
 	var tested, valid int64
-	if err = s.DB.QueryRow(`SELECT tested_at,valid_until FROM model_pool_probes WHERE token_id=? AND model='m' AND protocol='chat'`, token).Scan(&tested, &valid); err != nil || tested < now.Add(2*time.Minute).Unix() {
-		t.Fatalf("probe result not committed: tested=%d valid=%d %v", tested, valid, err)
-	}
+	err = s.DB.QueryRow(`SELECT tested_at,valid_until FROM model_pool_probes WHERE token_id=? AND model='m' AND protocol='chat'`, token).Scan(&tested, &valid)
+	require.NoError(t, err, "probe result not committed: tested=%d valid=%d %v", tested, valid, err)
+	require.GreaterOrEqual(t, tested, now.Add(2*time.Minute).Unix(), "probe result not committed: tested=%d valid=%d %v", tested, valid, err)
 }

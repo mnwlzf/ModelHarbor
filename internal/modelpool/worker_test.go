@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/persistence"
@@ -69,17 +71,13 @@ func TestAutomaticModelPoolDiscoveryProbeAuthorizationAndForward(t *testing.T) {
 	defer upstream.Close()
 	vault, _ := secure.New(make([]byte, 32))
 	s, err := persistence.Open(filepath.Join(t.TempDir(), "pool.db"), vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer s.DB.Close()
 	ctx := context.Background()
 	now := time.Now()
 	must := func(err error) {
 		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	}
 	site, err := s.CreateSite(ctx, domain.Site{Name: "mock", Platform: "sub2api", BaseURL: upstream.URL, Enabled: true})
 	must(err)
@@ -97,22 +95,16 @@ func TestAutomaticModelPoolDiscoveryProbeAuthorizationAndForward(t *testing.T) {
 	must(err)
 	worker := New(s)
 	must(worker.Tick(ctx, now))
-	if requests.Load() != 0 {
-		t.Fatal("default worker generated network requests")
-	}
+	require.EqualValues(t, 0, requests.Load(), "default worker generated network requests")
 	cfg, err := s.PoolConfig(ctx, token)
 	must(err)
 	cfg.Enabled = true
 	cfg.Protocols = []string{"chat", "messages", "responses", "gemini"}
 	must(s.SetPoolConfig(ctx, token, cfg))
 	must(worker.Tick(ctx, now))
-	if requests.Load() != 1 {
-		t.Fatal("catalog refresh failed")
-	}
+	require.EqualValues(t, 1, requests.Load(), "catalog refresh failed")
 	must(worker.Tick(ctx, now.Add(2*time.Minute)))
-	if requests.Load() != 1 {
-		t.Fatal("probe ran without opt-in")
-	}
+	require.EqualValues(t, 1, requests.Load(), "probe ran without opt-in")
 	cfg, err = s.PoolConfig(ctx, token)
 	must(err)
 	cfg.AutoProbe = true
@@ -123,19 +115,18 @@ func TestAutomaticModelPoolDiscoveryProbeAuthorizationAndForward(t *testing.T) {
 	}
 	status, err := s.PoolStatus(ctx, token)
 	must(err)
-	if len(status.Probes) != 4 {
-		t.Fatal(status)
-	}
+	require.EqualValues(t, 4, len(status.Probes), status)
 	for _, p := range status.Probes {
-		if p.Status != "passed" || p.HTTPStatus != 200 || p.UpstreamRequestID != "probe-link" || p.Input == nil {
-			t.Fatal("probe missing evidence", p)
-		}
+		require.EqualValues(t, "passed", p.Status, "probe missing evidence %v", p)
+		require.EqualValues(t, 200, p.HTTPStatus, "probe missing evidence %v", p)
+		require.EqualValues(t, "probe-link", p.UpstreamRequestID, "probe missing evidence %v", p)
+		require.NotNil(t, p.Input, "probe missing evidence %v", p)
 	}
 	routes, err := s.Routes(ctx)
 	must(err)
-	if len(routes) != 1 || len(routes[0].Channels) != 1 || len(routes[0].Gateway.Channels[0].Protocols) != 4 {
-		t.Fatal(routes)
-	}
+	require.EqualValues(t, 1, len(routes), routes)
+	require.EqualValues(t, 1, len(routes[0].Channels), routes)
+	require.EqualValues(t, 4, len(routes[0].Gateway.Channels[0].Protocols), routes)
 	engine := gateway.New(s)
 	call := func(method, path, key, body string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -146,50 +137,36 @@ func TestAutomaticModelPoolDiscoveryProbeAuthorizationAndForward(t *testing.T) {
 	}
 	for _, key := range []string{dynamic, fixed} {
 		w := call("GET", "/v1/models", key, "")
-		if w.Code != 200 || !strings.Contains(w.Body.String(), "model-a") {
-			t.Fatal("empty route grant should list available routes for all keys", w.Code, w.Body.String())
-		}
+		require.EqualValues(t, 200, w.Code, "empty route grant should list available routes for all keys %v %v", w.Code, w.Body.String())
+		require.True(t, strings.Contains(w.Body.String(), "model-a"), "empty route grant should list available routes for all keys %v %v", w.Code, w.Body.String())
 	}
 	w := call("POST", "/v1/chat/completions", dynamic, `{"model":"model-a","messages":[{"role":"user","content":"hello"}],"max_tokens":8}`)
-	if w.Code != 200 {
-		t.Fatal("pool forwarding", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "pool forwarding %v %v", w.Code, w.Body.String())
 	w = call("POST", "/v1/chat/completions", fixed, `{"model":"model-a","messages":[{"role":"user","content":"hello"}],"max_tokens":8}`)
-	if w.Code != 200 {
-		t.Fatal("empty route grant should follow available route", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "empty route grant should follow available route %v %v", w.Code, w.Body.String())
 	// New discovery publishes no route until its own probe succeeds.
 	models.Store([]string{"model-a", "model-b"})
 	must(worker.Tick(ctx, now.Add(40*time.Minute)))
 	routes, err = s.Routes(ctx)
 	must(err)
-	if len(routes) != 1 {
-		t.Fatal("new catalog bypassed probe", routes)
-	}
+	require.EqualValues(t, 1, len(routes), "new catalog bypassed probe %v", routes)
 	must(worker.Tick(ctx, now.Add(42*time.Minute)))
 	w = call("GET", "/v1/models", dynamic, "")
-	if !strings.Contains(w.Body.String(), "model-b") {
-		t.Fatal("future model absent", w.Body.String())
-	}
+	require.True(t, strings.Contains(w.Body.String(), "model-b"), "future model absent %v", w.Body.String())
 	// Failed catalogs preserve the previously available sources.
 	catalogFail.Store(true)
 	before := requests.Load()
 	must(worker.Tick(ctx, now.Add(80*time.Minute)))
 	must(worker.Tick(ctx, now.Add(81*time.Minute)))
-	if requests.Load() != before+1 {
-		t.Fatal("failure did not back off")
-	}
+	require.EqualValues(t, before+1, requests.Load(), "failure did not back off")
 	model, err := s.ModelSetting(ctx, token, "model-a")
 	must(err)
-	if !model.Available {
-		t.Fatal("failed refresh removed source")
-	}
+	require.True(t, model.Available, "failed refresh removed source")
 	// Operator deny is applied without another upstream request.
 	before = requests.Load()
 	must(s.SetTokenModelsEnabled(ctx, token, []string{"model-a"}, false))
 	w = call("GET", "/v1/models", dynamic, "")
-	if strings.Contains(w.Body.String(), "model-a") || requests.Load() != before {
-		t.Fatal("manual exclusion ineffective")
-	}
+	require.False(t, strings.Contains(w.Body.String(), "model-a"), "manual exclusion ineffective")
+	require.EqualValues(t, before, requests.Load(), "manual exclusion ineffective")
 	t.Log(fmt.Sprintf("verified %d local mock calls; no real upstream used", requests.Load()))
 }

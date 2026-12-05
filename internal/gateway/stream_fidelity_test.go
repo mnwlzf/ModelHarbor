@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // streamRelayForTest drives the native streaming path with a canned SSE body and
@@ -37,22 +39,17 @@ func TestGeminiStreamRewritesModelVersionToPublicModel(t *testing.T) {
 		"",
 	}, "\n\n")
 	result, wire := streamRelayForTest(t, "gemini", body)
-	if result.Status != "succeeded" || result.Code != "" {
-		t.Fatalf("status=%s code=%s wire=%s", result.Status, result.Code, wire)
-	}
-	if strings.Contains(wire, "gemini-3.0-pro-001") {
-		t.Fatalf("upstream model leaked into the stream: %s", wire)
-	}
+	require.EqualValues(t, "succeeded", result.Status, "status=%s code=%s wire=%s", result.Status, result.Code, wire)
+	require.EqualValues(t, "", result.Code, "status=%s code=%s wire=%s", result.Status, result.Code, wire)
+	require.False(t, strings.Contains(wire, "gemini-3.0-pro-001"), "upstream model leaked into the stream: %s", wire)
 	if got := strings.Count(wire, `"modelVersion":"public"`); got != 2 {
-		t.Fatalf("modelVersion rewritten %d times, want 2: %s", got, wire)
+		require.EqualValues(t, 2, got, "modelVersion rewritten %d times, want 2: %s", got, wire)
 	}
 	// Rewriting must not disturb the rest of the event.
-	if !strings.Contains(wire, `"text":"llo"`) || !strings.Contains(wire, `"finishReason":"STOP"`) {
-		t.Fatalf("event payload damaged by rewrite: %s", wire)
-	}
-	if result.Usage.Output == nil || *result.Usage.Output != 2 {
-		t.Fatalf("usage lost after rewrite: %+v", result.Usage)
-	}
+	require.True(t, strings.Contains(wire, `"text":"llo"`), "event payload damaged by rewrite: %s", wire)
+	require.True(t, strings.Contains(wire, `"finishReason":"STOP"`), "event payload damaged by rewrite: %s", wire)
+	require.NotNil(t, result.Usage.Output, "usage lost after rewrite: %+v", result.Usage)
+	require.EqualValues(t, 2, *result.Usage.Output, "usage lost after rewrite: %+v", result.Usage)
 }
 
 // Consecutive frames using LF, CRLF and CR-CR-LF terminators must each reach the
@@ -63,16 +60,15 @@ func TestGeminiStreamFramesDeliveredExactlyOnce(t *testing.T) {
 		"event: ping\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"BBB\"}]}}]}\r\n\r\n" +
 		"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"CCC\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":3}}\n\n"
 	result, wire := streamRelayForTest(t, "gemini", body)
-	if result.Status != "succeeded" || result.Code != "" {
-		t.Fatalf("status=%s code=%s wire=%s", result.Status, result.Code, wire)
-	}
+	require.EqualValues(t, "succeeded", result.Status, "status=%s code=%s wire=%s", result.Status, result.Code, wire)
+	require.EqualValues(t, "", result.Code, "status=%s code=%s wire=%s", result.Status, result.Code, wire)
 	for _, text := range []string{"AAA", "BBB", "CCC"} {
 		if got := strings.Count(wire, `"text":"`+text+`"`); got != 1 {
-			t.Fatalf("event %s delivered %d times: %s", text, got, wire)
+			require.EqualValues(t, 1, got, "event %s delivered %d times: %s", text, got, wire)
 		}
 	}
 	if got := strings.Count(wire, "data: "); got != 3 {
-		t.Fatalf("forwarded %d data frames, want 3: %s", got, wire)
+		require.EqualValues(t, 3, got, "forwarded %d data frames, want 3: %s", got, wire)
 	}
 }
 
@@ -82,18 +78,16 @@ func TestGeminiStreamFramesDeliveredExactlyOnce(t *testing.T) {
 func TestStreamFlushedFinalEventIsNotSentTwice(t *testing.T) {
 	body := `data: {"candidates":[{"content":{"parts":[{"text":"ONCE"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":2,"candidatesTokenCount":1}}` + "\n\n"
 	result, wire := streamRelayForTest(t, "gemini", body)
-	if result.Status != "succeeded" || result.Code != "" {
-		t.Fatalf("status=%s code=%s wire=%s", result.Status, result.Code, wire)
-	}
+	require.EqualValues(t, "succeeded", result.Status, "status=%s code=%s wire=%s", result.Status, result.Code, wire)
+	require.EqualValues(t, "", result.Code, "status=%s code=%s wire=%s", result.Status, result.Code, wire)
 	if got := strings.Count(wire, `"text":"ONCE"`); got != 1 {
-		t.Fatalf("already flushed event sent %d times: %s", got, wire)
+		require.EqualValues(t, 1, got, "already flushed event sent %d times: %s", got, wire)
 	}
 	if got := strings.Count(wire, "data: "); got != 1 {
-		t.Fatalf("forwarded %d data frames, want 1: %s", got, wire)
+		require.EqualValues(t, 1, got, "forwarded %d data frames, want 1: %s", got, wire)
 	}
-	if strings.Contains(wire, "upstream_stream_incomplete") || strings.Contains(wire, `"error"`) {
-		t.Fatalf("normal gemini completion reported as an error: %s", wire)
-	}
+	require.False(t, strings.Contains(wire, "upstream_stream_incomplete"), "normal gemini completion reported as an error: %s", wire)
+	require.False(t, strings.Contains(wire, `"error"`), "normal gemini completion reported as an error: %s", wire)
 }
 
 // A stream cut off at the byte budget may hold a syntactically complete but
@@ -110,10 +104,8 @@ func TestTruncatedStreamDoesNotFlushPendingEvent(t *testing.T) {
 	streamByteBudget = int64(len(first) + len(second) + 2)
 
 	result, wire := streamRelayForTest(t, "gemini", first+"\n"+second+"\n"+third+"\n")
-	if result.Status == "succeeded" || result.Code != "upstream_stream_incomplete" {
-		t.Fatalf("truncated stream reported as %s/%s", result.Status, result.Code)
-	}
-	if strings.Contains(wire, "HALF") || strings.Contains(wire, "AFTER") {
-		t.Fatalf("partial event leaked to the caller: %s", wire)
-	}
+	require.NotEqualValues(t, "succeeded", result.Status, "truncated stream reported as %s/%s", result.Status, result.Code)
+	require.EqualValues(t, "upstream_stream_incomplete", result.Code, "truncated stream reported as %s/%s", result.Status, result.Code)
+	require.False(t, strings.Contains(wire, "HALF"), "partial event leaked to the caller: %s", wire)
+	require.False(t, strings.Contains(wire, "AFTER"), "partial event leaked to the caller: %s", wire)
 }

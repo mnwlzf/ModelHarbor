@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	protocolpkg "modelharbor/internal/protocol"
@@ -15,9 +17,7 @@ import (
 func planWith(t *testing.T, e *Engine, route domain.Route, cfg domain.RouteGatewaySettings, request *protocolpkg.PreparedRequest) domain.GatewayDecision {
 	t.Helper()
 	d, err := e.Plan(context.Background(), domain.KeyPolicy{Enabled: true, RouteIDs: []int64{route.ID}}, route, cfg, "chat", 1, 1, nil, request)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return d
 }
 
@@ -28,7 +28,7 @@ func candidateByToken(t *testing.T, d domain.GatewayDecision, token int64) domai
 			return c
 		}
 	}
-	t.Fatalf("token %d missing from decision %+v", token, d.Candidates)
+	require.FailNowf(t, "", "token %d missing from decision %+v", token, d.Candidates)
 	return domain.GatewayCandidate{}
 }
 
@@ -36,47 +36,37 @@ func TestSoftCapabilitiesGateOnlyOnFailedTraffic(t *testing.T) {
 	e, _, route, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("planning contacted upstream") }, 2)
 	ctx := context.Background()
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(`{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hi"}],"web_search_options":{}}`), &payload); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(`{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hi"}],"web_search_options":{}}`), &payload))
 	request, err := protocolpkg.PrepareRequest("chat", payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !request.Requirements.WebSearch {
-		t.Fatalf("web_search_options was not projected: %+v", request.Requirements)
-	}
+	require.NoError(t, err)
+	require.True(t, request.Requirements.WebSearch, "web_search_options was not projected: %+v", request.Requirements)
 	cfg := *route.Gateway
 	// No evidence is the normal state for a soft dimension: it must never block.
 	d := planWith(t, e, route, cfg, request)
 	for _, c := range d.Candidates {
-		if !c.Eligible {
-			t.Fatalf("unverified soft capability blocked a path: %+v", c)
-		}
+		require.True(t, c.Eligible, "unverified soft capability blocked a path: %+v", c)
 	}
 	fail := func(token int64, at time.Time) {
 		t.Helper()
 		snapshot, err := e.Store.ProtocolSnapshot(ctx, token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = e.Store.SaveProtocolEvidence(ctx, token, "actual", "chat", "chat", "web_search", "failed", "upstream_request_rejected", "business_request", snapshot, at, time.Hour); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
+		err = e.Store.SaveProtocolEvidence(ctx, token, "actual", "chat", "chat", "web_search", "failed", "upstream_request_rejected", "business_request", snapshot, at, time.Hour)
+		require.NoError(t, err)
 	}
 	fail(tokens[0], time.Now())
 	d = planWith(t, e, route, cfg, request)
 	if c := candidateByToken(t, d, tokens[0]); c.Eligible || c.Reason != "request_capability_failed" {
-		t.Fatalf("rejected path still eligible: %+v", c)
+		require.False(t, c.Eligible, "rejected path still eligible: %+v", c)
+		require.EqualValues(t, "request_capability_failed", c.Reason, "rejected path still eligible: %+v", c)
 	}
 	if c := candidateByToken(t, d, tokens[1]); !c.Eligible {
-		t.Fatalf("clean path was blocked by another key's verdict: %+v", c)
+		require.True(t, c.Eligible, "clean path was blocked by another key's verdict: %+v", c)
 	}
 	// The verdict expires so a channel fixed on the provider side can recover.
 	fail(tokens[1], time.Now().Add(-softCapabilityWindow-time.Hour))
 	d = planWith(t, e, route, cfg, request)
 	if c := candidateByToken(t, d, tokens[1]); !c.Eligible {
-		t.Fatalf("stale rejection kept a path out of rotation: %+v", c)
+		require.True(t, c.Eligible, "stale rejection kept a path out of rotation: %+v", c)
 	}
 }
 
@@ -85,16 +75,15 @@ func TestObserveBusinessRecordsSoftCapabilityTraffic(t *testing.T) {
 	ctx := context.Background()
 	token := tokens[0]
 	snapshot, err := e.Store.ProtocolSnapshot(ctx, token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	v := persistence.BusinessObservation{TokenID: token, KeyID: 91, Model: "actual", Client: "chat", Upstream: "chat", Snapshot: snapshot, Requested: []string{"basic", "multimodal"}}
 	check := func(status, code string, httpStatus int) {
 		t.Helper()
 		ev, err := e.Store.ProtocolEvidence(ctx, token, "actual", "chat", "chat", "multimodal")
-		if err != nil || ev.Status != status || ev.ErrorCode != code || ev.HTTPStatus != httpStatus {
-			t.Fatalf("multimodal = %q/%q/http %d, want %q/%q/http %d (%v)", ev.Status, ev.ErrorCode, ev.HTTPStatus, status, code, httpStatus, err)
-		}
+		require.NoError(t, err, "multimodal = %q/%q/http %d, want %q/%q/http %d (%v)", ev.Status, ev.ErrorCode, ev.HTTPStatus, status, code, httpStatus, err)
+		require.EqualValues(t, status, ev.Status, "multimodal = %q/%q/http %d, want %q/%q/http %d (%v)", ev.Status, ev.ErrorCode, ev.HTTPStatus, status, code, httpStatus, err)
+		require.EqualValues(t, code, ev.ErrorCode, "multimodal = %q/%q/http %d, want %q/%q/http %d (%v)", ev.Status, ev.ErrorCode, ev.HTTPStatus, status, code, httpStatus, err)
+		require.EqualValues(t, httpStatus, ev.HTTPStatus, "multimodal = %q/%q/http %d, want %q/%q/http %d (%v)", ev.Status, ev.ErrorCode, ev.HTTPStatus, status, code, httpStatus, err)
 	}
 	// An explicit body rejection is attributable to the capability requested.
 	e.observeBusiness(ctx, v, RelayResult{Status: "upstream_error", Code: "upstream_request_rejected", HTTPStatus: 400}, 12)
@@ -112,6 +101,7 @@ func TestObserveBusinessRecordsSoftCapabilityTraffic(t *testing.T) {
 	other.Requested = []string{"basic"}
 	e.observeBusiness(ctx, other, RelayResult{Status: "succeeded", HTTPStatus: 200}, 8)
 	if ev, err := e.Store.ProtocolEvidence(ctx, token, "actual", "chat", "chat", "web_search"); err != nil || ev.Status != "unverified" {
-		t.Fatalf("unrequested dimension gained evidence: %+v (%v)", ev, err)
+		require.NoError(t, err, "unrequested dimension gained evidence: %+v (%v)", ev, err)
+		require.EqualValues(t, "unverified", ev.Status, "unrequested dimension gained evidence: %+v (%v)", ev, err)
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // A provider-executed tool declaration is forwarded once the operator explicitly
@@ -24,14 +26,10 @@ func TestServerToolDeclarationIsForwarded(t *testing.T) {
 	payload := `{"model":"public","max_tokens":32,"messages":[{"role":"user","content":"what is deepseek"}],` +
 		`"tools":[{"type":"function","function":{"name":"clock","parameters":{"type":"object"}}},{"type":"web_search"}]}`
 	w := invoke(e, key, "/v1/chat/completions", payload)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusOK, w.Code, "status=%d body=%s", w.Code, w.Body.String())
 	mu.Lock()
 	defer mu.Unlock()
-	if !strings.Contains(received, `"web_search"`) {
-		t.Fatalf("server tool not forwarded: %s", received)
-	}
+	require.True(t, strings.Contains(received, `"web_search"`), "server tool not forwarded: %s", received)
 }
 
 // Without the explicit opt-in, a hosted tool would be executed and billed by the
@@ -40,12 +38,11 @@ func TestServerToolDeclarationRequiresExplicitOptIn(t *testing.T) {
 	e, key, _, _ := setup(t, func(http.ResponseWriter, *http.Request) { t.Fatal("hosted tool reached upstream") }, 1)
 	payload := `{"model":"public","max_tokens":32,"messages":[{"role":"user","content":"search"}],"tools":[{"type":"web_search"}]}`
 	w := invoke(e, key, "/v1/chat/completions", payload)
-	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "non_token_feature_not_supported") {
-		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusBadRequest, w.Code, "status=%d body=%s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "non_token_feature_not_supported"), "status=%d body=%s", w.Code, w.Body.String())
 	options := `{"model":"public","max_tokens":32,"messages":[{"role":"user","content":"search"}],"web_search_options":{}}`
 	if w := invoke(e, key, "/v1/chat/completions", options); w.Code != http.StatusBadRequest {
-		t.Fatalf("web_search_options accepted: %d %s", w.Code, w.Body.String())
+		require.EqualValues(t, http.StatusBadRequest, w.Code, "web_search_options accepted: %d %s", w.Code, w.Body.String())
 	}
 }
 
@@ -54,12 +51,8 @@ func TestMediaRequestStillRejected(t *testing.T) {
 	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 1)
 	payload := `{"model":"public","max_tokens":16,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.test/a.png"}}]}]}`
 	w := invoke(e, key, "/v1/chat/completions", payload)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-	}
-	if !strings.Contains(w.Body.String(), "non_token_feature_not_supported") {
-		t.Fatalf("unexpected body: %s", w.Body.String())
-	}
+	require.EqualValues(t, http.StatusBadRequest, w.Code, "status=%d body=%s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "non_token_feature_not_supported"), "unexpected body: %s", w.Body.String())
 }
 
 // Non-Anthropic upstreams reject replayed provider blocks, so the gateway
@@ -83,15 +76,10 @@ func TestServerToolHistoryStrippedForNonAnthropicUpstream(t *testing.T) {
 		`{"type":"text","text":"sunny"}]},` +
 		`{"role":"user","content":"thanks"}]}`
 	w := invoke(e, key, "/v1/messages", payload)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusOK, w.Code, "status=%d body=%s", w.Code, w.Body.String())
 	mu.Lock()
 	defer mu.Unlock()
-	if strings.Contains(received, "server_tool_use") || strings.Contains(received, "web_search_tool_result") {
-		t.Fatalf("provider blocks leaked upstream: %s", received)
-	}
-	if !strings.Contains(received, `"sunny"`) {
-		t.Fatalf("conversation content lost: %s", received)
-	}
+	require.False(t, strings.Contains(received, "server_tool_use"), "provider blocks leaked upstream: %s", received)
+	require.False(t, strings.Contains(received, "web_search_tool_result"), "provider blocks leaked upstream: %s", received)
+	require.True(t, strings.Contains(received, `"sunny"`), "conversation content lost: %s", received)
 }

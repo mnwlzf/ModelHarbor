@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 )
@@ -56,14 +58,10 @@ func TestResponsesContinuationPinsSourceAndScopesToolsToKey(t *testing.T) {
 			cfg, _ := e.Store.RouteGatewaySettings(ctx, route)
 			cfg.AllowContinuation = true
 			cfg.AllowConversion = true
-			if err := e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg))
 			body := fmt.Sprintf(`{"model":"public","input":"hi","max_output_tokens":20,"store":true,"stream":%t}`, stream)
 			w := invoke(e, key, "/v1/responses", body)
-			if w.Code != 200 {
-				t.Fatal(w.Code, w.Body.String())
-			}
+			require.EqualValues(t, 200, w.Code, "%v %v", w.Code, w.Body.String())
 			local := ""
 			if !stream {
 				var response map[string]any
@@ -79,59 +77,40 @@ func TestResponsesContinuationPinsSourceAndScopesToolsToKey(t *testing.T) {
 						}
 						json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &event)
 						if event.Response.ID != "" {
-							if local != "" && local != event.Response.ID {
-								t.Fatal("stream id changed")
-							}
+							require.False(t, local != "" && local != event.Response.ID, "stream id changed")
 							local = event.Response.ID
 						}
 					}
 				}
 			}
-			if !strings.HasPrefix(local, "resp_mh_") || strings.Contains(w.Body.String(), "up-first") {
-				t.Fatal("upstream id exposed", w.Body.String())
-			}
+			require.True(t, strings.HasPrefix(local, "resp_mh_"), "upstream id exposed %v", w.Body.String())
+			require.False(t, strings.Contains(w.Body.String(), "up-first"), "upstream id exposed %v", w.Body.String())
 			_, other, err := e.Store.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "other", RouteIDs: []int64{route.ID}, MaxRpm: 100, MaxInflight: 2})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			follow := fmt.Sprintf(`{"model":"public","previous_response_id":%q,"input":[{"type":"function_call_output","call_id":"call-1","output":"result"}],"max_output_tokens":20,"stream":%t}`, local, stream)
 			if got := invoke(e, other, "/v1/responses", follow); got.Code == 200 {
-				t.Fatal("state leaked to another key")
+				require.NotEqualValues(t, 200, got.Code, "state leaked to another key")
 			}
-			if calls.Load() != 1 {
-				t.Fatal("unauthorized followup reached upstream")
-			}
+			require.EqualValues(t, 1, calls.Load(), "unauthorized followup reached upstream")
 			if got := invoke(e, key, "/v1/responses", strings.Replace(follow, "call-1", "unknown-tool", 1)); got.Code == 200 {
-				t.Fatal("orphan tool output accepted")
+				require.NotEqualValues(t, 200, got.Code, "orphan tool output accepted")
 			}
-			if calls.Load() != 1 {
-				t.Fatal("invalid tool reached upstream")
-			}
+			require.EqualValues(t, 1, calls.Load(), "invalid tool reached upstream")
 			// Make source two cheaper/higher-priority after the first turn. The
 			// continuation must remain with the originally selected Key.
 			_, err = e.Store.DB.Exec(`UPDATE route_channels SET priority=-10 WHERE token_id=?`, tokens[1])
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			got := invoke(e, key, "/v1/responses", follow)
-			if got.Code != 200 || !strings.Contains(got.Body.String(), "done") {
-				t.Fatal(got.Code, got.Body.String())
-			}
-			if strings.Contains(got.Body.String(), "up-first") || !strings.Contains(got.Body.String(), local) {
-				t.Fatal("parent state id not isolated", got.Body.String())
-			}
-			if calls.Load() != 2 {
-				t.Fatal("wrong attempt count")
-			}
-			if err = e.Store.ToggleAccountToken(ctx, tokens[0], false); err != nil {
-				t.Fatal(err)
-			}
-			if got = invoke(e, key, "/v1/responses", follow); got.Code == 200 {
-				t.Fatal("disabled source reused")
-			}
-			if calls.Load() != 2 {
-				t.Fatal("failed over stateful request")
-			}
+			require.EqualValues(t, 200, got.Code, "%v %v", got.Code, got.Body.String())
+			require.True(t, strings.Contains(got.Body.String(), "done"), "%v %v", got.Code, got.Body.String())
+			require.False(t, strings.Contains(got.Body.String(), "up-first"), "parent state id not isolated %v", got.Body.String())
+			require.True(t, strings.Contains(got.Body.String(), local), "parent state id not isolated %v", got.Body.String())
+			require.EqualValues(t, 2, calls.Load(), "wrong attempt count")
+			err = e.Store.ToggleAccountToken(ctx, tokens[0], false)
+			require.NoError(t, err)
+			got = invoke(e, key, "/v1/responses", follow)
+			require.NotEqualValues(t, 200, got.Code, "disabled source reused")
+			require.EqualValues(t, 2, calls.Load(), "failed over stateful request")
 		})
 	}
 }
@@ -144,32 +123,21 @@ func TestResponseBindingExpiryAndCredentialChange(t *testing.T) {
 	cfg.AllowConversion = true
 	e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg)
 	p, err := e.Store.AuthenticateDownstream(ctx, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	snapshot, err := e.Store.ProtocolSnapshot(ctx, tokens[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	now := time.Now()
 	v := persistence.ResponseBinding{KeyID: p.ID, RouteID: route.ID, ChannelID: route.Channels[0].ID, TokenID: tokens[0], Model: "actual", UpstreamID: "up", InputBound: 100, Snapshot: snapshot}
 	id, err := e.Store.SaveResponseBinding(ctx, v, now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = e.Store.ResponseBinding(ctx, id, p.ID, now.Add(time.Hour)); err == nil {
-		t.Fatal("expired response accepted")
-	}
+	require.NoError(t, err)
+	_, err = e.Store.ResponseBinding(ctx, id, p.ID, now.Add(time.Hour))
+	require.Error(t, err, "expired response accepted")
 	sealed, err := e.Store.Vault.Seal("changed", fmt.Sprintf("token:%d", tokens[0]))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = e.Store.DB.Exec(`UPDATE account_tokens SET credential=? WHERE id=?`, sealed, tokens[0]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = e.Store.ResponseBinding(ctx, id, p.ID, now); err == nil {
-		t.Fatal("changed key inherited session")
-	}
+	require.NoError(t, err)
+	_, err = e.Store.DB.Exec(`UPDATE account_tokens SET credential=? WHERE id=?`, sealed, tokens[0])
+	require.NoError(t, err)
+	_, err = e.Store.ResponseBinding(ctx, id, p.ID, now)
+	require.Error(t, err, "changed key inherited session")
 }
 
 func TestContinuationFailuresNeverReplayOrLeaveUsableState(t *testing.T) {
@@ -209,21 +177,19 @@ func TestContinuationFailuresNeverReplayOrLeaveUsableState(t *testing.T) {
 			ctx := context.Background()
 			cfg, _ := e.Store.RouteGatewaySettings(ctx, route)
 			cfg.AllowContinuation, cfg.AllowConversion = true, true
-			if err := e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg))
 			invoke(e, key, "/v1/responses", `{"model":"public","input":"hi","store":true,"stream":true,"max_output_tokens":20}`)
-			if calls.Load() != 1 {
-				t.Fatal("stateful request replayed", calls.Load())
-			}
+			require.EqualValues(t, 1, calls.Load(), "stateful request replayed %v", calls.Load())
 			var count int
 			if err := e.Store.DB.QueryRow(`SELECT COUNT(*) FROM response_bindings`).Scan(&count); err != nil || count != 0 {
-				t.Fatal("failed stream retained state", count, err)
+				require.NoError(t, err, "failed stream retained state %v %v", count, err)
+				require.EqualValues(t, 0, count, "failed stream retained state %v %v", count, err)
 			}
 			if mode == "changed-id" || mode == "null-output" || mode == "bad-status" {
 				var usage string
 				if err := e.Store.DB.QueryRow(`SELECT json_extract(data,'$.usage') FROM proxy_attempts ORDER BY rowid DESC LIMIT 1`).Scan(&usage); err != nil || !strings.Contains(usage, `"output":2`) {
-					t.Fatal("terminal usage lost", usage, err)
+					require.NoError(t, err, "terminal usage lost %v %v", usage, err)
+					require.True(t, strings.Contains(usage, `"output":2`), "terminal usage lost %v %v", usage, err)
 				}
 			}
 		})
@@ -235,51 +201,39 @@ func TestContinuationRespectsInitialContextLimitAndLivePermissions(t *testing.T)
 	ctx := context.Background()
 	cfg, _ := e.Store.RouteGatewaySettings(ctx, route)
 	cfg.AllowContinuation, cfg.AllowConversion, cfg.MaxContextTokens = true, true, 100
-	if err := e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg))
 	w := invoke(e, key, "/v1/responses", `{"model":"public","input":"hi","store":true,"max_output_tokens":20}`)
-	if w.Code != 400 || !strings.Contains(w.Body.String(), "continuation_context_limit") {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 400, w.Code, "%v %v", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "continuation_context_limit"), "%v %v", w.Code, w.Body.String())
 	cfg.MaxContextTokens = 20000000
 	routes, err := e.Store.Routes(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, current := range routes {
 		if current.ID == route.ID {
 			cfg.Version = current.Version
 		}
 	}
-	if err := e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg))
 	p, _ := e.Store.AuthenticateDownstream(ctx, key)
 	snapshot, _ := e.Store.ProtocolSnapshot(ctx, tokens[0])
 	id, err := e.Store.SaveResponseBinding(ctx, persistence.ResponseBinding{KeyID: p.ID, RouteID: route.ID, ChannelID: route.Channels[0].ID, TokenID: tokens[0], Model: "actual", UpstreamID: "up", InputBound: 100, Snapshot: snapshot}, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	follow := fmt.Sprintf(`{"model":"public","previous_response_id":%q,"input":"next","store":"bad","max_output_tokens":20}`, id)
 	if got := invoke(e, key, "/v1/responses", follow); got.Code != 400 || !strings.Contains(got.Body.String(), "invalid_store") {
-		t.Fatal(got.Code, got.Body.String())
+		require.EqualValues(t, 400, got.Code, "%v %v", got.Code, got.Body.String())
+		require.True(t, strings.Contains(got.Body.String(), "invalid_store"), "%v %v", got.Code, got.Body.String())
 	}
 	cfg.AllowContinuation = false
 	routes, err = e.Store.Routes(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, current := range routes {
 		if current.ID == route.ID {
 			cfg.Version = current.Version
 		}
 	}
-	if err := e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg))
 	if _, err := e.Store.ResponseBinding(ctx, id, p.ID, time.Now()); err == nil {
-		t.Fatal("disabled continuation remained usable")
+		require.Error(t, err, "disabled continuation remained usable")
 	}
 }
 
@@ -287,70 +241,48 @@ func TestResponseBindingsSurviveRestartAndEnforceCapacity(t *testing.T) {
 	e, key, route, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) {}, 1)
 	ctx, now := context.Background(), time.Now()
 	cfg, err := e.Store.RouteGatewaySettings(ctx, route)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg.AllowContinuation = true
-	if err = e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg); err != nil {
-		t.Fatal(err)
-	}
+	err = e.Store.SetRouteGatewaySettings(ctx, route.ID, cfg)
+	require.NoError(t, err)
 	p, err := e.Store.AuthenticateDownstream(ctx, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	snapshot, err := e.Store.ProtocolSnapshot(ctx, tokens[0])
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	v := persistence.ResponseBinding{KeyID: p.ID, RouteID: route.ID, ChannelID: route.Channels[0].ID, TokenID: tokens[0], Model: "actual", UpstreamID: "up", InputBound: 100, Snapshot: snapshot}
 	id, err := e.Store.SaveResponseBinding(ctx, v, now)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	// Continuation is only supported on automatically generated routes. The
 	// generic gateway fixture creates a legacy/manual route, so mark it as a
 	// managed fixture before the restart exercises persistence rather than the
 	// legacy-route shutdown migration.
-	if _, err = e.Store.DB.ExecContext(ctx, `UPDATE routes SET managed=1 WHERE id=?`, route.ID); err != nil {
-		t.Fatal(err)
-	}
+	_, err = e.Store.DB.ExecContext(ctx, `UPDATE routes SET managed=1 WHERE id=?`, route.ID)
+	require.NoError(t, err)
 	var path string
-	if err = e.Store.DB.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {
-		t.Fatal(err)
-	}
+	err = e.Store.DB.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path)
+	require.NoError(t, err)
 	vault := e.Store.Vault
-	if err = e.Store.DB.Close(); err != nil {
-		t.Fatal(err)
-	}
+	err = e.Store.DB.Close()
+	require.NoError(t, err)
 	s, err := persistence.Open(path, vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer s.DB.Close()
-	if _, err = s.ResponseBinding(ctx, id, p.ID, now); err != nil {
-		t.Fatal("restart lost valid state", err)
-	}
-	if _, err = s.ResponseBinding(ctx, id, p.ID+100, now); err == nil {
-		t.Fatal("restart lost key isolation")
-	}
+	_, err = s.ResponseBinding(ctx, id, p.ID, now)
+	require.NoError(t, err, "restart lost valid state %v", err)
+	_, err = s.ResponseBinding(ctx, id, p.ID+100, now)
+	require.Error(t, err, "restart lost key isolation")
 	_, err = s.DB.Exec(`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<999) INSERT INTO response_bindings SELECT id||n,key_id,route_id,channel_id,token_id,model,upstream_id,credential,endpoint,tool_ids,input_bound,expires_at,created_at,ready,base_url FROM response_bindings CROSS JOIN seq WHERE id=?`, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.SaveResponseBinding(ctx, v, now); err == nil {
-		t.Fatal("per-key capacity exceeded")
-	}
-	if _, err = s.ResponseBinding(ctx, id, p.ID, now); err != nil {
-		t.Fatal("capacity pressure evicted active session", err)
-	}
-	if _, err = s.DB.Exec(`UPDATE response_bindings SET expires_at=?`, now.Unix()); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = s.SaveResponseBinding(ctx, v, now); err != nil {
-		t.Fatal("expired capacity not reclaimed", err)
-	}
+	require.NoError(t, err)
+	_, err = s.SaveResponseBinding(ctx, v, now)
+	require.Error(t, err, "per-key capacity exceeded")
+	_, err = s.ResponseBinding(ctx, id, p.ID, now)
+	require.NoError(t, err, "capacity pressure evicted active session %v", err)
+	_, err = s.DB.Exec(`UPDATE response_bindings SET expires_at=?`, now.Unix())
+	require.NoError(t, err)
+	_, err = s.SaveResponseBinding(ctx, v, now)
+	require.NoError(t, err, "expired capacity not reclaimed %v", err)
 	var count int
-	if err = s.DB.QueryRow(`SELECT COUNT(*) FROM response_bindings`).Scan(&count); err != nil || count != 1 {
-		t.Fatal(count, err)
-	}
+	err = s.DB.QueryRow(`SELECT COUNT(*) FROM response_bindings`).Scan(&count)
+	require.NoError(t, err, "%v %v", count, err)
+	require.EqualValues(t, 1, count, "%v %v", count, err)
 }

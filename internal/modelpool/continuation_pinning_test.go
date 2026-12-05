@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/secure"
@@ -41,14 +43,11 @@ func TestContinuationProbeBasePinsRecordedEndpoint(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got, err := continuationProbeBase(tt.site, tt.pinned, tt.fallback)
 			if tt.want == "" {
-				if err == nil {
-					t.Fatal("expected endpoint_unavailable, got", got)
-				}
+				require.Error(t, err, "expected endpoint_unavailable, got %v", got)
 				return
 			}
-			if err != nil || got != tt.want {
-				t.Fatal(got, err)
-			}
+			require.NoError(t, err, "%v %v", got, err)
+			require.EqualValues(t, tt.want, got, "%v %v", got, err)
 		})
 	}
 }
@@ -134,38 +133,26 @@ func newPinFixture(t *testing.T) *pinFixture {
 	t.Cleanup(upB.Close)
 	vault, _ := secure.New(make([]byte, 32))
 	store, err := persistence.Open(filepath.Join(t.TempDir(), "pin.db"), vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { store.DB.Close() })
 	f.store = store
 	site, err := store.CreateSite(f.ctx, domain.Site{Name: "multi", Platform: "sub2api", BaseURL: upA.URL, Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err = store.UpdateSiteConfiguration(f.ctx, site, "multi", upA.URL, domain.SiteOptions{GlobalWeight: 1, APIEndpoints: []domain.APIEndpoint{{URL: upA.URL, Enabled: true}, {URL: upB.URL, Enabled: true}}}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	err = store.UpdateSiteConfiguration(f.ctx, site, "multi", upA.URL, domain.SiteOptions{GlobalWeight: 1, APIEndpoints: []domain.APIEndpoint{{URL: upA.URL, Enabled: true}, {URL: upB.URL, Enabled: true}}})
+	require.NoError(t, err)
 	account, err := store.CreateAccount(f.ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f.token, err = store.CreateAccountToken(f.ctx, account, "key", "test-only", true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = store.RefreshTokenModels(f.ctx, f.token, []string{"m"}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	f.token, err = store.CreateAccountToken(f.ctx, account, "key", "test-only", true)
+	require.NoError(t, err)
+	_, err = store.RefreshTokenModels(f.ctx, f.token, []string{"m"})
+	require.NoError(t, err)
 	cfg, err := store.PoolConfig(f.ctx, f.token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cfg.Enabled, cfg.AutoProbe, cfg.ProbeContinuation = true, true, true
 	cfg.ProbeProfile, cfg.RefreshMinutes, cfg.ProbeDailyLimit = "coding", 1440, 30
 	cfg.Protocols = []string{"responses"}
-	if err = store.SetPoolConfig(f.ctx, f.token, cfg); err != nil {
-		t.Fatal(err)
-	}
+	err = store.SetPoolConfig(f.ctx, f.token, cfg)
+	require.NoError(t, err)
 	f.worker = New(store)
 	return f
 }
@@ -176,16 +163,11 @@ func newPinFixture(t *testing.T) *pinFixture {
 func (f *pinFixture) visit(t *testing.T, feature string, at time.Time) persistence.PoolWork {
 	t.Helper()
 	job, ok, err := f.store.ReservePoolWork(f.ctx, f.token, f.a.id, at)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Fatalf("no visit reserved for %s", feature)
-	}
+	require.NoError(t, err)
+	require.True(t, ok, "no visit reserved for %s", feature)
 	job.Model, job.Protocol, job.Feature, job.ClientProtocol = "m", "responses", feature, "responses"
-	if err = f.worker.execute(f.ctx, f.token, job, at); err != nil {
-		t.Fatal(err)
-	}
+	err = f.worker.execute(f.ctx, f.token, job, at)
+	require.NoError(t, err)
 	return job
 }
 
@@ -195,26 +177,18 @@ func TestContinuationFollowupUsesPinnedEndpoint(t *testing.T) {
 	f := newPinFixture(t)
 	start := f.visit(t, "continuation_start", f.now)
 	state, err := f.store.ProbeResponseState(f.ctx, start, f.now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.ID != f.a.id && state.ID != f.b.id {
-		t.Fatalf("first turn recorded no usable upstream id: %+v", state)
-	}
-	if state.BaseURL != f.urlA && state.BaseURL != f.urlB {
-		t.Fatalf("first turn did not record its endpoint: %+v", state)
-	}
+	require.NoError(t, err)
+	require.False(t, state.ID != f.a.id && state.ID != f.b.id, "first turn recorded no usable upstream id: %+v", state)
+	require.False(t, state.BaseURL != f.urlA && state.BaseURL != f.urlB, "first turn did not record its endpoint: %+v", state)
 	f.visit(t, "continuation", f.now.Add(2*time.Minute))
 	if got := f.a.followUps.Load() + f.b.followUps.Load(); got != 1 {
-		t.Fatalf("expected exactly one follow-up turn, got %d", got)
+		require.EqualValues(t, 1, got, "expected exactly one follow-up turn, got %d", got)
 	}
-	if state.BaseURL == f.urlA && f.b.followUps.Load() != 0 || state.BaseURL == f.urlB && f.a.followUps.Load() != 0 {
-		t.Fatalf("follow-up followed endpoint rotation instead of the pinned host (pinned=%s a=%d b=%d)", state.BaseURL, f.a.followUps.Load(), f.b.followUps.Load())
-	}
+	require.False(t, state.BaseURL == f.urlA && f.b.followUps.Load() != 0, "follow-up followed endpoint rotation instead of the pinned host (pinned=%s a=%d b=%d)", state.BaseURL, f.a.followUps.Load(), f.b.followUps.Load())
+	require.False(t, state.BaseURL == f.urlB && f.a.followUps.Load() != 0, "follow-up followed endpoint rotation instead of the pinned host (pinned=%s a=%d b=%d)", state.BaseURL, f.a.followUps.Load(), f.b.followUps.Load())
 	evidence, err := f.store.ProtocolEvidence(f.ctx, f.token, "m", "responses", "responses", "continuation")
-	if err != nil || evidence.Status != "passed" {
-		t.Fatalf("pinned follow-up did not verify the stored context: %+v %v", evidence, err)
-	}
+	require.NoError(t, err, "pinned follow-up did not verify the stored context: %+v %v", evidence, err)
+	require.EqualValues(t, "passed", evidence.Status, "pinned follow-up did not verify the stored context: %+v %v", evidence, err)
 }
 
 // A pinned host that is no longer an enabled endpoint ends the visit with
@@ -223,37 +197,23 @@ func TestContinuationFollowupUsesPinnedEndpoint(t *testing.T) {
 func TestContinuationPinnedEndpointGoneNeverSwitchesHost(t *testing.T) {
 	f := newPinFixture(t)
 	f.visit(t, "continuation_start", f.now)
-	if f.a.started.Load()+f.b.started.Load() != 1 {
-		t.Fatal("first turn did not run")
-	}
+	require.EqualValues(t, 1, f.a.started.Load()+f.b.started.Load(), "first turn did not run")
 	// Simulate the pinned endpoint going away while the recorded first-turn
 	// context still matches this credential and endpoint snapshot.
 	if _, err := f.store.DB.Exec(`UPDATE protocol_probe_states SET base_url='http://gone.test' WHERE token_id=?`, f.token); err != nil {
-		t.Fatal(err)
+		require.NoError(t, err)
 	}
 	f.visit(t, "continuation", f.now.Add(2*time.Minute))
 	if got := f.a.followUps.Load() + f.b.followUps.Load(); got != 0 {
-		t.Fatalf("follow-up was sent to another host: %d", got)
+		require.EqualValues(t, 0, got, "follow-up was sent to another host: %d", got)
 	}
 	var states int
-	if err := f.store.DB.QueryRow(`SELECT COUNT(*) FROM protocol_probe_states WHERE token_id=?`, f.token).Scan(&states); err != nil {
-		t.Fatal(err)
-	}
-	if states != 0 {
-		t.Fatal("unusable first-turn context retained")
-	}
+	require.NoError(t, f.store.DB.QueryRow(`SELECT COUNT(*) FROM protocol_probe_states WHERE token_id=?`, f.token).Scan(&states))
+	require.EqualValues(t, 0, states, "unusable first-turn context retained")
 	var lastError string
-	if err := f.store.DB.QueryRow(`SELECT last_error FROM model_pool_config WHERE token_id=?`, f.token).Scan(&lastError); err != nil {
-		t.Fatal(err)
-	}
-	if lastError != "endpoint_unavailable" {
-		t.Fatalf("wrong failure code for a vanished pin: %q", lastError)
-	}
+	require.NoError(t, f.store.DB.QueryRow(`SELECT last_error FROM model_pool_config WHERE token_id=?`, f.token).Scan(&lastError))
+	require.EqualValues(t, "endpoint_unavailable", lastError, "wrong failure code for a vanished pin: %q", lastError)
 	evidence, err := f.store.ProtocolEvidence(f.ctx, f.token, "m", "responses", "responses", "continuation")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if evidence.Status == "failed" {
-		t.Fatalf("a vanished endpoint must not disprove the capability: %+v", evidence)
-	}
+	require.NoError(t, err)
+	require.NotEqualValues(t, "failed", evidence.Status, "a vanished endpoint must not disprove the capability: %+v", evidence)
 }

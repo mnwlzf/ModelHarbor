@@ -3,15 +3,16 @@ package modelpool
 import (
 	"encoding/json"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func probeLimit(t *testing.T, payload map[string]json.RawMessage, name string) int64 {
 	t.Helper()
 	raw := payload[name]
 	var n int64
-	if raw == nil || json.Unmarshal(raw, &n) != nil {
-		t.Fatalf("missing %s in %v", name, payload)
-	}
+	require.NotNil(t, raw, "missing %s in %v", name, payload)
+	require.Nil(t, json.Unmarshal(raw, &n), "missing %s in %v", name, payload)
 	return n
 }
 
@@ -20,27 +21,23 @@ func probeLimit(t *testing.T, payload map[string]json.RawMessage, name string) i
 func TestBasicProbeLeavesRoomForReasoningTokens(t *testing.T) {
 	plain := probePayload("some-model", "chat")
 	if n := probeLimit(t, plain, "max_tokens"); n < 1024 {
-		t.Fatalf("plain chat probe budget=%d", n)
+		require.GreaterOrEqual(t, n, 1024, "plain chat probe budget=%d", n)
 	}
 	reasoning := probePayload("o3-mini", "chat")
-	if reasoning["max_tokens"] != nil {
-		t.Fatal("reasoning chat probe still sends max_tokens")
-	}
+	require.Nil(t, reasoning["max_tokens"], "reasoning chat probe still sends max_tokens")
 	if n := probeLimit(t, reasoning, "max_completion_tokens"); n < 1024 {
-		t.Fatalf("reasoning chat probe budget=%d", n)
+		require.GreaterOrEqual(t, n, 1024, "reasoning chat probe budget=%d", n)
 	}
 	if n := probeLimit(t, probePayload("some-model", "messages"), "max_tokens"); n < 1024 {
-		t.Fatalf("messages probe budget=%d", n)
+		require.GreaterOrEqual(t, n, 1024, "messages probe budget=%d", n)
 	}
 	if n := probeLimit(t, probePayload("some-model", "responses"), "max_output_tokens"); n < 1024 {
-		t.Fatalf("responses probe budget=%d", n)
+		require.GreaterOrEqual(t, n, 1024, "responses probe budget=%d", n)
 	}
 	gemini := probePayload("gemini-2.5-pro", "gemini")
 	var config map[string]json.RawMessage
-	if err := json.Unmarshal(gemini["generationConfig"], &config); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal(gemini["generationConfig"], &config))
 	if n := probeLimit(t, config, "maxOutputTokens"); n < 1024 {
-		t.Fatalf("gemini probe budget=%d", n)
+		require.GreaterOrEqual(t, n, 1024, "gemini probe budget=%d", n)
 	}
 }

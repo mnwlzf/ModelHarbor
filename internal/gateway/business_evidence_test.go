@@ -5,6 +5,8 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	protocolpkg "modelharbor/internal/protocol"
 )
 
@@ -15,22 +17,20 @@ func TestBusinessToolEvidenceRejectsMalformedCallsAndTruncatedReply(t *testing.T
 		{Calls: []protocolpkg.ToolCall{{ID: "c", Name: "f", Arguments: "{}"}, {ID: "c", Name: "f", Arguments: "{}"}}},
 	} {
 		if observed := replyEvidence(r, true); len(observed.Features) != 0 || len(observed.Calls) != 0 {
-			t.Fatal("unusable reply granted capabilities", observed)
+			require.EqualValues(t, 0, len(observed.Features), "unusable reply granted capabilities %v", observed)
+			require.EqualValues(t, 0, len(observed.Calls), "unusable reply granted capabilities %v", observed)
 		}
 	}
 	valid := replyEvidence(protocolpkg.Response{Text: "answer", Reasoning: "thought", Finish: "tool_calls", Calls: []protocolpkg.ToolCall{{ID: "c", Name: "f", Arguments: "{}"}}}, true)
-	if !reflect.DeepEqual(valid.Calls, []string{"c"}) || !valid.Reasoning {
-		t.Fatal(valid)
-	}
+	require.True(t, reflect.DeepEqual(valid.Calls, []string{"c"}), valid)
+	require.True(t, valid.Reasoning, valid)
 }
 
 func TestBusinessEvidenceUsesCurrentToolTurnInsteadOfEntireHistory(t *testing.T) {
 	var payload map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(`{"model":"m","messages":[{"role":"user","content":"first"},{"role":"assistant","tool_calls":[{"id":"old","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"old","content":"old result"},{"role":"assistant","tool_calls":[{"id":"current","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"current","content":"current result"}]}`), &payload); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(`{"model":"m","messages":[{"role":"user","content":"first"},{"role":"assistant","tool_calls":[{"id":"old","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"old","content":"old result"},{"role":"assistant","tool_calls":[{"id":"current","type":"function","function":{"name":"f","arguments":"{}"}}]},{"role":"tool","tool_call_id":"current","content":"current result"}]}`), &payload))
 	if ids := requestToolResults("chat", payload); !reflect.DeepEqual(ids, []string{"current"}) {
-		t.Fatal("historical tool return polluted current proof", ids)
+		require.True(t, reflect.DeepEqual(ids, []string{"current"}), "historical tool return polluted current proof %v", ids)
 	}
 }
 
@@ -50,11 +50,9 @@ func TestToolResultsParseToleratesRichProtocolFields(t *testing.T) {
 	}
 	for _, c := range cases {
 		var payload map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(c.body), &payload); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, json.Unmarshal([]byte(c.body), &payload))
 		if got := requestToolResults(c.protocol, payload); !reflect.DeepEqual(got, c.want) {
-			t.Fatalf("%s: got %v want %v", c.protocol, got, c.want)
+			require.True(t, reflect.DeepEqual(got, c.want), "%s: got %v want %v", c.protocol, got, c.want)
 		}
 	}
 }

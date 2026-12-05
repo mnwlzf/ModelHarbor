@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/secure"
 )
 
@@ -23,32 +25,22 @@ func TestGatewayAndHTTPUseSameGeneratedIDForRejection(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, r)
 	id := w.Header().Get("x-request-id")
-	if w.Code != 401 || id == "caller-private-id" || !strings.HasPrefix(id, "req_") {
-		t.Fatal(w.Code, id)
-	}
+	require.EqualValues(t, 401, w.Code, "%v %v", w.Code, id)
+	require.NotEqualValues(t, "caller-private-id", id, "%v %v", w.Code, id)
+	require.True(t, strings.HasPrefix(id, "req_"), "%v %v", w.Code, id)
 	count := 0
 	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
 		var row map[string]any
-		if json.Unmarshal([]byte(line), &row) != nil {
-			t.Fatal(line)
-		}
-		if row["request_id"] != id {
-			t.Fatal("correlation split", row)
-		}
+		require.NoError(t, json.Unmarshal([]byte(line), &row), line)
+		require.EqualValues(t, id, row["request_id"], "correlation split %v", row)
 		if row["msg"] == "http.request_finished" {
 			count++
-			if row["error_code"] != "invalid_api_key" {
-				t.Fatal(row)
-			}
+			require.EqualValues(t, "invalid_api_key", row["error_code"], row)
 		}
 	}
-	if count != 1 {
-		t.Fatal("missing access completion")
-	}
+	require.EqualValues(t, 1, count, "missing access completion")
 	for _, secret := range []string{"caller-private-id", "private-key", "private-invalid-key", "Authorization"} {
-		if strings.Contains(logs.String(), secret) {
-			t.Fatal(secret)
-		}
+		require.False(t, strings.Contains(logs.String(), secret), secret)
 	}
 }
 func TestAccessWriterPreservesSSEFlushAndCountsBytes(t *testing.T) {
@@ -62,12 +54,9 @@ func TestAccessWriterPreservesSSEFlushAndCountsBytes(t *testing.T) {
 			t.Error(err)
 		}
 	})).ServeHTTP(w, httptest.NewRequest("POST", "/v1/responses", nil))
-	if !w.Flushed || w.Body.String() != "data: hi\n\n" {
-		t.Fatal("stream flush broken")
-	}
-	if !strings.Contains(logs.String(), `"response_bytes":10`) {
-		t.Fatal(logs.String())
-	}
+	require.True(t, w.Flushed, "stream flush broken")
+	require.EqualValues(t, "data: hi\n\n", w.Body.String(), "stream flush broken")
+	require.True(t, strings.Contains(logs.String(), `"response_bytes":10`), logs.String())
 }
 
 type flushFailure struct{ header http.Header }
@@ -79,6 +68,6 @@ func (w *flushFailure) FlushError() error           { return errors.New("private
 func TestAccessWriterPropagatesFlushFailure(t *testing.T) {
 	w := &diagnosticWriter{ResponseWriter: &flushFailure{header: make(http.Header)}}
 	if err := http.NewResponseController(w).Flush(); err == nil {
-		t.Fatal("swallowed downstream flush failure")
+		require.Error(t, err, "swallowed downstream flush failure")
 	}
 }

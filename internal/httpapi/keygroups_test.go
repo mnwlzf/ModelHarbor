@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 )
 
@@ -73,30 +75,23 @@ func TestKeyGroupCatalogAndBulkCreate(t *testing.T) {
 	h, store := handler(t)
 	ctx := context.Background()
 	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: upstream.URL, Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "management-secret")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if w := post(h, "/api/v1/admin/accounts/"+strconv.FormatInt(account, 10)+"/sync", ""); w.Code != 200 {
-		t.Fatalf("initial sync=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "initial sync=%d %s", w.Code, w.Body.String())
 	}
 
 	// A synchronized key is enabled by default; an explicit local disable must
 	// still survive later bulk creation and the follow-up synchronization.
 	imported, err := store.AccountTokens(ctx, account)
-	if err != nil || len(imported) != 1 || !imported[0].Enabled {
-		t.Fatal(imported, err)
-	}
-	if err = store.ToggleAccountToken(ctx, imported[0].ID, false); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err, "%v %v", imported, err)
+	require.EqualValues(t, 1, len(imported), "%v %v", imported, err)
+	require.True(t, imported[0].Enabled, "%v %v", imported, err)
+	err = store.ToggleAccountToken(ctx, imported[0].ID, false)
+	require.NoError(t, err)
 	w := request(h, "GET", "/api/v1/admin/accounts/"+strconv.FormatInt(account, 10)+"/key-groups", "", true)
-	if w.Code != 200 {
-		t.Fatalf("catalog=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "catalog=%d %s", w.Code, w.Body.String())
 	var catalog struct {
 		Groups []struct {
 			GroupID  int64  `json:"groupId"`
@@ -105,60 +100,44 @@ func TestKeyGroupCatalogAndBulkCreate(t *testing.T) {
 		} `json:"groups"`
 		RequiresSync bool `json:"requiresSync"`
 	}
-	if err = json.Unmarshal(w.Body.Bytes(), &catalog); err != nil || catalog.RequiresSync || len(catalog.Groups) != 2 {
-		t.Fatalf("catalog=%s err=%v", w.Body.String(), err)
-	}
-	if catalog.Groups[0].KeyCount != 1 || catalog.Groups[1].KeyCount != 0 {
-		t.Fatalf("coverage wrong: %+v", catalog.Groups)
-	}
+	err = json.Unmarshal(w.Body.Bytes(), &catalog)
+	require.NoError(t, err, "catalog=%s err=%v", w.Body.String(), err)
+	require.False(t, catalog.RequiresSync, "catalog=%s err=%v", w.Body.String(), err)
+	require.EqualValues(t, 2, len(catalog.Groups), "catalog=%s err=%v", w.Body.String(), err)
+	require.EqualValues(t, 1, catalog.Groups[0].KeyCount, "coverage wrong: %+v", catalog.Groups)
+	require.EqualValues(t, 0, catalog.Groups[1].KeyCount, "coverage wrong: %+v", catalog.Groups)
 
 	// Explicit selection must still skip a group that already has a key.
 	w = post(h, "/api/v1/admin/accounts/"+strconv.FormatInt(account, 10)+"/keys/bulk", `{"groupIds":[1,2]}`)
-	if w.Code != 200 {
-		t.Fatalf("bulk=%d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "bulk=%d %s", w.Code, w.Body.String())
 	var result struct {
 		Created      []map[string]any `json:"created"`
 		Skipped      []string         `json:"skipped"`
 		EnabledLocal int              `json:"enabledLocal"`
 	}
-	if err = json.Unmarshal(w.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Created) != 1 || len(result.Skipped) != 1 || result.EnabledLocal != 1 {
-		t.Fatalf("bulk result=%s", w.Body.String())
-	}
+	err = json.Unmarshal(w.Body.Bytes(), &result)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, len(result.Created), "bulk result=%s", w.Body.String())
+	require.EqualValues(t, 1, len(result.Skipped), "bulk result=%s", w.Body.String())
+	require.EqualValues(t, 1, result.EnabledLocal, "bulk result=%s", w.Body.String())
 
 	// Creating again finds nothing missing and must not duplicate keys.
 	w = post(h, "/api/v1/admin/accounts/"+strconv.FormatInt(account, 10)+"/keys/bulk", `{"createMissing":true}`)
-	if w.Code != 200 {
-		t.Fatalf("second bulk=%d %s", w.Code, w.Body.String())
-	}
-	if !strings.Contains(w.Body.String(), `"created":[]`) {
-		t.Fatalf("duplicate creation: %s", w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "second bulk=%d %s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), `"created":[]`), "duplicate creation: %s", w.Body.String())
 	tokens, err := store.AccountTokens(ctx, account)
-	if err != nil || len(tokens) != 2 {
-		t.Fatalf("tokens=%+v err=%v", tokens, err)
-	}
+	require.NoError(t, err, "tokens=%+v err=%v", tokens, err)
+	require.EqualValues(t, 2, len(tokens), "tokens=%+v err=%v", tokens, err)
 	enabled := 0
 	for _, token := range tokens {
 		if token.Enabled {
 			enabled++
 		}
-		if token.UpstreamID == 0 {
-			t.Fatalf("token missing upstream id: %+v", token)
-		}
+		require.NotEqualValues(t, 0, token.UpstreamID, "token missing upstream id: %+v", token)
 	}
-	if enabled != 1 {
-		t.Fatalf("only the newly created key may be enabled: %+v", tokens)
-	}
+	require.EqualValues(t, 1, enabled, "only the newly created key may be enabled: %+v", tokens)
 	for _, token := range tokens {
-		if token.UpstreamID == 0 {
-			t.Fatalf("token missing upstream id: %+v", token)
-		}
-		if token.Enabled && token.UpstreamID != 101 {
-			t.Fatalf("pre-existing import must stay disabled: %+v", token)
-		}
+		require.NotEqualValues(t, 0, token.UpstreamID, "token missing upstream id: %+v", token)
+		require.False(t, token.Enabled && token.UpstreamID != 101, "pre-existing import must stay disabled: %+v", token)
 	}
 }

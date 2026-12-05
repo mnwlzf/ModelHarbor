@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/persistence"
@@ -71,17 +73,13 @@ func TestCodingProbesAreGatedAndVerifyConvertedToolRoundtrip(t *testing.T) {
 	defer up.Close()
 	vault, _ := secure.New(make([]byte, 32))
 	store, err := persistence.Open(filepath.Join(t.TempDir(), "coding.db"), vault)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.DB.Close()
 	ctx := context.Background()
 	now := time.Now()
 	must := func(err error) {
 		t.Helper()
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 	}
 	site, err := store.CreateSite(ctx, domain.Site{Name: "mock", Platform: "sub2api", BaseURL: up.URL, Enabled: true})
 	must(err)
@@ -109,64 +107,49 @@ func TestCodingProbesAreGatedAndVerifyConvertedToolRoundtrip(t *testing.T) {
 		must(worker.Tick(ctx, stamp))
 		before := requests.Load()
 		must(worker.Tick(ctx, stamp))
-		if requests.Load() != before {
-			t.Fatal("origin gate bypass")
-		}
+		require.EqualValues(t, before, requests.Load(), "origin gate bypass")
 	}
-	if requests.Load() != 16 {
-		t.Fatal("missing or excess requests", requests.Load())
-	}
+	require.EqualValues(t, 16, requests.Load(), "missing or excess requests %v", requests.Load())
 	for _, event := range []string{"model_pool.work_started", "model_pool.catalog_completed", "model_pool.capability_probe_completed", "gateway.upstream_headers"} {
-		if !strings.Contains(diagnosticLogs.String(), event) {
-			t.Fatal("missing probe diagnostics", event)
-		}
+		require.True(t, strings.Contains(diagnosticLogs.String(), event), "missing probe diagnostics %v", event)
 	}
 	for _, secret := range []string{"test-only", up.URL, "Call modelharbor_echo", "harbor-ok"} {
-		if strings.Contains(diagnosticLogs.String(), secret) {
-			t.Fatal("probe body or credential logged", secret)
-		}
+		require.False(t, strings.Contains(diagnosticLogs.String(), secret), "probe body or credential logged %v", secret)
 	}
 	status, err := store.PoolStatus(ctx, token)
 	must(err)
-	if len(status.Probes) != 1 {
-		t.Fatal(status)
-	}
+	require.EqualValues(t, 1, len(status.Probes), status)
 	c := status.Probes[0].Capabilities
-	if c.Basic != "passed" || c.Streaming != "passed" || c.Tools != "passed" || c.ToolRoundtrip != "passed" || c.StreamingTools != "passed" || c.Reasoning != "unverified" {
-		t.Fatalf("capability scope incorrect: %+v", c)
-	}
-	if len(status.Probes[0].Compatibility) != 10 {
-		t.Fatal("missing conversion evidence", status.Probes[0].Compatibility)
-	}
+	require.EqualValues(t, "passed", c.Basic, "capability scope incorrect: %+v", c)
+	require.EqualValues(t, "passed", c.Streaming, "capability scope incorrect: %+v", c)
+	require.EqualValues(t, "passed", c.Tools, "capability scope incorrect: %+v", c)
+	require.EqualValues(t, "passed", c.ToolRoundtrip, "capability scope incorrect: %+v", c)
+	require.EqualValues(t, "passed", c.StreamingTools, "capability scope incorrect: %+v", c)
+	require.EqualValues(t, "unverified", c.Reasoning, "capability scope incorrect: %+v", c)
+	require.EqualValues(t, 10, len(status.Probes[0].Compatibility), "missing conversion evidence %v", status.Probes[0].Compatibility)
 	for _, e := range status.Probes[0].Compatibility {
-		if e.Status != "passed" {
-			t.Fatal(e)
-		}
+		require.EqualValues(t, "passed", e.Status, e)
 	}
 	var turns int
 	must(store.DB.QueryRow(`SELECT COUNT(*) FROM protocol_probe_turns`).Scan(&turns))
-	if turns != 0 {
-		t.Fatal("matched probe context retained", turns)
-	}
+	require.EqualValues(t, 0, turns, "matched probe context retained %v", turns)
 	_, secret, err := store.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "client", FollowModelPool: true, MaxRpm: 30, MaxInflight: 2})
 	must(err)
 	engine := gateway.New(store)
 	// Scheduler fixtures above advance a synthetic clock. Make this one prior
 	// proof older than the real request; newer evidence must never be overwritten.
-	if _, err = store.DB.Exec(`UPDATE protocol_evidence SET tested_at=? WHERE token_id=? AND model='m' AND client_protocol='messages' AND upstream_protocol='chat' AND feature='streaming_tools'`, time.Now().Add(-time.Second).Unix(), token); err != nil {
-		t.Fatal(err)
-	}
+	_, err = store.DB.Exec(`UPDATE protocol_evidence SET tested_at=? WHERE token_id=? AND model='m' AND client_protocol='messages' AND upstream_protocol='chat' AND feature='streaming_tools'`, time.Now().Add(-time.Second).Unix(), token)
+	require.NoError(t, err)
 	r := httptest.NewRequest("POST", "/v1/messages", strings.NewReader(`{"model":"m","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"test"}],"tools":[{"name":"modelharbor_echo","input_schema":{"type":"object","properties":{"value":{"type":"string"}}}}]}`))
 	r.Header.Set("Authorization", "Bearer "+secret)
 	w := httptest.NewRecorder()
 	engine.ServeHTTP(w, r)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "tool_use") {
-		t.Fatal("verified conversion did not route", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "verified conversion did not route %v %v", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "tool_use"), "verified conversion did not route %v %v", w.Code, w.Body.String())
 	observed, err := store.ProtocolEvidence(ctx, token, "m", "messages", "chat", "streaming_tools")
-	if err != nil || observed.Source != "business_request" || observed.Status != "passed" {
-		t.Fatal("real gateway request did not contribute observed capability", observed, err)
-	}
+	require.NoError(t, err, "real gateway request did not contribute observed capability %v %v", observed, err)
+	require.EqualValues(t, "business_request", observed.Source, "real gateway request did not contribute observed capability %v %v", observed, err)
+	require.EqualValues(t, "passed", observed.Status, "real gateway request did not contribute observed capability %v %v", observed, err)
 }
 
 func TestBasicProbeDoesNotAcceptEmptyOrTruncatedSuccess(t *testing.T) {
@@ -182,7 +165,7 @@ func TestBasicProbeDoesNotAcceptEmptyOrTruncatedSuccess(t *testing.T) {
 		{"gemini", `{"candidates":[{"content":{"parts":[{"text":"thinking","thought":true}]},"finishReason":"STOP"}]}`, false},
 	} {
 		if got := basicReplyUsable([]byte(tt.body), tt.protocol); got != tt.want {
-			t.Fatal(tt.protocol, tt.body, got)
+			require.EqualValues(t, tt.want, got, "%v %v %v", tt.protocol, tt.body, got)
 		}
 	}
 }

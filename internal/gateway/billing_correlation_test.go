@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestSub2APIBillingUsesExactClientCorrelationHeader(t *testing.T) {
@@ -16,20 +18,16 @@ func TestSub2APIBillingUsesExactClientCorrelationHeader(t *testing.T) {
 		success(w)
 	}, 1)
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
-	if w.Code != 200 {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "%v %v", w.Code, w.Body.String())
 	d := lastDetail(t, e)
 	a := d.Attempts[0]
-	if a.UpstreamRequestID != "provider-response-id" || a.UpstreamClientRequestID != "client-correlation-id" {
-		t.Fatalf("%+v", a)
-	}
-	if err := e.Store.SeedBillingPending(context.Background(), time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	require.EqualValues(t, "provider-response-id", a.UpstreamRequestID, "%+v", a)
+	require.EqualValues(t, "client-correlation-id", a.UpstreamClientRequestID, "%+v", a)
+	require.NoError(t, e.Store.SeedBillingPending(context.Background(), time.Now()))
 	var persisted string
 	if err := e.Store.DB.QueryRow("SELECT upstream_id FROM billing_pending WHERE request_id=? AND sequence=1", d.Request.ID).Scan(&persisted); err != nil || persisted != "client:client-correlation-id" {
-		t.Fatal(persisted, err)
+		require.NoError(t, err, "%v %v", persisted, err)
+		require.EqualValues(t, "client:client-correlation-id", persisted, "%v %v", persisted, err)
 	}
 }
 
@@ -39,7 +37,7 @@ func TestCorrelationIDValidation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		if got := domain.Sub2APIBillingRequestID(tc.value); got != tc.want {
-			t.Fatalf("%q -> %q, want %q", tc.value, got, tc.want)
+			require.EqualValues(t, tc.want, got, "%q -> %q, want %q", tc.value, got, tc.want)
 		}
 	}
 }
@@ -55,24 +53,18 @@ func TestMissingOrAmbiguousClientHeaderNeverUsesDiagnosticID(t *testing.T) {
 				success(w)
 			}, 1)
 			w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
-			if w.Code != 200 {
-				t.Fatal(w.Code)
-			}
+			require.EqualValues(t, 200, w.Code, w.Code)
 			d := lastDetail(t, e)
-			if d.Attempts[0].UpstreamClientRequestID != "" {
-				t.Fatal("ambiguous header accepted")
-			}
-			if err := e.Store.SeedBillingPending(context.Background(), time.Now()); err != nil {
-				t.Fatal(err)
-			}
+			require.EqualValues(t, "", d.Attempts[0].UpstreamClientRequestID, "ambiguous header accepted")
+			require.NoError(t, e.Store.SeedBillingPending(context.Background(), time.Now()))
 			b, err := e.Store.AttemptBilling(context.Background(), d.Request.ID, 1)
-			if err != nil || b.Status != "unmatchable" || b.RequestID != "" || b.ReconcileError != "upstream_client_request_id_missing" {
-				t.Fatal(b, err)
-			}
+			require.NoError(t, err, "%v %v", b, err)
+			require.EqualValues(t, "unmatchable", b.Status, "%v %v", b, err)
+			require.EqualValues(t, "", b.RequestID, "%v %v", b, err)
+			require.EqualValues(t, "upstream_client_request_id_missing", b.ReconcileError, "%v %v", b, err)
 			tasks, err := e.Store.DueBillingTasks(context.Background(), time.Now().Add(time.Hour))
-			if err != nil || len(tasks) != 0 {
-				t.Fatal("unmatchable request should not poll", tasks, err)
-			}
+			require.NoError(t, err, "unmatchable request should not poll %v %v", tasks, err)
+			require.EqualValues(t, 0, len(tasks), "unmatchable request should not poll %v %v", tasks, err)
 		})
 	}
 }

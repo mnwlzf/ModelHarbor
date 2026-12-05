@@ -8,21 +8,21 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 )
 
 func liveRoute(t *testing.T, e *Engine, id int64) domain.Route {
 	t.Helper()
 	routes, err := e.Store.Routes(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, r := range routes {
 		if r.ID == id {
 			return r
 		}
 	}
-	t.Fatal("route missing")
+	require.FailNow(t, "route missing")
 	return domain.Route{}
 }
 
@@ -62,34 +62,33 @@ func TestRouteAdmissionPinsMappingPriceStrategyAndVersionAcrossEdits(t *testing.
 	routeID = route.ID
 	originalVersion = liveRoute(t, e, routeID).Version
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":20,"messages":[{"role":"user","content":"hello"}]}`)
-	if w.Code != 200 || calls.Load() != 2 || !strings.Contains(w.Body.String(), `"model":"public"`) {
-		t.Fatalf("%d %d %s", w.Code, calls.Load(), w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "%d %d %s", w.Code, calls.Load(), w.Body.String())
+	require.EqualValues(t, 2, calls.Load(), "%d %d %s", w.Code, calls.Load(), w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), `"model":"public"`), "%d %d %s", w.Code, calls.Load(), w.Body.String())
 	d := lastDetail(t, e)
-	if d.Request.CostMicro == nil || *d.Request.CostMicro != 21 || d.Request.RouteSnapshot.Version != originalVersion || d.Request.RouteSnapshot.Strategy != "priority" {
-		t.Fatalf("mixed price or config snapshot: %+v", d.Request)
-	}
+	require.NotNil(t, d.Request.CostMicro, "mixed price or config snapshot: %+v", d.Request)
+	require.EqualValues(t, 21, *d.Request.CostMicro, "mixed price or config snapshot: %+v", d.Request)
+	require.EqualValues(t, originalVersion, d.Request.RouteSnapshot.Version, "mixed price or config snapshot: %+v", d.Request)
+	require.EqualValues(t, "priority", d.Request.RouteSnapshot.Strategy, "mixed price or config snapshot: %+v", d.Request)
 	for _, a := range d.Attempts {
-		if a.Decision.RouteVersion != originalVersion || a.Decision.Strategy != "priority" || a.Decision.Model != "public" {
-			t.Fatal("mixed decision snapshot", a.Decision)
-		}
+		require.EqualValues(t, originalVersion, a.Decision.RouteVersion, "mixed decision snapshot %v", a.Decision)
+		require.EqualValues(t, "priority", a.Decision.Strategy, "mixed decision snapshot %v", a.Decision)
+		require.EqualValues(t, "public", a.Decision.Model, "mixed decision snapshot %v", a.Decision)
 	}
 	// Archival must retain the exact detail and permanently hide the model.
 	current := liveRoute(t, e, routeID)
-	if err := e.Store.ChangeRouteState(context.Background(), routeID, current.Version, nil); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, e.Store.ChangeRouteState(context.Background(), routeID, current.Version, nil))
 	after, err := e.Store.ProxyRequestDetail(context.Background(), d.Request.ID)
-	if err != nil || len(after.Attempts) != 2 || after.Request.RouteSnapshot.Version != originalVersion {
-		t.Fatal("history lost on delete", err)
-	}
+	require.NoError(t, err, "history lost on delete %v", err)
+	require.EqualValues(t, 2, len(after.Attempts), "history lost on delete %v", err)
+	require.EqualValues(t, originalVersion, after.Request.RouteSnapshot.Version, "history lost on delete %v", err)
 	r := httptest.NewRequest("GET", "/v1/models", nil)
 	r.Header.Set("Authorization", "Bearer "+key)
 	models := httptest.NewRecorder()
 	e.ServeHTTP(models, r)
-	if models.Code != 200 || strings.Contains(models.Body.String(), "renamed") || strings.Contains(models.Body.String(), "public") {
-		t.Fatal("deleted model advertised", models.Body.String())
-	}
+	require.EqualValues(t, 200, models.Code, "deleted model advertised %v", models.Body.String())
+	require.False(t, strings.Contains(models.Body.String(), "renamed"), "deleted model advertised %v", models.Body.String())
+	require.False(t, strings.Contains(models.Body.String(), "public"), "deleted model advertised %v", models.Body.String())
 }
 
 func TestRouteSafetyChangesStopSubsequentFailoverAndNewCandidatesNeverJoin(t *testing.T) {
@@ -136,13 +135,11 @@ func TestRouteSafetyChangesStopSubsequentFailoverAndNewCandidatesNeverJoin(t *te
 			w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":20,"messages":[{"role":"user","content":"hello"}]}`)
 			// The last upstream authentication rejection is returned as 502;
 			// withdrawn fallbacks must never produce a second upstream request.
-			if calls.Load() != 1 || w.Code != 502 {
-				t.Fatalf("%d calls, HTTP %d: %s", calls.Load(), w.Code, w.Body.String())
-			}
+			require.EqualValues(t, 1, calls.Load(), "%d calls, HTTP %d: %s", calls.Load(), w.Code, w.Body.String())
+			require.EqualValues(t, 502, w.Code, "%d calls, HTTP %d: %s", calls.Load(), w.Code, w.Body.String())
 			d := lastDetail(t, e)
-			if len(d.Attempts) != 1 || d.Request.AttemptCount != 1 {
-				t.Fatal("incorrect audit", d)
-			}
+			require.EqualValues(t, 1, len(d.Attempts), "incorrect audit %v", d)
+			require.EqualValues(t, 1, d.Request.AttemptCount, "incorrect audit %v", d)
 			if mode == "disable-channel" || mode == "replace-channel" {
 				found := false
 				for _, v := range d.Request.Decision.Candidates {
@@ -150,9 +147,7 @@ func TestRouteSafetyChangesStopSubsequentFailoverAndNewCandidatesNeverJoin(t *te
 						found = v.Reason == "channel_disabled" && !v.Eligible
 					}
 				}
-				if !found {
-					t.Fatal("withdrawal missing from decision")
-				}
+				require.True(t, found, "withdrawal missing from decision")
 			}
 		})
 	}
@@ -167,30 +162,21 @@ func TestRouteCandidateOrderAndDisableUsedByAllSixStrategies(t *testing.T) {
 		r.Channels[i].Priority = 0
 	}
 	r.Channels[0].Disabled = true
-	if err := e.Store.UpdateRoute(ctx, r); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, e.Store.UpdateRoute(ctx, r))
 	r = liveRoute(t, e, route.ID)
 	p, err := e.Store.AuthenticateDownstream(ctx, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, strategy := range []string{"priority", "round_robin", "cost_first", "stable_first", "balanced", "fair_share"} {
 		t.Run(strategy, func(t *testing.T) {
 			cfg := *r.Gateway
 			cfg.Strategy = strategy
 			d, err := e.Plan(ctx, p, r, cfg, "chat", 1, 1, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			for n := 0; n < 12; n++ {
 				chosen := e.Select(d, true)
-				if chosen == nil || chosen.Channel.ID == r.Channels[0].ID {
-					t.Fatal("disabled candidate chosen", chosen)
-				}
-				if strategy == "priority" && chosen.Channel.ID != r.Channels[1].ID {
-					t.Fatal("same-priority order ignored")
-				}
+				require.NotNil(t, chosen, "disabled candidate chosen %v", chosen)
+				require.NotEqualValues(t, r.Channels[0].ID, chosen.Channel.ID, "disabled candidate chosen %v", chosen)
+				require.False(t, strategy == "priority" && chosen.Channel.ID != r.Channels[1].ID, "same-priority order ignored")
 			}
 		})
 	}

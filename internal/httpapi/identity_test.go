@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 // Rotating an account's management credential onto a different upstream user
@@ -41,26 +43,23 @@ func TestCredentialRotationRejectsDifferentUpstreamIdentity(t *testing.T) {
 	h := testHandler(t)
 	body, _ := json.Marshal(map[string]string{"name": "site", "platform": "sub2api", "baseUrl": upstream.URL})
 	if w := post(h, "/api/v1/admin/sites", string(body)); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/sites/1/accounts", `{"name":"account","accessToken":"management-secret"}`); w.Code != 201 {
-		t.Fatal(w.Body.String())
+		require.EqualValues(t, 201, w.Code, w.Body.String())
 	}
 	if w := post(h, "/api/v1/admin/accounts/1/sync", ""); w.Code != 200 {
-		t.Fatalf("first sync=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "first sync=%d %s", w.Code, w.Body.String())
 	}
 	// Same identity (verification succeeds, id 7) is an ordinary re-login.
 	if w := request(h, "PUT", "/api/v1/admin/accounts/1", `{"name":"account","accessToken":"management-secret-2"}`, true); w.Code != 200 {
-		t.Fatalf("same-identity rotation=%d %s", w.Code, w.Body.String())
+		require.EqualValues(t, 200, w.Code, "same-identity rotation=%d %s", w.Code, w.Body.String())
 	}
 	// A verifiably different upstream user must be refused.
 	w := request(h, "PUT", "/api/v1/admin/accounts/1", `{"name":"account","accessToken":"other-user-secret"}`, true)
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "management_identity_mismatch") {
-		t.Fatalf("identity change accepted: %d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusConflict, w.Code, "identity change accepted: %d %s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "management_identity_mismatch"), "identity change accepted: %d %s", w.Code, w.Body.String())
 	// The credential endpoint enforces the same rule.
 	w = request(h, "PUT", "/api/v1/admin/accounts/1/credential", `{"accessToken":"other-user-secret"}`, true)
-	if w.Code != http.StatusConflict {
-		t.Fatalf("credential endpoint accepted identity change: %d %s", w.Code, w.Body.String())
-	}
+	require.EqualValues(t, http.StatusConflict, w.Code, "credential endpoint accepted identity change: %d %s", w.Code, w.Body.String())
 }

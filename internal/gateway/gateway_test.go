@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/secure"
@@ -27,75 +29,53 @@ func setup(t *testing.T, upstream http.HandlerFunc, count int) (*Engine, string,
 	t.Cleanup(server.Close)
 	v, _ := secure.New(bytes.Repeat([]byte{7}, 32))
 	store, err := persistence.Open(filepath.Join(t.TempDir(), "test.db"), v)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { store.DB.Close() })
 	ctx := context.Background()
 	site, err := store.CreateSite(ctx, domain.Site{Name: "站点", Platform: "sub2api", BaseURL: server.URL, Enabled: true})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	channels := []domain.Channel{}
 	tokens := []int64{}
 	for i := 0; i < count; i++ {
 		account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: fmt.Sprintf("账号%d", i+1), Enabled: true}, "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		token, err := store.CreateAccountToken(ctx, account, fmt.Sprintf("Key%d", i+1), fmt.Sprintf("upstream-secret-%d", i+1), true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err = store.RefreshTokenModels(ctx, token, []string{"actual"}, true); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
+		_, err = store.RefreshTokenModels(ctx, token, []string{"actual"}, true)
+		require.NoError(t, err)
 		// Routing fixtures represent keys whose basic protocol paths were probed.
 		snapshot, err := store.ProtocolSnapshot(ctx, token)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		for _, client := range []string{"chat", "messages", "responses", "gemini"} {
 			for _, upstream := range []string{"chat", "messages", "responses", "gemini"} {
 				// Routing fixtures represent keys whose capabilities were probed:
 				// advanced features are gated on evidence for every channel now.
 				for _, feature := range []string{"basic", "streaming", "tools", "tool_roundtrip", "streaming_tools", "reasoning", "streaming_reasoning", "reasoning_tools", "continuation"} {
-					if err = store.SaveProtocolEvidence(ctx, token, "actual", client, upstream, feature, "passed", "", "test", snapshot, time.Now(), time.Hour); err != nil {
-						t.Fatal(err)
-					}
+					err = store.SaveProtocolEvidence(ctx, token, "actual", client, upstream, feature, "passed", "", "test", snapshot, time.Now(), time.Hour)
+					require.NoError(t, err)
 				}
 			}
 		}
 		rate := float64(i + 1)
-		if err = store.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "manual", GroupRate: &rate, EffectiveRate: &rate, ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), MaxAccountInflight: 4, MaxKeyInflight: 4}); err != nil {
-			t.Fatal(err)
-		}
+		err = store.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "manual", GroupRate: &rate, EffectiveRate: &rate, ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), MaxAccountInflight: 4, MaxKeyInflight: 4})
+		require.NoError(t, err)
 		tokens = append(tokens, token)
 		channels = append(channels, domain.Channel{TokenID: token, UpstreamModel: "actual", Priority: i})
 	}
 	id, err := store.CreateRoute(ctx, domain.Route{Name: "public", Strategy: "priority", Enabled: true, Channels: channels})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	routes, err := store.Routes(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	route := routes[0]
-	if route.ID != id {
-		t.Fatal(route)
-	}
+	require.EqualValues(t, id, route.ID, route)
 	cfg := domain.RouteGatewaySettings{Version: route.Version, Strategy: "priority", MaxAttempts: 3, TimeoutSeconds: 10, Channels: []domain.ChannelGatewaySettings{}}
 	for _, c := range route.Channels {
 		cfg.Channels = append(cfg.Channels, domain.ChannelGatewaySettings{ChannelID: c.ID, Protocol: "chat", Protocols: []string{"chat", "messages", "responses"}, Weight: 1, InputPriceMicro: ptr(1000000), OutputPriceMicro: ptr(2000000), CacheReadPriceMicro: ptr(100000), CacheWritePriceMicro: ptr(1250000), PriceValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), PriceSource: "test"})
 	}
-	if err = store.SetRouteGatewaySettings(ctx, id, cfg); err != nil {
-		t.Fatal(err)
-	}
+	err = store.SetRouteGatewaySettings(ctx, id, cfg)
+	require.NoError(t, err)
 	_, key, err := store.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "测试项目", RouteIDs: []int64{id}, MaxRpm: 1000, MaxInflight: 10})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return New(store), key, route, tokens
 }
 func invoke(e *Engine, key, path, body string) *httptest.ResponseRecorder {
@@ -112,13 +92,10 @@ func success(w http.ResponseWriter) {
 func lastDetail(t *testing.T, e *Engine) *domain.RequestDetail {
 	t.Helper()
 	page, err := e.Store.ProxyRequestPage(context.Background(), 1, 20, 0, "")
-	if err != nil || len(page.Items) == 0 {
-		t.Fatalf("page %v %v", page, err)
-	}
+	require.NoError(t, err, "page %v %v", page, err)
+	require.NotEqualValues(t, 0, len(page.Items), "page %v %v", page, err)
 	v, err := e.Store.ProxyRequestDetail(context.Background(), page.Items[0].ID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return &v
 }
 
@@ -143,23 +120,23 @@ func TestFailoverPersistsBothAccountsAndSanitizes(t *testing.T) {
 		success(w)
 	}, 2)
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","messages":[{"role":"user","content":"hello"}],"max_tokens":20}`)
-	if w.Code != 200 || called.Load() != 2 || strings.Contains(w.Body.String(), "actual") {
-		t.Fatalf("%d %d %s", w.Code, called.Load(), w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "%d %d %s", w.Code, called.Load(), w.Body.String())
+	require.EqualValues(t, 2, called.Load(), "%d %d %s", w.Code, called.Load(), w.Body.String())
+	require.False(t, strings.Contains(w.Body.String(), "actual"), "%d %d %s", w.Code, called.Load(), w.Body.String())
 	d := lastDetail(t, e)
-	if d.Request.Status != "succeeded" || len(d.Attempts) != 2 || d.Attempts[0].AccountID == d.Attempts[1].AccountID {
-		t.Fatalf("%+v", d)
-	}
-	if d.Attempts[0].Reason != "upstream_auth_rejected" || d.Attempts[1].UpstreamRequestID != "upstream-request-2" || d.Request.CostMicro == nil || *d.Request.CostMicro != 21 {
-		t.Fatalf("%+v", d)
-	}
+	require.EqualValues(t, "succeeded", d.Request.Status, "%+v", d)
+	require.EqualValues(t, 2, len(d.Attempts), "%+v", d)
+	require.NotEqualValues(t, d.Attempts[1].AccountID, d.Attempts[0].AccountID, "%+v", d)
+	require.EqualValues(t, "upstream_auth_rejected", d.Attempts[0].Reason, "%+v", d)
+	require.EqualValues(t, "upstream-request-2", d.Attempts[1].UpstreamRequestID, "%+v", d)
+	require.NotNil(t, d.Request.CostMicro, "%+v", d)
+	require.EqualValues(t, 21, *d.Request.CostMicro, "%+v", d)
 	raw, _ := json.Marshal(d)
-	if strings.Contains(string(raw), "upstream-secret") || strings.Contains(string(raw), key) || strings.Contains(string(raw), "private error") {
-		t.Fatal("secret persisted")
-	}
-	if len(d.Attempts[1].Decision.Candidates) != 2 || d.Attempts[1].Decision.Candidates[0].Eligible {
-		t.Fatal("no historical exclusions")
-	}
+	require.False(t, strings.Contains(string(raw), "upstream-secret"), "secret persisted")
+	require.False(t, strings.Contains(string(raw), key), "secret persisted")
+	require.False(t, strings.Contains(string(raw), "private error"), "secret persisted")
+	require.EqualValues(t, 2, len(d.Attempts[1].Decision.Candidates), "no historical exclusions")
+	require.False(t, d.Attempts[1].Decision.Candidates[0].Eligible, "no historical exclusions")
 }
 func TestRateLimitDoesNotRotateSiblingKeysOfSameAccount(t *testing.T) {
 	var calls atomic.Int32
@@ -174,17 +151,13 @@ func TestRateLimitDoesNotRotateSiblingKeysOfSameAccount(t *testing.T) {
 	}, 2)
 	_, a, _, _, _ := e.Store.TokenCredential(context.Background(), tokens[0])
 	sibling, err := e.Store.CreateAccountToken(context.Background(), a.ID, "同账号兄弟", "sibling", false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, _ = e.Store.RefreshTokenModels(context.Background(), sibling, []string{"actual"}, true)
 	settings, _ := e.Store.TokenGatewaySettings(context.Background(), tokens[0])
 	_ = e.Store.SetTokenGatewaySettings(context.Background(), sibling, settings)
 	// A new route includes both sibling Keys before the independent backup account.
 	id, err := e.Store.CreateRoute(context.Background(), domain.Route{Name: "siblings", Strategy: "priority", Enabled: true, Channels: []domain.Channel{{TokenID: tokens[0], UpstreamModel: "actual", Priority: 0}, {TokenID: sibling, UpstreamModel: "actual", Priority: 1}, {TokenID: tokens[1], UpstreamModel: "actual", Priority: 2}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	routes, _ := e.Store.Routes(context.Background())
 	var target domain.Route
 	for _, r := range routes {
@@ -200,17 +173,13 @@ func TestRateLimitDoesNotRotateSiblingKeysOfSameAccount(t *testing.T) {
 	}
 	_ = e.Store.SetRouteGatewaySettings(context.Background(), id, cfg)
 	_, key, err = e.Store.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "兄弟测试", RouteIDs: []int64{id}, MaxRpm: 100, MaxInflight: 2})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"siblings","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
-	if w.Code != 200 || calls.Load() != 2 {
-		t.Fatalf("%d %d %s", w.Code, calls.Load(), w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "%d %d %s", w.Code, calls.Load(), w.Body.String())
+	require.EqualValues(t, 2, calls.Load(), "%d %d %s", w.Code, calls.Load(), w.Body.String())
 	d := lastDetail(t, e)
-	if len(d.Attempts) != 2 || d.Attempts[1].TokenID != tokens[1] {
-		t.Fatalf("%+v", d)
-	}
+	require.EqualValues(t, 2, len(d.Attempts), "%+v", d)
+	require.EqualValues(t, tokens[1], d.Attempts[1].TokenID, "%+v", d)
 }
 func TestAuthorizationSubscriptionAndRateIntersect(t *testing.T) {
 	e, key, route, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected upstream") }, 2)
@@ -221,29 +190,21 @@ func TestAuthorizationSubscriptionAndRateIntersect(t *testing.T) {
 	_ = e.Store.SetTokenGatewaySettings(context.Background(), tokens[0], ts)
 	p.TokenIDs = []int64{tokens[0]}
 	d, err := e.Plan(context.Background(), p, route, cfg, "chat", 10, 10, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.Candidates[0].Reason != "subscription_not_supported" || d.Candidates[1].Reason != "upstream_key_not_allowed" || e.Select(d, false) != nil {
-		t.Fatalf("%+v", d)
-	}
+	require.NoError(t, err)
+	require.EqualValues(t, "subscription_not_supported", d.Candidates[0].Reason, "%+v", d)
+	require.EqualValues(t, "upstream_key_not_allowed", d.Candidates[1].Reason, "%+v", d)
+	require.Nil(t, e.Select(d, false), "%+v", d)
 	p.TokenIDs = nil
 	max := 1.5
 	p.MaxRate = &max
 	d, err = e.Plan(context.Background(), p, route, cfg, "chat", 10, 10, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.Candidates[1].Reason != "effective_rate_above_maximum" {
-		t.Fatal(d)
-	}
+	require.NoError(t, err)
+	require.EqualValues(t, "effective_rate_above_maximum", d.Candidates[1].Reason, d)
 	ts.BillingMode = "balance"
 	ts.EffectiveRate = nil
 	_ = e.Store.SetTokenGatewaySettings(context.Background(), tokens[0], ts)
 	d, _ = e.Plan(context.Background(), p, route, cfg, "chat", 10, 10, nil)
-	if d.Candidates[0].Reason != "effective_rate_unknown" {
-		t.Fatal("group rate incorrectly substitutes effective rate")
-	}
+	require.EqualValues(t, "effective_rate_unknown", d.Candidates[0].Reason, "group rate incorrectly substitutes effective rate")
 }
 func TestNoRetryAfterStreamOutputOrAmbiguousFailure(t *testing.T) {
 	for _, mode := range []string{"stream", "server_error", "invalid_json"} {
@@ -267,16 +228,12 @@ func TestNoRetryAfterStreamOutputOrAmbiguousFailure(t *testing.T) {
 				body = `{"model":"public","max_tokens":10,"stream":true,"messages":[{"role":"user","content":"hello"}]}`
 			}
 			w := invoke(e, key, "/v1/chat/completions", body)
-			if calls.Load() != 1 {
-				t.Fatalf("retried ambiguous request %d", calls.Load())
-			}
+			require.EqualValues(t, 1, calls.Load(), "retried ambiguous request %d", calls.Load())
 			d := lastDetail(t, e)
-			if d.Request.Status == "succeeded" || d.Request.CostMicro != nil || d.Request.ReservedMicro <= 0 {
-				t.Fatalf("%+v", d.Request)
-			}
-			if mode == "stream" && (w.Code != 200 || !strings.Contains(w.Body.String(), "upstream_stream_incomplete")) {
-				t.Fatal(w.Body.String())
-			}
+			require.NotEqualValues(t, "succeeded", d.Request.Status, "%+v", d.Request)
+			require.Nil(t, d.Request.CostMicro, "%+v", d.Request)
+			require.Positive(t, d.Request.ReservedMicro, "%+v", d.Request)
+			require.False(t, mode == "stream" && (w.Code != 200 || !strings.Contains(w.Body.String(), "upstream_stream_incomplete")), w.Body.String())
 		})
 	}
 }
@@ -307,16 +264,17 @@ func TestProtocolsStreamingUsageAndPublicModel(t *testing.T) {
 			}
 			w := invoke(e, key, c.path, body)
 			d := lastDetail(t, e)
-			if w.Code != 200 || d.Request.Status != "succeeded" || strings.Contains(w.Body.String(), `"model":"actual"`) {
-				t.Fatalf("%d %s %+v", w.Code, w.Body.String(), d.Request)
-			}
+			require.EqualValues(t, 200, w.Code, "%d %s %+v", w.Code, w.Body.String(), d.Request)
+			require.EqualValues(t, "succeeded", d.Request.Status, "%d %s %+v", w.Code, w.Body.String(), d.Request)
+			require.False(t, strings.Contains(w.Body.String(), `"model":"actual"`), "%d %s %+v", w.Code, w.Body.String(), d.Request)
 			u := d.Attempts[0].Usage
-			if u.Input == nil || *u.Input != c.input || u.Output == nil || *u.Output != c.output || u.CacheRead == nil || *u.CacheRead != c.read {
-				t.Fatalf("%+v", u)
-			}
-			if c.write > 0 && (u.CacheWrite == nil || *u.CacheWrite != c.write) {
-				t.Fatal(u)
-			}
+			require.NotNil(t, u.Input, "%+v", u)
+			require.EqualValues(t, c.input, *u.Input, "%+v", u)
+			require.NotNil(t, u.Output, "%+v", u)
+			require.EqualValues(t, c.output, *u.Output, "%+v", u)
+			require.NotNil(t, u.CacheRead, "%+v", u)
+			require.EqualValues(t, c.read, *u.CacheRead, "%+v", u)
+			require.False(t, c.write > 0 && (u.CacheWrite == nil || *u.CacheWrite != c.write), u)
 		})
 	}
 }
@@ -332,9 +290,7 @@ func TestBudgetAtomicReservationAndRestartRecovery(t *testing.T) {
 		_, _ = io.WriteString(w, `{"model":"actual","choices":[]}`)
 	}, 1)
 	p, key, err := e.Store.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "受限", RouteIDs: []int64{route.ID}, MaxRpm: 100, MaxInflight: 10, BudgetMicro: ptr(7000)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		done <- invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
@@ -342,45 +298,38 @@ func TestBudgetAtomicReservationAndRestartRecovery(t *testing.T) {
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
-		t.Fatal("did not start")
+		require.FailNow(t, "did not start")
 	}
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
-	if w.Code == 200 || calls.Load() != 1 {
-		t.Fatal("budget overspent", w.Code, calls.Load())
-	}
+	require.NotEqualValues(t, 200, w.Code, "budget overspent %v %v", w.Code, calls.Load())
+	require.EqualValues(t, 1, calls.Load(), "budget overspent %v %v", w.Code, calls.Load())
 	close(release)
 	<-done
 	page, err := e.Store.ProxyRequestPage(context.Background(), 1, 10, p.ID, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var unknown domain.ProxyRequest
 	for _, v := range page.Items {
 		if v.AttemptCount == 1 {
 			unknown = v
 		}
 	}
-	if unknown.CostMicro != nil || unknown.ReservedMicro <= 0 {
-		t.Fatalf("%+v", unknown)
-	}
+	require.Nil(t, unknown.CostMicro, "%+v", unknown)
+	require.Positive(t, unknown.ReservedMicro, "%+v", unknown)
 	req := domain.ProxyRequest{ID: "restart", KeyID: p.ID, RouteID: route.ID, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	if err = e.Store.BeginProxyRequest(context.Background(), req); err != nil {
-		t.Fatal(err)
-	}
-	if err = e.Store.ReserveAttempt(context.Background(), "restart", 10); err != nil {
-		t.Fatal(err)
-	}
+	err = e.Store.BeginProxyRequest(context.Background(), req)
+	require.NoError(t, err)
+	err = e.Store.ReserveAttempt(context.Background(), "restart", 10)
+	require.NoError(t, err)
 	_ = e.Store.SaveAttempt(context.Background(), domain.ProxyAttempt{RequestID: "restart", Sequence: 1, Status: "running"})
-	if err = e.Store.RecoverProxyRequests(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+	err = e.Store.RecoverProxyRequests(context.Background())
+	require.NoError(t, err)
 	detail, err := e.Store.ProxyRequestDetail(context.Background(), "restart")
-	if err != nil || detail.Request.ReservedMicro != 10 || detail.Request.Status != "interrupted" || detail.Attempts[0].Status != "interrupted" {
-		t.Fatalf("%+v %v", detail, err)
-	}
-	if err = e.Store.FinishProxyRequest(context.Background(), detail.Request, 0, 0); err == nil {
-		t.Fatal("released recovered reservation")
-	}
+	require.NoError(t, err, "%+v %v", detail, err)
+	require.EqualValues(t, 10, detail.Request.ReservedMicro, "%+v %v", detail, err)
+	require.EqualValues(t, "interrupted", detail.Request.Status, "%+v %v", detail, err)
+	require.EqualValues(t, "interrupted", detail.Attempts[0].Status, "%+v %v", detail, err)
+	err = e.Store.FinishProxyRequest(context.Background(), detail.Request, 0, 0)
+	require.Error(t, err, "released recovered reservation")
 }
 func TestKeyConcurrencyRPMRevokeAndStatefulRejection(t *testing.T) {
 	entered := make(chan struct{})
@@ -392,11 +341,9 @@ func TestKeyConcurrencyRPMRevokeAndStatefulRejection(t *testing.T) {
 		success(w)
 	}, 1)
 	p, key, err := e.Store.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "单并发", RouteIDs: []int64{route.ID}, MaxRpm: 1, MaxInflight: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if w := invoke(e, key, "/v1/responses", `{"model":"public","previous_response_id":"resp_other_account","max_output_tokens":10,"input":"hello"}`); w.Code != 400 {
-		t.Fatal(w.Code)
+		require.EqualValues(t, 400, w.Code, w.Code)
 	}
 	done := make(chan bool)
 	go func() {
@@ -405,18 +352,17 @@ func TestKeyConcurrencyRPMRevokeAndStatefulRejection(t *testing.T) {
 	}()
 	<-entered
 	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`); w.Code != 429 {
-		t.Fatal(w.Code)
+		require.EqualValues(t, 429, w.Code, w.Code)
 	}
 	close(release)
 	<-done
 	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`); w.Code != 429 {
-		t.Fatal("rpm", w.Code)
+		require.EqualValues(t, 429, w.Code, "rpm %v", w.Code)
 	}
-	if err = e.Store.SetDownstreamState(context.Background(), p.ID, nil, true); err != nil {
-		t.Fatal(err)
-	}
+	err = e.Store.SetDownstreamState(context.Background(), p.ID, nil, true)
+	require.NoError(t, err)
 	if w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`); w.Code != 401 {
-		t.Fatal("revoke", w.Code)
+		require.EqualValues(t, 401, w.Code, "revoke %v", w.Code)
 	}
 }
 func TestFairShareSiteTicketsAreNotMultipliedByKeys(t *testing.T) {
@@ -434,25 +380,23 @@ func TestFairShareSiteTicketsAreNotMultipliedByKeys(t *testing.T) {
 		v := e.Select(d, true)
 		count[v.Channel.SiteID]++
 	}
-	if count[1] != 50 || count[2] != 50 {
-		t.Fatal(count)
-	}
+	require.EqualValues(t, 50, count[1], count)
+	require.EqualValues(t, 50, count[2], count)
 }
 func TestCostRoundingOverflowAndUnknown(t *testing.T) {
 	s := domain.ChannelGatewaySettings{InputPriceMicro: ptr(1), OutputPriceMicro: ptr(2), PriceValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
 	v, err := EstimateCost(s, 1, 1)
-	if err != nil || v == nil || *v != 1 {
-		t.Fatal(v, err)
-	}
+	require.NoError(t, err, "%v %v", v, err)
+	require.NotNil(t, v, "%v %v", v, err)
+	require.EqualValues(t, 1, *v, "%v %v", v, err)
 	s.PriceValidUntil = "expired"
 	if v, _ := EstimateCost(s, 1, 1); v != nil {
-		t.Fatal("stale price")
+		require.Nil(t, v, "stale price")
 	}
 	s.PriceValidUntil = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 	s.InputPriceMicro = ptr(9223372036854775807)
-	if _, err = EstimateCost(s, 9223372036854775807, 1); err == nil {
-		t.Fatal("overflow accepted")
-	}
+	_, err = EstimateCost(s, 9223372036854775807, 1)
+	require.Error(t, err, "overflow accepted")
 }
 
 func TestNonStreamingMessagesResponsesAndCancellation(t *testing.T) {
@@ -464,13 +408,12 @@ func TestNonStreamingMessagesResponsesAndCancellation(t *testing.T) {
 				body = `{"model":"public","max_output_tokens":20,"input":"hello"}`
 			}
 			w := invoke(e, key, c.path, body)
-			if w.Code != 200 || strings.Contains(w.Body.String(), `"actual"`) {
-				t.Fatal(w.Code, w.Body.String())
-			}
+			require.EqualValues(t, 200, w.Code, "%v %v", w.Code, w.Body.String())
+			require.False(t, strings.Contains(w.Body.String(), `"actual"`), "%v %v", w.Code, w.Body.String())
 			d := lastDetail(t, e)
-			if d.Request.Status != "succeeded" || d.Request.Usage.Output == nil || *d.Request.Usage.Output != 3 {
-				t.Fatal(d)
-			}
+			require.EqualValues(t, "succeeded", d.Request.Status, d)
+			require.NotNil(t, d.Request.Usage.Output, d)
+			require.EqualValues(t, 3, *d.Request.Usage.Output, d)
 		})
 	}
 	t.Run("cancel stream", func(t *testing.T) {
@@ -494,39 +437,34 @@ func TestNonStreamingMessagesResponsesAndCancellation(t *testing.T) {
 		select {
 		case <-done:
 		case <-time.After(3 * time.Second):
-			t.Fatal("downstream did not cancel")
+			require.FailNow(t, "downstream did not cancel")
 		}
 		select {
 		case <-stopped:
 		case <-time.After(3 * time.Second):
-			t.Fatal("upstream not cancelled")
+			require.FailNow(t, "upstream not cancelled")
 		}
 		d := lastDetail(t, e)
-		if d.Request.Status != "cancelled" || d.Request.AttemptCount != 1 || e.keyInflight[d.Request.KeyID] != 0 {
-			t.Fatal(d)
-		}
+		require.EqualValues(t, "cancelled", d.Request.Status, d)
+		require.EqualValues(t, 1, d.Request.AttemptCount, d)
+		require.EqualValues(t, 0, e.keyInflight[d.Request.KeyID], d)
 	})
 }
 
 func TestModelsExposeUnboundModelPoolsAndEnforceExpiry(t *testing.T) {
 	e, _, route, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Fatal("models accessed generation") }, 1)
 	_, key, err := e.Store.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "no routes", RouteIDs: []int64{}, MaxRpm: 100, MaxInflight: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	r := httptest.NewRequest("GET", "/v1/models", nil)
 	r.Header.Set("Authorization", "Bearer "+key)
 	w := httptest.NewRecorder()
 	e.ServeHTTP(w, r)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "public") {
-		t.Fatal(w.Code, w.Body.String())
-	}
+	require.EqualValues(t, 200, w.Code, "%v %v", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "public"), "%v %v", w.Code, w.Body.String())
 	_, expired, err := e.Store.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "expired", RouteIDs: []int64{route.ID}, ExpiresAt: time.Now().Add(-time.Second).UTC().Format(time.RFC3339), MaxRpm: 100, MaxInflight: 1})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if w := invoke(e, expired, "/v1/chat/completions", `{"model":"public"}`); w.Code != 401 {
-		t.Fatal(w.Code)
+		require.EqualValues(t, 401, w.Code, w.Code)
 	}
 }
 
@@ -543,9 +481,13 @@ func TestAmbiguousFailureCoolsChannelForNextRequestWithoutReplaying(t *testing.T
 	}, 2)
 	body := `{"model":"public","max_tokens":20,"messages":[{"role":"user","content":"hello"}]}`
 	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != 502 || first.Load() != 1 || backup.Load() != 0 {
-		t.Fatal("ambiguous request replayed", w.Code, first.Load(), backup.Load())
+		require.EqualValues(t, 502, w.Code, "ambiguous request replayed %v %v %v", w.Code, first.Load(), backup.Load())
+		require.EqualValues(t, 1, first.Load(), "ambiguous request replayed %v %v %v", w.Code, first.Load(), backup.Load())
+		require.EqualValues(t, 0, backup.Load(), "ambiguous request replayed %v %v %v", w.Code, first.Load(), backup.Load())
 	}
 	if w := invoke(e, key, "/v1/chat/completions", body); w.Code != 200 || first.Load() != 1 || backup.Load() != 1 {
-		t.Fatal("next request did not avoid cooled channel", w.Code, first.Load(), backup.Load())
+		require.EqualValues(t, 200, w.Code, "next request did not avoid cooled channel %v %v %v", w.Code, first.Load(), backup.Load())
+		require.EqualValues(t, 1, first.Load(), "next request did not avoid cooled channel %v %v %v", w.Code, first.Load(), backup.Load())
+		require.EqualValues(t, 1, backup.Load(), "next request did not avoid cooled channel %v %v %v", w.Code, first.Load(), backup.Load())
 	}
 }
