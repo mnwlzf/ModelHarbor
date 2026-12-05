@@ -577,7 +577,15 @@ func (s *Server) routes(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
-	write(w, 200, v)
+	// A route without a single live candidate cannot serve anyone: it is kept in
+	// the database so a returning key revives it, but it must not clutter the page.
+	visible := make([]domain.Route, 0, len(v))
+	for _, route := range v {
+		if len(route.Channels) > 0 {
+			visible = append(visible, route)
+		}
+	}
+	write(w, 200, visible)
 }
 
 var modelName = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,199}$`)

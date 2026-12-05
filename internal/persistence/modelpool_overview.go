@@ -122,11 +122,33 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		}
 		out.Sources[i].RuntimeReason = reason
 	}
-	const names = `WITH names AS (SELECT name FROM token_models UNION SELECT name FROM routes WHERE managed=1 AND deleted_at='') `
+	// Only models that at least one key can still reach belong on this page: a
+	// model whose every key is disabled, missing from the catalog or sitting on a
+	// disabled site cannot be served at all, so listing it would be noise. A live
+	// auto channel also counts, because it can still serve the model even when the
+	// catalog row was already dropped.
+	const names = `WITH reachable AS (
+	SELECT DISTINCT m.name AS name
+	FROM token_models m
+	JOIN account_tokens t ON t.id=m.token_id
+	JOIN accounts a ON a.id=t.account_id
+	JOIN sites s ON s.id=a.site_id
+	WHERE m.enabled=1 AND m.available=1 AND m.manual_disabled=0
+	  AND t.enabled=1 AND t.credential<>'' AND a.enabled=1 AND s.enabled=1
+	UNION
+	SELECT DISTINCT rc.upstream_model AS name
+	FROM route_channels rc
+	JOIN routes r ON r.id=rc.route_id
+	JOIN account_tokens t ON t.id=rc.token_id
+	JOIN accounts a ON a.id=t.account_id
+	JOIN sites s ON s.id=a.site_id
+	WHERE r.managed=1 AND r.deleted_at='' AND rc.retired=0 AND rc.disabled=0
+	  AND t.enabled=1 AND a.enabled=1 AND s.enabled=1
+), names AS (SELECT name FROM reachable) `
 	if err = tx.QueryRowContext(ctx, names+`SELECT COUNT(*) FROM names WHERE instr(lower(name),lower(?))>0`, search).Scan(&out.Total); err != nil {
 		return out, err
 	}
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routes WHERE managed=1 AND deleted_at=''`).Scan(&out.ManagedModels); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routes r WHERE r.managed=1 AND r.deleted_at='' AND EXISTS(SELECT 1 FROM route_channels rc WHERE rc.route_id=r.id AND rc.retired=0)`).Scan(&out.ManagedModels); err != nil {
 		return out, err
 	}
 	rows, err = tx.QueryContext(ctx, names+`SELECT n.name,COALESCE(r.id,0),COALESCE(r.managed,0),COALESCE(r.enabled,0),COALESCE(r.deleted_at,''),COALESCE(r.version,0),COALESCE(NULLIF(r.scheduling_strategy,''),r.strategy,'') FROM names n LEFT JOIN routes r ON r.name=n.name WHERE instr(lower(n.name),lower(?))>0 ORDER BY n.name LIMIT ? OFFSET ?`, search, size, (page-1)*size)
