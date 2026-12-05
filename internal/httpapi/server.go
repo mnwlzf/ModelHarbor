@@ -131,6 +131,11 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("POST /routes/{id}/cooldown-reset", s.resetRouteCooldown)
 	admin.HandleFunc("GET /requests", s.proxyRequests)
 	admin.HandleFunc("GET /requests/{id}", s.proxyDetail)
+	admin.HandleFunc("GET /probe-flow/overview", s.probeFlowOverview)
+	admin.HandleFunc("GET /probe-flow/matrix", s.probeFlowMatrix)
+	admin.HandleFunc("GET /probe-flow/timeline", s.probeFlowTimeline)
+	admin.HandleFunc("GET /probe-flow/events/{id}", s.probeFlowEvent)
+	admin.HandleFunc("GET /probe-flow/export", s.probeFlowExport)
 	adminHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		admin.ServeHTTP(w, r)
 		if out, ok := w.(*diagnosticWriter); ok {
