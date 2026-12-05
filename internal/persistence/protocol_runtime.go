@@ -87,7 +87,7 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 			if e != nil {
 				return e
 			}
-			if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='passed',tested_at=?,valid_until=?,next_at=?,error_code='',usage=?,credential=? WHERE token_id=? AND model=? AND protocol=? AND tested_at<=?`, now.Unix(), now.Add(validity).Unix(), now.Add(validity/2).Unix(), string(raw), v.Snapshot.Credential, v.TokenID, v.Model, v.Upstream, now.Unix()); e != nil {
+			if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='passed',tested_at=?,valid_until=?,next_at=?,error_code='',usage=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=? AND tested_at<=?`, now.Unix(), now.Add(validity).Unix(), now.Add(validity/2).Unix(), string(raw), v.Snapshot.Credential, v.Snapshot.Endpoint, v.TokenID, v.Model, v.Upstream, now.Unix()); e != nil {
 				return e
 			}
 		}

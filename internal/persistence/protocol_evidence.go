@@ -22,12 +22,26 @@ type queryRower interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
+// endpointHash fingerprints the connection target of a key: base URL plus the
+// site options that affect how requests are sent. Scheduling-only fields are
+// excluded so changing a local weight does not invalidate every probe.
+func endpointHash(base, options string) string {
+	trimmed := map[string]any{}
+	if json.Unmarshal([]byte(options), &trimmed) == nil {
+		delete(trimmed, "globalWeight")
+		if encoded, err := json.Marshal(trimmed); err == nil {
+			options = string(encoded)
+		}
+	}
+	hash := sha256.Sum256([]byte(base + "\n" + options))
+	return hex.EncodeToString(hash[:])
+}
+
 func protocolSnapshot(ctx context.Context, db queryRower, token int64) (ProtocolSnapshot, error) {
 	var v ProtocolSnapshot
 	var base, options string
 	err := db.QueryRowContext(ctx, `SELECT t.credential,s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&v.Credential, &base, &options)
-	hash := sha256.Sum256([]byte(base + "\n" + options))
-	v.Endpoint = hex.EncodeToString(hash[:])
+	v.Endpoint = endpointHash(base, options)
 	return v, err
 }
 

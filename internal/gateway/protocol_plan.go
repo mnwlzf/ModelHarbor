@@ -77,7 +77,11 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 		// capability evidence below applies to every channel, because a legacy
 		// hand-written route must not bypass the advanced capability gates.
 		if c.AutoManaged {
-			ready, err := e.Store.PoolProtocolReady(ctx, c.TokenID, c.UpstreamModel, upstream)
+			snapshot, snapErr := e.Store.ProtocolSnapshot(ctx, c.TokenID)
+			if snapErr != nil {
+				return "", "", snapErr
+			}
+			ready, err := e.Store.PoolProtocolReady(ctx, c.TokenID, c.UpstreamModel, upstream, snapshot.Endpoint)
 			if err != nil {
 				return "", "", err
 			}

@@ -223,6 +223,12 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 			if c.auto {
 				if !desired[c.id] {
 					changed = true
+					// Preserve the operator's weight/price for a temporarily
+					// retired channel: the runtime already filters retired rows, so
+					// keeping the settings restores intent when the channel returns.
+					if keep, ok := old[c.id]; ok {
+						cfg.Channels = append(cfg.Channels, keep)
+					}
 				}
 				delete(desired, c.id)
 			} else {

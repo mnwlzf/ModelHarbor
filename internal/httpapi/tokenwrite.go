@@ -213,8 +213,16 @@ func (s *Server) deleteAccountToken(w http.ResponseWriter, r *http.Request) {
 		s.tokenWriteError(w, err)
 		return
 	}
+	// Disable locally before touching the upstream: if the upstream delete then
+	// fails, the key stays quarantined instead of silently serving traffic.
+	if err = s.Store.ToggleAccountToken(r.Context(), id, false); err != nil {
+		s.tokenWriteError(w, err)
+		return
+	}
 	synced, err := s.pushTokenDelete(r.Context(), id)
 	if err != nil {
+		// Keep the local key disabled and let the operator retry; re-enabling is an
+		// explicit decision.
 		s.tokenWriteError(w, err)
 		return
 	}

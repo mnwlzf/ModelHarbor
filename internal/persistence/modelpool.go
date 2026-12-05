@@ -65,7 +65,15 @@ func (s *Store) migrateModelPool() error {
 			return err
 		}
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	// Probes are bound to the endpoint they were verified against; a site with
+	// several apiEndpoints must not let a probe on endpoint A admit endpoint B.
+	if err = s.requireColumns("model_pool_probes", map[string]string{"endpoint": "TEXT NOT NULL DEFAULT ''"}); err != nil {
+		return err
+	}
+	return nil
 }
 
 func defaultPoolConfig() domain.ModelPoolConfig {
@@ -561,7 +569,11 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,valid_until=CASE WHEN ?='retry' AND credential=? THEN valid_until ELSE ? END,next_at=?,error_code=?,usage=?,credential=? WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, w.SealedKey, valid, next, code, string(raw), w.SealedKey, w.TokenID, w.Model, w.Protocol); err != nil {
+	snapshot, err := protocolSnapshot(ctx, tx, w.TokenID)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,valid_until=CASE WHEN ?='retry' AND credential=? THEN valid_until ELSE ? END,next_at=?,error_code=?,usage=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, w.SealedKey, valid, next, code, string(raw), w.SealedKey, snapshot.Endpoint, w.TokenID, w.Model, w.Protocol); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID)
@@ -613,9 +625,9 @@ func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now
 	return tx.Commit()
 }
 
-func (s *Store) PoolProtocolReady(ctx context.Context, token int64, model, p string) (bool, error) {
+func (s *Store) PoolProtocolReady(ctx context.Context, token int64, model, p, endpoint string) (bool, error) {
 	var count int
-	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`, token, model, p, time.Now().Unix()).Scan(&count)
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND (x.endpoint='' OR x.endpoint=?) AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`, endpoint, token, model, p, time.Now().Unix()).Scan(&count)
 	return count > 0, err
 }
 
@@ -633,7 +645,11 @@ func (s *Store) ModelProtocolReady(ctx context.Context, token int64, model, clie
 	}
 	// Native basic pool probes cannot attest to cross-protocol conversion.
 	if client == upstream {
-		ready, err := s.PoolProtocolReady(ctx, token, model, upstream)
+		snapshot, snapErr := s.ProtocolSnapshot(ctx, token)
+		if snapErr != nil {
+			return false, snapErr
+		}
+		ready, err := s.PoolProtocolReady(ctx, token, model, upstream, snapshot.Endpoint)
 		if err != nil || ready {
 			return ready, err
 		}

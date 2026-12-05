@@ -181,6 +181,7 @@ func (t *siteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return t.base.RoundTrip(copy)
 }
+
 // ApplyParamOverride merges the site's sampling overrides into the outgoing
 // body. Gemini carries sampling parameters inside generationConfig, so they are
 // nested there instead of being added as unknown top-level fields.

@@ -3,9 +3,30 @@ package persistence
 import (
 	"context"
 	"encoding/json"
+	"time"
+
 	"modelharbor/internal/domain"
 	"modelharbor/internal/platform"
 )
+
+// sameEndpointOptions compares only the fields that change how a request is sent.
+// Scheduling-only settings (currently just the local weight) must not invalidate
+// probe evidence or force a re-discovery.
+func sameEndpointOptions(a, b string) bool {
+	strip := func(raw string) string {
+		fields := map[string]any{}
+		if json.Unmarshal([]byte(raw), &fields) != nil {
+			return raw
+		}
+		delete(fields, "globalWeight")
+		encoded, err := json.Marshal(fields)
+		if err != nil {
+			return raw
+		}
+		return string(encoded)
+	}
+	return strip(a) == strip(b)
+}
 
 func (s *Store) migrateSiteOptions() error {
 	exists, e := s.columnExists("sites", "options")
@@ -64,11 +85,20 @@ func (s *Store) UpdateSiteConfiguration(ctx context.Context, id int64, name, bas
 	if _, e = tx.ExecContext(ctx, `UPDATE sites SET name=?,base_url=?,options=? WHERE id=?`, name, base, string(raw), id); e != nil {
 		return e
 	}
-	if old != base || oldOptions != string(raw) {
+	if old != base || !sameEndpointOptions(oldOptions, string(raw)) {
 		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,status='pending' WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, id); e != nil {
 			return e
 		}
 		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_config SET catalog_version=catalog_version+1,next_refresh=0,lease_until=0 WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, id); e != nil {
+			return e
+		}
+		// The first-discovery lane belongs to the previous endpoint too.
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_first_queue SET status='pending',catalog_done=0,catalog_attempts=0,probe_requests=0,next_at=0,expires_at=MAX(expires_at,?) WHERE token_id IN (SELECT t.id FROM account_tokens t JOIN accounts a ON a.id=t.account_id WHERE a.site_id=?)`, time.Now().Add(24*time.Hour).Unix(), id); e != nil {
+			return e
+		}
+		// Retire candidates whose evidence just became void, without waiting for
+		// the next maintenance tick.
+		if e = reconcileModelPools(ctx, tx, time.Now()); e != nil {
 			return e
 		}
 	}

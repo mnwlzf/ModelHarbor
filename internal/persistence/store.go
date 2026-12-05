@@ -766,6 +766,23 @@ func (s *Store) RefreshTokenModels(ctx context.Context, tokenID int64, names []s
 			return nil, err
 		}
 	}
+	// A manually refreshed catalog must also create the per-model probe rows;
+	// otherwise a newly discovered model is never probed and never becomes routable.
+	var poolConfig string
+	if err = tx.QueryRowContext(ctx, `SELECT config FROM model_pool_config WHERE token_id=?`, tokenID).Scan(&poolConfig); err == nil {
+		var cfg domain.ModelPoolConfig
+		if json.Unmarshal([]byte(poolConfig), &cfg) == nil {
+			for _, name := range names {
+				for _, protocol := range cfg.Protocols {
+					if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_probes(token_id,model,protocol,status,next_at) VALUES(?,?,?,'pending',0) ON CONFLICT(token_id,model,protocol) DO NOTHING`, tokenID, name, protocol); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET valid_until=0,next_at=0,status='pending' WHERE token_id=? AND model NOT IN (SELECT name FROM token_models WHERE token_id=? AND available=1)`, tokenID, tokenID); err != nil {
 		return nil, err
 	}

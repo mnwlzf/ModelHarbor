@@ -71,7 +71,11 @@ func TestProtocolEvidenceIsFeatureKeyEndpointAndRevisionScoped(t *testing.T) {
 	if err = save("passed", now.Add(4*time.Second)); !errors.Is(err, ErrRouteConflict) {
 		t.Fatal("old endpoint committed evidence", err)
 	}
-	if ready, err := s.PoolProtocolReady(ctx, one, "m", "chat"); err != nil || ready {
+	snap, snapErr := s.ProtocolSnapshot(ctx, one)
+	if snapErr != nil {
+		t.Fatal(snapErr)
+	}
+	if ready, err := s.PoolProtocolReady(ctx, one, "m", "chat", snap.Endpoint); err != nil || ready {
 		t.Fatal("old basic probe survived endpoint change", ready, err)
 	}
 }

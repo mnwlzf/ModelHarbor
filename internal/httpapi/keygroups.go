@@ -174,12 +174,15 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 		return
 	}
 	createdIDs := []int64{}
+	createdGroups := map[int64]bool{}
 	if s.Auth == nil {
 		s.Auth = managementauth.New(s.Store)
 	}
 	err = s.Auth.Do(r.Context(), id, func(managementSite domain.Site, access string) error {
 		for _, group := range targets {
-			if counts[group.ID] > 0 {
+			if counts[group.ID] > 0 || createdGroups[group.ID] {
+				// createdGroups survives an Auth.Do retry, so a 401 refresh cannot
+				// re-create the keys that already exist upstream.
 				result.Skipped = append(result.Skipped, group.Name)
 				continue
 			}
@@ -196,6 +199,7 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 				continue
 			}
 			createdIDs = append(createdIDs, created.ID)
+			createdGroups[group.ID] = true
 			result.Created = append(result.Created, map[string]any{"groupId": group.ID, "groupName": group.Name, "upstreamId": created.ID})
 		}
 		return nil

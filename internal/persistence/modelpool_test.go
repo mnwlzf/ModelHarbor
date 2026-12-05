@@ -147,7 +147,11 @@ func TestModelPoolStaleWritesAndKeyReplacement(t *testing.T) {
 	if _, err := s.DB.Exec(`UPDATE account_tokens SET credential=? WHERE id=?`, sealed, id); err != nil {
 		t.Fatal(err)
 	}
-	if ready, err := s.PoolProtocolReady(ctx, id, "b", "chat"); err != nil || ready {
+	snapA, snapErr := s.ProtocolSnapshot(ctx, id)
+	if snapErr != nil {
+		t.Fatal(snapErr)
+	}
+	if ready, err := s.PoolProtocolReady(ctx, id, "b", "chat", snapA.Endpoint); err != nil || ready {
 		t.Fatal("key replacement retained old probe", ready, err)
 	}
 	if err := s.CommitPoolProbe(ctx, stale, "passed", "", domain.Usage{}, now); !errors.Is(err, ErrRouteConflict) {
@@ -323,7 +327,11 @@ func TestModelPoolTemporaryFailureRetainsOnlyUnexpiredEvidence(t *testing.T) {
 	if err := s.CommitPoolProbe(ctx, w, "retry", "upstream_rate_limited", domain.Usage{}, now.Add(time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	if ready, e := s.PoolProtocolReady(ctx, id, "a", "chat"); e != nil || !ready {
+	snapB, snapErr := s.ProtocolSnapshot(ctx, id)
+	if snapErr != nil {
+		t.Fatal(snapErr)
+	}
+	if ready, e := s.PoolProtocolReady(ctx, id, "a", "chat", snapB.Endpoint); e != nil || !ready {
 		t.Fatal(ready, e)
 	}
 	if err := s.ReconcileModelPools(ctx, now.Add(25*time.Hour)); err != nil {

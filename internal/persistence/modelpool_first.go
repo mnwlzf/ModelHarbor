@@ -258,7 +258,11 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 		}
 	} else {
 		// Transport/endpoint failure still consumes this pair's single attempt.
-		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='failed',tested_at=?,next_at=?,error_code=?,credential=? WHERE token_id=? AND model=? AND protocol=? AND tested_at=0`, now.Unix(), now.Add(30*time.Minute).Unix(), code, w.SealedKey, w.TokenID, w.Model, w.Protocol); err != nil {
+		snapshot, snapErr := protocolSnapshot(ctx, tx, w.TokenID)
+		if snapErr != nil {
+			return snapErr
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='failed',tested_at=?,next_at=?,error_code=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=? AND tested_at=0`, now.Unix(), now.Add(30*time.Minute).Unix(), code, w.SealedKey, snapshot.Endpoint, w.TokenID, w.Model, w.Protocol); err != nil {
 			return err
 		}
 	}
