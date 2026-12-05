@@ -45,6 +45,23 @@ export async function api<T>(path:string,init:RequestInit={}):Promise<T> {
   return res.json() as Promise<T>;
 }
 
+// CSV 导出不能被 JSON 解析；错误处理与 api() 保持一致，避免导出时静默失败。
+export async function apiBlob(path:string):Promise<Blob> {
+  const res=await fetch(`/api/v1/admin${path}`,{headers:{Authorization:`Bearer ${session.get()}`}});
+  if(!res.ok){const data=await res.json().catch(()=>({}));if(res.status===401){session.clear();window.dispatchEvent(new Event('modelharbor.logout'));}throw new Error(data.error?.message||'导出未完成，请稍后重试');}
+  return res.blob();
+}
+
+// —— 探测流程（契约 docs/probe-flow-contract.md §5） ——
+export type ProbeFlowKeySummary = {siteId:number;siteName:string;accountId:number;accountName:string;tokenId:number;tokenName:string;tier:string;queueLen:number;overdueCount:number;discoveryUsed:number;discoveryLimit:number;revalidationToday:number;ratePerMinute:number;rateUsedLastMinute:number;blockedBy:string;blockedByText:string;nextActionAt:string;lastEventAt:string;okLastHour:number;accountFailedLastHour:number;modelFailedLastHour:number};
+export type ProbeFlowOverview = {generatedAt:string;keys:ProbeFlowKeySummary[]};
+export type ProbeFlowMatrixAccount = {accountId:number;name:string;tokenIds:number[]};
+export type ProbeFlowMatrixCell = {model:string;accountId:number;tokenId:number;state:string;failureClass:string;lastError:string;errorText:string;verifiedAt:string;dueAt:string};
+export type ProbeFlowMatrix = {models:string[];accounts:ProbeFlowMatrixAccount[];cells:ProbeFlowMatrixCell[]};
+export type ProbeFlowTimelineItem = {kind:string;at:string;tokenId:number;tokenName:string;model:string;tier:string;status:string;httpStatus:number;failureClass:string;errorCode:string;durationMs:number;decision:string;reason:string;reasonText:string;queueLen:number;id:number};
+export type ProbeFlowTimeline = {items:ProbeFlowTimelineItem[]};
+export type ProbeFlowEvent = ProbeFlowTimelineItem & {siteId?:number;accountId?:number;upstreamProtocol?:string;clientProtocol?:string;feature?:string;startedAt?:string;finishedAt?:string;requestBytes?:number;responseBytes?:number;stateBefore?:string;stateAfter?:string;visitId?:number;detail:string};
+
 export type BillingScope={model:string;day:string;page:number;pageSize:number;total:number;completedRounds:number;checkpointAt:string;checkpointId:number;headAt:string;headId:number;tailAt:string;tailId:number;nextAt:string;lastAt:string;status:string;lastError:string};
 export type BillingScopePage={items:BillingScope[];total:number;page:number;pageSize:number};
 

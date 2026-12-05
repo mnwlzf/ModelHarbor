@@ -1,9 +1,10 @@
-import {Button,Empty,Modal,Tag} from 'antd';
+import {Button,Empty,Modal,Space,Tag} from 'antd';
 import {BranchesOutlined,RightOutlined} from '@ant-design/icons';
 import {Link} from 'react-router-dom';
 import {num,protocolOptions,reasonText,strategies,type PoolModelSummary,type PoolSourceSummary} from '../api';
 import ProtocolCapabilities from '../components/ProtocolCapabilities';
 import {poolModelState,poolState} from '../pool-status';
+import {probeFlowLink} from '../probeFlowText';
 // A source whose site/account rows are gone must read as one natural phrase,
 // never with a dangling separator or placeholder.
 const sourceTitle=(info:PoolSourceSummary|undefined)=>{const names=[info?.siteName,info?.accountName].filter((name):name is string=>!!name);return names.length?names.join(' / '):'来源已删除';};
@@ -22,7 +23,11 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
  const sites=[...new Set(holders.map(s=>sources.get(s.tokenId)?.siteName).filter(Boolean))];
  const last=holders.flatMap(s=>s.protocols).map(p=>p.testedAt).filter(Boolean).sort().at(-1);
  const readyPercent=holderCount?Math.round(model.readySources/holderCount*100):0;
- return <article className={`model-pool-tile state-${model.state}`}>
+  // 反向入口：/probe-flow?tab=timeline&tokenId={token.id}&model={model}；不可用时追加 &status=failed
+  const firstHolder=holders[0]?.tokenId;
+  const recordLink=probeFlowLink({tab:'timeline',tokenId:firstHolder,model:model.name});
+  const failedLink=probeFlowLink({tab:'timeline',tokenId:firstHolder,model:model.name,status:'failed'});
+ return <article className={`model-pool-tile state-${model.state}`} style={{display:'block'}}>
   <button type="button" className="model-pool-tile-toggle" onClick={onToggle} aria-haspopup="dialog" aria-label={model.name+'，查看模型详情'} id={id+'-heading'}>
    <span className="model-pool-tile-top"><span className="model-pool-glyph"><BranchesOutlined/></span><span className="model-pool-title"><strong>{model.name}</strong><span>{model.routeId?`入口 #${model.routeId} · v${model.routeVersion}`:'通过探测后自动生成入口'}</span></span><Tag className="model-pool-state" color={state.color} title={state.detail}>{state.toneLabel}</Tag><span className="model-pool-expand-icon"><RightOutlined/></span></span>
    <span className="model-pool-tile-status"><span className="model-pool-ready"><strong>{model.readySources}</strong><em>/ {holderCount}</em><span>Key 可用</span></span><span className="model-pool-ready-note">{holderCount?'（仅统计目录含此模型的 Key）':'（没有 Key 目录含此模型）'}</span><span className="model-pool-meter"><i style={{width:readyPercent+'%'}}/></span></span>
@@ -30,13 +35,17 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
    <span className="model-pool-tile-meta"><span><span>来源站点</span><strong title={sites.join('、')}>{sites.join('、')||'—'}</strong></span><span><span>调度策略</span><strong>{strategies.find(s=>s.value===model.strategy)?.label||'待生成'}</strong></span></span>
    <span className="model-pool-tile-bottom"><span>{last?'最近探测 '+stamp(last):'尚未探测'}</span><span>查看详情 <RightOutlined/></span></span>
   </button>
-  <Modal className="model-pool-modal" title={<span className="model-pool-modal-title"><BranchesOutlined/><span>{model.name}</span><Tag color={state.color} title={state.detail}>{state.toneLabel}</Tag></span>} open={expanded} onCancel={onToggle} width={1000} style={{top:64}} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} destroyOnHidden footer={<><Button onClick={onToggle}>关闭</Button><Button type="primary" disabled={!model.routeId} onClick={()=>{onToggle();onSchedule()}}>调度与分发</Button></>}>
+  <div className="model-pool-tile-actions" style={{display:'flex',gap:12,alignItems:'center',padding:'0 18px 14px'}}>
+   <Link to={recordLink} className="model-pool-source-link">探测记录<RightOutlined/></Link>
+   {state.tone==='blocked'&&<Link to={failedLink} className="model-pool-source-link" style={{color:'#cf1322'}}>为什么不可用<RightOutlined/></Link>}
+  </div>
+  <Modal className="model-pool-modal" title={<span className="model-pool-modal-title"><BranchesOutlined/><span>{model.name}</span><Tag color={state.color} title={state.detail}>{state.toneLabel}</Tag>{state.tone==='blocked'&&<Link to={failedLink} style={{marginLeft:8,color:'#cf1322',fontSize:13}}>为什么不可用</Link>}</span>} open={expanded} onCancel={onToggle} width={1000} style={{top:64}} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} destroyOnHidden footer={<><Button onClick={onToggle}>关闭</Button><Button type="primary" disabled={!model.routeId} onClick={()=>{onToggle();onSchedule()}}>调度与分发</Button></>}>
   <section className="model-pool-tile-detail" id={id+'-detail'}>
    <div className="model-pool-detail-toolbar"><div><strong>来源与协议详情</strong><span>{holderCount} 把 Key 含此模型{others.length?` · 另有 ${others.length} 把不含，不计入可用统计`:''} · 探测配置在对应上游 Key 管理</span></div></div>
    {model.sources.length?<div className="model-pool-source-grid">{[...holders,...others].map(source=>{
     const info=sources.get(source.tokenId);const url=info?`/sites?siteId=${info.siteId}&segment=keys&modelKey=${info.tokenId}&keyTab=pool`:'/sites';
     return <section className={'model-pool-source-card'+(source.holds?'':' is-excluded')} key={source.tokenId}>
-     <div className="model-pool-source-heading"><div><strong>{sourceTitle(info)}</strong><span>{info?.tokenName||`Key #${source.tokenId}`} · {source.available?'目录已列出':'目录未列出'}{source.holds?'':' · 不含此模型'}</span></div><Link to={url} className="model-pool-source-link">管理此 Key<RightOutlined/></Link></div>
+     <div className="model-pool-source-heading"><div><strong>{sourceTitle(info)}</strong><span>{info?.tokenName||`Key #${source.tokenId}`} · {source.available?'目录已列出':'目录未列出'}{source.holds?'':' · 不含此模型'}</span></div><Space size={8} wrap><Link to={probeFlowLink({tab:'timeline',tokenId:source.tokenId,model:model.name})} className="model-pool-source-link">探测记录</Link><Link to={url} className="model-pool-source-link">管理此 Key<RightOutlined/></Link></Space></div>
      {source.holds?<div className="model-pool-probe-list">{source.protocols.map(p=>{const probe=poolState(p.routeState);return <div className="model-pool-probe" key={p.protocol}>
       <div className="model-pool-probe-title"><strong>{protocolName(p.protocol)}</strong><Tag color={probe.color} title={probe.detail}>{probe.label}</Tag></div>
       <div className="model-pool-probe-caps"><ProtocolCapabilities probe={p}/></div>
