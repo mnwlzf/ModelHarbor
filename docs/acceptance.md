@@ -48,14 +48,26 @@ acceptance/
 #    用例只用 --var 注入 ${adminToken}；门槛不读真实令牌，给占位值即可
 .\bin\da.exe lint acceptance\cases --var adminToken=unused
 
-# 2) 实例上跑（只读用例可打正在使用的 18080；破坏性用例必须换成 18082 隔离实例）
+# 2a) api / db：只读，可打正在使用的 18080
 .\bin\da.exe run acceptance\cases --layer api --layer db `
   --var adminToken=(Get-Content .\data\admin.token -Raw).Trim() `
   --record acceptance\evidence\20261205-2315
 
+# 2b) web：先把数据目录副本起在 18082，浏览器用例默认打这个端口
+.\scripts\acceptance\start-isolated.ps1          # 结束用 -Stop
+.\bin\da.exe run acceptance\cases --layer web `
+  --var adminToken=(Get-Content .\data\admin.token -Raw).Trim()
+
+# 2c) 三层一起跑（api/db 打 18080，web 打 18082）
+.\bin\da.exe run acceptance\cases --var adminToken=(Get-Content .\data\admin.token -Raw).Trim() `
+  --record acceptance\evidence\20261205-2350
+
 # 3) 生成离线报告
-.\bin\da.exe report acceptance\evidence\20261205-2315 -o acceptance\evidence\20261205-2315\report.html
+.\bin\da.exe report acceptance\evidence\20261205-2350 -o acceptance\evidence\20261205-2350\report.html
 ```
+
+- 浏览器：`da` 按 `DA_CHROME` → 常见安装位置（Windows 上 Chrome、Chromium、Edge）→ `PATH` 的顺序找浏览器，找不到就以 4 退出并点名 `DA_CHROME`。本机没有 Chrome，落在 Edge 上（`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`），用例行为一致；需要别的浏览器就设 `DA_CHROME` 为绝对路径。
+- `browser.*` 每个用例单独起一个浏览器与页面，`localStorage` 不跨用例复用，所以每个 web 用例自己登录一次；需要复用会话时用 `browser.save_state` + `storage_state`。
 
 - 判定只看退出码：`0` 通过、`1` 断言失败、`2` 用法错误、`3` 用例非法、`4` 环境错误（服务没起来/端口不对）、`5` 超时。**只有 0 算验收通过**；`4` 必须修环境后重跑，不能改断言绕过。
 - 失败必须附证据：`da` 会为每个失败用例落 bundle（`case.yaml`、`report.json`、`meta.json`）。报告里贴仓库相对路径，不贴终端截图。
@@ -79,10 +91,11 @@ acceptance/
 3. **`db.query` 只做只读复核**（单条 SELECT）。用它核对“接口声称写进去的东西”：`route_channels.retired`、`model_pool_probes.valid_until`、`billing_pending.matched_at`、金额十进制字符串是否等于接口返回。写操作只走管理 API。
 4. **服务生命周期在用例之外。** 需要重启的验收（例如“重启后路由是否失效”）由一个外部脚本完成“停 → 起 → 等 `/healthz` → 跑用例”；用例只断言重启前后 `route id`/`version`/通道集合/`valid_until` 是否一致、在途请求是否被标为结果未知。
 5. **变量与密钥。** 地址、令牌、Key 一律走 `--var` 或 `${env:NAME}`；`${env:…}` 的取值会在输出与 bundle 中脱敏，但**任何真实上游 Key 都不得写进用例仓库**。`vars/` 只放变量名和示例值。
-6. **数据隔离。** `destructive`/`restart` 用例只跑在独立实例：`MODELHARBOR_DATA_DIR=.tmp\acceptance-<date>`、`MODELHARBOR_ADDRESS=127.0.0.1:18082`、独立 `MODELHARBOR_ADMIN_TOKEN`。禁止对正在使用的 18080 实例做破坏性验收。
+6. **数据隔离。** `destructive`/`restart`/`web` 用例只跑在独立实例：用 `scripts/acceptance/start-isolated.ps1` 把数据目录副本（db + `master.key` + `admin.token`）起在 `127.0.0.1:18082`，结束用 `-Stop`。禁止对正在使用的 18080 实例做破坏性验收；只读的 api/db 用例才可以直接打 18080。
 7. **并行与观察者。** 默认串行；只有彼此不共享数据的用例才用 `--jobs N`。需要“接口调完、日志里真有一行”这类跨层证据时用 `observe: log.file`，把日志增量作为一步的 `observed.<name>` 再断言。
 8. **“不存在违反项”用 `exists: false` 表达。** `da` 的 JSONPath 过滤器无匹配时报 `<missing>`，`equals: []` 会失败；因此“没有任何模型满足坏条件”写成 `path: "$.body.models[?(@.readySources > @.holderSources)]"` + `exists: false`。断言器只有 `equals`/`not_equals`/`contains`/`exists` 四种，没有比较或循环，跨元素的数值比较要么写成 SQL，要么写成过滤器存在性。
 9. **变量必须在 `vars:` 或 `--var` 里声明。** 只由 `--var` 注入的令牌（如 `adminToken`）在 `da lint` 时也要给一个占位值，否则 lint 报“undefined variable”并以 3 退出；这不是用例错误。
+10. **浏览器定位器要能唯一命中。** `text` 是**整段可见文本相等**匹配（不是包含），命中多个元素时报错要求加 `nth`；同一文案出现多次（例如菜单项和页面标题都叫“模型池与路由”）时改用 `role` + `name` 或稳定的 `css`。断言用 `browser.read` 取元素文本再比，不要用 `browser.wait` 代替断言——等待成功只证明元素出现，不证明文字正确。
 
 ## 5. 必须覆盖的验收矩阵
 
@@ -101,6 +114,8 @@ acceptance/
 | 前端关键路径 | web | 登录、模型池卡片与详情、调度抽屉草稿提示、窄屏单列、加载/空/错误态 | UI-06、POOL-UI-01 |
 | 交付与运行 | cli | `/healthz` 200、二进制冷启动、数据目录权限、旧库升级 | OPS-04、DEPLOY-ARM-ACCEPT-02 |
 
+已写好的用例覆盖：`api/health`、`api/admin-auth`、`api/model-pools`、`db/schema`、`web/login`、`web/model-pool-cards`（登录、模型卡分母说明、“不含此模型”分组与排除文案）。矩阵其余行仍待写用例。
+
 ## 6. 与现有验收的关系
 
 - `go test ./...`、前端 `npm test`/`tsc`、`go vet` 仍是最低门槛，逐提交跑；`da` 用例是“真实进程 + 真实浏览器 + 只读数据库”的补充，两者不互相替代，任一失败即不通过。
@@ -112,7 +127,8 @@ acceptance/
 
 - [x] ACC-01 安装并固定 `da` v0.2.3，Windows 校验 `SHA256SUMS`；`scripts/acceptance/install-da.ps1` 负责下载、校验、落到 `bin/`（`-Proxy` 支持受限网络，已实测 `05277d98…` 校验一致、`da --version` 为 `da 0.2.3`）。
 - [x] ACC-02 建立 `acceptance/cases` 骨架与证据目录约定，首批 api/db 用例通过（`health`、`admin-auth`、`model-pools`、`db/schema`，4 例 7 步，退出码 0）；`da lint acceptance\cases --var adminToken=unused` 为 0 错误，纳入提交前检查。`web` 层用例尚未建立。
-- [ ] ACC-03 把 POOL-UI-01、UI-06、KEY-06 的检查项写成可执行用例，替换纯人工点击清单。
+- [x] ACC-03a 浏览器用例：`web/login`（登录 → 运行概览 → 退出回登录页，9 步）与 `web/model-pool-cards`（分母说明文案、`Key 可用` 文本、详情工具栏“N 把 Key 含此模型 · 另有 M 把不含，不计入可用统计”、不含此模型的排除卡片，14 步）在 18082 数据副本上通过。证据：6 例 30 步全绿、退出码 0，`--record` 报告 772 KB。
+- [ ] ACC-03b 仍缺的浏览器检查项：调度抽屉的草稿冲突提示、窄屏单列、加载/空/错误态，以及 POOL-UI-01 的完整点击路径；这些继续由人工验收。
 - [ ] ACC-04 CI：`da lint` + 无浏览器、无真实上游的 `api`/`db` 子集；`live`、`slow`、`restart` 标签仅手动触发。
 
-ACC-02 已落地后，新写的实测报告按本文第 6 节格式记录版本、命令与证据路径；`web` 层与 CI 仍未接入，浏览器点击验收继续由人工执行。
+ACC-02/ACC-03a 落地后，新写的实测报告按本文第 6 节格式记录版本、命令与证据路径；浏览器验收已覆盖登录与模型池主视图，其余浏览器路径与 CI 仍未接入。

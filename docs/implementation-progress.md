@@ -9,6 +9,15 @@
 - 清单新增 2026-12-05 小节与 ACC-01～04（安装固定版本、用例骨架与 smoke、把 POOL-UI-01/UI-06/KEY-06 写成可执行用例、CI 接 lint 与无上游子集），全部为 `[ ]`；README 与清单“当前阶段”已链接该规范。
 - 该轮**未安装 `da`、未写用例、未接 CI、未改任何验收结论**（随后 ACC-01/ACC-02 已落地，见下条）。规范中的版本、资产名与校验和取自该仓库 2026-12-05 的 v0.2.3 发布（`SHA256SUMS` 随发布提供），实际安装时以发布页为准。
 
+## 2026-12-05 · 浏览器验收 ACC-03a（web 层）
+
+- 本机没有 Chrome，`da` 按 `DA_CHROME` → 常见安装位置 → `PATH` 的顺序找到了 Edge（`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`），`browser.*` 可用；为保证验收跑的是当前代码，先用 HEAD 重建了 `web/dist` 与二进制，再由新增的 `scripts/acceptance/start-isolated.ps1` 把 `data/` 副本起在 `127.0.0.1:18082`（不碰正在使用的 18080）。
+- 隔离实例必须复制 `master.key`：只复制 `modelharbor.db*` 与 `admin.token` 时启动会停在 `initialize_services`（凭证无法解密），日志只有 `process.stage_failed`，不点名原因。脚本已把三个文件一起复制，并在起来后轮询 `/healthz` 才返回。
+- 新增两个 web 用例：`acceptance/cases/web/login.yaml`（登录卡片 → 输入令牌 → 运行概览 → 面包屑 → 退出回登录页，9 步）、`acceptance/cases/web/model-pool-cards.yaml`（进入“模型池与路由”，断言卡片分母说明“（仅统计目录含此模型的 Key）”、`Key 可用` 文本、详情工具栏“1 把 Key 含此模型 · 另有 1 把不含，不计入可用统计”、不含此模型的排除卡片文案，14 步）。
+- 定位器经验（已回写规范第 4 节第 10 条）：antd `Input.Password` 的无障碍名不是标签“管理员令牌”，改用 `css: input[type='password']`；按钮用整段可见文本 `text: 进入控制台` 命中，`role: button` + `name` 反而匹配不到；页面标题与菜单项同名“模型池与路由”，须用 `role: heading`；`.model-pool-ready-note` 有 8 个，必须 `nth: 0`；`text` 是整段相等匹配而非包含，`不计入可用 Key 统计` 这种句子要用 `css` 等待再 `browser.read` 断言；弹窗底部“关闭”按钮点不到，收尾改用 `browser.press: Escape`。
+- 验证：`da run acceptance\cases` 三层一起跑 → 6 例 30 步全通过、退出码 0，`--record` + `da report` 报告 772 KB（含 2 张内嵌截图）；反证把分母说明改成“（全部 Key）”后用例立即变红（`$.text equals "（全部 Key）" (actual "（仅统计目录含此模型的 Key）")`）。
+- 未做：调度抽屉的草稿冲突提示、窄屏单列、加载/空/错误态（ACC-03b），以及 CI 接入（ACC-04）。这两条浏览器用例不替代 POOL-UI-01/UI-06 的人工验收结论。
+
 ## 2026-12-05 · do-anything 落地 ACC-01 / ACC-02
 
 - 用户提供本机代理 `127.0.0.1:10809` 后完成安装：`scripts/acceptance/install-da.ps1` 下载 `da-v0.2.3-x86_64-pc-windows-msvc.zip`，按发布 `SHA256SUMS` 校验 `05277d981d9be85c5e4162352c5dd0da23993d029ed8f0982b349f75206eb62e` 后落到 `bin/da.exe`（`bin/` 已忽略），`da --version` 为 `da 0.2.3`；脚本幂等（已安装同版本直接返回），`-Force -Proxy` 重装路径也验证通过。

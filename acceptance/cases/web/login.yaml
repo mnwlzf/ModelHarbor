@@ -1,0 +1,36 @@
+name: 输入管理员令牌后进入运行概览
+project: modelharbor
+suite: web
+layer: web
+tags: [web, slow]
+vars:
+  base: http://127.0.0.1:18082
+steps:
+  - browser.open:
+      url: ${base}/
+      locale: zh-CN
+      timezone: Asia/Shanghai
+  # 未登录时只看到登录卡片，不出现工作区导航。
+  - browser.wait:
+      text: 欢迎回来
+  - browser.type:
+      css: "input[type='password']"
+      value: ${adminToken}
+  - browser.click:
+      text: 进入控制台
+  - browser.wait:
+      role: heading
+      name: 运行概览
+      timeout_ms: 10000
+  - browser.wait:
+      text: 已连接站点
+  - browser.read:
+      css: ".breadcrumb"
+    expect:
+      - path: $.text
+        contains: 工作空间
+  # 退出后回到登录卡片，确认会话确实被清掉。
+  - browser.click:
+      text: 退出
+  - browser.wait:
+      text: 欢迎回来
