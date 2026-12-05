@@ -179,6 +179,23 @@ func parseProbeReply(body []byte, p string, stream bool) (protocolpkg.Response, 
 func (w *Worker) codingProbe(ctx context.Context, job persistence.PoolWork, base, key string, client *http.Client, now time.Time) error {
 	var turn *persistence.ProbeToolTurn
 	if job.Feature == "tool_roundtrip" || job.Feature == "reasoning_tools" {
+		// The follow-up carries a tool-call id that only exists on the host which
+		// produced it, and platform.InferenceBase rotates apiEndpoints. Send the
+		// continuation back to the recorded host instead of letting rotation pick
+		// a sibling endpoint, which rejects the unknown id and rebuilds the chain
+		// on every visit.
+		pinned, err := w.Store.ProbeToolTurnBase(ctx, job, now)
+		if err != nil {
+			return err
+		}
+		if pinned != "" && pinned != base {
+			base = pinned
+			snapshot, snapErr := w.Store.ProtocolSnapshotForBase(ctx, job.TokenID, base)
+			if snapErr != nil {
+				return snapErr
+			}
+			job.ProtocolSnapshot = snapshot
+		}
 		v, err := w.Store.ProbeToolTurn(ctx, job, now)
 		if err != nil {
 			return w.Store.CommitCodingProbe(ctx, job, "retry", "probe_tool_context_expired", nil, now)

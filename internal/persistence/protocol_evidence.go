@@ -141,6 +141,40 @@ func protocolEndpointHashes(ctx context.Context, db queryRower, token int64) ([]
 	return out, nil
 }
 
+// endpointBaseURLs maps every currently allowed endpoint fingerprint back to the
+// base URL it was computed from. Scheduling only needs the fingerprint, but a
+// two-turn probe must dial the exact host again, so the URL has to be recoverable.
+func endpointBaseURLs(ctx context.Context, db queryRower, token int64) (map[string]string, error) {
+	var base, options string
+	err := db.QueryRowContext(ctx, `SELECT s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&base, &options)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{endpointHash(base, options): base}
+	var o domain.SiteOptions
+	if json.Unmarshal([]byte(options), &o) == nil {
+		for _, ep := range o.APIEndpoints {
+			if ep.Enabled && strings.TrimSpace(ep.URL) != "" {
+				out[endpointHash(ep.URL, options)] = ep.URL
+			}
+		}
+	}
+	return out, nil
+}
+
+// endpointBaseURL resolves one endpoint fingerprint back to its base URL. An
+// unknown fingerprint returns "" (the host was removed or the options changed).
+func endpointBaseURL(ctx context.Context, db queryRower, token int64, hash string) (string, error) {
+	if hash == "" {
+		return "", nil
+	}
+	bases, err := endpointBaseURLs(ctx, db, token)
+	if err != nil {
+		return "", err
+	}
+	return bases[hash], nil
+}
+
 // endpointAllowedSQL builds an "empty legacy or currently configured endpoint"
 // predicate plus its arguments. The column is a call-site constant.
 func endpointAllowedSQL(column string, hashes []string) (string, []any) {
@@ -303,6 +337,102 @@ func (s *Store) ProtocolEvidence(ctx context.Context, token int64, model, client
 		return domain.ProtocolEvidence{}, err
 	}
 	return protocolEvidence(ctx, s.DB, token, model, client, upstream, feature, snapshot, time.Now())
+}
+
+// migrateProtocolEvidenceConfig backfills the configuration fingerprint on rows
+// written before evidence carried one. Such a row had an empty configuration
+// fingerprint and matched every endpoint, so after a site edit an old proof
+// silently kept the new target verified. A row is backfilled only while it still
+// names the key's current credential and a host the key currently exposes;
+// anything else is downgraded to unverified instead of deleted, so a stale pass
+// cannot survive while no 400 storm is triggered by missing rows.
+func (s *Store) migrateProtocolEvidenceConfig() error {
+	var done int
+	if err := s.DB.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name='protocol_evidence_config_v1'`).Scan(&done); err != nil {
+		return err
+	}
+	if done != 0 {
+		return nil
+	}
+	ctx := context.Background()
+	rows, err := s.DB.Query(`SELECT rowid,token_id,credential,endpoint FROM protocol_evidence WHERE config=''`)
+	if err != nil {
+		return err
+	}
+	type legacyRow struct {
+		rowid, token         int64
+		credential, endpoint string
+	}
+	items := []legacyRow{}
+	for rows.Next() {
+		var v legacyRow
+		if err = rows.Scan(&v.rowid, &v.token, &v.credential, &v.endpoint); err != nil {
+			rows.Close()
+			return err
+		}
+		items = append(items, v)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	type siteState struct {
+		snapshot ProtocolSnapshot
+		bases    map[string]string
+		ok       bool
+	}
+	states := map[int64]siteState{}
+	state := func(token int64) siteState {
+		if v, seen := states[token]; seen {
+			return v
+		}
+		v := siteState{}
+		if snap, e := protocolSnapshot(ctx, s.DB, token); e == nil {
+			v.snapshot = snap
+			if bases, e := endpointBaseURLs(ctx, s.DB, token); e == nil {
+				v.bases, v.ok = bases, true
+			}
+		}
+		states[token] = v
+		return v
+	}
+	// Resolve every state before opening the write transaction: the store uses a
+	// single connection, so a query issued while the transaction is open would
+	// wait for itself.
+	type decision struct {
+		rowid  int64
+		config string
+	}
+	planned := make([]decision, 0, len(items))
+	for _, v := range items {
+		st := state(v.token)
+		_, known := st.bases[v.endpoint]
+		if st.ok && v.endpoint != "" && known && v.credential == st.snapshot.Credential {
+			planned = append(planned, decision{rowid: v.rowid, config: st.snapshot.Config})
+		} else {
+			planned = append(planned, decision{rowid: v.rowid})
+		}
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, d := range planned {
+		if d.config != "" {
+			_, err = tx.Exec(`UPDATE protocol_evidence SET config=? WHERE rowid=?`, d.config, d.rowid)
+		} else {
+			_, err = tx.Exec(`UPDATE protocol_evidence SET status='unverified',valid_until=0 WHERE rowid=?`, d.rowid)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(`INSERT OR IGNORE INTO schema_migrations(name) VALUES('protocol_evidence_config_v1')`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) attachPoolCapabilities(ctx context.Context, token int64, probes []domain.ModelPoolProbe) error {

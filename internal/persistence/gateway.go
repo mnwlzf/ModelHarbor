@@ -504,6 +504,12 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 	// Cooldown instants are compared in Go. until_at is stored as RFC3339Nano
 	// with variable-arity fractions, so a string comparison both accepted live
 	// cooldowns with fractional seconds and rejected expired whole-second ones.
+	//
+	// An expired cooldown row is a scheduling reason, not a transport gate: the
+	// candidate was admitted after expiry and the pool worker queues the limited
+	// recovery visit (upstream_recovery_pending). Turning that state into
+	// ErrAttemptStale here would reject the very attempt the recovery is meant to
+	// authorize, so only a cooldown that is still running blocks the attempt.
 	rows, err := tx.QueryContext(ctx, `SELECT scope,until_at FROM gateway_cooldowns WHERE scope IN (?,?,?)`,
 		fmt.Sprintf("account:%d", a.AccountID), fmt.Sprintf("token:%d", a.TokenID), fmt.Sprintf("channel:%d", a.ChannelID))
 	if err != nil {
@@ -536,6 +542,31 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 	if !ready {
 		return ErrAttemptStale
 	}
+	// The planner also gates advanced capabilities (streaming, tools, reasoning,
+	// continuation) on per-feature evidence. That evidence is read outside this
+	// transaction, so a probe that revokes a capability in between must not let
+	// the request reach the upstream with a capability it can no longer serve.
+	features := attemptCapabilities(a)
+	if len(features) > 0 {
+		snapshot, err := protocolSnapshot(ctx, tx, a.TokenID)
+		if err != nil {
+			return err
+		}
+		seen := map[string]bool{}
+		for _, feature := range features {
+			if seen[feature] {
+				continue
+			}
+			seen[feature] = true
+			evidence, err := protocolEvidence(ctx, tx, a.TokenID, a.UpstreamModel, a.Protocol, a.UpstreamProtocol, feature, snapshot, now)
+			if err != nil {
+				return err
+			}
+			if evidence.Status != "passed" {
+				return ErrAttemptStale
+			}
+		}
+	}
 	var settings string
 	err = tx.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, a.TokenID).Scan(&settings)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -558,6 +589,29 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 		return ErrAttemptStale
 	}
 	return nil
+}
+
+// attemptCapabilities returns the capability evidence the decision required, in
+// the same terms the planner used. `basic` is only an evidence feature for a
+// converted request (a native path is covered by model/pool readiness), and the
+// soft dimensions (multimodal, web_search) are never gated on missing evidence
+// because the prober deliberately never sends media or hosted search.
+func attemptCapabilities(a domain.ProxyAttempt) []string {
+	out := []string{}
+	for _, feature := range a.Decision.RequiredCapabilities {
+		switch feature {
+		case "basic":
+			if a.Protocol == a.UpstreamProtocol {
+				continue
+			}
+		case "multimodal", "web_search":
+			continue
+		}
+		if validFeature(feature) {
+			out = append(out, feature)
+		}
+	}
+	return out
 }
 
 // poolProtocolReadyTx is PoolProtocolReady evaluated inside an open transaction.

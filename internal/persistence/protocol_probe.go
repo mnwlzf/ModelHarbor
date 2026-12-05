@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"modelharbor/internal/domain"
 	"slices"
+	"strings"
 	"time"
 )
 
@@ -189,26 +190,106 @@ func probeCooldown(feature string, e domain.ProtocolEvidence, now time.Time) boo
 	return !(feature == "reasoning_tools" && e.Status == "retry" && e.ErrorCode == "")
 }
 
+// probeTurnKind maps a capability feature to the stored context kind. Both
+// halves of a two-visit chain share the same chain row, so the same function
+// decides which context a visit may continue.
+func probeTurnKind(feature string) string {
+	if feature == "reasoning_tools" {
+		return "reasoning_tools_start"
+	}
+	return "tools"
+}
+
+// probeStore is the subset of *sql.DB and *sql.Tx the probe-context helpers need.
+type probeStore interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+// probeTurnEndpointHashes returns every endpoint fingerprint the key currently
+// exposes. A stored turn may only be continued while its host is still one of
+// them: a turn recorded for a removed host can never succeed upstream.
+func probeTurnEndpointHashes(ctx context.Context, db queryRower, token int64) ([]string, error) {
+	bases, err := endpointBaseURLs(ctx, db, token)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(bases))
+	for hash := range bases {
+		out = append(out, hash)
+	}
+	return out, nil
+}
+
+// endpointInSQL restricts a query to the currently configured endpoint hashes.
+// No hash means every recorded turn is stale, hence "AND 0".
+func endpointInSQL(column string, hashes []string) (string, []any) {
+	if len(hashes) == 0 {
+		return " AND 0", nil
+	}
+	marks := make([]string, len(hashes))
+	args := make([]any, len(hashes))
+	for i, h := range hashes {
+		marks[i] = "?"
+		args[i] = h
+	}
+	return " AND " + column + " IN (" + strings.Join(marks, ",") + ")", args
+}
+
+// invalidateStaleProbeTurns deletes turns that name a host the key no longer
+// exposes. Keeping them made the reservation keep picking a follow-up that could
+// never run, so the chain was rebuilt forever.
+func invalidateStaleProbeTurns(ctx context.Context, db probeStore, token int64, hashes []string) error {
+	if len(hashes) == 0 {
+		_, err := db.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE token_id=? AND endpoint<>''`, token)
+		return err
+	}
+	marks := strings.TrimSuffix(strings.Repeat("?,", len(hashes)), ",")
+	args := []any{token}
+	for _, h := range hashes {
+		args = append(args, h)
+	}
+	_, err := db.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE token_id=? AND endpoint<>'' AND endpoint NOT IN (`+marks+`)`, args...)
+	return err
+}
+
 // pendingReasoningToolsTurn reports whether the first half of a reasoning_tools
-// probe is stored and still usable. Selecting `reasoning_tools` directly from
-// this state is what makes the two-visit chain finish instead of waiting for the
-// half-life re-check of an older pass.
+// probe is stored for a host the key still exposes. Selecting `reasoning_tools`
+// directly from this state is what makes the two-visit chain finish instead of
+// waiting for the half-life re-check of an older pass.
 func pendingReasoningToolsTurn(ctx context.Context, tx *sql.Tx, token int64, credential, endpoint, model, protocol, client string, now time.Time) (bool, error) {
+	hashes, err := probeTurnEndpointHashes(ctx, tx, token)
+	if err != nil {
+		return false, err
+	}
+	if err = invalidateStaleProbeTurns(ctx, tx, token, hashes); err != nil {
+		return false, err
+	}
+	filter, args := endpointInSQL("endpoint", hashes)
+	args = append([]any{token, model, protocol, client, credential, now.Unix()}, args...)
 	var count int
-	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND expires_at>? AND kind='reasoning_tools_start'`, token, model, protocol, client, credential, now.Unix()).Scan(&count)
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND expires_at>? AND kind='reasoning_tools_start'`+filter, args...).Scan(&count)
 	return count > 0, err
 }
 
 // probeChainFeature continues a two-visit capability instead of restarting it
-// when the stored context is still available; otherwise it starts a new chain.
+// when the stored context is still available on a live endpoint; otherwise it
+// starts a new chain.
 func probeChainFeature(ctx context.Context, tx *sql.Tx, token int64, credential, endpoint, model, protocol, client, feature string, now time.Time) (string, error) {
 	if feature == "tool_roundtrip" || feature == "reasoning_tools" {
-		kind := "tools"
-		if feature == "reasoning_tools" {
-			kind = "reasoning_tools_start"
+		kind := probeTurnKind(feature)
+		hashes, err := probeTurnEndpointHashes(ctx, tx, token)
+		if err != nil {
+			return "", err
 		}
+		if err = invalidateStaleProbeTurns(ctx, tx, token, hashes); err != nil {
+			return "", err
+		}
+		filter, filterArgs := endpointInSQL("endpoint", hashes)
+		args := append([]any{token, model, protocol, client, credential, now.Unix(), kind}, filterArgs...)
 		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND expires_at>? AND kind=?`, token, model, protocol, client, credential, now.Unix(), kind).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND expires_at>? AND kind=?`+filter, args...).Scan(&count); err != nil {
 			return "", err
 		}
 		if count == 0 {
@@ -216,8 +297,17 @@ func probeChainFeature(ctx context.Context, tx *sql.Tx, token int64, credential,
 		}
 	}
 	if feature == "continuation" {
+		// Same endpoint discipline as protocol_probe_states: a state pinned to a
+		// host that is no longer configured must not be resumed. A legacy row
+		// without a fingerprint is still usable through its pinned base URL.
+		hashes, err := probeTurnEndpointHashes(ctx, tx, token)
+		if err != nil {
+			return "", err
+		}
+		filter, filterArgs := endpointAllowedSQL("endpoint", hashes)
+		args := append([]any{token, model, credential, now.Unix()}, filterArgs...)
 		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_states WHERE token_id=? AND model=? AND credential=? AND expires_at>?`, token, model, credential, now.Unix()).Scan(&count); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM protocol_probe_states WHERE token_id=? AND model=? AND credential=? AND expires_at>?`+filter, args...).Scan(&count); err != nil {
 			return "", err
 		}
 		if count == 0 {
@@ -227,17 +317,35 @@ func probeChainFeature(ctx context.Context, tx *sql.Tx, token int64, credential,
 	return feature, nil
 }
 
-type ProbeToolTurn struct{ ID, Name, Arguments, Reasoning string }
+type ProbeToolTurn struct{ ID, Name, Arguments, Reasoning, BaseURL string }
 
+// ProbeToolTurn loads the stored first-turn context of a two-visit chain. The
+// lookup is bound to the concrete endpoint fingerprint (the host that accepted
+// the tool call), so a turn produced on endpoint A is never replayed on sibling
+// endpoint B. A turn whose base URL was removed or disabled is failed and
+// dropped here, because no later visit could continue it.
 func (s *Store) ProbeToolTurn(ctx context.Context, w PoolWork, now time.Time) (ProbeToolTurn, error) {
 	var v ProbeToolTurn
-	kind := "tools"
-	if w.Feature == "reasoning_tools" {
-		kind = "reasoning_tools_start"
-	}
 	var encrypted string
-	err := s.DB.QueryRowContext(ctx, `SELECT call_id,name,arguments,context FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>? AND kind=?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, w.SealedKey, w.ProtocolSnapshot.Endpoint, now.Unix(), kind).Scan(&v.ID, &v.Name, &v.Arguments, &encrypted)
-	if err == nil && encrypted != "" {
+	err := s.DB.QueryRowContext(ctx, `SELECT call_id,name,arguments,context,base_url FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND endpoint=? AND expires_at>? AND kind=?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, w.SealedKey, w.ProtocolSnapshot.Endpoint, now.Unix(), probeTurnKind(w.Feature)).Scan(&v.ID, &v.Name, &v.Arguments, &encrypted, &v.BaseURL)
+	if err != nil {
+		return v, err
+	}
+	if v.BaseURL != "" {
+		live, err := probeBaseConfigured(ctx, s.DB, w.TokenID, v.BaseURL)
+		if err != nil {
+			return ProbeToolTurn{}, err
+		}
+		if !live {
+			if _, err = s.DB.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol); err != nil {
+				return ProbeToolTurn{}, err
+			}
+			return ProbeToolTurn{}, sql.ErrNoRows
+		}
+	} else if v.BaseURL, err = endpointBaseURL(ctx, s.DB, w.TokenID, w.ProtocolSnapshot.Endpoint); err != nil {
+		return ProbeToolTurn{}, err
+	}
+	if encrypted != "" {
 		var raw string
 		raw, err = s.Vault.Open(encrypted, fmt.Sprintf("probe-reasoning:%d", w.TokenID))
 		if err == nil {
@@ -245,6 +353,56 @@ func (s *Store) ProbeToolTurn(ctx context.Context, w PoolWork, now time.Time) (P
 		}
 	}
 	return v, err
+}
+
+// ProbeToolTurnBase returns the base URL of the stored first turn of this chain
+// while it is still usable, so the caller can send the follow-up to the host that
+// produced the tool-call id instead of letting endpoint rotation pick a sibling.
+func (s *Store) ProbeToolTurnBase(ctx context.Context, w PoolWork, now time.Time) (string, error) {
+	var endpoint, baseURL string
+	err := s.DB.QueryRowContext(ctx, `SELECT endpoint,base_url FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=? AND credential=? AND expires_at>? AND kind=?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, w.SealedKey, now.Unix(), probeTurnKind(w.Feature)).Scan(&endpoint, &baseURL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	hashes, err := probeTurnEndpointHashes(ctx, s.DB, w.TokenID)
+	if err != nil {
+		return "", err
+	}
+	live := slices.Contains(hashes, endpoint)
+	if live && baseURL != "" {
+		live, err = probeBaseConfigured(ctx, s.DB, w.TokenID, baseURL)
+		if err != nil {
+			return "", err
+		}
+	}
+	if !live {
+		if _, err = s.DB.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE token_id=? AND model=? AND protocol=? AND client_protocol=?`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol); err != nil {
+			return "", err
+		}
+		return "", nil
+	}
+	if baseURL == "" {
+		baseURL, err = endpointBaseURL(ctx, s.DB, w.TokenID, endpoint)
+	}
+	return baseURL, err
+}
+
+// probeBaseConfigured reports whether base is still one of the key's enabled
+// inference bases (the primary address or one of its apiEndpoints).
+func probeBaseConfigured(ctx context.Context, db queryRower, token int64, base string) (bool, error) {
+	bases, err := endpointBaseURLs(ctx, db, token)
+	if err != nil {
+		return false, err
+	}
+	for _, candidate := range bases {
+		if candidate == base {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code string, turn *ProbeToolTurn, now time.Time, observations ...domain.ProtocolProbeObservation) error {
@@ -273,13 +431,19 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 	if probeEndpoint == "" {
 		probeEndpoint = snapshot.Endpoint
 	}
+	// The turn is continued on the host that produced it, so its base URL is
+	// recorded next to the fingerprint and validated before it is written.
+	probeBase, err := endpointBaseURL(ctx, tx, w.TokenID, probeEndpoint)
+	if err != nil {
+		return err
+	}
 	if w.Feature == "continuation" {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_states WHERE token_id=? AND model=?`, w.TokenID, w.Model); err != nil {
 			return err
 		}
 	}
 	if turn != nil && status == "passed" {
-		_, err = tx.ExecContext(ctx, `INSERT INTO protocol_probe_turns(token_id,model,protocol,client_protocol,call_id,name,arguments,credential,endpoint,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(token_id,model,protocol,client_protocol) DO UPDATE SET call_id=excluded.call_id,name=excluded.name,arguments=excluded.arguments,credential=excluded.credential,endpoint=excluded.endpoint,expires_at=excluded.expires_at`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, turn.ID, turn.Name, turn.Arguments, w.SealedKey, probeEndpoint, now.Add(30*time.Minute).Unix())
+		_, err = tx.ExecContext(ctx, `INSERT INTO protocol_probe_turns(token_id,model,protocol,client_protocol,call_id,name,arguments,credential,endpoint,base_url,expires_at) VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(token_id,model,protocol,client_protocol) DO UPDATE SET call_id=excluded.call_id,name=excluded.name,arguments=excluded.arguments,credential=excluded.credential,endpoint=excluded.endpoint,base_url=excluded.base_url,expires_at=excluded.expires_at`, w.TokenID, w.Model, w.Protocol, w.ClientProtocol, turn.ID, turn.Name, turn.Arguments, w.SealedKey, probeEndpoint, probeBase, now.Add(30*time.Minute).Unix())
 		if err != nil {
 			return err
 		}
@@ -298,6 +462,14 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM protocol_probe_turns WHERE expires_at<=?`, now.Unix()); err != nil {
 		return err
+	}
+	// A turn recorded for an endpoint the site no longer exposes (or whose
+	// options changed) can never be continued; drop it so the next reservation
+	// starts a fresh chain instead of retrying a dead context forever.
+	if hashes, e := probeTurnEndpointHashes(ctx, tx, w.TokenID); e != nil {
+		return e
+	} else if e = invalidateStaleProbeTurns(ctx, tx, w.TokenID, hashes); e != nil {
+		return e
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID); err != nil {
 		return err
