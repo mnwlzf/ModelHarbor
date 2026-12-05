@@ -399,6 +399,90 @@ func (s *Store) ReserveAttempt(ctx context.Context, requestID string, amount int
 	return tx.Commit()
 }
 
+// ErrAttemptStale means the candidate stopped being eligible between planning
+// and the durable attempt record. The caller should pick another candidate
+// instead of sending the request.
+var ErrAttemptStale = errors.New("candidate is no longer eligible")
+
+// KeyBudgetUsed returns the reserved plus settled micro of a downstream key.
+// Planning needs it to filter candidates that no longer fit the total budget.
+func (s *Store) KeyBudgetUsed(ctx context.Context, keyID int64) (int64, error) {
+	var used int64
+	err := s.DB.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", keyID).Scan(&used)
+	return used, err
+}
+
+// AdjustRequestReserve shrinks a request's durable reservation after an attempt
+// was proven to cost nothing, so retries do not double-count the amount.
+func (s *Store) AdjustRequestReserve(ctx context.Context, requestID string, delta int64) error {
+	if delta <= 0 {
+		return nil
+	}
+	_, err := s.DB.ExecContext(ctx, "UPDATE proxy_requests SET reserved_micro=MAX(0,reserved_micro-?) WHERE id=? AND status='running'", delta, requestID)
+	return err
+}
+
+// checkAttemptEligible re-validates the candidate inside the attempt transaction.
+// Everything the planner checked outside a transaction can change in between.
+func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt, now time.Time) error {
+	var disabled, retired, routeEnabled int
+	var deleted string
+	err := tx.QueryRowContext(ctx, `SELECT rc.disabled,rc.retired,r.enabled,r.deleted_at FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.id=?`, a.ChannelID).Scan(&disabled, &retired, &routeEnabled, &deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAttemptStale
+	}
+	if err != nil {
+		return err
+	}
+	if disabled != 0 || retired != 0 || routeEnabled != 1 || deleted != "" {
+		return ErrAttemptStale
+	}
+	var active bool
+	err = tx.QueryRowContext(ctx, `SELECT m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND t.enabled=1 AND t.credential<>'' AND acc.enabled=1 AND s.enabled=1
+		FROM token_models m JOIN account_tokens t ON t.id=m.token_id JOIN accounts acc ON acc.id=t.account_id JOIN sites s ON s.id=acc.site_id
+		WHERE m.token_id=? AND m.name=?`, a.TokenID, a.UpstreamModel).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAttemptStale
+	}
+	if err != nil {
+		return err
+	}
+	if !active {
+		return ErrAttemptStale
+	}
+	var live int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM gateway_cooldowns WHERE until_at>? AND scope IN (?,?,?)`,
+		now.UTC().Format(time.RFC3339Nano), fmt.Sprintf("account:%d", a.AccountID), fmt.Sprintf("token:%d", a.TokenID), fmt.Sprintf("channel:%d", a.ChannelID)).Scan(&live)
+	if err != nil {
+		return err
+	}
+	if live > 0 {
+		return ErrAttemptStale
+	}
+	var settings string
+	err = tx.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, a.TokenID).Scan(&settings)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrAttemptStale
+	}
+	if err != nil {
+		return err
+	}
+	var ts domain.TokenGatewaySettings
+	if json.Unmarshal([]byte(settings), &ts) != nil {
+		return ErrAttemptStale
+	}
+	until, parseErr := time.Parse(time.RFC3339, ts.ValidUntil)
+	if parseErr != nil || !now.Before(until) || ts.BillingMode != "balance" {
+		return ErrAttemptStale
+	}
+	if reason, e := upstreamStatusReason(ctx, tx, a.TokenID, now); e != nil {
+		return e
+	} else if reason != "" {
+		return ErrAttemptStale
+	}
+	return nil
+}
+
 // RecordAttemptStart atomically persists the budget reservation, request
 // progress, and attempt snapshot before the first byte can reach upstream.
 func (s *Store) RecordAttemptStart(ctx context.Context, request domain.ProxyRequest, attempt domain.ProxyAttempt, amount int64) error {
@@ -443,6 +527,9 @@ func (s *Store) RecordAttemptStart(ctx context.Context, request domain.ProxyRequ
 		if used > *p.BudgetMicro || amount-old > *p.BudgetMicro-used {
 			return ErrBudget
 		}
+	}
+	if err = checkAttemptEligible(ctx, tx, attempt, time.Now()); err != nil {
+		return err
 	}
 	request.ReservedMicro = amount
 	request.Status = "running"

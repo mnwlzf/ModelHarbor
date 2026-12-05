@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -40,9 +41,21 @@ func recoveryScopes(ctx context.Context, tx *sql.Tx, w PoolWork, now time.Time) 
 	return out, blocked, rows.Err()
 }
 
+// modelLevelFailure reports failures caused by one model/protocol rather than by
+// the site, account or key. Such a rejection must not freeze the whole origin,
+// and must not extend account/key cooldowns.
+func modelLevelFailure(code string) bool {
+	switch code {
+	case "upstream_request_rejected", "probe_feature_not_observed", "catalog_invalid", "model_disabled", "model_missing":
+		return true
+	}
+	return false
+}
+
 func reserveRecovery(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time) error {
-	// Oldest failure first, one minimal protocol request per reserved visit.
-	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model JOIN account_tokens t ON t.id=p.token_id JOIN gateway_cooldowns g ON g.scope='account:'||t.account_id OR g.scope='token:'||t.id OR g.scope IN (SELECT 'channel:'||id FROM route_channels WHERE token_id=t.id AND upstream_model=p.model) WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 ORDER BY p.model,p.protocol`, w.TokenID)
+	// Only combinations that ever worked can prove a cooldown has cleared, and
+	// rotating by oldest test avoids probing the same broken model forever.
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model JOIN account_tokens t ON t.id=p.token_id JOIN gateway_cooldowns g ON g.scope='account:'||t.account_id OR g.scope='token:'||t.id OR g.scope IN (SELECT 'channel:'||id FROM route_channels WHERE token_id=t.id AND upstream_model=p.model) WHERE p.token_id=? AND p.status IN ('passed','retry') AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 ORDER BY p.tested_at ASC, p.model, p.protocol`, w.TokenID)
 	if err != nil {
 		return err
 	}
@@ -85,14 +98,29 @@ func reserveRecovery(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time
 	return nil
 }
 
-func finishRecovery(ctx context.Context, tx *sql.Tx, w PoolWork, status string, now time.Time) error {
+// finishRecovery clears the cooldowns a successful probe proved, and otherwise
+// only pushes back the cooldowns that the failure actually concerns. A single
+// model/protocol rejection must never extend an account- or key-level cooldown,
+// because that would take the whole key out of service for an unrelated model.
+func finishRecovery(ctx context.Context, tx *sql.Tx, w PoolWork, status, code string, now time.Time) error {
+	modelLevel := status != "passed" && modelLevelFailure(code)
 	for _, c := range w.Recovery {
-		if status == "passed" {
+		switch {
+		case status == "passed":
 			// CAS: a concurrent real failure/Retry-After always takes precedence.
 			if _, err := tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=? AND until_at=? AND reason=?`, c.Scope, c.Until, c.Reason); err != nil {
 				return err
 			}
-		} else {
+		case modelLevel && strings.HasPrefix(c.Scope, "channel:"):
+			// Only this model's channel cooldown is affected; extend that one.
+			if _, err := tx.ExecContext(ctx, `UPDATE gateway_cooldowns SET until_at=? WHERE scope=? AND until_at=? AND reason=?`, now.Add(15*time.Minute).UTC().Format(time.RFC3339Nano), c.Scope, c.Until, c.Reason); err != nil {
+				return err
+			}
+		case modelLevel:
+			// Account/key cooldowns belong to the whole credential: leave them to
+			// expire on their own.
+			continue
+		default:
 			if _, err := tx.ExecContext(ctx, `UPDATE gateway_cooldowns SET until_at=? WHERE scope=? AND until_at=? AND reason=?`, now.Add(15*time.Minute).UTC().Format(time.RFC3339Nano), c.Scope, c.Until, c.Reason); err != nil {
 				return err
 			}

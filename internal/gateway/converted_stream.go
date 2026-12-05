@@ -109,14 +109,15 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 			break
 		}
 	}
-	if streamErr == nil && len(data) > 0 {
-		streamErr = flush()
-	}
+	// Check the read error before flushing a trailing partial event.
 	if streamErr == nil {
 		streamErr = scanner.Err()
 		if streamErr != nil {
 			result.Code = streamFailureCode(streamErr, result.Code)
 		}
+	}
+	if streamErr == nil && len(data) > 0 {
+		streamErr = flush()
 	}
 	if streamErr == nil && ctx.Err() == nil {
 		lines, err := translator.End()

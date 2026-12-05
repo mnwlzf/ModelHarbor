@@ -203,7 +203,8 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	for _, name := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens"} {
-		if value := payload[name]; value != nil {
+		// An explicit null means "unspecified"; it must not be rejected as invalid.
+		if value := payload[name]; value != nil && string(value) != "null" {
 			allowed := protocol == "chat" && (name == "max_tokens" || name == "max_completion_tokens") || protocol == "messages" && name == "max_tokens" || protocol == "responses" && name == "max_output_tokens"
 			if !allowed || found {
 				reject(400, "invalid_output_limit_field")
@@ -357,7 +358,28 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if prepared.Continuation {
 		maxAttempts = 1
 	}
-	for n := 0; n < maxAttempts; n++ {
+	// Only attempts that actually reach the upstream consume the attempt budget;
+	// local pre-check rejections (capacity race, stale candidate) are bounded
+	// separately so a busy account cannot exhaust the retry budget without ever
+	// contacting upstream.
+	sent, localRetries := 0, 0
+	maxLocal := maxAttempts * 3
+	// guard releases an acquired candidate even if a panic unwinds the loop.
+	var guard *domain.GatewayCandidate
+	defer func() {
+		if guard != nil {
+			e.Release(*guard)
+		}
+	}()
+	release := func(c domain.GatewayCandidate) {
+		e.Release(c)
+		guard = nil
+	}
+	for sent < maxAttempts {
+		if localRetries >= maxLocal {
+			request.ErrorCode = "candidate_retry_exhausted"
+			break
+		}
 		if ctx.Err() != nil {
 			request.Status = "cancelled"
 			request.ErrorCode = "request_cancelled"
@@ -438,7 +460,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pinResponseDecision(&decision, *binding)
 		}
 		request.Decision = decision
-		if n == 0 && e.Logger != nil {
+		if sent == 0 && e.Logger != nil {
 			e.Logger.Info("gateway.request_admitted", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", policy.ID, "model", model, "protocol", protocol, "stream", stream, "continuation", prepared.Continuation, "strategy", decision.Strategy, "candidate_count", len(decision.Candidates), "eligible_count", eligibleCount(decision.Candidates))
 		}
 		if e.Logger != nil {
@@ -504,55 +526,61 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if e.Logger != nil {
 				e.Logger.Info("gateway.candidate_capacity_race", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID)
 			}
+			localRetries++
 			continue
 		}
+		armed := v
+		guard = &armed
 		admittedEpoch, epochErr := e.Store.AccountEpoch(ctx, v.Channel.AccountID)
 		currentTokenSettings, settingsErr := e.Store.TokenGatewaySettings(ctx, v.Channel.TokenID)
 		if epochErr != nil || settingsErr != nil || !reflect.DeepEqual(currentTokenSettings, v.TokenSettings) {
-			e.Release(v)
+			release(v)
 			request.ErrorCode = "upstream_source_changed"
+			localRetries++
 			continue
 		}
 		capturedSnapshot, snapshotErr := e.Store.ProtocolSnapshot(ctx, v.Channel.TokenID)
 		if snapshotErr != nil {
-			e.Release(v)
+			release(v)
 			request.ErrorCode = "routing_unavailable"
 			break
 		}
 		if prepared.Continuation {
 			if snapshotErr != nil || binding != nil && capturedSnapshot != binding.Snapshot {
-				e.Release(v)
+				release(v)
 				request.ErrorCode = "continuation_state_unavailable"
 				break
 			}
 		}
 		site, account, token, secret, err := e.Store.TokenCredential(ctx, v.Channel.TokenID)
 		if err != nil || !site.Enabled || !account.Enabled || !token.Enabled || secret == "" {
-			e.Release(v)
+			release(v)
 			if e.Logger != nil {
 				e.Logger.Warn("gateway.candidate_credential_unavailable", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "credential_read_failed", err != nil, "site_enabled", site.Enabled, "account_enabled", account.Enabled, "key_enabled", token.Enabled, "has_credential", secret != "")
 			}
+			localRetries++
 			continue
 		}
 		if prepared.Continuation {
 			freshSettings, settingsErr := e.Store.RouteGatewaySettings(ctx, route)
 			if settingsErr != nil || !freshSettings.AllowContinuation {
-				e.Release(v)
+				release(v)
 				request.ErrorCode = "continuation_not_enabled"
 				break
 			}
 			if freshSettings.MaxContextTokens > 0 && input+output > freshSettings.MaxContextTokens {
-				e.Release(v)
+				release(v)
 				request.ErrorCode = "continuation_context_limit"
 				break
 			}
 		}
 		base, endpointErr := platform.InferenceBase(site)
 		if endpointErr != nil {
-			e.Release(v)
+			release(v)
 			if e.Logger != nil {
 				e.Logger.Warn("gateway.candidate_endpoint_unavailable", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "reason", "invalid_inference_endpoint")
 			}
+			localRetries++
 			continue
 		}
 		attemptPayload := platform.ApplyParamOverride(converted, site.SiteOptions)
@@ -560,7 +588,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// server-tool blocks with 400, which would break the whole conversation.
 		// Anthropic-native models keep them (their signature restores pages).
 		if stripped, stripErr := protocolpkg.StripServerToolHistory(attemptPayload, v.UpstreamProtocol, v.Channel.UpstreamModel); stripErr != nil {
-			e.Release(v)
+			release(v)
 			request.Status = "rejected"
 			request.HTTPStatus = 400
 			request.ErrorCode = "invalid_conversation"
@@ -576,7 +604,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if prepared.Continuation {
 			responseSnapshot, err = e.Store.ProtocolSnapshot(ctx, token.ID)
 			if err != nil || responseSnapshot != capturedSnapshot || binding != nil && responseSnapshot != binding.Snapshot {
-				e.Release(v)
+				release(v)
 				request.ErrorCode = "continuation_state_unavailable"
 				break
 			}
@@ -593,13 +621,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reserve = *v.ReserveMicro
 		}
 		if reserve > math.MaxInt64-totalReserve {
-			e.Release(v)
+			release(v)
 			request.ErrorCode = "cost_overflow"
 			break
 		}
 		nextReserve := totalReserve + reserve
 		if policy.MaxRequestMicro != nil && nextReserve > *policy.MaxRequestMicro {
-			e.Release(v)
+			release(v)
 			request.ErrorCode = "request_cost_limit"
 			break
 		}
@@ -611,10 +639,20 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		request.ReservedMicro = nextReserve
 		if err = e.Store.RecordAttemptStart(ctx, request, attempt, nextReserve); err != nil {
 			request.AttemptCount--
-			e.Release(v)
-			if errors.Is(err, persistence.ErrBudget) {
+			release(v)
+			switch {
+			case errors.Is(err, persistence.ErrAttemptStale):
+				// The candidate stopped being eligible between planning and the
+				// durable record; try another one without spending an attempt.
+				request.ErrorCode = "candidate_stale"
+				localRetries++
+				if e.Logger != nil {
+					e.Logger.Info("gateway.candidate_stale", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "attempt", seq)
+				}
+				continue
+			case errors.Is(err, persistence.ErrBudget):
 				request.ErrorCode = "key_limit_or_budget_exceeded"
-			} else {
+			default:
 				request.ErrorCode = "attempt_log_unavailable"
 			}
 			if e.Logger != nil {
@@ -622,6 +660,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
+		sent++
 		if e.Logger != nil {
 			e.Logger.Info("gateway.attempt_started", "request_id", id, "route_id", route.ID, "route_version", route.Version, "attempt", seq, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "client_protocol", protocol, "upstream_protocol", v.UpstreamProtocol, "model", model, "upstream_model", v.Channel.UpstreamModel, "stream", stream, "reserved_micro", reserve)
 		}
@@ -637,7 +676,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		request.Status = "outcome_unknown"
 		request.ErrorCode = "upstream_execution_interrupted"
 		result := func() RelayResult {
-			defer e.Release(v)
+			defer release(v)
 			siteClient := e.SiteClientFor(site)
 			relayCtx := diagnostics.Enrich(ctx, "attempt", seq, "site_id", site.ID, "account_id", account.ID, "token_id", token.ID, "channel_id", v.Channel.ID)
 			if prepared.Continuation {
@@ -690,8 +729,21 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			unknown = true
 		}
 		logctx, logcancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if explicitNoCost(result) && reserve > 0 {
+			// Nothing was charged, so give the reservation back to the running
+			// total as well; otherwise a retry would double-count it and could trip
+			// the per-request limit or the budget.
+			totalReserve -= reserve
+			if totalReserve < 0 {
+				totalReserve = 0
+			}
+			request.ReservedMicro = totalReserve
+			if adjustErr := e.Store.AdjustRequestReserve(logctx, id, reserve); adjustErr != nil && e.Logger != nil {
+				e.Logger.Warn("gateway.reservation_release_failed", "request_id", id, "attempt", seq, "error_class", diagnostics.ErrorClass(adjustErr))
+			}
+		}
 		saveErr := e.Store.SaveAttempt(logctx, attempt)
-		e.observeBusiness(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol, Snapshot: capturedSnapshot, Results: requestToolResults(protocol, payload)}, result)
+		e.observeBusiness(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol, Snapshot: capturedSnapshot, Results: requestToolResults(protocol, payload)}, result, time.Since(attemptStart).Milliseconds())
 		diagnostics.Log(ctx, slog.LevelInfo, "gateway.attempt_settled", "attempt", seq, "channel_id", v.Channel.ID, "cost_source", attempt.CostSource, "cost_micro", attempt.CostMicro, "remaining_reserved_micro", reserved, "outcome_unknown", unknown, "persisted", saveErr == nil, "cache_read_tokens", result.Usage.CacheRead, "cache_write_tokens", result.Usage.CacheWrite)
 		if result.Retry {
 			scope := fmt.Sprintf("token:%d", token.ID)
@@ -725,7 +777,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if saveErr == nil && result.Status != "succeeded" && e.Logger != nil {
 			e.Logger.Warn("gateway.failover_decision", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "retry_authorized", result.Retry, "response_committed", result.Committed, "action", func() string {
-				if !result.Retry || result.Committed || prepared.Continuation || n+1 >= maxAttempts {
+				if !result.Retry || result.Committed || prepared.Continuation || sent >= maxAttempts {
 					return "stop"
 				}
 				return "continue"
@@ -856,10 +908,15 @@ func textCostOnly(raw []byte) bool {
 				if schemaContainers[k] {
 					continue
 				}
+				// Tool-call arguments are free-form JSON produced by the model; a
+				// key named file_id or image inside them is data, not media.
+				if (k == "input" || k == "args") && (x["type"] == "tool_use" || x["functionCall"] != nil) {
+					continue
+				}
 				if k == "file_id" || k == "image_url" || k == "audio" || k == "video" || k == "modalities" {
 					return false
 				}
-				if k == "inlineData" || k == "fileData" || k == "cachedContent" || k == "thoughtSignature" {
+				if k == "inlineData" || k == "fileData" || k == "cachedContent" {
 					return false
 				}
 				if k == "tools" {
@@ -990,7 +1047,14 @@ func hasStateReference(raw []byte) bool {
 				if schemaContainers[k] {
 					continue
 				}
-				if k == "file_id" || k == "item_reference" || k == "previous_response_id" || k == "conversation_id" || k == "encrypted_content" {
+				if k == "file_id" || k == "item_reference" || k == "previous_response_id" || k == "conversation_id" {
+					if item != nil {
+						return true
+					}
+				}
+				// Server-side resource handles: the upstream would resolve them
+				// against its own tenant, which this gateway cannot isolate.
+				if k == "container" || k == "mcp_servers" || k == "prompt" {
 					if item != nil {
 						return true
 					}

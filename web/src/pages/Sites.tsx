@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { App, Alert, Button, Empty, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tabs, Tag, Tooltip } from 'antd';
-import { ArrowLeftOutlined, CopyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ArrowLeftOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Site, type Account, type AccountToken } from '../api';
 import ModelPanel from './TokenModels';
@@ -17,23 +17,6 @@ import KeyGroupCreator from './KeyGroupCreator';
 type CreateKind = 'site' | 'account' | 'key';
 type KeyRow = AccountToken & { account: Account };
 
-// Clipboard API needs a secure context; the textarea path keeps older browsers working.
-async function writeClipboard(text: string) {
-  if (navigator.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text);
-    return;
-  }
-  const area = document.createElement('textarea');
-  area.value = text;
-  area.style.position = 'fixed';
-  area.style.opacity = '0';
-  document.body.appendChild(area);
-  area.select();
-  const ok = document.execCommand('copy');
-  document.body.removeChild(area);
-  if (!ok) throw new Error('浏览器未授予剪贴板权限');
-}
-
 export default function Sites() {
   const [params, setParams] = useSearchParams();
   const siteId = Number(params.get('siteId'));
@@ -47,7 +30,6 @@ export default function Sites() {
 	const [poolDirty,setPoolDirty]=useState(false);
   const [managementAccount, setManagementAccount] = useState<Account | null>(null);
   const [editing, setEditing] = useState<Site | Account | null>(null);
-  const [copying, setCopying] = useState<number | null>(null);
   const [keyEditing, setKeyEditing] = useState<KeyRow | null>(null);
   const [groupCreatorFor, setGroupCreatorFor] = useState<Account | null>(null);
   const [form] = Form.useForm();
@@ -88,18 +70,6 @@ export default function Sites() {
     onSuccess: (data, id) => { invalidate(); const d=data?.deleted; message.success(d?`站点已删除：${d.accounts} 个账号、${d.keys} 个 Key、${d.channels} 个候选${d.routesRetired?`，停用 ${d.routesRetired} 条空路由`:''}`:'站点已删除'); if(siteId===id) navigate(new URLSearchParams()); },
     onError: e => message.error(e.message),
   });
-  const copySecret = async (key: KeyRow) => {
-    setCopying(key.id);
-    try {
-      const { secret } = await api<{ secret: string }>(`/tokens/${key.id}/secret`);
-      await writeClipboard(secret);
-      message.success(`已复制「${key.name}」的调用密钥`);
-    } catch (e) {
-      message.error('复制失败：' + (e as Error).message);
-    } finally {
-      setCopying(null);
-    }
-  };
   const toggle = useMutation({
     mutationFn: ({ path, enabled }: { path: string; enabled: boolean }) => api<{ upstreamSynced?: boolean; message?: string }>(path, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
     onSuccess: data => { invalidate(); if (data?.message) message.info(data.message); },
@@ -149,7 +119,7 @@ export default function Sites() {
           { title: '操作', key: 'ops', fixed: 'right', width: 296, className: 'table-action-cell', render: (_, a) => <Space size={10} wrap={false}><Button type="link" onClick={() => { navigate(new URLSearchParams({ siteId: String(siteId), segment: 'keys' })); setAccountFilter(a.id); }}>查看 Key</Button><Button type="link" onClick={() => setManagementAccount(a)}>同步与设置</Button><Button type="link" onClick={() => setEditing(a)}>编辑</Button><Button type="link" danger={a.enabled} disabled={toggle.isPending} onClick={()=>toggle.mutate({path:`/accounts/${a.id}`,enabled:!a.enabled})}>{a.enabled?'禁用':'启用'}</Button><Tooltip title="删除本地账号及其 Key，并从路由中移除对应候选"><span><Popconfirm title="删除此账号？" description={`将删除该账号及 ${a.keyCount} 个调用 Key，并从路由中移除对应候选；空自动路由会保留，等待新来源探测通过后恢复。不会删除上游账号与 Key。`} okText="删除账号" cancelText="取消" onConfirm={()=>removeAccount.mutate(a.id)}><Button type="link" danger disabled={removeAccount.isPending}>删除</Button></Popconfirm></span></Tooltip></Space> },
         ]} /> : <Table<KeyRow> rowKey="id" loading={keys.isPending} dataSource={keys.data?.filter(k => (!accountFilter || k.account.id === accountFilter) && matches(k.name + ' ' + k.account.name, k.enabled))} scroll={{ x: 1368 }} columns={[
           { title: '令牌名称', width: 190, render: (_, k) => k.name },
-          { title: '令牌值', width: 200, render: (_, k) => <Space size={6}><span className="token-secret-hint">{k.secretHint || '未配置'}</span>{k.hasKey && <Tooltip title="复制完整调用密钥"><Button type="link" size="small" icon={<CopyOutlined />} aria-label={`复制 ${k.name} 的调用密钥`} disabled={copying === k.id} onClick={() => copySecret(k)} /></Tooltip>}</Space> },
+          { title: '令牌值', width: 200, render: (_, k) => <Tooltip title="上游调用密钥只写不回显，仅显示掩码"><span className="token-secret-hint">{k.secretHint || '未配置'}</span></Tooltip> },
           { title: '来源站点', dataIndex: 'siteName', width: 120, ellipsis: true },
           { title: '账号', width: 130, render: (_, k) => k.account.name },
           { title: '分组', width: 260, render: (_, k) => k.groupName ? <Space size={6} wrap={false}><span className="token-group-name">{k.groupName}</span>{k.groupPlatform && <Tag>{k.groupPlatform}</Tag>}{k.groupRate !== null && <Tag color="blue">×{k.groupRate}</Tag>}</Space> : <span className="muted">未同步</span> },

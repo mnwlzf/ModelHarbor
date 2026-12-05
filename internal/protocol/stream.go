@@ -18,6 +18,7 @@ type Stream struct {
 	Terminal          bool
 	closed            bool
 	reasoningOpen     bool
+	sawContent        bool
 }
 
 func NewStream(from, to, model string) *Stream {
@@ -50,6 +51,7 @@ func (s *Stream) text(delta string) []string {
 	if delta == "" {
 		return nil
 	}
+	s.sawContent = true
 	s.Response.Text += delta
 	out := s.start()
 	r := s.Response
@@ -85,6 +87,7 @@ func (s *Stream) text(delta string) []string {
 	return out
 }
 func (s *Stream) call(key, id, name, delta string) ([]string, error) {
+	s.sawContent = true
 	idx, exists := s.callIndex[key]
 	if !exists {
 		if name == "" {
@@ -454,6 +457,12 @@ func (s *Stream) End() ([]string, error) {
 	if !s.Terminal {
 		return nil, fmt.Errorf("incomplete upstream stream")
 	}
+	// A terminal frame without any content, tool call, reasoning or usage means
+	// the upstream produced nothing usable; reporting success would hide an
+	// empty answer behind a valid-looking finish.
+	if !s.sawContent {
+		return nil, fmt.Errorf("upstream stream produced no content")
+	}
 	if s.closed {
 		return nil, fmt.Errorf("already closed")
 	}
@@ -466,7 +475,7 @@ func (s *Stream) End() ([]string, error) {
 	if len(s.Response.Calls) > 0 && s.Response.Finish == "stop" {
 		s.Response.Finish = "tool_calls"
 	}
-	if s.Response.Finish != "stop" && s.Response.Finish != "length" && s.Response.Finish != "tool_calls" {
+	if s.Response.Finish != "stop" && s.Response.Finish != "length" && s.Response.Finish != "tool_calls" && s.Response.Finish != "content_filter" {
 		return nil, fmt.Errorf("finish reason cannot be translated")
 	}
 	out := s.start()

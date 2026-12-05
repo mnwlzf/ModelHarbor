@@ -57,8 +57,12 @@ func setup(t *testing.T, upstream http.HandlerFunc, count int) (*Engine, string,
 		}
 		for _, client := range []string{"chat", "messages", "responses", "gemini"} {
 			for _, upstream := range []string{"chat", "messages", "responses", "gemini"} {
-				if err = store.SaveProtocolEvidence(ctx, token, "actual", client, upstream, "basic", "passed", "", "test", snapshot, time.Now(), time.Hour); err != nil {
-					t.Fatal(err)
+				// Routing fixtures represent keys whose capabilities were probed:
+				// advanced features are gated on evidence for every channel now.
+				for _, feature := range []string{"basic", "streaming", "tools", "tool_roundtrip", "streaming_tools", "reasoning", "streaming_reasoning", "reasoning_tools", "continuation"} {
+					if err = store.SaveProtocolEvidence(ctx, token, "actual", client, upstream, feature, "passed", "", "test", snapshot, time.Now(), time.Hour); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 		}

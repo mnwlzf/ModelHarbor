@@ -45,6 +45,11 @@ func (w *Worker) continuationProbe(ctx context.Context, job persistence.PoolWork
 	result := gateway.Relay(ctx, client, capture, base, key, "responses", job.Model, payload, false)
 	observation := domain.ProtocolProbeObservation{PoolObservation: domain.PoolObservation{HTTPStatus: result.HTTPStatus, DurationMs: time.Since(start).Milliseconds(), UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}, Usage: result.Usage}
 	status, code := "retry", result.Code
+	// Explicit rejections are terminal for this capability: record `failed` so the
+	// previous `passed` evidence cannot survive the validity CAS.
+	if result.HTTPStatus == 400 || result.HTTPStatus == 401 || result.HTTPStatus == 403 || result.HTTPStatus == 404 || result.HTTPStatus == 422 || capture.overflow {
+		status = "failed"
+	}
 	if result.Status == "succeeded" && !capture.overflow {
 		reply, decodeErr := parseProbeReply(capture.body.Bytes(), "responses", false)
 		status, code = "failed", "probe_feature_not_observed"

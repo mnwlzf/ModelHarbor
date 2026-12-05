@@ -74,6 +74,15 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	if gate > now.Unix() || originLease > now.Unix() {
 		return w, false, nil
 	}
+	// The first-discovery lane shares the site's hourly visit budget with normal
+	// maintenance; without this a single key could fire thousands of paid probes.
+	var hourly int
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>=? AND kind IN ('first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&hourly); err != nil {
+		return w, false, err
+	}
+	if hourly >= 30 {
+		return w, false, nil
+	}
 	finish := func() (PoolWork, bool, error) {
 		_, e := tx.ExecContext(ctx, `UPDATE model_pool_first_queue SET status='done' WHERE token_id=?`, token)
 		if e != nil {
@@ -100,6 +109,15 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 		}
 		until, e := time.Parse(time.RFC3339, settings.ValidUntil)
 		if e != nil || !now.Before(until) || settings.BillingMode != "balance" {
+			return finish()
+		}
+		// Paid first-discovery probes are capped per key and day like the normal
+		// lane; the catalog read above is free.
+		var usedToday int
+		if e = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='first_probe' AND at>=?`, token, now.UTC().Truncate(24*time.Hour).Unix()).Scan(&usedToday); e != nil {
+			return w, false, e
+		}
+		if usedToday+1 > w.Config.ProbeDailyLimit*4 {
 			return finish()
 		}
 		rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND p.tested_at=0 AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND NOT EXISTS(SELECT 1 FROM model_pool_first_attempts f WHERE f.token_id=p.token_id AND f.model=p.model AND f.protocol=p.protocol) ORDER BY p.model,p.protocol`, token)

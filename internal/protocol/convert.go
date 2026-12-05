@@ -762,11 +762,19 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 				return r, fmt.Errorf("response content cannot be translated")
 			}
 		}
-		switch str(o["stop_reason"]) {
+		switch stop := str(o["stop_reason"]); stop {
+		case "", "end_turn", "stop_sequence":
+			r.Finish = "stop"
 		case "max_tokens":
 			r.Finish = "length"
 		case "tool_use":
 			r.Finish = "tool_calls"
+		case "refusal":
+			r.Finish = "content_filter"
+		default:
+			// pause_turn / model_context_window_exceeded and any future reason
+			// cannot be represented losslessly; refuse instead of calling it "stop".
+			return r, fmt.Errorf("unsupported stop reason %q", stop)
 		}
 		u := object(o["usage"])
 		r.Input = count(u, "input_tokens")
@@ -972,6 +980,9 @@ func EncodeResponse(p string, r Response) (Obj, error) {
 		}
 		if r.Finish == "tool_calls" {
 			reason = "tool_use"
+		}
+		if r.Finish == "content_filter" {
+			reason = "refusal"
 		}
 		return Obj{"id": r.ID, "type": "message", "role": "assistant", "model": r.Model, "content": blocks, "stop_reason": reason, "stop_sequence": nil, "usage": usage(p, r)}, nil
 	case "responses":

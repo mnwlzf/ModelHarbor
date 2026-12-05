@@ -6,6 +6,7 @@ func (s *Stream) reasoning(delta string) ([]string, error) {
 	if delta == "" {
 		return nil, nil
 	}
+	s.sawContent = true
 	if s.To == "gemini" {
 		return nil, fmt.Errorf("reasoning conversion to Gemini is not supported")
 	}

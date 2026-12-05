@@ -183,10 +183,25 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 				}
 				switch b["type"] {
 				case "thinking":
-					if m["role"] != "assistant" || b["signature"] != nil {
+					// A signature is the provider's opaque reasoning token and must
+					// be replayed verbatim on follow-up turns.
+					if m["role"] != "assistant" {
 						return bad()
 					}
 					if _, ok := b["thinking"].(string); !ok {
+						return bad()
+					}
+					if sig, exists := b["signature"]; exists {
+						if _, ok := sig.(string); !ok {
+							return bad()
+						}
+					}
+				case "redacted_thinking":
+					// Opaque reasoning the provider will not show; only `data` exists.
+					if m["role"] != "assistant" {
+						return bad()
+					}
+					if _, ok := b["data"].(string); !ok {
 						return bad()
 					}
 				case "text":
@@ -249,8 +264,17 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 			}
 			switch m["type"] {
 			case "reasoning":
-				if _, err := plainReasoningItem(m); err != nil {
-					return bad()
+				// Native replay may carry the provider's encrypted reasoning; the
+				// payload stays opaque and is only gated when converting protocols.
+				if enc := m["encrypted_content"]; enc != nil {
+					if _, ok := enc.(string); !ok {
+						return bad()
+					}
+				}
+				if m["summary"] != nil {
+					if _, err := plainReasoningItem(Obj{"summary": m["summary"]}); err != nil {
+						return bad()
+					}
 				}
 			case nil, "", "message":
 				switch m["role"] {

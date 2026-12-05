@@ -108,8 +108,10 @@ func TestRouteSafetyChangesStopSubsequentFailoverAndNewCandidatesNeverJoin(t *te
 				var err error
 				switch mode {
 				case "disable-route":
-					disabled := false
-					err = e.Store.ChangeRouteState(context.Background(), routeID, current.Version, &disabled)
+					// Routes are auto-managed now, so an operator cannot toggle a
+					// hand-written route through the store API; simulate the
+					// maintenance path that only flips the enabled bit.
+					_, err = e.Store.DB.Exec(`UPDATE routes SET enabled=0,version=version+1 WHERE id=?`, routeID)
 				case "delete-route":
 					err = e.Store.ChangeRouteState(context.Background(), routeID, current.Version, nil)
 				case "disable-channel":

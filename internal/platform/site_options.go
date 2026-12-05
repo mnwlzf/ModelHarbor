@@ -55,7 +55,13 @@ func ValidateSiteOptions(o domain.SiteOptions) (domain.SiteOptions, error) {
 		}
 		lower := strings.ToLower(key)
 		switch lower {
-		case "authorization", "proxy-authorization", "x-api-key", "api-key", "host", "cookie", "set-cookie", "connection", "keep-alive", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade", "content-length", "content-type", "accept", "anthropic-version", "expect":
+		case "authorization", "proxy-authorization", "x-api-key", "api-key", "x-goog-api-key",
+			"x-request-id", "x-client-request-id", "host", "cookie", "set-cookie", "connection",
+			"keep-alive", "proxy-authenticate", "te", "trailer", "transfer-encoding", "upgrade",
+			"content-length", "content-type", "accept", "anthropic-version", "expect":
+			// x-goog-api-key carries the Gemini credential, and the request-id
+			// headers are our billing correlation keys; a custom header must not
+			// be able to replace either.
 			return o, errors.New("禁止覆盖鉴权、协议或逐跳请求头")
 		}
 		if strings.HasPrefix(lower, "x-forwarded-") || lower == "forwarded" {
@@ -175,13 +181,36 @@ func (t *siteTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	return t.base.RoundTrip(copy)
 }
+// ApplyParamOverride merges the site's sampling overrides into the outgoing
+// body. Gemini carries sampling parameters inside generationConfig, so they are
+// nested there instead of being added as unknown top-level fields.
 func ApplyParamOverride(payload map[string]json.RawMessage, options domain.SiteOptions) map[string]json.RawMessage {
 	out := make(map[string]json.RawMessage, len(payload)+len(options.ParamOverride))
 	for k, v := range payload {
 		out[k] = v
 	}
+	if len(options.ParamOverride) == 0 {
+		return out
+	}
+	gemini := payload["contents"] != nil || payload["generationConfig"] != nil
+	if !gemini {
+		for k, v := range options.ParamOverride {
+			out[k], _ = json.Marshal(v)
+		}
+		return out
+	}
+	config := map[string]any{}
+	if raw := payload["generationConfig"]; raw != nil {
+		_ = json.Unmarshal(raw, &config)
+	}
 	for k, v := range options.ParamOverride {
-		out[k], _ = json.Marshal(v)
+		switch k {
+		case "temperature", "top_p", "top_k":
+			config[k] = v
+		}
+	}
+	if encoded, err := json.Marshal(config); err == nil {
+		out["generationConfig"] = encoded
 	}
 	return out
 }

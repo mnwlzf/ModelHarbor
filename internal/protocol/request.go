@@ -117,6 +117,11 @@ func prepareRequest(p string, payload map[string]json.RawMessage, toolIDs []stri
 	if o["thinking"] != nil || o["reasoning"] != nil || o["reasoning_effort"] != nil {
 		r.Requirements.Reasoning = true
 	}
+	// Gemini enables thinking through generationConfig.thinkingConfig, which the
+	// reasoning gate must recognise or the capability check is bypassed.
+	if cfg := object(o["generationConfig"]); cfg["thinkingConfig"] != nil {
+		r.Requirements.Reasoning = true
+	}
 	return r, nil
 }
 

@@ -87,31 +87,20 @@ func TestTokenListShowsMaskedSecretAndUpstreamGroup(t *testing.T) {
 	}
 }
 
-func TestTokenSecretRequiresAdminAndReturnsExplicitRequest(t *testing.T) {
+// Upstream invocation keys are write-only: the list exposes a masked hint and
+// there is no endpoint that returns the plaintext credential.
+func TestTokenSecretIsNotRetrievable(t *testing.T) {
 	h, store, tokenID := keyTableFixture(t)
 	path := "/api/v1/admin/tokens/" + itoa(tokenID) + "/secret"
-	if w := request(h, "GET", path, "", false); w.Code != 401 {
-		t.Fatalf("unauthorized=%d", w.Code)
+	if w := request(h, "GET", path, "", true); w.Code != 404 {
+		t.Fatalf("secret endpoint still served: %d %s", w.Code, w.Body.String())
 	}
-	w := request(h, "GET", path, "", true)
-	if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("%d %v", w.Code, w.Header())
+	if w := request(h, "GET", "/api/v1/admin/accounts/1/tokens", "", true); w.Code != 200 || strings.Contains(w.Body.String(), "sk-7efabc123456789a5b1") {
+		t.Fatalf("list leaked the credential: %s", w.Body.String())
 	}
-	var body struct {
-		Secret string `json:"secret"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil || body.Secret != "sk-7efabc123456789a5b1" {
-		t.Fatalf("secret=%q err=%v", body.Secret, err)
-	}
-	// An empty credential must be reported instead of returning an empty string.
-	if _, err := store.DB.Exec(`UPDATE account_tokens SET credential='' WHERE id=?`, tokenID); err != nil {
-		t.Fatal(err)
-	}
-	if w = request(h, "GET", path, "", true); w.Code != 409 {
-		t.Fatalf("missing secret=%d %s", w.Code, w.Body.String())
-	}
-	if w = request(h, "GET", "/api/v1/admin/tokens/999/secret", "", true); w.Code != 404 {
-		t.Fatalf("missing token=%d", w.Code)
+	var hints int
+	if err := store.DB.QueryRow(`SELECT COUNT(*) FROM account_tokens WHERE credential<>''`).Scan(&hints); err != nil || hints == 0 {
+		t.Fatalf("credential storage missing: %d %v", hints, err)
 	}
 }
 

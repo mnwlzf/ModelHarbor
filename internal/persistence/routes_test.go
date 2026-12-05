@@ -217,6 +217,11 @@ func TestRouteInvalidEditRollsBackAndDeletionPreservesGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Only automatically maintained routes may be toggled; mark this fixture as
+	// managed so the enable/disable path represents production behaviour.
+	if _, err = s.DB.Exec(`UPDATE routes SET managed=1 WHERE id=?`, id); err != nil {
+		t.Fatal(err)
+	}
 	enabled := false
 	if err = s.ChangeRouteState(ctx, id, r.Version, &enabled); err != nil {
 		t.Fatal(err)

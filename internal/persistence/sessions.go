@@ -224,9 +224,32 @@ func (s *Store) BindSessionIdentity(ctx context.Context, id, userID int64) error
 	if bound.Valid && bound.Int64 != userID {
 		return ErrManagementIdentity
 	}
+	// One upstream user must not be bound to two local accounts on the same
+	// site: that would split one credential across two concurrency, cooldown and
+	// balance domains.
+	if err = ensureUniqueBinding(ctx, tx, id, userID); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO account_sessions(account_id,upstream_user_id) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET upstream_user_id=excluded.upstream_user_id`, id, userID)
 	if err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// ensureUniqueBinding rejects binding an upstream user that another account of
+// the same site already owns.
+func ensureUniqueBinding(ctx context.Context, tx *sql.Tx, accountID, userID int64) error {
+	var duplicates int
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_sessions se
+		JOIN accounts a ON a.id=se.account_id
+		JOIN accounts me ON me.id=?
+		WHERE se.upstream_user_id=? AND se.account_id<>? AND a.site_id=me.site_id`, accountID, userID, accountID).Scan(&duplicates)
+	if err != nil {
+		return err
+	}
+	if duplicates > 0 {
+		return ErrSessionAccountDuplicate
+	}
+	return nil
 }

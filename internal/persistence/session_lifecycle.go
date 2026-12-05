@@ -95,6 +95,9 @@ func (s *Store) PatchSessionCAS(ctx context.Context, id int64, access, oldRefres
 		if bound.Valid && bound.Int64 != userID {
 			return ErrManagementIdentity
 		}
+		if err := ensureUniqueBinding(ctx, tx, id, userID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, "UPDATE account_sessions SET upstream_user_id=? WHERE account_id=?", userID, id); err != nil {
 			return err
 		}

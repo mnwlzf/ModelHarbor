@@ -56,7 +56,14 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 			if w.Config.ProbeContinuation && client == "responses" && v.protocol == "responses" {
 				features = append(features, "continuation")
 			}
+			blocked := map[string]bool{}
 			for _, feature := range features {
+				// Only skip features whose prerequisite just failed or is cooling
+				// down; independent capabilities must not be starved by an
+				// unrelated failure earlier in the chain.
+				if prereqBlocked(feature, blocked) {
+					continue
+				}
 				e, err := protocolEvidence(ctx, tx, w.TokenID, v.model, client, v.protocol, feature, snapshot, now)
 				if err != nil {
 					return err
@@ -66,7 +73,8 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 				}
 				tested, _ := time.Parse(time.RFC3339, e.TestedAt)
 				if !tested.IsZero() && now.Before(tested.Add(30*time.Minute)) && !(feature == "reasoning_tools" && e.Status == "retry" && e.ErrorCode == "") {
-					break
+					blocked[feature] = true
+					continue
 				}
 				if feature == "tool_roundtrip" || feature == "reasoning_tools" {
 					kind := "tools"
@@ -184,4 +192,23 @@ func (s *Store) CommitCodingProbe(ctx context.Context, w PoolWork, status, code 
 		}
 	}
 	return tx.Commit()
+}
+
+// probePrerequisites lists the only dependencies between advanced capabilities.
+// Everything else is independent: a failure in `tools` must not starve
+// `reasoning` or `continuation` for thirty minutes.
+var probePrerequisites = map[string][]string{
+	"tool_roundtrip":      {"tools"},
+	"streaming_tools":     {"tools", "streaming"},
+	"streaming_reasoning": {"reasoning", "streaming"},
+	"reasoning_tools":     {"reasoning", "tools"},
+}
+
+func prereqBlocked(feature string, blocked map[string]bool) bool {
+	for _, prerequisite := range probePrerequisites[feature] {
+		if blocked[prerequisite] {
+			return true
+		}
+	}
+	return false
 }

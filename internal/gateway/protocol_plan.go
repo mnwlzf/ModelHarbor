@@ -73,6 +73,9 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 			reason = "model_probe_required"
 			continue
 		}
+		// Auto-managed channels additionally need a valid pool membership; the
+		// capability evidence below applies to every channel, because a legacy
+		// hand-written route must not bypass the advanced capability gates.
 		if c.AutoManaged {
 			ready, err := e.Store.PoolProtocolReady(ctx, c.TokenID, c.UpstreamModel, upstream)
 			if err != nil {
@@ -82,49 +85,49 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 				reason = "model_probe_required"
 				continue
 			}
-			features := []string{}
-			if upstream != client {
-				features = append(features, "basic")
+		}
+		features := []string{}
+		if upstream != client {
+			features = append(features, "basic")
+		}
+		if request != nil {
+			r := request.Requirements
+			if r.Streaming {
+				features = append(features, "streaming")
 			}
-			if request != nil {
-				r := request.Requirements
+			if r.Tools {
+				features = append(features, "tools", "tool_roundtrip")
+			}
+			if r.Streaming && r.Tools {
+				features = append(features, "streaming_tools")
+			}
+			if r.Reasoning {
+				features = append(features, "reasoning")
 				if r.Streaming {
-					features = append(features, "streaming")
+					features = append(features, "streaming_reasoning")
 				}
 				if r.Tools {
-					features = append(features, "tools", "tool_roundtrip")
-				}
-				if r.Streaming && r.Tools {
-					features = append(features, "streaming_tools")
-				}
-				if r.Reasoning {
-					features = append(features, "reasoning")
-					if r.Streaming {
-						features = append(features, "streaming_reasoning")
-					}
-					if r.Tools {
-						features = append(features, "reasoning_tools")
-					}
-				}
-				if request.Continuation {
-					features = append(features, "continuation")
+					features = append(features, "reasoning_tools")
 				}
 			}
-			verified := true
-			for _, feature := range features {
-				v, err := e.Store.ProtocolEvidence(ctx, c.TokenID, c.UpstreamModel, client, upstream, feature)
-				if err != nil {
-					return "", "", err
-				}
-				if v.Status != "passed" {
-					verified = false
-					reason = "request_capability_unverified"
-					break
-				}
+			if request.Continuation {
+				features = append(features, "continuation")
 			}
-			if !verified {
-				continue
+		}
+		verified := true
+		for _, feature := range features {
+			v, err := e.Store.ProtocolEvidence(ctx, c.TokenID, c.UpstreamModel, client, upstream, feature)
+			if err != nil {
+				return "", "", err
 			}
+			if v.Status != "passed" {
+				verified = false
+				reason = "request_capability_unverified"
+				break
+			}
+		}
+		if !verified {
+			continue
 		}
 		return upstream, "eligible", nil
 	}

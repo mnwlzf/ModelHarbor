@@ -93,7 +93,6 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PATCH /tokens/{id}", s.toggleAccountToken)
 	admin.HandleFunc("PUT /tokens/{id}", s.editAccountToken)
 	admin.HandleFunc("DELETE /tokens/{id}", s.deleteAccountToken)
-	admin.HandleFunc("GET /tokens/{id}/secret", s.accountTokenSecret)
 	admin.HandleFunc("GET /tokens/{id}/models", s.storedModels)
 	admin.HandleFunc("POST /tokens/{id}/models", s.models)
 	admin.HandleFunc("PATCH /tokens/{id}/models", s.toggleModels)

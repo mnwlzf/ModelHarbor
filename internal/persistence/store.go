@@ -634,10 +634,11 @@ func (s *Store) TokenOwner(ctx context.Context, id int64) (domain.Site, domain.A
 	return site, account, err
 }
 
-// TokenRouted reports whether any route channel depends on this key.
+// TokenRouted reports whether a live route channel still depends on this key.
+// Retired channels and archived routes are history and do not block deletion.
 func (s *Store) TokenRouted(ctx context.Context, id int64) (bool, error) {
 	var n int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels WHERE token_id=?`, id).Scan(&n); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.token_id=? AND rc.retired=0 AND r.deleted_at=''`, id).Scan(&n); err != nil {
 		return false, err
 	}
 	return n > 0, nil
@@ -650,12 +651,50 @@ func (s *Store) DeleteAccountToken(ctx context.Context, id int64) error {
 		return err
 	}
 	defer tx.Rollback()
+	// Only live references block deletion. Retired rows are history and, once
+	// their route is archived too, they no longer hold the key in place.
 	var routed int
-	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels WHERE token_id=?`, id).Scan(&routed); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.token_id=? AND rc.retired=0 AND r.deleted_at=''`, id).Scan(&routed); err != nil {
 		return err
 	}
 	if routed > 0 {
 		return ErrTokenRouted
+	}
+	// Drop the remaining historical channel rows (and their gateway settings) so
+	// the restrictive foreign key cannot keep the key alive forever.
+	rows, err := tx.QueryContext(ctx, `SELECT id,route_id FROM route_channels WHERE token_id=?`, id)
+	if err != nil {
+		return err
+	}
+	type retiredRef struct {
+		id      int64
+		routeID int64
+	}
+	refs := []retiredRef{}
+	for rows.Next() {
+		var ref retiredRef
+		if err = rows.Scan(&ref.id, &ref.routeID); err != nil {
+			rows.Close()
+			return err
+		}
+		refs = append(refs, ref)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	removedByRoute := map[int64][]int64{}
+	for _, ref := range refs {
+		removedByRoute[ref.routeID] = append(removedByRoute[ref.routeID], ref.id)
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM route_channels WHERE token_id=?`, id); err != nil {
+		return err
+	}
+	for routeID, removed := range removedByRoute {
+		if err = pruneRouteSettings(ctx, tx, routeID, removed); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=?`, fmt.Sprintf("token:%d", id)); err != nil {
 		return err

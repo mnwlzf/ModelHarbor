@@ -321,8 +321,20 @@ func (s *Store) SaveManagementSnapshot(ctx context.Context, id int64, snapshot d
 			key.LocalTokenID = tokenID
 			names[name] = true
 			locals = append(locals, localKey{tokenID, name, key.Secret})
-		} else if _, e := tx.ExecContext(ctx, `UPDATE account_tokens SET upstream_id=? WHERE id=? AND upstream_id<>?`, key.ID, key.LocalTokenID, key.ID); e != nil {
-			return e
+		} else {
+			if _, e := tx.ExecContext(ctx, `UPDATE account_tokens SET upstream_id=? WHERE id=? AND upstream_id<>?`, key.ID, key.LocalTokenID, key.ID); e != nil {
+				return e
+			}
+			// Keep auto-managed billing metadata fresh on every sync; otherwise
+			// the one-hour import validity silently expires the key.
+			if e := refreshImportedKeyBilling(ctx, tx, key.LocalTokenID, *key, snapshot, time.Now()); e != nil {
+				return e
+			}
+			// A key that moved into (or already sits in) a non-text group must stop
+			// paying for probes.
+			if e := enforceProbeExclusion(ctx, tx, key.LocalTokenID, *key, snapshot); e != nil {
+				return e
+			}
 		}
 		key.Secret = ""
 	}

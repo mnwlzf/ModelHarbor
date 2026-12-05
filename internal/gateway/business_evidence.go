@@ -23,10 +23,14 @@ func replyEvidence(r protocolpkg.Response, stream bool) observedReply {
 	if r.Finish == "length" {
 		return v
 	}
-	if r.Text != "" || len(r.Calls) > 0 {
-		v.Features = append(v.Features, "basic")
+	// Capabilities are per-transport: a streamed reply proves streaming, not the
+	// non-streaming path, and a bare tool call without any text does not prove
+	// basic conversation.
+	if r.Text != "" {
 		if stream {
 			v.Features = append(v.Features, "streaming")
+		} else {
+			v.Features = append(v.Features, "basic")
 		}
 	}
 	if r.Reasoning != "" {
@@ -78,12 +82,12 @@ func requestToolResults(p string, payload map[string]json.RawMessage) []string {
 	return out
 }
 
-func (e *Engine) observeBusiness(ctx context.Context, v persistence.BusinessObservation, result RelayResult) {
+func (e *Engine) observeBusiness(ctx context.Context, v persistence.BusinessObservation, result RelayResult, durationMs int64) {
 	if result.Status != "succeeded" || len(result.Observed.Features) == 0 {
 		return
 	}
 	v.Features, v.Calls, v.Reasoning = result.Observed.Features, result.Observed.Calls, result.Observed.Reasoning
-	v.Observation = domain.ProtocolProbeObservation{PoolObservation: domain.PoolObservation{HTTPStatus: result.HTTPStatus, UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}, Usage: result.Usage}
+	v.Observation = domain.ProtocolProbeObservation{PoolObservation: domain.PoolObservation{HTTPStatus: result.HTTPStatus, DurationMs: durationMs, UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}, Usage: result.Usage}
 	obsctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	err := e.Store.SaveBusinessObservation(obsctx, v, time.Now())

@@ -10,6 +10,7 @@ import (
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/managementauth"
+	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 )
 
@@ -140,11 +141,20 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 		byID[group.ID] = group
 	}
 	targets := []domain.ManagementGroup{}
+	excluded := []string{}
 	if in.CreateMissing {
 		for _, group := range state.Snapshot.Groups {
-			if counts[group.ID] == 0 {
-				targets = append(targets, group)
+			if counts[group.ID] > 0 {
+				continue
 			}
+			// Image/video/audio/embedding groups are billed per item, not per
+			// token; creating keys there would spend real money outside the token
+			// accounting this gateway performs.
+			if skip, _ := persistence.ProbeGroupExcluded(group); skip {
+				excluded = append(excluded, group.Name)
+				continue
+			}
+			targets = append(targets, group)
 		}
 	} else {
 		seen := map[int64]bool{}
@@ -158,7 +168,7 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 			targets = append(targets, group)
 		}
 	}
-	result := bulkCreateResult{Created: []map[string]any{}, Failed: []map[string]any{}, Skipped: []string{}}
+	result := bulkCreateResult{Created: []map[string]any{}, Failed: []map[string]any{}, Skipped: excluded}
 	if len(targets) == 0 {
 		write(w, 200, result)
 		return

@@ -176,7 +176,10 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	}
 	if stream {
 		phase = "stream"
-		if target != protocol || target == "gemini" {
+		// Native protocol streaming is forwarded as-is for every protocol,
+		// including Gemini: converting it would drop thoughtSignature,
+		// safetyRatings and groundingMetadata.
+		if target != protocol {
 			return relayConvertedStream(ctx, w, response, result, target, protocol, publicModel, start)
 		}
 		return relayStream(ctx, w, response, result, protocol, publicModel, start)
@@ -392,6 +395,18 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			if protocol == "responses" && (typ == "response.created" || typ == "response.completed" || typ == "response.incomplete") {
 				recognized = true
 			}
+			if protocol == "gemini" && obj["candidates"] != nil {
+				recognized = true
+				// Gemini has no [DONE]; a non-empty finishReason ends the stream.
+				var candidates []map[string]json.RawMessage
+				if json.Unmarshal(obj["candidates"], &candidates) == nil {
+					for _, candidate := range candidates {
+						if candidate["finishReason"] != nil && string(candidate["finishReason"]) != `""` && string(candidate["finishReason"]) != "null" {
+							terminal = true
+						}
+					}
+				}
+			}
 			// Usage only ever appears in a few events; a byte scan is far cheaper
 			// than re-parsing the event body for every chunk.
 			if bytes.Contains(raw, sseUsageKey) || bytes.Contains(raw, sseGeminiUsageKey) {
@@ -498,12 +513,15 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			break
 		}
 	}
-	if len(event) > 0 {
+	// Inspect the read error before handing the trailing partial event to the
+	// client: a truncated frame must not look like a valid final event.
+	scanErr := scanner.Err()
+	if scanErr == nil && len(event) > 0 {
 		if err := sendEvent(); err != nil {
 			streamError = true
 		}
 	}
-	if terminal && recognized && !streamError && scanner.Err() == nil && ctx.Err() == nil && received <= streamMaxBytes {
+	if terminal && recognized && !streamError && scanErr == nil && ctx.Err() == nil && received <= streamMaxBytes {
 		result.Status = "succeeded"
 		result.Code = ""
 		if observationOK {
@@ -513,7 +531,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 		}
 		return result
 	}
-	if scanErr := scanner.Err(); scanErr != nil {
+	if scanErr != nil {
 		result.Code = streamFailureCode(scanErr, result.Code)
 		if errors.Is(scanErr, ErrSSETransportLimit) {
 			failure = "sse_transport_limit"

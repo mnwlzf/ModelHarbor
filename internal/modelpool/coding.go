@@ -202,6 +202,12 @@ func (w *Worker) codingProbe(ctx context.Context, job persistence.PoolWork, base
 	started := time.Now()
 	result := gateway.Relay(ctx, client, capture, base, key, job.ClientProtocol, job.Model, upstreamPayload, stream, job.Protocol)
 	status, code := "retry", result.Code
+	// A hard rejection or an oversized reply proves this key/model/capability is
+	// unusable; leaving it as `retry` kept the old validity and the gateway kept
+	// treating the capability as verified.
+	if result.HTTPStatus == 400 || result.HTTPStatus == 401 || result.HTTPStatus == 403 || result.HTTPStatus == 404 || result.HTTPStatus == 422 || capture.overflow {
+		status = "failed"
+	}
 	var nextTurn *persistence.ProbeToolTurn
 	if result.Status == "succeeded" && !capture.overflow {
 		reply, parseErr := parseProbeReply(capture.body.Bytes(), job.ClientProtocol, stream)

@@ -259,6 +259,16 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_account", "名称或管理凭证无效")
 		return
 	}
+	if in.AccessToken != nil {
+		if err := s.ensureCredentialIdentity(r.Context(), id, strings.TrimSpace(*in.AccessToken)); err != nil {
+			if errors.Is(err, persistence.ErrManagementIdentity) {
+				problem(w, http.StatusConflict, "management_identity_mismatch", "新凭证属于另一个上游用户，请先删除该账号下已有的调用 Key 或改用原账号凭证")
+				return
+			}
+			s.managementError(w, err)
+			return
+		}
+	}
 	if err := s.Store.UpdateAccountDetails(r.Context(), id, in.Name, in.AccessToken); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			s.managementError(w, err)

@@ -184,6 +184,16 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		strategy = p.Strategy
 	}
 	d := domain.GatewayDecision{RouteID: route.ID, RouteVersion: route.Version, Model: route.Name, Protocol: protocol, Strategy: strategy, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano), Candidates: []domain.GatewayCandidate{}}
+	// Remaining total allowance: expensive candidates that no longer fit must be
+	// filtered while planning, not discovered as ErrBudget after admission.
+	remaining := int64(-1)
+	if p.BudgetMicro != nil {
+		used, err := e.Store.KeyBudgetUsed(ctx, p.ID)
+		if err != nil {
+			return d, err
+		}
+		remaining = *p.BudgetMicro - used
+	}
 	if request != nil {
 		d.RequiredCapabilities = requestFeatures(request.Requirements)
 	}
@@ -281,6 +291,9 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		}
 		if v.Reason == "eligible" && p.BudgetMicro != nil && v.ReserveMicro == nil {
 			v.Reason = "budget_requires_known_price"
+		}
+		if v.Reason == "eligible" && remaining >= 0 && v.ReserveMicro != nil && *v.ReserveMicro > remaining {
+			v.Reason = "budget_exceeded"
 		}
 		history, err := e.Store.ChannelHistoryStats(ctx, c.ID)
 		if err != nil {
@@ -527,6 +540,17 @@ func (e *Engine) Select(d domain.GatewayDecision, advance bool) *domain.GatewayC
 // engine lock: holding it across SQLite round-trips serialised every request in
 // the process (including unrelated keys and routes).
 func (e *Engine) Admit(ctx context.Context, p domain.KeyPolicy, r domain.ProxyRequest) error {
+	// A fully consumed (or zero) budget admits nothing, even when the request has
+	// no known price and therefore reserves nothing.
+	if p.BudgetMicro != nil {
+		used, err := e.Store.KeyBudgetUsed(ctx, p.ID)
+		if err != nil {
+			return err
+		}
+		if used >= *p.BudgetMicro {
+			return fmt.Errorf("key_budget_exhausted")
+		}
+	}
 	if p.MaxRpm > 0 {
 		since := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano)
 		recent, err := e.Store.CountRecentAccepted(ctx, p.ID, since)

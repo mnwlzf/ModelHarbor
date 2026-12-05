@@ -309,9 +309,31 @@ func (s *Store) ApplyBillingPage(ctx context.Context, t BillingTask, records []d
 
 func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) error {
 	d.Request.Billing = domain.UpstreamBilling{Status: "not_applicable"}
+	if len(d.Attempts) == 0 {
+		return nil
+	}
 	sum := new(big.Rat)
-	all := len(d.Attempts) > 0
-	matched := false
+	allMatched, anyMatched, allNotApplicable := true, false, true
+	quotaDerived, allQuotaDerived := false, true
+	worst := domain.UpstreamBilling{}
+	worstRank := -1
+	rank := func(status string) int {
+		switch status {
+		case "paused":
+			return 5
+		case "detached":
+			return 4
+		case "unmatchable":
+			return 3
+		case "expired":
+			return 2
+		case "pending":
+			return 1
+		case "not_applicable":
+			return 0
+		}
+		return 2
+	}
 	for i := range d.Attempts {
 		a := &d.Attempts[i]
 		b, err := s.AttemptBilling(ctx, a.RequestID, a.Sequence)
@@ -319,35 +341,52 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 			return err
 		}
 		a.Billing = b
-		if b.Status == "matched" {
-			matched = true
-		}
-		if b.Status != "matched" && b.Status != "not_applicable" || b.ActualCostUSD == nil {
-			all = false
-		} else {
-			amount, ok := new(big.Rat).SetString(*b.ActualCostUSD)
-			if !ok {
-				return fmt.Errorf("invalid ledger decimal")
+		switch b.Status {
+		case "matched":
+			anyMatched = true
+			allNotApplicable = false
+			if b.ActualCostUSD == nil {
+				allMatched = false
+			} else {
+				amount, ok := new(big.Rat).SetString(*b.ActualCostUSD)
+				if !ok {
+					return fmt.Errorf("invalid ledger decimal")
+				}
+				sum.Add(sum, amount)
 			}
-			sum.Add(sum, amount)
+			if b.CostSource == "quota_derived" {
+				quotaDerived = true
+			} else {
+				allQuotaDerived = false
+			}
+		case "not_applicable":
+			// An explicit rejection costs nothing; it neither blocks matching nor
+			// turns the request into "matched".
+		default:
+			allMatched = false
+			allNotApplicable = false
+			allQuotaDerived = false
+			if r := rank(b.Status); r > worstRank {
+				worstRank, worst = r, b
+			}
 		}
 	}
-	if matched || len(d.Attempts) > 0 {
-		d.Request.Billing = domain.UpstreamBilling{Status: "pending", Source: "sub2api_usage_log"}
-		if all {
-			v := sum.FloatString(18)
-			d.Request.Billing.Status = "matched"
-			d.Request.Billing.ActualCostUSD = &v
-			d.Request.Billing.CostSource = "actual_cost"
-		} else {
-			for _, a := range d.Attempts {
-				if a.Billing.Status == "detached" || a.Billing.Status == "paused" || a.Billing.Status == "unmatchable" || a.Billing.Status == "expired" || a.Billing.Status == "not_applicable" {
-					d.Request.Billing.Status = a.Billing.Status
-					d.Request.Billing.ReconcileError = a.Billing.ReconcileError
-					break
-				}
-			}
+	switch {
+	case anyMatched && allMatched:
+		v := sum.FloatString(18)
+		d.Request.Billing = domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: &v, CostSource: "actual_cost"}
+		if quotaDerived && allQuotaDerived {
+			d.Request.Billing.CostSource = "quota_derived"
 		}
+	case allNotApplicable:
+		// Every attempt was an explicit zero-cost rejection.
+		d.Request.Billing = domain.UpstreamBilling{Status: "not_applicable", Source: "sub2api_usage_log", CostSource: "explicit_rejection"}
+	case worstRank >= 0:
+		// Report the most severe outstanding state instead of the first attempt's
+		// benign one, so a pending/paused attempt is never hidden.
+		d.Request.Billing = domain.UpstreamBilling{Status: worst.Status, Source: "sub2api_usage_log", ReconcileError: worst.ReconcileError}
+	default:
+		d.Request.Billing = domain.UpstreamBilling{Status: "pending", Source: "sub2api_usage_log"}
 	}
 	return nil
 }

@@ -9,6 +9,8 @@ func reasoningItem(text string) Obj {
 }
 
 func plainReasoningItem(o Obj) (string, error) {
+	// Cross-protocol conversion can only translate visible summaries; opaque
+	// carriers (encrypted_content / signatures) stay native and are rejected here.
 	if err := conversionFields(o, "type", "id", "status", "summary"); err != nil {
 		return "", fmt.Errorf("reasoning requires native protocol: %w", err)
 	}

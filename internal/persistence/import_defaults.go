@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"math"
 	"strconv"
 	"time"
@@ -26,6 +27,21 @@ func WithSkipFirstPool(ctx context.Context) context.Context {
 func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int64, key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time) error {
 	cfg := defaultPoolConfig()
 	cfg.Enabled, cfg.AutoProbe = true, true
+	// Non-text groups (image/video/audio/embedding/...) are billed per item, not
+	// per token. Keep the key usable but never spend money probing them.
+	excluded := false
+	if key.GroupID != nil {
+		for _, group := range snapshot.Groups {
+			if group.ID == *key.GroupID {
+				if skip, _ := ProbeGroupExcluded(group); skip {
+					excluded = true
+				}
+			}
+		}
+	}
+	if excluded {
+		cfg.AutoProbe = false
+	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
@@ -42,10 +58,94 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 		return err
 	}
 	status := "pending"
+	if excluded {
+		// No first-discovery lane for excluded groups; the operator can still
+		// enable probing explicitly after reviewing the group.
+		status = "skipped"
+	}
 	if skip, _ := ctx.Value(skipFirstPoolKey{}).(bool); skip {
 		status = "skipped"
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO model_pool_first_queue(token_id,credential,status,expires_at) SELECT id,credential,?,? FROM account_tokens WHERE id=? AND credential<>'' ON CONFLICT(token_id) DO NOTHING`, status, now.Add(24*time.Hour).Unix(), tokenID)
+	return err
+}
+
+// refreshImportedKeyBilling renews billing metadata for keys maintained by the
+// import/sync pipeline. Manual configurations are never overwritten. Without
+// this, an auto-imported key silently loses scheduling eligibility one hour
+// after import because its ValidUntil is never extended.
+func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time) error {
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, tokenID).Scan(&raw)
+	var current domain.TokenGatewaySettings
+	exists := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if exists && json.Unmarshal([]byte(raw), &current) != nil {
+		// Unreadable settings are rebuilt from upstream rather than trusted.
+		exists = false
+	}
+	if exists {
+		switch current.BillingSource {
+		case "", "sub2api_management_import", "sub2api_key_group", "management_identity_changed":
+			// Derivable from the freshly synced snapshot; renewing keeps the
+			// short-lived evidence valid without inventing new facts.
+		default:
+			// "manual" and "unverified" belong to the operator or to a failed
+			// inspection and must not be overwritten by a sync.
+			return nil
+		}
+	}
+	next := importedKeyBilling(key, snapshot, now)
+	if exists {
+		// Preserve operator concurrency limits, including an explicit 0 (unlimited).
+		next.MaxAccountInflight, next.MaxKeyInflight = current.MaxAccountInflight, current.MaxKeyInflight
+	}
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings`, tokenID, string(encoded))
+	return err
+}
+
+// enforceProbeExclusion disables automatic probing for an existing key that
+// belongs to a non-text group. It only ever turns autoProbe off; the operator can
+// re-enable it deliberately after reviewing the group.
+func enforceProbeExclusion(ctx context.Context, tx *sql.Tx, tokenID int64, key domain.ManagementKey, snapshot domain.ManagementSnapshot) error {
+	if key.GroupID == nil {
+		return nil
+	}
+	excluded := false
+	for _, group := range snapshot.Groups {
+		if group.ID == *key.GroupID {
+			if skip, _ := ProbeGroupExcluded(group); skip {
+				excluded = true
+			}
+		}
+	}
+	if !excluded {
+		return nil
+	}
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT config FROM model_pool_config WHERE token_id=?`, tokenID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var cfg domain.ModelPoolConfig
+	if json.Unmarshal([]byte(raw), &cfg) != nil || !cfg.AutoProbe {
+		return nil
+	}
+	cfg.AutoProbe = false
+	encoded, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET config=? WHERE token_id=?`, string(encoded), tokenID)
 	return err
 }
 

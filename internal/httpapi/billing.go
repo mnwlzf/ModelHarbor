@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"modelharbor/internal/persistence"
 )
 
 func (s *Server) billingScopes(w http.ResponseWriter, r *http.Request) {
@@ -94,6 +96,14 @@ func (s *Server) managementCredential(w http.ResponseWriter, r *http.Request) {
 	in.AccessToken = strings.TrimSpace(in.AccessToken)
 	if len(in.AccessToken) < 1 || len(in.AccessToken) > 8192 || strings.ContainsAny(in.AccessToken, "\r\n") {
 		problem(w, 400, "invalid_credential", "请填写有效的账号管理凭证")
+		return
+	}
+	if err := s.ensureCredentialIdentity(r.Context(), id, in.AccessToken); err != nil {
+		if errors.Is(err, persistence.ErrManagementIdentity) {
+			problem(w, http.StatusConflict, "management_identity_mismatch", "新凭证属于另一个上游用户，请先删除该账号下已有的调用 Key 或改用原账号凭证")
+			return
+		}
+		s.managementError(w, err)
 		return
 	}
 	err := s.Store.SetAccountManagementCredential(r.Context(), id, in.AccessToken)

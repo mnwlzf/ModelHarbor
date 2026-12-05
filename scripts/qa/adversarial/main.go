@@ -101,7 +101,11 @@ func run() bool {
 	snapshot, err := s.ProtocolSnapshot(ctx, token)
 	must(err)
 	for _, p := range []string{"chat", "messages", "responses"} {
-		must(s.SaveProtocolEvidence(ctx, token, "actual", p, p, "basic", "passed", "", "test", snapshot, time.Now(), time.Hour))
+		// Capability evidence gates every channel now, including fixtures used by
+		// the SSE and conversion checks.
+		for _, feature := range []string{"basic", "streaming", "tools", "tool_roundtrip", "streaming_tools", "reasoning", "streaming_reasoning", "reasoning_tools", "continuation"} {
+			must(s.SaveProtocolEvidence(ctx, token, "actual", p, p, feature, "passed", "", "test", snapshot, time.Now(), time.Hour))
+		}
 	}
 	rate := 1.
 	must(s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339), MaxAccountInflight: 2, MaxKeyInflight: 2}))

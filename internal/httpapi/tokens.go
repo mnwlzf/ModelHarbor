@@ -2,12 +2,8 @@ package httpapi
 
 import (
 	"context"
-	"database/sql"
-	"errors"
-	"net/http"
 
 	"modelharbor/internal/domain"
-	"modelharbor/internal/persistence"
 )
 
 // maskSecret keeps only a short prefix/suffix so the operator can identify a key
@@ -69,28 +65,4 @@ func (s *Server) enrichAccountTokens(ctx context.Context, accountID int64, items
 			items[i].GroupRate = rate
 		}
 	}
-}
-
-// accountTokenSecret reveals one credential on explicit operator request.
-// The response is never cached and the secret never reaches application logs.
-func (s *Server) accountTokenSecret(w http.ResponseWriter, r *http.Request) {
-	id, ok := parseID(w, r)
-	if !ok {
-		return
-	}
-	secret, err := s.Store.TokenSecret(r.Context(), id)
-	if errors.Is(err, sql.ErrNoRows) {
-		problem(w, 404, "account_token_not_found", "账号 Key 不存在")
-		return
-	}
-	if errors.Is(err, persistence.ErrTokenSecretEmpty) {
-		problem(w, 409, "account_token_without_secret", "此 Key 尚未保存调用密钥")
-		return
-	}
-	if err != nil {
-		s.internal(w, err)
-		return
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	write(w, 200, map[string]string{"secret": secret})
 }

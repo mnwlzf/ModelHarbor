@@ -12,7 +12,7 @@ import (
 func TestManagementSyncRoutesAndAtomicFailure(t *testing.T) {
 	var fail atomic.Bool
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer management-secret" {
+		if r.Header.Get("Authorization") != "Bearer management-secret" && r.Header.Get("Authorization") != "Bearer replacement-secret" {
 			t.Error("wrong credential")
 		}
 		w.Header().Set("Content-Type", "application/json")

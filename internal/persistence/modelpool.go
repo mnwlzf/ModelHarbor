@@ -340,6 +340,17 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 			return w, false, err
 		}
 		if used+1 > w.Config.ProbeDailyLimit || reads+1 > 30 {
+			// The daily budget only stops discovery probes. Recovery must still be
+			// allowed to run, otherwise an expired cooldown would deadlock until
+			// the UTC day rolls over.
+			recovery := w
+			recovery.Model, recovery.Protocol, recovery.Feature = "", "", ""
+			if err = reserveRecovery(ctx, tx, &recovery, now); err != nil {
+				return w, false, err
+			}
+			if len(recovery.Recovery) > 0 {
+				return recovery, true, nil
+			}
 			return w, false, nil
 		}
 		rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND (p.next_at<=? OR p.credential<>?) ORDER BY p.tested_at,p.model,p.protocol`, token, now.Unix(), w.SealedKey)
@@ -522,7 +533,7 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if err = poolCurrent(ctx, tx, w); err != nil {
 		return err
 	}
-	if err = finishRecovery(ctx, tx, w, status, now); err != nil {
+	if err = finishRecovery(ctx, tx, w, status, code, now); err != nil {
 		return err
 	}
 	var active bool
@@ -584,6 +595,14 @@ func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now
 		return nil
 	} else if err != nil {
 		return err
+	}
+	// A single model/protocol rejection must not freeze the whole origin: the
+	// per-combination backoff already records it.
+	if modelLevelFailure(code) {
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=? AND version=?`, code, w.TokenID, w.Version); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?) WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
 		return err
