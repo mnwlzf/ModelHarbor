@@ -1495,10 +1495,10 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 		due = now.Add(validity - revalidationLead(w.Config)).Unix()
 		next = due
 	}
-	// A transient retry that keeps still-valid evidence must keep its planned
-	// re-check: resetting it to the retry slot would re-probe a healthy
-	// combination early and spend budget the rest of the catalog needs.
-	keepDue := status == "retry"
+	// due_at always follows next_at. It is the row's "next review" moment for the
+	// pool overview and the probe-flow page, while the scheduler itself only reads
+	// next_at; keeping a passed row's old due_at on a retry left a past review
+	// time next to a future retry slot and the page reported "0 待办 · 1 逾期".
 	var obs domain.PoolObservation
 	if len(observations) > 0 {
 		obs = observations[0]
@@ -1519,13 +1519,48 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if probeEndpoint == "" {
 		probeEndpoint = snapshot.Endpoint
 	}
+	// keepEndpoint is the SQL predicate that says "the proof already on the row
+	// still points at an endpoint this key is configured for". An empty endpoint
+	// is the legacy wildcard and always qualifies.
+	//
+	// The obsolete case is the one that loops: this probe just ran on a currently
+	// configured endpoint while the row's evidence names an endpoint the site no
+	// longer exposes. reserveDueProbe treats such a row as "probe now", so keeping
+	// its validity made one 503 re-probe the pair on every tick (the 15-second
+	// retry storm) instead of waiting for next_at. A retry reported from an
+	// endpoint this key does not configure at all says nothing about the old
+	// target, so that evidence is kept (see the sibling-endpoint contract).
+	hashes, err := protocolEndpointHashes(ctx, tx, w.TokenID)
+	if err != nil {
+		return err
+	}
+	keepEndpoint, keepArgs := "1", []any{}
+	if len(hashes) > 0 && slices.Contains(hashes, probeEndpoint) {
+		marks := make([]string, len(hashes))
+		keepArgs = make([]any, len(hashes))
+		for i, h := range hashes {
+			marks[i], keepArgs[i] = "?", h
+		}
+		keepEndpoint = "(endpoint='' OR endpoint IN (" + strings.Join(marks, ",") + "))"
+	}
 	// A transient retry may only keep the previous credential, endpoint and
 	// validity while the row still holds unexpired evidence for the *current*
 	// credential. Preserving them unconditionally (the earlier fix for sibling
 	// endpoints) left a fresh model with an empty credential and a still-valid
 	// window on a stale one, and reserveDueProbe treats "credential differs" as
 	// "probe now": one 503 then re-probed the model every 15 seconds.
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN credential<>? THEN CASE WHEN ?='failed' THEN 1 ELSE 0 END WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN valid_until ELSE ? END,due_at=CASE WHEN ? THEN due_at ELSE ? END,next_at=?,error_code=?,usage=?,credential=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN credential ELSE ? END,endpoint=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, w.SealedKey, status, status, status, w.SealedKey, now.Unix(), valid, keepDue, due, next, code, string(raw), status, w.SealedKey, now.Unix(), w.SealedKey, status, w.SealedKey, now.Unix(), probeEndpoint, w.TokenID, w.Model, w.Protocol); err != nil {
+	setArgs := []any{status, now.Unix(), status, w.SealedKey, status, status,
+		status, w.SealedKey, now.Unix()}
+	setArgs = append(setArgs, keepArgs...)
+	setArgs = append(setArgs, valid, due, next, code, string(raw),
+		status, w.SealedKey, now.Unix())
+	setArgs = append(setArgs, keepArgs...)
+	setArgs = append(setArgs, w.SealedKey,
+		status, w.SealedKey, now.Unix())
+	setArgs = append(setArgs, keepArgs...)
+	setArgs = append(setArgs, probeEndpoint, w.TokenID, w.Model, w.Protocol)
+	query := `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN credential<>? THEN CASE WHEN ?='failed' THEN 1 ELSE 0 END WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND valid_until>? AND ` + keepEndpoint + ` THEN valid_until ELSE ? END,due_at=?,next_at=?,error_code=?,usage=?,credential=CASE WHEN ?='retry' AND credential=? AND valid_until>? AND ` + keepEndpoint + ` THEN credential ELSE ? END,endpoint=CASE WHEN ?='retry' AND credential=? AND valid_until>? AND ` + keepEndpoint + ` THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=?`
+	if _, err = tx.ExecContext(ctx, query, setArgs...); err != nil {
 		return err
 	}
 	// The attempt history is committed with the evidence it explains: a rolled
