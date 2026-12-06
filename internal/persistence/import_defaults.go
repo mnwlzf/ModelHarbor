@@ -430,8 +430,13 @@ func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnap
 // renewed a key whose snapshot was weeks old — including keys whose snapshot had
 // been cleared by a management credential change — for another month, i.e. it
 // authorized traffic on evidence nobody had verified.
+//
+// A key the snapshot no longer lists, or lists as no longer active, is not
+// rescheduled at all. A sync never deletes the local row of a key that disappeared
+// upstream, so renewing it re-authorized a key the provider had already revoked;
+// its old window is left to lapse instead.
 func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID int64, intervalMinutes int, autoSync bool, now time.Time) error {
-	anchor, expires, ok, err := accountSyncEvidence(ctx, tx, accountID, now)
+	anchor, active, ok, err := accountSyncEvidence(ctx, tx, accountID, now)
 	if err != nil || !ok {
 		return err
 	}
@@ -461,13 +466,24 @@ func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID 
 		if settings.BillingSource == "manual" || settings.ValidUntil == "" {
 			continue
 		}
+		rawExpiry, known := active[tokenID]
+		if !known {
+			// The snapshot does not (or no longer) report this key as active, so
+			// there is no upstream evidence left to reschedule it on.
+			continue
+		}
 		until := anchor.Add(billingWindow(intervalMinutes, autoSync))
 		// The upstream key stops working at its own expiry whatever the sync
-		// policy says, so a rescheduled window must never outlive it either.
-		if rawExpiry, found := expires[tokenID]; found {
-			if parsed, parseErr := time.Parse(time.RFC3339, rawExpiry); parseErr == nil && parsed.Before(until) {
-				until = parsed
-			}
+		// policy says, so a rescheduled window must never outlive it either. An
+		// expiry that cannot be parsed is not a missing cap: falling back to the
+		// policy window trusted the key for up to a month, so it collapses to the
+		// conservative hour the rest of this file uses for unreadable evidence.
+		switch parsed, parseErr := time.Parse(time.RFC3339, rawExpiry); {
+		case rawExpiry == "":
+		case parseErr != nil:
+			until = anchor.Add(time.Hour)
+		case parsed.Before(until):
+			until = parsed
 		}
 		settings.ValidUntil = until.UTC().Format(time.RFC3339)
 		encoded, encodeErr := json.Marshal(settings)
@@ -492,37 +508,41 @@ func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID 
 }
 
 // accountSyncEvidence returns the timestamp a rescheduled window must start from
-// and the upstream expiry of every key the snapshot knows about.
+// and, for every key the snapshot still reports as active, its raw upstream expiry
+// (empty when the key never expires).
 //
 // ok is false when there is nothing to anchor on: no snapshot row, an empty
 // snapshot (a credential change clears it), an unparsable one, or a syncedAt in the
 // future (clock skew is not evidence). Callers must then leave every window alone
 // instead of restarting it from now.
 func accountSyncEvidence(ctx context.Context, tx *sql.Tx, accountID int64, now time.Time) (time.Time, map[int64]string, bool, error) {
-	expires := map[int64]string{}
+	active := map[int64]string{}
 	var raw string
 	err := tx.QueryRowContext(ctx, `SELECT COALESCE(snapshot,'') FROM account_management WHERE account_id=?`, accountID).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return time.Time{}, expires, false, nil
+		return time.Time{}, active, false, nil
 	}
 	if err != nil {
-		return time.Time{}, expires, false, err
+		return time.Time{}, active, false, err
 	}
 	if raw == "" {
-		return time.Time{}, expires, false, nil
+		return time.Time{}, active, false, nil
 	}
 	var snapshot domain.ManagementSnapshot
 	if json.Unmarshal([]byte(raw), &snapshot) != nil {
-		return time.Time{}, expires, false, nil
+		return time.Time{}, active, false, nil
 	}
 	anchor, parseErr := time.Parse(time.RFC3339Nano, snapshot.SyncedAt)
 	if parseErr != nil || anchor.IsZero() || anchor.After(now.Add(time.Minute)) {
-		return time.Time{}, expires, false, nil
+		return time.Time{}, active, false, nil
 	}
 	for _, key := range snapshot.Keys {
-		if key.LocalTokenID > 0 && key.ExpiresAt != "" {
-			expires[key.LocalTokenID] = key.ExpiresAt
+		// Only an active key is upstream evidence. A key that was deleted upstream
+		// has no entry here at all, and one that was disabled is not a key the
+		// gateway may keep authorizing; renewing either renewed a revoked key.
+		if key.LocalTokenID > 0 && key.Status == "active" {
+			active[key.LocalTokenID] = key.ExpiresAt
 		}
 	}
-	return anchor, expires, true, nil
+	return anchor, active, true, nil
 }

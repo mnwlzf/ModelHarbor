@@ -322,3 +322,60 @@ func TestInitializeImportedKeyDefaultsPreservesExplicitSettings(t *testing.T) {
 		t.Fatalf("manual billing overwritten: %+v err=%v", bill, err)
 	}
 }
+
+// Switching the sync policy reschedules the trust window of every key that is still
+// backed by the snapshot. A key the snapshot no longer reports (deleted upstream) or
+// reports as disabled has no evidence left, and a sync never deletes its local row,
+// so rescheduling it renewed a revoked key for the whole manual window. An expiry
+// that cannot be parsed is not a missing cap either: it collapses to the conservative
+// hour instead of trusting the key for up to a month.
+func TestRescheduleBillingWindowsSkipsKeysWithoutSnapshotEvidence(t *testing.T) {
+	s, account, access, kept := managementStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	// A local key that upstream no longer reports.
+	gone, err := s.CreateAccountToken(ctx, account, "gone", "gone-secret", false)
+	require.NoError(t, err)
+	require.NoError(t, s.SaveManagementSnapshot(ctx, account, domain.ManagementSnapshot{
+		Source:  "sub2api-management",
+		Profile: domain.ManagementProfile{ID: 9, Status: "active"},
+		Keys: []domain.ManagementKey{
+			{ID: 11, Name: "kept", Secret: "already-here", Status: "active"},
+			{ID: 12, Name: "bad-expiry", Secret: "bad-secret", Status: "active", ExpiresAt: "not-a-timestamp"},
+			{ID: 13, Name: "disabled-key", Secret: "off-secret", Status: "disabled"},
+		},
+	}, access))
+
+	tokenID := func(name string) int64 {
+		t.Helper()
+		var id int64
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT id FROM account_tokens WHERE account_id=? AND name=?`, account, name).Scan(&id))
+		return id
+	}
+	badExpiry, disabled := tokenID("bad-expiry"), tokenID("disabled-key")
+	seeded := now.Add(2 * time.Hour).Format(time.RFC3339)
+	for _, id := range []int64{kept, gone, badExpiry, disabled} {
+		require.NoError(t, s.SetTokenGatewaySettings(ctx, id, domain.TokenGatewaySettings{
+			BillingMode: "balance", BillingSource: "sub2api_management_import",
+			MaxAccountInflight: 2, MaxKeyInflight: 2, ValidUntil: seeded,
+		}))
+	}
+
+	// Turning background sync off is a policy change, so every window is rewritten.
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: false, IntervalMinutes: 60}))
+	until := func(id int64) time.Time {
+		t.Helper()
+		v, err := s.TokenGatewaySettings(ctx, id)
+		require.NoError(t, err)
+		parsed, err := time.Parse(time.RFC3339, v.ValidUntil)
+		require.NoError(t, err)
+		return parsed
+	}
+
+	require.True(t, until(kept).After(now.Add(29*24*time.Hour)), "an active key lost its manual window: %s", until(kept))
+	require.Equal(t, seeded, until(gone).Format(time.RFC3339), "a key deleted upstream was renewed")
+	require.Equal(t, seeded, until(disabled).Format(time.RFC3339), "a key disabled upstream was renewed")
+	if got := until(badExpiry); got.After(now.Add(2 * time.Hour)) {
+		t.Fatalf("an unreadable expiry fail-opened the window: %s", got)
+	}
+}

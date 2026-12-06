@@ -172,6 +172,12 @@ func (s *Server) editAccountToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	patch := platform.KeyPatch{Quota: in.Quota, ExpiresAt: in.ExpiresAt}
+	if in.Name == nil && in.Quota == nil && in.ExpiresAt == nil {
+		// An empty edit used to answer 200 "上游与本地均已更新" for a change that
+		// never existed, after spending an upstream write on it.
+		problem(w, 400, "invalid_token_edit", "请提供要修改的名称、额度或到期时间")
+		return
+	}
 	if in.Name != nil {
 		name := strings.TrimSpace(*in.Name)
 		if name == "" || len(name) > 200 {
@@ -215,7 +221,13 @@ func (s *Server) editAccountToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	s.refreshSnapshotAsync(r.Context(), id)
+	// The snapshot only has to follow a write that reached the upstream. A local
+	// rename changed nothing there, and refreshing anyway spent another management
+	// call — on an account whose session needs renewal that call fails and
+	// overwrites the real last_error with sync_failed.
+	if synced {
+		s.refreshSnapshotAsync(r.Context(), id)
+	}
 	write(w, 200, tokenWriteResult(synced))
 }
 
