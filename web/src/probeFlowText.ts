@@ -84,6 +84,10 @@ export const probeErrorText: Record<string, string> = {
   probe_response_context_expired: '探测上下文已过期，将重试',
   // 不是失败：PoolStatus 把绑定到已移除端点的行改判 probe_required 并打上这个码。
   endpoint_changed: '端点已变更，需重新探测',
+  // 网关现在把上游 402 对外成 upstream_billing_unavailable（不再回显内部
+  // billing_required 字面量），并把提示词级安全拦截记为 content_blocked。
+  upstream_billing_unavailable: '上游账号余额不足，暂时无法完成请求',
+  content_blocked: '内容被上游安全策略拦截',
 };
 
 // 调度决策不是契约 §6 的枚举，但同样会出现在时间线上，必须给中文。

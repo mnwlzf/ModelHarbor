@@ -108,6 +108,12 @@ var probeFlowErrorText = map[string]string{
 	// Not a failure: PoolStatus rewrites a row bound to a removed endpoint to
 	// probe_required and only marks it with this code, so the cell stays gray.
 	"endpoint_changed": "端点已变更，需重新探测",
+	// The gateway now answers an upstream 402 with this outward code instead of
+	// echoing the internal billing_required literal, and it reports a
+	// prompt-level safety block as content_blocked. Both reach the timeline and
+	// the event detail, so they need the same Chinese wording as the rest.
+	"upstream_billing_unavailable": "上游账号余额不足，暂时无法完成请求",
+	"content_blocked":              "内容被上游安全策略拦截",
 }
 
 // probeFlowMatrixReasonText explains why a matrix cell that already has probe
@@ -1584,13 +1590,19 @@ func probeFlowClassOf(code string) string {
 	switch code {
 	case "":
 		return ""
-	case "upstream_auth_rejected", "upstream_rate_limited", "billing_required", "account_unavailable":
+	case "upstream_auth_rejected", "upstream_rate_limited", "billing_required", "account_unavailable",
+		// The outward 402 code says the same thing as billing_required: the
+		// account has no balance left, so it belongs to the account.
+		"upstream_billing_unavailable":
 		return "account"
 	case "upstream_request_rejected", "upstream_error_envelope", "upstream_invalid_envelope", "probe_feature_not_observed",
 		// A 403 is "this key may not use this model/route", and a rejected tool
 		// shape or a non-SSE stream is a hard conversion verdict: both belong to the
 		// model, never to the account (ClassifyProbeFailure: 403 -> model).
-		"upstream_invalid_tool_arguments", "upstream_not_sse", "model_missing", "model_disabled":
+		"upstream_invalid_tool_arguments", "upstream_not_sse", "model_missing", "model_disabled",
+		// A prompt blocked by the upstream safety policy is a verdict about this
+		// model's content policy, not a credential or network problem.
+		"content_blocked":
 		return "model"
 	case "request_deadline_exceeded", "request_cancelled", "upstream_body_incomplete", "upstream_transport_unknown",
 		// Malformed/failed/oversized upstream responses and a locally expired probe
