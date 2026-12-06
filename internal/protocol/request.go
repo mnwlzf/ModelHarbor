@@ -124,9 +124,21 @@ func prepareRequest(p string, payload map[string]json.RawMessage, toolIDs []stri
 		r.Requirements.Reasoning = true
 	}
 	// Gemini enables thinking through generationConfig.thinkingConfig, which the
-	// reasoning gate must recognise or the capability check is bypassed.
-	if cfg := object(o["generationConfig"]); cfg["thinkingConfig"] != nil {
-		r.Requirements.Reasoning = true
+	// reasoning gate must recognise or the capability check is bypassed. ProtoJSON
+	// accepts the snake_case spelling of both the container and the nested field,
+	// and native passthrough forwards whichever the client sent: reading only the
+	// camelCase pair let a `generation_config.thinking_config` body enable
+	// thinking while the plan believed the request needed no reasoning at all.
+	for _, cfgKey := range []string{"generationConfig", "generation_config"} {
+		cfg, ok := obj(o[cfgKey])
+		if !ok {
+			continue
+		}
+		for _, thinkingKey := range []string{"thinkingConfig", "thinking_config"} {
+			if cfg[thinkingKey] != nil {
+				r.Requirements.Reasoning = true
+			}
+		}
 	}
 	detectSoftRequirements(p, o, &r.Requirements)
 	return r, nil
