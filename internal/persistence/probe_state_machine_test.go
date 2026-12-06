@@ -260,12 +260,13 @@ func TestAttemptEligibilityRechecksCapabilityEvidence(t *testing.T) {
 	require.True(t, errors.Is(err, ErrAttemptStale), "missing capability evidence admitted: %v", err)
 	err = s.SaveProtocolEvidence(ctx, token, "m", "chat", "chat", "streaming", "passed", "", "coding_probe", snapshot, now, time.Hour)
 	require.NoError(t, err)
-	// An expired cooldown is a "recovery pending" scheduling reason, not a gate:
-	// the admitted candidate must still be recorded.
+	// An expired cooldown is a "recovery pending" scheduling reason, not a bypass:
+	// this key has the paid probe enabled, so ordinary business traffic must stay
+	// out until a probe proves the cooldown cleared.
 	err = s.SetCooldown(ctx, "channel:"+strconv.FormatInt(channelID, 10), "upstream_temporary_failure", now.Add(-time.Minute))
 	require.NoError(t, err)
 	err = s.RecordAttemptStart(ctx, request, attempt, 0)
-	require.NoError(t, err, "expired cooldown rejected the admitted attempt: %v", err)
+	require.True(t, errors.Is(err, ErrAttemptStale), "pending recovery admitted business traffic: %v", err)
 	// A still-running cooldown must reject it.
 	request.AttemptCount = 2
 	attempt.Sequence = 2
