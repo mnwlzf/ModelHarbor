@@ -273,3 +273,61 @@ func TestFirstPoolRequestCap(t *testing.T) {
 		t.Fatal("first budget cap bypassed", ok, err)
 	}
 }
+
+// A 401/402/429 without Retry-After used to pause the first-check lane for five
+// seconds while the maintenance lane parks the account for fifteen minutes. The
+// first lane could then hit the same rejected credential every few seconds and
+// burn the site's minute, 30/hour and daily quotas the origin gate protects.
+func TestFirstLaneAccountFailureUsesMainLaneBackoff(t *testing.T) {
+	s, _, account, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	firstLaneSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	catalog := firstReserve(t, s, token, now)
+	require.NoError(t, s.CommitPoolCatalog(ctx, catalog, []string{"a", "b"}, now))
+	job := firstReserve(t, s, token, now.Add(time.Second))
+
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, job, "upstream_auth_rejected", 401, now.Add(time.Second)))
+
+	var until int64
+	require.NoError(t, s.DB.QueryRow(`SELECT next_at FROM model_pool_account_backoffs WHERE account_id=?`, account).Scan(&until))
+	require.GreaterOrEqual(t, until, now.Add(minAccountBackoff).Unix(), "the first lane parked the account for less than the maintenance lane's minimum: %d", until)
+	// Five seconds later the same account must not be attempted again.
+	if _, ok, err := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now.Add(6*time.Second)); err != nil || ok {
+		t.Fatal("a five-second pause let the first lane retry a rejected credential", ok, err)
+	}
+
+	// A Retry-After hint larger than the floor still wins.
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, job, "upstream_rate_limited", 429, now.Add(time.Second), 40*time.Minute))
+	require.NoError(t, s.DB.QueryRow(`SELECT next_at FROM model_pool_account_backoffs WHERE account_id=?`, account).Scan(&until))
+	require.GreaterOrEqual(t, until, now.Add(time.Second).Add(40*time.Minute).Unix(), "a long Retry-After was capped by the account floor: %d", until)
+}
+
+// The catalog attempt ladder must survive the account floor: a plain catalog read
+// failure is not an account rejection, so its 5/10/20 second steps stay in force
+// (and the third attempt closes the one-time queue).
+func TestFirstLaneCatalogLadderStillSteps(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	firstLaneSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+
+	at := now
+	for i, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second} {
+		job := firstReserve(t, s, token, at)
+		require.NoError(t, s.PoolWorkFailed(ctx, job, "catalog_unavailable", at))
+		var next int64
+		require.NoError(t, s.DB.QueryRow(`SELECT next_at FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&next))
+		require.EqualValues(t, at.Add(want).Unix(), next, "attempt %d waited %s, want %s", i+1, time.Unix(next, 0).Sub(at), want)
+		_, err := s.DB.Exec(`UPDATE model_pool_first_queue SET next_at=0 WHERE token_id=?`, token)
+		require.NoError(t, err)
+		at = time.Unix(next, 0)
+	}
+	var status string
+	require.NoError(t, s.DB.QueryRow(`SELECT status FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&status))
+	require.Equal(t, "done", status, "the third failed catalog attempt did not close the queue")
+}

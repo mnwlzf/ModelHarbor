@@ -323,6 +323,7 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	} else if err != nil {
 		return err
 	}
+	class := ClassifyProbeFailure(httpStatus, code)
 	delay := 5 * time.Second
 	if w.Model == "" {
 		var attempts int
@@ -336,6 +337,15 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 			delay = 20 * time.Second
 		}
 	}
+	// An account-level rejection is not a pacing hint. The maintenance lane parks
+	// the account for minAccountBackoff, and this lane must not undercut it: a
+	// five-second pause let a 401/402/429 without Retry-After retry the same
+	// credential every tick and burn the site's minute, 30/hour and daily quotas
+	// while the ladder above only ever grew to twenty seconds.
+	if class == FailureAccount && delay < minAccountBackoff {
+		delay = minAccountBackoff
+	}
+	// A Retry-After hint may still be longer than the floor, never shorter.
 	for _, d := range delays {
 		if d > delay {
 			delay = d
@@ -376,7 +386,7 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	// A rejected credential, an exhausted balance or a rate limit belongs to this
 	// account. Writing the site-wide first gate for it blocked every other account
 	// on the origin, so the account is parked alone instead.
-	if ClassifyProbeFailure(httpStatus, code) == FailureAccount {
+	if class == FailureAccount {
 		var account int64
 		if err = tx.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, w.TokenID).Scan(&account); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -402,7 +412,7 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	// A model-level rejection (a 403 for this model, a 400/404/422) says nothing
 	// about the site: closing the first gate for it queued every other key's first
 	// check behind one unusable model.
-	if ClassifyProbeFailure(httpStatus, code) == FailureModel || modelLevelFailure(code) {
+	if class == FailureModel || modelLevelFailure(code) {
 		if err = releaseFirstOrigin(ctx, tx, w); err != nil {
 			return err
 		}

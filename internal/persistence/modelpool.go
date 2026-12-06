@@ -127,6 +127,12 @@ func (s *Store) migrateModelPool() error {
 const (
 	// probeRetryBase is the first re-check delay after an unsuccessful probe.
 	probeRetryBase = 30 * time.Minute
+	// minAccountBackoff is the shortest pause an account-level rejection (401,
+	// 402, 429, a dead credential or an exhausted balance) earns. Both lanes use
+	// it: the maintenance tick runs every 15 seconds and the first-check lane
+	// used to retry after five, so anything shorter than this let one rejected
+	// credential burn the site's 30/hour and daily quotas in seconds.
+	minAccountBackoff = 15 * time.Minute
 	// probeFailureLimit is how many consecutive failures a model/protocol pair
 	// may collect on the short cadence before it is treated as permanently
 	// rejected.
@@ -1609,7 +1615,7 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 	if w.First {
 		return s.firstPoolWorkFailed(ctx, w, code, httpStatus, now, delays...)
 	}
-	delay := 15 * time.Minute
+	delay := minAccountBackoff
 	for _, d := range delays {
 		if d > delay {
 			delay = d
