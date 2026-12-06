@@ -331,3 +331,27 @@ func TestFirstLaneCatalogLadderStillSteps(t *testing.T) {
 	require.NoError(t, s.DB.QueryRow(`SELECT status FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&status))
 	require.Equal(t, "done", status, "the third failed catalog attempt did not close the queue")
 }
+
+// A queue row that ResetTokenProbes (or a deleted token) removed must not abort the
+// failure transaction: the rollback left the five-minute lease on
+// model_pool_first_gates in place and blocked every other new key on the origin.
+func TestFirstLaneMissingQueueRowStillReleasesOriginLease(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	firstLaneSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	job := firstReserve(t, s, token, now)
+	var leased int64
+	require.NoError(t, s.DB.QueryRow(`SELECT lease_until FROM model_pool_first_gates WHERE origin='https://first.example'`).Scan(&leased))
+	require.Greater(t, leased, now.Unix(), "fixture did not take the origin lease")
+
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM model_pool_first_queue WHERE token_id=?`, token)
+	require.NoError(t, err)
+
+	require.NoError(t, s.PoolWorkFailed(ctx, job, "catalog_unavailable", now.Add(time.Second)), "a missing queue row aborted the failure transaction")
+	var lease int64
+	require.NoError(t, s.DB.QueryRow(`SELECT lease_until FROM model_pool_first_gates WHERE origin='https://first.example'`).Scan(&lease))
+	require.EqualValues(t, 0, lease, "the origin lease stayed in place after the queue row vanished")
+}

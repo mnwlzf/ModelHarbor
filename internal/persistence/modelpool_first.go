@@ -325,9 +325,19 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	}
 	class := ClassifyProbeFailure(httpStatus, code)
 	delay := 5 * time.Second
-	if w.Model == "" {
+	if !stale && w.Model == "" {
+		// The attempt ladder belongs to the queue row. ResetTokenProbes (and a
+		// deleted token) remove that row while this worker is still in flight;
+		// reading a missing row used to abort the transaction, which left the
+		// five-minute lease on model_pool_first_gates in place and blocked every
+		// other new key of the same site. A missing row simply means there is
+		// nothing left to schedule, so the visit is treated as stale.
 		var attempts int
-		if err = tx.QueryRowContext(ctx, `SELECT catalog_attempts FROM model_pool_first_queue WHERE token_id=?`, w.TokenID).Scan(&attempts); err != nil {
+		err = tx.QueryRowContext(ctx, `SELECT catalog_attempts FROM model_pool_first_queue WHERE token_id=?`, w.TokenID).Scan(&attempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			stale, err = true, nil
+		}
+		if err != nil {
 			return err
 		}
 		if attempts > 1 {
