@@ -964,9 +964,22 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// explicitNoCost reports attempts the upstream rejected before producing any
-// token. Keeping their reservation as unknown cost permanently consumed budget.
+// explicitNoCost reports attempts whose upstream explicitly produced nothing
+// billable, so the reservation is released instead of lingering as an unknown
+// charge against the key budget.
+//
+// "Explicit zero cost" and "not committed" used to be the same test here, which
+// only held while every rejection happened before a single byte went downstream.
+// A streaming content block breaks that assumption: the 200 + SSE headers are
+// already committed when the block frame arrives, so Committed is true even
+// though the provider generated nothing. NoCost therefore carries the proof the
+// relay established at the frame it read, and Committed stays a pure fact about
+// the wire. An attempt that is committed and has no such proof is never treated
+// as free: bytes may have been delivered and billed.
 func explicitNoCost(r RelayResult) bool {
+	if r.NoCost {
+		return true
+	}
 	if r.Committed {
 		return false
 	}
