@@ -98,7 +98,8 @@ func TestRelayRouteDeadlineBoundsStalledNonStreamBody(t *testing.T) {
 }
 
 // P1-9: 402 is this account's billing state, not a site-wide outage. Keeping a
-// distinct code lets the probe classifier scope the failure to the account.
+// distinct code lets the probe classifier scope the failure to the account, and
+// the attempt is retryable so the request can fail over to a sibling account.
 func TestRelay402IsAccountBillingRequired(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusPaymentRequired)
@@ -110,6 +111,8 @@ func TestRelay402IsAccountBillingRequired(t *testing.T) {
 	result := Relay(context.Background(), server.Client(), recorder, server.URL, "key", "chat", "public", payload, false, "chat")
 	require.EqualValues(t, "billing_required", result.Code, "status=%s code=%s", result.Status, result.Code)
 	require.EqualValues(t, http.StatusPaymentRequired, result.HTTPStatus, "status=%s code=%s", result.Status, result.Code)
+	require.True(t, result.Retry, "402 did not authorize a failover to a funded account")
+	require.False(t, result.Committed, "402 must not commit a downstream response")
 }
 
 // A 402 from the upstream is this site's account credit state, not the client's

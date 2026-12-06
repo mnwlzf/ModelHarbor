@@ -29,6 +29,12 @@ import (
 // It is never injected into the upstream payload.
 const defaultOutputEstimate = 4096
 
+// billingCooldown bounds how long an account that answered 402 is skipped. The
+// credit belongs to the account, so every key of it is skipped for the same
+// window; it stays short because a top-up (or the management snapshot sync) can
+// restore the balance at any time.
+const billingCooldown = 15 * time.Minute
+
 func proxyError(w http.ResponseWriter, protocol string, status int, code string) {
 	if marked, ok := w.(interface{ SetDiagnosticCode(string) }); ok {
 		marked.SetDiagnosticCode(code)
@@ -838,13 +844,26 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if result.Retry {
 			scope := fmt.Sprintf("token:%d", token.ID)
 			until := time.Now().Add(time.Minute)
-			if result.HTTPStatus == 429 {
+			switch {
+			case result.HTTPStatus == 429:
 				scope = fmt.Sprintf("account:%d", account.ID)
 				delay := result.RetryAfter
 				if delay < time.Second {
 					delay = 30 * time.Second
 				}
 				until = time.Now().Add(delay)
+			case result.Code == "billing_required":
+				// An empty wallet belongs to the account, not to one of its keys:
+				// a token-scoped cooldown would keep the next request on a sibling
+				// key of the same account and get the same 402. The window is short
+				// because the balance can be topped up at any time (and the
+				// management snapshot remains the authority on it), while an
+				// explicit Retry-After wins when the upstream sends one.
+				scope = fmt.Sprintf("account:%d", account.ID)
+				until = time.Now().Add(billingCooldown)
+				if result.RetryAfter > 0 {
+					until = time.Now().Add(result.RetryAfter)
+				}
 			}
 			if err := e.Store.SetCooldown(logctx, scope, result.Code, until); err != nil {
 				saveErr = err

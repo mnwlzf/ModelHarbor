@@ -190,10 +190,16 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 			result.Retry = true
 		case 402:
 			// 402 means this account is out of credit, not that the whole site is
-			// broken. billing_required is classified as account-level, so it does
-			// not write a site-wide model_pool_gates entry that blocks healthy
-			// accounts on the same origin.
+			// broken. The rejection is retryable so the same request can fail over
+			// to a sibling account on the same route; without that the request
+			// stopped at the first empty wallet and the caller saw a 502 while
+			// healthy accounts on the route were never tried. The cooldown written
+			// by the caller is account-scoped (billing state belongs to the
+			// credential, not to one key of it), and billing_required stays
+			// classified as account-level, so no site-wide model_pool_gates entry
+			// blocks healthy accounts on the same origin.
 			result.Code = "billing_required"
+			result.Retry = true
 		case 400, 404, 422:
 			result.Code = "upstream_request_rejected"
 		}
