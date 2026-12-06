@@ -495,6 +495,7 @@ func (s *Store) AttemptBilling(ctx context.Context, id string, seq int) (domain.
 		return b, err
 	}
 	if status == "pending" {
+		now := time.Now().Unix()
 		var next int64
 		_ = s.DB.QueryRowContext(ctx, "SELECT next_at FROM billing_tasks WHERE account_id=? AND model=? AND day=?", account, model, day).Scan(&next)
 		for _, scope := range []string{"origin:" + origin, fmt.Sprintf("account:%d", account)} {
@@ -509,7 +510,10 @@ func (s *Store) AttemptBilling(ctx context.Context, id string, seq int) (domain.
 			if p != 0 {
 				b.Status = "paused"
 				b.ReconcileError = code
-			} else if code != "" && b.ReconcileError == "" {
+			} else if code != "" && c > now && b.ReconcileError == "" {
+				// Same rule as the billing list: only a cooldown that is still
+				// running explains why this attempt is not being read. A stale
+				// last_error next to a normal spacing gate is residue.
 				b.ReconcileError = code
 			}
 		}
@@ -646,14 +650,21 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 			}
 			next = max(next, n, c)
 			cooldown = max(cooldown, c)
-			if code == "" {
+			if p > 0 {
+				// The pause itself is the cause even when its reason was cleared:
+				// skipping the row on an empty last_error reported the account as
+				// running while every read was still refused.
+				v.Paused = 1
+				if code != "" {
+					// The account scope is read last and is the more specific cause.
+					pausedReason = code
+				}
 				continue
 			}
-			if p > 0 {
-				v.Paused = 1
-				// The account scope is read last and is the more specific cause.
-				pausedReason = code
-			} else if c > now || n > now {
+			if code != "" && c > now {
+				// next_at is the spacing of the last successful read, not a failure:
+				// treating it as evidence surfaced a finished cooldown's old
+				// last_error as the reason the account is stopped right now.
 				cooldownReason = code
 			}
 		}

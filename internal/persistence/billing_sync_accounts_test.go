@@ -62,12 +62,15 @@ func TestBillingSyncAccountsReportsRunningCooldownErrors(t *testing.T) {
 	require.Equal(t, "upstream_response_too_large", items[0].LastError, "a running cooldown error was hidden")
 	require.NotEmpty(t, items[0].CooldownUntil)
 
-	// A next_at-only gate (spacing, not a cooldown) also explains the stop.
+	// A next_at-only gate is the spacing of the last successful read, not a failure:
+	// its stale last_error must not resurface as the reason the account is stopped
+	// right now, which happened whenever a normal read interval outlived a cooldown.
 	_, err = s.DB.ExecContext(ctx, `UPDATE billing_gates SET cooldown=0,next_at=?,last_error=? WHERE scope=?`, now+600, "upstream_unavailable", accountScope)
 	require.NoError(t, err)
 	items, err = s.BillingSyncAccounts(ctx)
 	require.NoError(t, err)
-	require.Equal(t, "upstream_unavailable", items[0].LastError, "a running next_at gate's reason was hidden")
+	require.Equal(t, "", items[0].LastError, "a spacing gate's stale error was reported as the current cause")
+	require.NotEmpty(t, items[0].NextAllowedAt, "the spacing itself stopped being reported")
 
 	// A paused origin still wins over an account-level cooldown.
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO billing_gates(scope,cooldown,paused,last_error) VALUES(?,0,1,?)`, "origin:https://example.test", "upstream_forbidden")
@@ -76,4 +79,47 @@ func TestBillingSyncAccountsReportsRunningCooldownErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, items[0].Paused)
 	require.Equal(t, "upstream_forbidden", items[0].LastError, "a paused gate lost to a cooldown reason")
+}
+
+// A paused gate pauses the account even when its reason was cleared. Skipping the
+// row on an empty last_error reported the account as running while every read was
+// still refused, so the operator had no way to see that billing was stopped.
+func TestBillingSyncAccountsReportsPauseWithoutReason(t *testing.T) {
+	s, account, _, _ := managementStore(t)
+	ctx := context.Background()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO billing_gates(scope,paused,last_error) VALUES(?,1,'')`, fmt.Sprintf("account:%d", account))
+	require.NoError(t, err)
+
+	items, err := s.BillingSyncAccounts(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, len(items), "%+v", items)
+	require.EqualValues(t, 1, items[0].Paused, "a paused gate without a reason was reported as running")
+	require.Equal(t, "", items[0].LastError)
+}
+
+// The attempt detail follows the same rule as the account list: a gate that is not
+// paused explains a stop only while its cooldown is still running, never because a
+// normal read interval happens to be in the future.
+func TestAttemptBillingIgnoresFinishedCooldownReason(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	seedIsolationRequest(t, s, account, token, "spaced", 0)
+	require.NoError(t, s.SeedBillingPending(ctx, now))
+	originScope := "origin:https://example.test"
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO billing_gates(scope,next_at,cooldown,paused,last_error) VALUES(?,?,0,0,?)`, originScope, now.Add(time.Minute).Unix(), "upstream_rate_limited")
+	require.NoError(t, err)
+
+	b, err := s.AttemptBilling(ctx, "spaced", 1)
+	require.NoError(t, err)
+	require.Equal(t, "pending", b.Status)
+	require.Equal(t, "", b.ReconcileError, "a finished cooldown's old error was reported as the current cause")
+	require.NotEmpty(t, b.NextAttemptAt, "the spacing itself stopped being reported")
+
+	// A cooldown that is still running is the current cause and must be visible.
+	_, err = s.DB.ExecContext(ctx, `UPDATE billing_gates SET cooldown=? WHERE scope=?`, now.Add(10*time.Minute).Unix(), originScope)
+	require.NoError(t, err)
+	b, err = s.AttemptBilling(ctx, "spaced", 1)
+	require.NoError(t, err)
+	require.Equal(t, "upstream_rate_limited", b.ReconcileError, "a running cooldown was hidden")
 }
