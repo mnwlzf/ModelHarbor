@@ -694,9 +694,11 @@ func (s *Store) applyPoolBlockers(ctx context.Context, token int64, config domai
 			continue
 		}
 		if upstreamReason != "" {
-			// The upstream status snapshot says this key cannot serve right now;
-			// "ready" would send the operator to a source that is known unusable.
-			p.RouteState = "source_disabled"
+			// Keep the specific cause. Collapsing every upstream reason into
+			// "source_disabled" told the operator the site or key was switched off even
+			// when the real answer was "quota exhausted", "expired" or "subscription
+			// key"; the model card then showed the wrong reason.
+			p.RouteState = upstreamReason
 			if p.ErrorCode == "" {
 				p.ErrorCode = upstreamReason
 			}

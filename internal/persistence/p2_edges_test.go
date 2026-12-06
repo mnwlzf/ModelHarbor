@@ -121,3 +121,33 @@ func routeByID(t *testing.T, s *Store, id int64) domain.Route {
 	t.Fatalf("route %d missing", id)
 	return domain.Route{}
 }
+
+// The per-key pool page must keep the specific upstream cause. Collapsing every
+// upstream reason into "source_disabled" told the operator the key was switched
+// off even when the real answer was "disabled upstream key" or "quota exhausted".
+func TestPoolStatusKeepsSpecificUpstreamReason(t *testing.T) {
+	s, account, access, token := managementStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	_, err := s.DB.ExecContext(ctx, `UPDATE account_tokens SET upstream_id=77 WHERE id=?`, token)
+	require.NoError(t, err)
+	snap := domain.ManagementSnapshot{
+		Source:  "sub2api-management",
+		Profile: domain.ManagementProfile{ID: 9, Status: "active"},
+		Groups:  []domain.ManagementGroup{{ID: 3, Name: "standard", Platform: "openai", Status: "active", SubscriptionType: "standard"}},
+		Keys:    []domain.ManagementKey{{ID: 77, Name: "disabled-key", Status: "disabled", GroupID: ptrInt64(3)}},
+	}
+	require.NoError(t, s.SaveManagementSnapshot(ctx, account, snap, access))
+	poolSetup(t, s, token, "chat")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now))
+	poolPass(t, s, token, "m", "chat", now)
+
+	status, err := s.PoolStatus(ctx, token)
+	require.NoError(t, err)
+	require.NotEmpty(t, status.Probes)
+	// Any specific upstream cause is acceptable; the generic collapse is not.
+	require.NotEqual(t, "source_disabled", status.Probes[0].RouteState, "upstream cause was flattened")
+	require.Contains(t, status.Probes[0].RouteState, "upstream_", "unexpected state %q", status.Probes[0].RouteState)
+}
+
+func ptrInt64(v int64) *int64 { return &v }
