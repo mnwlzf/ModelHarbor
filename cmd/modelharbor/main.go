@@ -26,6 +26,20 @@ import (
 )
 
 func main() {
+	// -snapshot copies a live database for the acceptance harness without
+	// starting a second instance. It must run before any logging or service
+	// setup, and it never touches the network.
+	if len(os.Args) > 1 && os.Args[1] == "-snapshot" {
+		if len(os.Args) != 4 {
+			fmt.Fprintln(os.Stderr, "usage: modelharbor -snapshot <source.db> <destination.db>")
+			os.Exit(2)
+		}
+		if err := persistence.SnapshotDatabase(context.Background(), os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, "snapshot failed:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var level slog.Level
 	if raw := os.Getenv("MODELHARBOR_LOG_LEVEL"); raw != "" {
 		if err := level.UnmarshalText([]byte(strings.TrimSpace(raw))); err != nil {
@@ -149,31 +163,45 @@ func run(logger *slog.Logger) (runErr error) {
 	stage = "serve"
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	billingDone := make(chan struct{})
-	go func() {
-		defer close(billingDone)
-		worker := billing.New(store)
-		worker.Auth = auth
-		worker.Logger = logger
-		worker.Run(ctx)
-	}()
-	refreshDone := make(chan struct{})
-	go func() { defer close(refreshDone); auth.Run(ctx) }()
-	syncDone := make(chan struct{})
-	go func() { defer close(syncDone); api.RunManagementSync(ctx) }()
-	poolWorker := modelpool.New(store)
-	poolWorker.Logger = logger
-	poolDone := make(chan struct{})
-	go func() { defer close(poolDone); poolWorker.Run(ctx) }()
-	firstPoolDone := make(chan struct{})
-	go func() { defer close(firstPoolDone); poolWorker.RunFirst(ctx) }()
+	// Background loops are gated: an acceptance instance runs on a copy of the
+	// live database, and a second credential-refresh loop would rotate the
+	// one-time refresh token the live instance still owns (breaking it into
+	// reauth_required) while the pool worker spent real provider quota.
+	var waits []func()
+	if cfg.DisableWorkers {
+		logger.Warn("process.workers_disabled", "switch", "MODELHARBOR_DISABLE_WORKERS", "skipped", "credential_refresh,management_sync,pool_probe,pool_first,billing")
+	} else {
+		billingDone := make(chan struct{})
+		go func() {
+			defer close(billingDone)
+			worker := billing.New(store)
+			worker.Auth = auth
+			worker.Logger = logger
+			worker.Run(ctx)
+		}()
+		refreshDone := make(chan struct{})
+		go func() { defer close(refreshDone); auth.Run(ctx) }()
+		syncDone := make(chan struct{})
+		go func() { defer close(syncDone); api.RunManagementSync(ctx) }()
+		poolWorker := modelpool.New(store)
+		poolWorker.Logger = logger
+		poolDone := make(chan struct{})
+		go func() { defer close(poolDone); poolWorker.Run(ctx) }()
+		firstPoolDone := make(chan struct{})
+		go func() { defer close(firstPoolDone); poolWorker.RunFirst(ctx) }()
+		waits = append(waits,
+			func() { <-firstPoolDone },
+			func() { <-poolDone },
+			func() { <-syncDone },
+			func() { <-billingDone },
+			func() { <-refreshDone },
+		)
+	}
 	defer func() {
 		stop()
-		<-firstPoolDone
-		<-poolDone
-		<-syncDone
-		<-billingDone
-		<-refreshDone
+		for _, wait := range waits {
+			wait()
+		}
 	}()
 	shutdownDone := make(chan struct{})
 	go func() {

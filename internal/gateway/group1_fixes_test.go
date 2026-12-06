@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -165,13 +166,25 @@ func TestChatStoreTrueRejected(t *testing.T) {
 }
 
 // P2: a raw bufio line-limit error must map to the same transport-limit code as
-// the wrapped one, and a CR-CR-LF blank line must still delimit an event.
+// the wrapped one, and a CR-CR-LF line must still count toward the event limits
+// instead of resetting them.
 func TestSSELimitAndBlankLineFraming(t *testing.T) {
 	if got := streamFailureCode(bufio.ErrTooLong, "fallback"); got != "upstream_stream_line_too_large" {
 		require.EqualValues(t, "upstream_stream_line_too_large", got, "bufio.ErrTooLong mapped to %q", got)
 	}
-	require.NotEqualValues(t, 0, len(trailingNewline([]byte("\r\r\n"))), "CR-CR-LF treated as an empty line")
-	require.EqualValues(t, 0, len(trailingNewline([]byte("\r\n"))), "line terminator not stripped")
+	// bufio.ScanLines strips the terminator, so "\r\r\n" arrives as "\r": it is a
+	// content line, not an event boundary. A stream made only of those lines must
+	// still trip the per-event line cap, which is what an unbounded event looked
+	// like when the counters were reset on every such line.
+	previous := sseEventMaxLines
+	sseEventMaxLines = 16
+	t.Cleanup(func() { sseEventMaxLines = previous })
+	scanner := newSSEScanner(strings.NewReader(strings.Repeat("\r\r\n", 64)))
+	for scanner.Scan() {
+	}
+	if err := scanner.Err(); !errors.Is(err, ErrSSETransportLimit) {
+		require.ErrorIs(t, err, ErrSSETransportLimit, "CR-CR-LF lines bypassed the event line cap")
+	}
 }
 
 // The RPM rejection must come from the admission transaction, not a stale

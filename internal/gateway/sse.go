@@ -86,7 +86,11 @@ func boundedSSESplit(next bufio.SplitFunc) bufio.SplitFunc {
 			}
 			return advance, token, nil
 		}
-		if len(trailingNewline(token)) == 0 {
+		if len(token) == 0 {
+			// ScanLines has already stripped the terminator, so an empty token is a
+			// real blank line. Testing the trimmed token instead treated a line of
+			// "\r\r\n" (token "\r") as blank, which reset the counters in the middle
+			// of an event and let one event carry unlimited lines and bytes.
 			used, lines = 0, 0
 			return advance, token, nil
 		}
@@ -101,19 +105,6 @@ func boundedSSESplit(next bufio.SplitFunc) bufio.SplitFunc {
 
 func transportLimit() error {
 	return fmt.Errorf("%w: %w", ErrSSETransportLimit, bufio.ErrTooLong)
-}
-
-// trailingNewline strips exactly one line terminator. Trimming every trailing
-// CR/LF treated a blank line written as "\r\r\n" as an empty line and reset the
-// per-event counters in the middle of an event.
-func trailingNewline(line []byte) []byte {
-	if n := len(line); n > 0 && line[n-1] == '\n' {
-		line = line[:n-1]
-	}
-	if n := len(line); n > 0 && line[n-1] == '\r' {
-		line = line[:n-1]
-	}
-	return line
 }
 
 // streamFailureCode maps a scanner error to the client-visible code.

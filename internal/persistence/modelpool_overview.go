@@ -306,9 +306,14 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 			p.RouteState = "protocol_disabled"
 		case conflicts[model]:
 			p.RouteState = "name_conflict"
+		case !endpointCurrent || !current:
+			// A verdict earned against a different credential or endpoint describes a
+			// target that no longer exists, so it must read as "probe again" instead of
+			// "probe failed": the previous failure may have been the old address.
+			p.RouteState = "probe_required"
 		case p.Status == "failed":
 			p.RouteState = "probe_failed"
-		case !endpointCurrent || !current || valid <= now.Unix() || p.Status != "passed" && p.Status != "retry":
+		case valid <= now.Unix() || p.Status != "passed" && p.Status != "retry":
 			p.RouteState = "probe_required"
 		case !m.RouteEnabled && m.RouteID > 0:
 			p.RouteState = "route_disabled"
@@ -338,11 +343,16 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		pending, failed, conflict := false, false, conflicts[m.Name]
 		for j := range m.Sources {
 			source := &m.Sources[j]
+			src := out.Sources[sourceIndex[source.TokenID]]
 			// Catalog-listed and not operator-excluded is the only combination
 			// that means "this key has the model". Everything else is history:
 			// available=0 means the last refresh dropped it and enabled=0 means
 			// the operator took it out of this key's pool.
-			source.Holds = source.Available && source.Enabled
+			//
+			// A key that cannot serve at all (disabled key, account or site, or no
+			// credential) is not a holder either: counting it inflated the "N / M Key
+			// 可用" denominator with models nobody can call.
+			source.Holds = source.Available && source.Enabled && src.Active && src.HasKey
 			if source.Holds {
 				m.HolderSources++
 			}
@@ -359,7 +369,6 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 				views[source.TokenID] = view
 			}
 			cfg := configs[source.TokenID]
-			src := out.Sources[sourceIndex[source.TokenID]]
 			// Show configured protocols even before the first catalog/probe job exists.
 			for _, protocol := range cfg.Protocols {
 				found := false

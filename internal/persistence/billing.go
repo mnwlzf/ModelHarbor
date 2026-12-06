@@ -23,6 +23,10 @@ func (s *Store) migrateBillingReconciliation() error {
 	for _, q := range []string{
 		`CREATE TABLE IF NOT EXISTS billing_pending(request_id TEXT NOT NULL,sequence INTEGER NOT NULL,account_id INTEGER NOT NULL,site_id INTEGER NOT NULL,origin TEXT NOT NULL,upstream_id TEXT NOT NULL,model TEXT NOT NULL,day TEXT NOT NULL,queued_at INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',billing TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(request_id,sequence),FOREIGN KEY(request_id,sequence) REFERENCES proxy_attempts(request_id,sequence))`,
 		`CREATE INDEX IF NOT EXISTS billing_pending_scope_idx ON billing_pending(account_id,model,day,status)`,
+		// Expiring the queue filters on status+queued_at, which the account- and
+		// day-leading indexes cannot serve: without a status prefix the sweep scans
+		// every reconciled row before it can retire the stale ones.
+		`CREATE INDEX IF NOT EXISTS billing_pending_status_idx ON billing_pending(status,queued_at)`,
 		`CREATE TABLE IF NOT EXISTS billing_options(account_id INTEGER PRIMARY KEY REFERENCES accounts(id),page_size INTEGER NOT NULL DEFAULT 20)`,
 		`CREATE TABLE IF NOT EXISTS billing_tasks(account_id INTEGER NOT NULL,model TEXT NOT NULL,day TEXT NOT NULL,page INTEGER NOT NULL DEFAULT 1,page_size INTEGER NOT NULL DEFAULT 20,total INTEGER NOT NULL DEFAULT -1,highest_id INTEGER NOT NULL DEFAULT 0,scan_count INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL,last_at INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',PRIMARY KEY(account_id,model,day))`,
 		`CREATE TABLE IF NOT EXISTS billing_gates(scope TEXT PRIMARY KEY,next_at INTEGER NOT NULL DEFAULT 0,cooldown INTEGER NOT NULL DEFAULT 0,paused INTEGER NOT NULL DEFAULT 0,last_error TEXT NOT NULL DEFAULT '',failures INTEGER NOT NULL DEFAULT 0)`,
@@ -50,7 +54,7 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 	// together with its account_tokens row.
 	rows, err := s.DB.QueryContext(ctx, `SELECT a.data,
 	 s.id,
-	 COALESCE(t.account_id, CAST(json_extract(a.data,'$.accountId') AS INTEGER)),
+	 COALESCE(t.account_id, CAST(json_extract(a.data,'$.accountId') AS INTEGER), 0),
 	 s.base_url FROM proxy_attempts a
 	 LEFT JOIN account_tokens t ON t.id=a.token_id
 	 LEFT JOIN accounts ac ON ac.id=t.account_id
@@ -118,13 +122,24 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 			b = domain.UpstreamBilling{Status: status, ActualCostUSD: &zero, CostSource: "explicit_rejection"}
 		}
 		var epoch int64
+		accountGone := false
 		if e := tx.QueryRowContext(ctx, `SELECT management_epoch FROM accounts WHERE id=?`, v.account).Scan(&epoch); e != nil {
-			if errors.Is(e, sql.ErrNoRows) {
-				continue
+			if !errors.Is(e, sql.ErrNoRows) {
+				return e
 			}
-			return e
+			// The account was deleted inside the reconciliation window. This row
+			// must reach a terminal state now: an attempt that is selected and then
+			// skipped is selected again on every tick, and once enough of them exist
+			// they fill the ORDER BY a.rowid LIMIT 500 window and starve every live
+			// account of reconciliation for good.
+			accountGone = true
 		}
-		if epoch != v.a.ManagementEpoch && status == "pending" {
+		if accountGone && status == "pending" {
+			status = "detached"
+			b.Status = status
+			b.ReconcileError = "account_deleted"
+		}
+		if !accountGone && epoch != v.a.ManagementEpoch && status == "pending" {
 			status = "detached"
 			b.Status = status
 			b.ReconcileError = "management_identity_changed"
@@ -432,14 +447,34 @@ func (s *Store) AttemptBilling(ctx context.Context, id string, seq int) (domain.
 	var account int64
 	err := s.DB.QueryRowContext(ctx, "SELECT billing,status,origin,account_id,model,day FROM billing_pending WHERE request_id=? AND sequence=?", id, seq).Scan(&raw, &status, &origin, &account, &model, &day)
 	if errors.Is(err, sql.ErrNoRows) {
+		// The attempt never got a reconciliation row. Report the terminal reason
+		// rather than "not_queued": an attempt whose account was deleted while its
+		// site survived used to look merely unfinished, so an operator saw a
+		// permanently pending bill that would never be picked up.
 		var platform string
-		e := s.DB.QueryRowContext(ctx, `SELECT s.platform FROM proxy_attempts p
+		var attemptAccount int64
+		e := s.DB.QueryRowContext(ctx, `SELECT COALESCE(s.platform,''),COALESCE(CAST(json_extract(p.data,'$.accountId') AS INTEGER),0) FROM proxy_attempts p
 		 LEFT JOIN account_tokens t ON t.id=p.token_id
 		 LEFT JOIN accounts a ON a.id=t.account_id
-		 JOIN sites s ON s.id=COALESCE(a.site_id, CAST(json_extract(p.data,'$.siteId') AS INTEGER))
-		 WHERE p.request_id=? AND p.sequence=?`, id, seq).Scan(&platform)
-		if e == nil && platform != "sub2api" {
-			return domain.UpstreamBilling{Status: "not_applicable", ReconcileError: "platform_ledger_not_supported"}, nil
+		 LEFT JOIN sites s ON s.id=COALESCE(a.site_id, CAST(json_extract(p.data,'$.siteId') AS INTEGER))
+		 WHERE p.request_id=? AND p.sequence=?`, id, seq).Scan(&platform, &attemptAccount)
+		if e == nil {
+			if platform != "" && platform != "sub2api" {
+				return domain.UpstreamBilling{Status: "not_applicable", ReconcileError: "platform_ledger_not_supported"}, nil
+			}
+			var count int
+			if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM proxy_attempts WHERE request_id=? AND sequence=?`, id, seq).Scan(&count); err != nil {
+				return domain.UpstreamBilling{}, err
+			}
+			if count == 1 && attemptAccount > 0 {
+				var alive int
+				if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts WHERE id=?`, attemptAccount).Scan(&alive); err != nil {
+					return domain.UpstreamBilling{}, err
+				}
+				if alive == 0 {
+					return domain.UpstreamBilling{Status: "detached", ReconcileError: "account_deleted"}, nil
+				}
+			}
 		}
 		if errors.Is(e, sql.ErrNoRows) {
 			var count int
@@ -524,7 +559,10 @@ func (s *Store) ResumeBillingAccount(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE billing_gates SET paused=0 WHERE scope IN (?,?)", fmt.Sprintf("account:%d", id), "origin:"+u.Scheme+"://"+u.Host); err != nil {
+	// Clearing paused without clearing the reason made the old failure look like the
+	// account's current pause cause. The WHERE clause keeps this scoped to the
+	// account and its own origin, so a site-level pause elsewhere keeps its reason.
+	if _, err = tx.ExecContext(ctx, "UPDATE billing_gates SET paused=0,last_error='' WHERE scope IN (?,?)", fmt.Sprintf("account:%d", id), "origin:"+u.Scheme+"://"+u.Host); err != nil {
 		return err
 	}
 	return tx.Commit()

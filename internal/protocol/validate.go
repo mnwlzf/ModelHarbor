@@ -241,6 +241,13 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 					if !nonblank(b["tool_use_id"]) {
 						return bad()
 					}
+				case "web_search_tool_result_error", "web_fetch_tool_result_error":
+					// The provider reports a failed search as a sibling block. It is
+					// just as opaque and just as strippable as the result itself, so
+					// refusing it rejected a history the gateway can carry.
+					if !nonblank(b["error_code"]) && !nonblank(b["tool_use_id"]) {
+						return bad()
+					}
 				default:
 					return bad()
 				}
@@ -283,6 +290,14 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 					return bad()
 				}
 				if !text(m["content"], "input_text", "output_text", "text") {
+					return bad()
+				}
+			case "web_search_call":
+				// A provider-executed search the client is replaying. The gateway
+				// strips these blocks before forwarding to a provider that cannot
+				// accept them, so rejecting the body here made that stripper dead
+				// code and failed a conversation the client could legitimately send.
+				if !nonblank(m["id"]) {
 					return bad()
 				}
 			case "function_call":

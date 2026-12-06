@@ -34,6 +34,10 @@ test('coverage counts pending and unknown rows as uncovered',()=>{
  assert.equal(coverage({matched:0,pending:0,unknown:0,notApplicable:2}),'无需对账');
  assert.equal(coverage({matched:3,pending:0,unknown:0,notApplicable:1}),'100%');
  assert.equal(coverage({matched:1,pending:2,unknown:1,notApplicable:0}),'25%');
+ // Truncating, not rounding: a single uncovered row must never be painted over
+ // as full coverage (999/1000 is 99%, otherwise the page contradicts itself).
+ assert.equal(coverage({matched:999,pending:1,unknown:0,notApplicable:0}),'99%');
+ assert.equal(coverage({matched:2,pending:1,unknown:0,notApplicable:0}),'66%');
 });
 
 test('token counts stay compact',()=>{
@@ -99,6 +103,28 @@ test('the page reads only the local ledger and labels unknown amounts',()=>{
  assert.match(page,/enabled:pausedNow/,'billing reasons are only read while a pause is reported');
  assert.match(page,/const modelOptions=useMemo\(\(\)=>\[\.\.\.new Set\(\(data\?\.models\|\|\[\]\)/,'model options must come from the ledger report');
  assert.match(page,/const keyOptions=useMemo/,'key options must include deleted keys, which the admin key list no longer returns');
+});
+
+test('billing reason codes never leak as English keys on the logs page',()=>{
+ const panel=readFileSync(new URL('../src/pages/BillingPanel.tsx',import.meta.url),'utf8');
+ for(const code of ['amount_missing','platform_ledger_not_supported','invalid_site','upstream_invalid_usage_payload','upstream_invalid_usage_record','upstream_ignored_date_filter','upstream_invalid_cost'])
+  assert.match(panel,new RegExp(code+":'[^']+'"),`${code} must carry a Chinese label`);
+ // BillAmount is reused by Logs.tsx, so these must reuse the pauseReason wording
+ // instead of inventing a second name for the same cause.
+ assert.match(panel,/upstream_invalid_usage_payload:'上游账单格式异常'/);
+ assert.match(panel,/upstream_invalid_cost:'上游金额字段无效'/);
+ assert.match(panel,/invalid_site:'站点地址无效'/);
+});
+
+test('filters never keep a stale key, a bare deleted-site id or an empty start day',()=>{
+ const page=readFileSync(new URL('../src/pages/Consumption.tsx',import.meta.url),'utf8');
+ assert.match(page,/const pickSite=\(value:number\|undefined\)=>\{setSiteId\(value\);setAccountId\(undefined\);setAccountLabel\(''\);setTokenId\(undefined\)/,'switching site must drop the upstream key of the old site');
+ assert.match(page,/const pickAccount=.*setTokenId\(undefined\)/,'switching account must drop the upstream key too');
+ assert.equal((page.match(/optionFilterProp="label"/g)||[]).length,3,'Chinese search only matches when the filter prop is the label');
+ assert.match(page,/min=\{shiftDay\(today,-30\)\}/,'the start day cannot leave the 31-day backend window');
+ assert.match(page,/const pickStart=.*presetRange\('7d',today\)/,'clearing the start day falls back to the default range instead of an empty string');
+ assert.match(page,/站点 #'\+siteId\+'（已删除）/,'a deleted site must not render as a bare numeric id');
+ assert.match(page,/useMemo\(\(\)=>utcToday\(new Date\(tick\)\),\[tick\]\)/,'today must roll over the UTC boundary');
 });
 
 test('navigation and routing expose the consumption page',()=>{

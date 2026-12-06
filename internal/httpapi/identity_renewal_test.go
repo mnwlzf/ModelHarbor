@@ -21,6 +21,10 @@ func identityUpstream(t *testing.T) *httptest.Server {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
+		if credential == "rejected-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		id := 7
 		switch credential {
 		case "other-user-secret":

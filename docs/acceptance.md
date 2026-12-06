@@ -56,17 +56,19 @@ acceptance/
 .\bin\da.exe lint acceptance\cases --var adminToken=unused
 
 # 2a) api / db：只读，可打正在使用的 18080
+#    令牌走 ${env:…} 而不是命令行明文：取值在输出与 bundle 里会被脱敏
+$env:MODELHARBOR_ADMIN_TOKEN = (Get-Content .\data\admin.token -Raw).Trim()
 .\bin\da.exe run acceptance\cases --layer api --layer db `
-  --var adminToken=(Get-Content .\data\admin.token -Raw).Trim() `
+  --var adminToken=${env:MODELHARBOR_ADMIN_TOKEN} `
   --record acceptance\evidence\20261205-2315
 
 # 2b) web：先把数据目录副本起在 18082，浏览器用例默认打这个端口
 .\scripts\acceptance\start-isolated.ps1          # 结束用 -Stop
 .\bin\da.exe run acceptance\cases --layer web `
-  --var adminToken=(Get-Content .\data\admin.token -Raw).Trim()
+  --var adminToken=${env:MODELHARBOR_ADMIN_TOKEN}
 
 # 2c) 全部用例打新构建（验收刚拉取的代码时用这组变量）
-.\bin\da.exe run acceptance\cases --var adminToken=(Get-Content .\data\admin.token -Raw).Trim() `
+.\bin\da.exe run acceptance\cases --var adminToken=${env:MODELHARBOR_ADMIN_TOKEN} `
   --var base=http://127.0.0.1:18082 --var dbPath=.tmp/acceptance-data/modelharbor.db `
   --record acceptance\evidence\20261205-2350
 
@@ -99,7 +101,7 @@ acceptance/
 3. **`db.query` 只做只读复核**（单条 SELECT）。用它核对“接口声称写进去的东西”：`route_channels.retired`、`model_pool_probes.valid_until`、`billing_pending.matched_at`、金额十进制字符串是否等于接口返回。写操作只走管理 API。
 4. **服务生命周期在用例之外。** 需要重启的验收（例如“重启后路由是否失效”）由一个外部脚本完成“停 → 起 → 等 `/healthz` → 跑用例”；用例只断言重启前后 `route id`/`version`/通道集合/`valid_until` 是否一致、在途请求是否被标为结果未知。
 5. **变量与密钥。** 地址、令牌、Key 一律走 `--var` 或 `${env:NAME}`；`${env:…}` 的取值会在输出与 bundle 中脱敏，但**任何真实上游 Key 都不得写进用例仓库**。`vars/` 只放变量名和示例值。
-6. **数据隔离。** `destructive`/`restart`/`web` 用例只跑在独立实例：用 `scripts/acceptance/start-isolated.ps1` 把数据目录副本（db + `master.key` + `admin.token`）起在 `127.0.0.1:18082`，结束用 `-Stop`。禁止对正在使用的 18080 实例做破坏性验收；只读的 api/db 用例才可以直接打 18080。
+6. **数据隔离。** `destructive`/`restart`/`web` 用例只跑在独立实例：用 `scripts/acceptance/start-isolated.ps1` 把数据目录副本（`VACUUM INTO` 快照的 db + `master.key` + `admin.token`）起在 `127.0.0.1:18082`，结束用 `-Stop`。副本以 `MODELHARBOR_DISABLE_WORKERS=1` 启动，**不得**关掉这个开关：副本里的凭证刷新会轮换掉 18080 正在使用的一次性 Refresh Token（把线上实例打进 `reauth_required`），池探测还会真实消耗上游配额。禁止对正在使用的 18080 实例做破坏性验收；只读的 api/db 用例才可以直接打 18080。
 7. **并行与观察者。** 默认串行；只有彼此不共享数据的用例才用 `--jobs N`。需要“接口调完、日志里真有一行”这类跨层证据时用 `observe: log.file`，把日志增量作为一步的 `observed.<name>` 再断言。
 8. **“不存在违反项”用 `exists: false` 表达。** `da` 的 JSONPath 过滤器无匹配时报 `<missing>`，`equals: []` 会失败；因此“没有任何模型满足坏条件”写成 `path: "$.body.models[?(@.readySources > @.holderSources)]"` + `exists: false`。断言器只有 `equals`/`not_equals`/`contains`/`exists` 四种，没有比较或循环，跨元素的数值比较要么写成 SQL，要么写成过滤器存在性。
 9. **变量必须在 `vars:` 或 `--var` 里声明。** 只由 `--var` 注入的令牌（如 `adminToken`）在 `da lint` 时也要给一个占位值，否则 lint 报“undefined variable”并以 3 退出；这不是用例错误。

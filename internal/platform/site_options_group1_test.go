@@ -45,10 +45,15 @@ func TestParamOverrideUsesProtocolNamesAndSubset(t *testing.T) {
 		"temperature": 0.3, "top_p": 0.9, "top_k": 20, "frequency_penalty": 0.1, "presence_penalty": 0.1,
 	}}
 	chat := ApplyParamOverrideFor("chat", map[string]json.RawMessage{"messages": json.RawMessage(`[]`)}, options)
-	for _, key := range []string{"temperature", "top_p", "top_k", "frequency_penalty", "presence_penalty"} {
+	for _, key := range []string{"temperature", "top_p", "frequency_penalty", "presence_penalty"} {
 		if chat[key] == nil {
 			t.Fatalf("chat lost %s: %v", key, chat)
 		}
+	}
+	// Chat Completions has no top_k in its schema: injecting one made strict
+	// upstreams reject an otherwise valid request.
+	if chat["top_k"] != nil {
+		t.Fatalf("chat received unsupported top_k: %v", chat)
 	}
 	messages := ApplyParamOverrideFor("messages", map[string]json.RawMessage{"messages": json.RawMessage(`[]`)}, options)
 	if messages["temperature"] == nil || messages["top_p"] == nil || messages["top_k"] == nil {

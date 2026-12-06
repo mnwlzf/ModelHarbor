@@ -422,6 +422,12 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 // inspectTokenBilling confirms the upstream billing mode of one key and stores it,
 // keeping the operator's concurrency limits. Shared by the single-key endpoint and
 // the site-wide manual sync.
+//
+// The validity window follows the account's own sync cadence (see
+// persistence.BillingConfirmWindow) instead of a hard-coded hour, and the merge is
+// one transaction: reading the settings, inspecting upstream and writing them back
+// as separate statements let a concurrent confirmation drop a concurrency limit and
+// let an inspection overwrite a manual billing mode.
 func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID int64) (domain.TokenGatewaySettings, error) {
 	site, account, _, key, err := s.Store.TokenCredential(ctx, tokenID)
 	if err != nil {
@@ -439,16 +445,8 @@ func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID in
 	if err != nil {
 		return domain.TokenGatewaySettings{}, err
 	}
-	old, err := s.Store.TokenGatewaySettings(ctx, tokenID)
-	if err != nil {
-		return domain.TokenGatewaySettings{}, err
-	}
-	v.MaxAccountInflight = old.MaxAccountInflight
-	v.MaxKeyInflight = old.MaxKeyInflight
-	if err = s.Store.SetTokenGatewaySettings(ctx, tokenID, v); err != nil {
-		return domain.TokenGatewaySettings{}, err
-	}
-	return v, nil
+	v.ValidUntil = time.Now().Add(s.Store.BillingConfirmWindow(ctx, tokenID)).UTC().Format(time.RFC3339)
+	return s.Store.ApplyBillingInspection(ctx, tokenID, v)
 }
 
 func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {
@@ -469,6 +467,11 @@ func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, errBillingUnsupported):
 		problem(w, 400, "unsupported_billing_inspection", "当前自动核验仅支持 Sub2API；New API 请手动确认")
+		return
+	case errors.Is(err, persistence.ErrBillingManual):
+		// The operator pinned this key's billing mode and price. Reporting a failure
+		// would suggest the upstream is broken; the answer is that nothing was changed.
+		problem(w, 409, "billing_manual_locked", "此 Key 的计费配置由人工设定，自动核验不会覆盖；如需自动核验请先改回自动来源")
 		return
 	case err != nil:
 		problem(w, 502, "billing_inspection_failed", err.Error())

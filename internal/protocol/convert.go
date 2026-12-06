@@ -1070,7 +1070,15 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 			return r, fmt.Errorf("response not completed")
 		}
 		if status == "incomplete" {
-			r.Finish = "length"
+			// `incomplete` covers both a truncated answer and a filtered one. The
+			// detail decides: treating a content filter as `length` told the client
+			// to retry a request the provider refused.
+			switch str(object(o["incomplete_details"])["reason"]) {
+			case "content_filter", "content_filtered", "safety", "blocked":
+				r.Finish = "content_filter"
+			default:
+				r.Finish = "length"
+			}
 		}
 		for _, v := range list(o["output"]) {
 			item := object(v)
@@ -1133,7 +1141,10 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 		switch str(candidate["finishReason"]) {
 		case "MAX_TOKENS":
 			r.Finish = "length"
-		case "STOP", "":
+		case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII":
+			r.Finish = "content_filter"
+		case "STOP", "FINISH_REASON_UNSPECIFIED", "":
+			// UNSPECIFIED is the proto default for an ordinary completion.
 		default:
 			return r, fmt.Errorf("Gemini response blocked")
 		}
@@ -1335,8 +1346,13 @@ func EncodeResponse(p string, r Response) (Obj, error) {
 			parts = append(parts, Obj{"functionCall": Obj{"id": c.ID, "name": c.Name, "args": a}})
 		}
 		finish := "STOP"
-		if r.Finish == "length" {
+		switch r.Finish {
+		case "length":
 			finish = "MAX_TOKENS"
+		case "content_filter":
+			// Gemini expresses a refusal as SAFETY, not as a normal stop: encoding it
+			// as STOP told a Gemini SDK the answer was complete.
+			finish = "SAFETY"
 		}
 		return withUsage(Obj{"responseId": r.ID, "modelVersion": r.Model, "candidates": []any{Obj{"index": 0, "content": Obj{"role": "model", "parts": parts}, "finishReason": finish}}}, p, r), nil
 	}

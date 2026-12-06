@@ -53,8 +53,14 @@ type accountRef struct {
 }
 
 // confirmAccountBilling re-confirms every key of the account whose billing evidence
-// is missing or expired. Failures are counted, not fatal: the sync itself already
-// succeeded.
+// is missing, unusable or expired. Failures are counted, not fatal: the sync itself
+// already succeeded.
+//
+// Three kinds of key are skipped: a locally disabled key (calling the upstream for
+// it spends management quota on something the gateway will never route), a key the
+// operator pinned by hand (manual settings are authority, not evidence), and a key
+// whose evidence is already usable. A balance key without an effective rate counts
+// as unusable: the mode alone does not price a request.
 func (s *Server) confirmAccountBilling(ctx context.Context, accountID int64) int {
 	tokens, err := s.Store.AccountTokens(ctx, accountID)
 	if err != nil {
@@ -66,16 +72,21 @@ func (s *Server) confirmAccountBilling(ctx context.Context, accountID int64) int
 		if ctx.Err() != nil {
 			break
 		}
-		settings, settingsErr := s.Store.TokenGatewaySettings(ctx, token.ID)
-		if settingsErr == nil {
-			until, parseErr := time.Parse(time.RFC3339, settings.ValidUntil)
-			if parseErr == nil && now.Before(until) && settings.BillingMode == "balance" {
-				continue // already valid
-			}
+		if !token.Enabled {
+			continue
 		}
-		if _, inspectErr := s.inspectTokenBilling(ctx, token.ID, token.UpstreamID); inspectErr == nil {
-			confirmed++
-		} else if s.Logger != nil {
+		settings, settingsErr := s.Store.TokenGatewaySettings(ctx, token.ID)
+		if settingsErr == nil && persistence.BillingConfirmed(settings, now) {
+			continue
+		}
+		v, inspectErr := s.inspectTokenBilling(ctx, token.ID, token.UpstreamID)
+		if inspectErr == nil {
+			// Count what was actually stored, not that the call returned: an
+			// inspection that could not establish a mode or a rate confirms nothing.
+			if persistence.BillingConfirmed(v, now) {
+				confirmed++
+			}
+		} else if !errors.Is(inspectErr, persistence.ErrBillingManual) && s.Logger != nil {
 			s.Logger.With("request_id", diagnostics.RequestID(ctx)).Warn("admin.billing_confirm_failed", "account_id", accountID, "token_id", token.ID, "error_class", diagnostics.ErrorClass(inspectErr))
 		}
 	}
@@ -89,6 +100,24 @@ func (s *Server) syncSite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A missing site is a 404, not an empty success: the button reported "0
+	// accounts synced" for an id that never existed.
+	sites, err := s.Store.Sites(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	found := false
+	for _, site := range sites {
+		if site.ID == siteID {
+			found = true
+			break
+		}
+	}
+	if !found {
+		problem(w, 404, "site_not_found", "站点不存在")
+		return
+	}
 	accounts, err := s.Store.Accounts(r.Context(), siteID)
 	if err != nil {
 		s.internal(w, err)
@@ -96,12 +125,18 @@ func (s *Server) syncSite(w http.ResponseWriter, r *http.Request) {
 	}
 	refs := make([]accountRef, 0, len(accounts))
 	for _, account := range accounts {
+		if !account.Enabled {
+			continue
+		}
 		refs = append(refs, accountRef{ID: account.ID, Name: account.Name})
 	}
 	s.writeSyncOutcome(w, r, refs)
 }
 
 // syncAll handles POST /sync: the same action across every account on every site.
+// Only accounts the sync can actually reach are included: a New API site has no
+// Sub2API management snapshot, and a disabled site or account must not be woken up
+// (the attempt used to write last_error='sync_failed' on every one of them).
 func (s *Server) syncAll(w http.ResponseWriter, r *http.Request) {
 	sites, err := s.Store.Sites(r.Context())
 	if err != nil {
@@ -110,12 +145,18 @@ func (s *Server) syncAll(w http.ResponseWriter, r *http.Request) {
 	}
 	refs := []accountRef{}
 	for _, site := range sites {
+		if site.Platform != "sub2api" || !site.Enabled {
+			continue
+		}
 		accounts, listErr := s.Store.Accounts(r.Context(), site.ID)
 		if listErr != nil {
 			s.internal(w, listErr)
 			return
 		}
 		for _, account := range accounts {
+			if !account.Enabled {
+				continue
+			}
 			refs = append(refs, accountRef{ID: account.ID, Name: site.Name + " / " + account.Name})
 		}
 	}

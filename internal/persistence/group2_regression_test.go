@@ -139,8 +139,10 @@ func TestRecoveryVisitIsFullyReservedWhenDailyBudgetExhausted(t *testing.T) {
 	}
 }
 
-// P1-4: evidence produced against endpoint A must not admit endpoint B, and a
-// retry from B must not inherit A's still-valid proof.
+// P1-4: evidence produced against endpoint A must not admit endpoint B. A
+// transient failure on B must not retire A's proof either: the site rotates its
+// endpoints, so one 429 on a sibling endpoint used to drop a healthy model out of
+// the pool until the next pass.
 func TestProbeEvidenceIsBoundToConcreteEndpoint(t *testing.T) {
 	s, _, _, token, _ := modelStore(t)
 	ctx := context.Background()
@@ -162,12 +164,22 @@ func TestProbeEvidenceIsBoundToConcreteEndpoint(t *testing.T) {
 	if ready, e := s.PoolProtocolReady(ctx, token, "m", "chat", snapB.Endpoint); e != nil || ready {
 		t.Fatalf("endpoint B admitted by A's probe: %v %v", ready, e)
 	}
-	// A retry reported against B must not keep A's validity.
+	// A transient retry reported against B keeps A's proof: the failure says
+	// nothing about the endpoint that actually answered.
 	job.ProtocolSnapshot = snapB
 	err = s.CommitPoolProbe(ctx, job, "retry", "upstream_rate_limited", domain.Usage{}, now.Add(time.Minute))
 	require.NoError(t, err)
+	if ready, e := s.PoolProtocolReady(ctx, token, "m", "chat", snapA.Endpoint); e != nil || !ready {
+		t.Fatalf("a transient failure on B retired A's proof: %v %v", ready, e)
+	}
+	if ready, e := s.PoolProtocolReady(ctx, token, "m", "chat", snapB.Endpoint); e != nil || ready {
+		t.Fatalf("endpoint B admitted by a retry: %v %v", ready, e)
+	}
+	// A hard verdict does clear it: that is evidence the capability no longer holds.
+	err = s.CommitPoolProbe(ctx, job, "failed", "upstream_request_rejected", domain.Usage{}, now.Add(2*time.Minute))
+	require.NoError(t, err)
 	if ready, e := s.PoolProtocolReady(ctx, token, "m", "chat", snapA.Endpoint); e != nil || ready {
-		t.Fatalf("endpoint A survived a retry on B: %v %v", ready, e)
+		t.Fatalf("endpoint A survived a hard failure on B: %v %v", ready, e)
 	}
 }
 

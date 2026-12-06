@@ -48,6 +48,25 @@ test('model summaries use the same three words',()=>{
  assert.equal(poolModelState('unknown_model_state').toneLabel,'未验证');
 });
 
+test('subscription and unverified billing modes are blocked, not merely unverified',()=>{
+ // Both codes mean "we know why this key cannot take traffic"; rendering them as
+ // unverified would hide the reason behind a vague "状态待确认".
+ for(const [code,text] of [['subscription_not_supported','订阅 Key 暂不参与'],['billing_mode_unverified','计费类型未核验']]){
+  const state=poolState(code);
+  assert.equal(state.tone,'blocked',`${code} is blocked`);
+  assert.ok(state.label.includes(text),`${code} -> ${state.label}`);
+ }
+ // One cause, one wording: api.ts already ships these two labels.
+ const api=readFileSync(new URL('../src/api.ts',import.meta.url),'utf8');
+ assert.match(api,/subscription_not_supported:'订阅 Key 暂不参与'/);
+ assert.match(api,/billing_mode_unverified:'计费类型未核验'/);
+});
+
+test('a blocked model card never falls back to the probe-required wording',()=>{
+ const card=page('ModelPoolCard.tsx');
+ assert.match(card,/state\.tone==='blocked'\?state\.label:poolState\('probe_required'\)\.label/,'a model blocked by e.g. disabled sites must show its own reason');
+});
+
 test('the three pool pages read the shared taxonomy and keep no private wording',()=>{
  const card=page('ModelPoolCard.tsx');const pool=page('ModelPool.tsx');const routing=page('Routing.tsx');
  for(const [name,text] of [['ModelPoolCard',card],['ModelPool',pool],['Routing',routing]]){

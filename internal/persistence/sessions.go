@@ -84,7 +84,7 @@ func (s *Store) migrateSessions() error {
 	return s.ensureSessionIdentityIndex()
 }
 
-// backfillSessionIdentities learns the upstream owner of a session from the last
+// backfillSessionIdentities learns the upstream owner of an account from the last
 // management snapshot. Rows written before the identity column existed have no
 // upstream user id, which used to disable both the uniqueness guard and the
 // credential-identity check for session-bound accounts. A snapshot that would
@@ -92,10 +92,16 @@ func (s *Store) migrateSessions() error {
 // unbound rather than making startup fail: the next sync of the owning account
 // reports the conflict.
 func (s *Store) backfillSessionIdentities() error {
-	rows, err := s.DB.Query(`SELECT se.account_id,COALESCE(a.site_id,0),json_extract(m.snapshot,'$.profile.id')
- FROM account_sessions se JOIN accounts a ON a.id=se.account_id
- LEFT JOIN account_management m ON m.account_id=se.account_id
- WHERE se.upstream_user_id IS NULL AND m.snapshot<>'' AND json_valid(m.snapshot)`)
+	// The scan starts from the accounts instead of joining account_sessions: a
+	// management-only account has no session row yet, so an inner join kept it out
+	// of both this backfill and the unique index for good. json_type guards the
+	// scan (a string id would fail sql.NullInt64) and keeps a non-integer id from
+	// silently disabling the uniqueness guard.
+	rows, err := s.DB.Query(`SELECT a.id,COALESCE(a.site_id,0),json_extract(m.snapshot,'$.profile.id')
+ FROM accounts a JOIN account_management m ON m.account_id=a.id
+ LEFT JOIN account_sessions se ON se.account_id=a.id
+ WHERE COALESCE(se.upstream_user_id,0)<=0 AND m.snapshot<>'' AND json_valid(m.snapshot)
+   AND json_type(m.snapshot,'$.profile.id')='integer'`)
 	if err != nil {
 		return err
 	}
@@ -128,7 +134,13 @@ func (s *Store) backfillSessionIdentities() error {
 		if bound > 0 {
 			continue
 		}
-		if _, err = s.DB.Exec(`UPDATE account_sessions SET upstream_user_id=? WHERE account_id=? AND upstream_user_id IS NULL`, v.user, v.account); err != nil {
+		// Insert the row for a snapshot-only account and fill the identity of an
+		// existing one in the same statement. The upsert keeps a binding another
+		// writer committed first.
+		if _, err = s.DB.Exec(`INSERT INTO account_sessions(account_id,site_id,upstream_user_id)
+ SELECT a.id,a.site_id,? FROM accounts a WHERE a.id=?
+ ON CONFLICT(account_id) DO UPDATE SET upstream_user_id=excluded.upstream_user_id,site_id=excluded.site_id
+ WHERE account_sessions.upstream_user_id IS NULL OR account_sessions.upstream_user_id<=0`, v.user, v.account); err != nil {
 			return sessionWriteError(err)
 		}
 	}
@@ -371,7 +383,7 @@ func (s *Store) IdentityBoundElsewhere(ctx context.Context, siteID, userID, acco
 	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM accounts a
  WHERE a.site_id=? AND a.id<>? AND (
    EXISTS(SELECT 1 FROM account_sessions se WHERE se.account_id=a.id AND se.upstream_user_id=?)
-   OR EXISTS(SELECT 1 FROM account_management m WHERE m.account_id=a.id AND m.snapshot<>'' AND json_valid(m.snapshot) AND json_extract(m.snapshot,'$.profile.id')=?)
+   OR EXISTS(SELECT 1 FROM account_management m WHERE m.account_id=a.id AND m.snapshot<>'' AND json_valid(m.snapshot) AND json_type(m.snapshot,'$.profile.id')='integer' AND json_extract(m.snapshot,'$.profile.id')=?)
  )`, siteID, accountID, userID, userID).Scan(&bound)
 	return bound > 0, err
 }

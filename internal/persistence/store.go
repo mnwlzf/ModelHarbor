@@ -60,7 +60,7 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateAccountEpoch, s.migrateIncrementalBilling, s.migrateConsumption, s.migrateRouteLifecycle, s.migrateModelPool, s.migrateProbeEvents, func() error { return s.EnableDefaultProbing(context.Background()) }, s.migrateContinuation, s.migrateIdentitySequences, s.migrateProtocolRuntime} {
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateManagement, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateAccountEpoch, s.migrateIncrementalBilling, s.migrateConsumption, s.migrateRouteLifecycle, s.migrateModelPool, s.migrateProbeEvents, func() error { return s.EnableDefaultProbing(context.Background()) }, s.migrateContinuation, s.migrateIdentitySequences, s.migrateProtocolRuntime, s.migrateProtocolEvidenceBackoff} {
 		if err = migrate(); err != nil {
 			db.Close()
 			return nil, err
@@ -441,6 +441,22 @@ func (s *Store) Accounts(ctx context.Context, siteID int64) ([]domain.Account, e
 }
 
 func (s *Store) CreateAccount(ctx context.Context, v domain.Account, accessToken string) (int64, error) {
+	return s.createAccount(ctx, v, accessToken, 0)
+}
+
+// CreateAccountWithIdentity creates the account and binds the verified upstream
+// user in one transaction.
+//
+// The uniqueness check, the accounts insert and the account_sessions row must
+// share one lock and one transaction: checking first and binding afterwards let
+// two concurrent requests bind the same upstream user to two local accounts,
+// which forks concurrency, cooldowns and billing for one credential. A conflict
+// rolls the whole insert back and reports ErrSessionAccountDuplicate.
+func (s *Store) CreateAccountWithIdentity(ctx context.Context, v domain.Account, accessToken string, upstreamUserID int64) (int64, error) {
+	return s.createAccount(ctx, v, accessToken, upstreamUserID)
+}
+
+func (s *Store) createAccount(ctx context.Context, v domain.Account, accessToken string, upstreamUserID int64) (int64, error) {
 	unlock, err := s.LockAccount(ctx, -v.SiteID)
 	if err != nil {
 		return 0, err
@@ -465,6 +481,14 @@ func (s *Store) CreateAccount(ctx context.Context, v domain.Account, accessToken
 		}
 		if _, err = tx.ExecContext(ctx, `UPDATE accounts SET credential=? WHERE id=?`, encrypted, id); err != nil {
 			return 0, err
+		}
+	}
+	if upstreamUserID > 0 {
+		if err = ensureUniqueBinding(ctx, tx, id, upstreamUserID); err != nil {
+			return 0, err
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT INTO account_sessions(account_id,site_id,upstream_user_id) SELECT a.id,a.site_id,? FROM accounts a WHERE a.id=? ON CONFLICT(account_id) DO UPDATE SET upstream_user_id=excluded.upstream_user_id,site_id=excluded.site_id`, upstreamUserID, id); err != nil {
+			return 0, sessionWriteError(err)
 		}
 	}
 	return id, tx.Commit()

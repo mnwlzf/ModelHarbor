@@ -98,7 +98,7 @@ func (s *Server) managementCredential(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_credential", "请填写有效的账号管理凭证")
 		return
 	}
-	rotation, err := s.ensureCredentialIdentity(r.Context(), id, in.AccessToken)
+	rotation, verified, err := s.ensureCredentialIdentity(r.Context(), id, in.AccessToken)
 	if err != nil {
 		switch {
 		case errors.Is(err, persistence.ErrManagementIdentity):
@@ -114,7 +114,10 @@ func (s *Server) managementCredential(w http.ResponseWriter, r *http.Request) {
 	}
 	switch rotation {
 	case rotationRenew:
-		err = s.Store.RenewAccountCredential(r.Context(), id, "", in.AccessToken)
+		// The verified credential is the CAS baseline: a rotation that happened
+		// after the upstream check must surface as a conflict, not be overwritten.
+		// A pasted credential carries no expiry, so the stale one is cleared.
+		err = s.Store.RenewAccountCredential(r.Context(), id, "", in.AccessToken, verified, nil)
 	case rotationUnproven:
 		// Not proven to be the same upstream user: only an account with nothing
 		// to inherit may apply it.
@@ -130,6 +133,12 @@ func (s *Server) managementCredential(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, persistence.ErrAccountHasKeys) {
 		problem(w, http.StatusConflict, "account_has_keys", "账号下已有调用 Key，不能直接更换上游身份；请用原身份凭证续期，或先删除该账号下的调用 Key")
+		return
+	}
+	if errors.Is(err, persistence.ErrManagementChanged) {
+		// The upstream verification and the write are not one transaction: another
+		// writer replaced the credential in between, so nothing was written.
+		problem(w, http.StatusConflict, "management_credential_changed", "管理凭证在验证期间已被更新，请重新提交")
 		return
 	}
 	if err != nil {

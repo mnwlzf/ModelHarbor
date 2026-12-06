@@ -177,6 +177,10 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 	createdGroups := map[int64]bool{}
 	skippedSeen := map[int64]bool{}
 	failedSeen := map[int64]bool{}
+	// A group whose creation failed in the first round is never retried: the retry
+	// exists to replace a 401-rejected credential, and repeating a creation whose
+	// outcome is unknown can create the same key twice upstream.
+	failedGroups := map[int64]bool{}
 	if s.Auth == nil {
 		s.Auth = managementauth.New(s.Store)
 	}
@@ -192,6 +196,11 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 				}
 				continue
 			}
+			if failedGroups[group.ID] {
+				// The first round already reported this group and the upstream may
+				// have created the key before the error: retrying could duplicate it.
+				continue
+			}
 			name := group.Name
 			if in.NamePrefix != "" {
 				name = in.NamePrefix + "-" + group.Name
@@ -201,6 +210,7 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 				if errors.Is(createErr, platform.ErrManagementUnauthorized) {
 					return createErr
 				}
+				failedGroups[group.ID] = true
 				if !failedSeen[group.ID] {
 					failedSeen[group.ID] = true
 					result.Failed = append(result.Failed, map[string]any{"groupName": group.Name, "reason": createErr.Error()})

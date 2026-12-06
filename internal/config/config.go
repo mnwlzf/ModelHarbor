@@ -15,6 +15,12 @@ type Config struct {
 	AdminToken  string
 	NapCatURL   string
 	NapCatToken string
+	// DisableWorkers stops every background loop (credential refresh, pool
+	// probing, management sync, billing reconciliation). An acceptance copy of
+	// the live database must never run them: a second instance would rotate the
+	// one-time refresh token the live instance still owns and would spend real
+	// probe quota against the providers.
+	DisableWorkers bool
 	// Probe history retention (docs/probe-flow-contract.md §3.4).
 	ProbeEventRetentionHours    int64
 	ProbeDecisionRetentionHours int64
@@ -29,10 +35,13 @@ func Load() (Config, error) {
 		NapCatURL:   os.Getenv("MODELHARBOR_NAPCAT_URL"),
 		NapCatToken: os.Getenv("MODELHARBOR_NAPCAT_TOKEN"),
 	}
+	var err error
+	if c.DisableWorkers, err = boolean("MODELHARBOR_DISABLE_WORKERS"); err != nil {
+		return c, err
+	}
 	if _, _, err := net.SplitHostPort(c.Address); err != nil {
 		return c, fmt.Errorf("MODELHARBOR_ADDRESS must be host:port: %w", err)
 	}
-	var err error
 	c.DataDir, err = filepath.Abs(c.DataDir)
 	if err != nil {
 		return c, err
@@ -60,6 +69,19 @@ func value(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+// boolean reads an opt-in switch. Only an explicit true turns it on, and an
+// unrecognised value fails the start: a typo must not silently disable a safety
+// switch the operator believes is set.
+func boolean(key string) (bool, error) {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "", "0", "false", "no", "off":
+		return false, nil
+	case "1", "true", "yes", "on":
+		return true, nil
+	}
+	return false, fmt.Errorf("%s must be a boolean (1/true/yes/on or 0/false/no/off)", key)
 }
 
 // count reads a positive integer setting and rejects anything else, so a typo

@@ -271,8 +271,11 @@ func (s *Store) SetRouteGatewaySettings(ctx context.Context, id int64, v domain.
 		return err
 	}
 	// Only live channels may be edited. Retired entries are preserved below so a
-	// save from a page that cannot see them does not erase their settings.
-	incomingLive := 0
+	// save from a page that cannot see them does not erase their settings, and a
+	// payload that still carries one must not replace that preserved copy: that was
+	// how a page could rewrite a channel which is no longer routable.
+	incoming := make([]domain.ChannelGatewaySettings, 0, len(v.Channels))
+	seen := map[int64]bool{}
 	for _, c := range v.Channels {
 		if retired[c.ChannelID] {
 			continue
@@ -280,6 +283,13 @@ func (s *Store) SetRouteGatewaySettings(ctx context.Context, id int64, v domain.
 		if !live[c.ChannelID] {
 			return ErrRouteConflict
 		}
+		if seen[c.ChannelID] {
+			// One settings entry per channel. A duplicate used to pass whenever the
+			// payload also omitted another live channel, and the saved list then held
+			// the same channel twice with the other one missing.
+			return ErrRouteConflict
+		}
+		seen[c.ChannelID] = true
 		var auto bool
 		if err = tx.QueryRowContext(ctx, `SELECT auto_managed FROM route_channels WHERE id=?`, c.ChannelID).Scan(&auto); err != nil {
 			return err
@@ -304,11 +314,12 @@ func (s *Store) SetRouteGatewaySettings(ctx context.Context, id int64, v domain.
 				return ErrPoolManaged
 			}
 		}
-		incomingLive++
+		incoming = append(incoming, c)
 	}
-	if incomingLive != len(live) {
+	if len(seen) != len(live) {
 		return ErrRouteConflict
 	}
+	v.Channels = incoming
 	// Merge preserved retired channel settings back into the saved list.
 	var stored domain.RouteGatewaySettings
 	var storedRaw string
@@ -433,16 +444,19 @@ func (s *Store) ReserveAttempt(ctx context.Context, requestID string, amount int
 	if err = checkPolicy(p); err != nil {
 		return err
 	}
-	if amount > old {
-		if p.BudgetMicro != nil {
-			var used int64
-			if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", keyID).Scan(&used); err != nil {
-				return err
-			}
-			if used >= *p.BudgetMicro || amount-old > *p.BudgetMicro-used {
-				return ErrBudget
-			}
+	// The budget is re-checked even when the reservation does not grow: a
+	// zero-priced candidate reserves nothing, so gating on `amount > old` let it
+	// through after the budget had been consumed by concurrent requests.
+	if p.BudgetMicro != nil {
+		var used int64
+		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", keyID).Scan(&used); err != nil {
+			return err
 		}
+		if used >= *p.BudgetMicro || amount-old > *p.BudgetMicro-used {
+			return ErrBudget
+		}
+	}
+	if amount > old {
 		if _, err = tx.ExecContext(ctx, "UPDATE proxy_requests SET reserved_micro=? WHERE id=?", amount, requestID); err != nil {
 			return err
 		}
@@ -476,9 +490,9 @@ func (s *Store) AdjustRequestReserve(ctx context.Context, requestID string, delt
 // checkAttemptEligible re-validates the candidate inside the attempt transaction.
 // Everything the planner checked outside a transaction can change in between.
 func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt, now time.Time) error {
-	var disabled, retired, routeEnabled int
+	var disabled, retired, routeEnabled, autoManaged int
 	var deleted string
-	err := tx.QueryRowContext(ctx, `SELECT rc.disabled,rc.retired,r.enabled,r.deleted_at FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.id=?`, a.ChannelID).Scan(&disabled, &retired, &routeEnabled, &deleted)
+	err := tx.QueryRowContext(ctx, `SELECT rc.disabled,rc.retired,r.enabled,r.deleted_at,rc.auto_managed FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE rc.id=?`, a.ChannelID).Scan(&disabled, &retired, &routeEnabled, &deleted, &autoManaged)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrAttemptStale
 	}
@@ -535,7 +549,7 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 	// Capability evidence can change between planning and the durable attempt
 	// (a probe revokes it, the credential or endpoint rotates). Re-check it in
 	// the same transaction that records the attempt.
-	ready, err := modelProtocolReadyTx(ctx, tx, a.TokenID, a.UpstreamModel, a.Protocol, a.UpstreamProtocol, now)
+	ready, err := modelProtocolReadyTx(ctx, tx, a.TokenID, a.UpstreamModel, a.Protocol, a.UpstreamProtocol, now, autoManaged != 0)
 	if err != nil {
 		return err
 	}
@@ -563,6 +577,25 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 				return err
 			}
 			if evidence.Status != "passed" {
+				return ErrAttemptStale
+			}
+		}
+	}
+	// The planner blocks a soft dimension (media, hosted search) that this exact
+	// chain rejected within the last day. That evidence can also be written between
+	// planning and this record, so the re-check applies the same rule instead of
+	// skipping soft dimensions entirely.
+	if soft := attemptSoftCapabilities(a); len(soft) > 0 {
+		snapshot, err := protocolSnapshot(ctx, tx, a.TokenID)
+		if err != nil {
+			return err
+		}
+		for _, feature := range soft {
+			evidence, err := protocolEvidence(ctx, tx, a.TokenID, a.UpstreamModel, a.Protocol, a.UpstreamProtocol, feature, snapshot, now)
+			if err != nil {
+				return err
+			}
+			if evidence.Status == "failed" && softFailureFresh(evidence.TestedAt, now) {
 				return ErrAttemptStale
 			}
 		}
@@ -614,6 +647,37 @@ func attemptCapabilities(a domain.ProxyAttempt) []string {
 	return out
 }
 
+// SoftCapabilityWindow is how long a rejected soft capability (media, hosted
+// search) keeps one chain out of rotation. The planner and the durable attempt
+// re-check must use the same window, so it lives here.
+const SoftCapabilityWindow = 24 * time.Hour
+
+// attemptSoftCapabilities returns the soft dimensions the decision required. They
+// are never gated on missing evidence, because the prober deliberately sends text
+// only; they are gated on a fresh rejection.
+func attemptSoftCapabilities(a domain.ProxyAttempt) []string {
+	out := []string{}
+	for _, feature := range a.Decision.RequiredCapabilities {
+		if feature == "multimodal" || feature == "web_search" {
+			out = append(out, feature)
+		}
+	}
+	return out
+}
+
+// softFailureFresh reports whether a failed soft verdict is recent enough to keep
+// blocking. An unparsable timestamp blocks, so a corrupt row fails closed.
+func softFailureFresh(testedAt string, now time.Time) bool {
+	if testedAt == "" {
+		return true
+	}
+	at, err := time.Parse(time.RFC3339, testedAt)
+	if err != nil {
+		return true
+	}
+	return now.Sub(at) < SoftCapabilityWindow
+}
+
 // poolProtocolReadyTx is PoolProtocolReady evaluated inside an open transaction.
 // It accepts every endpoint hash the site currently exposes: a site with custom
 // apiEndpoints probes those URLs, so matching only the primary base URL made every
@@ -629,7 +693,12 @@ func poolProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, pr
 
 // modelProtocolReadyTx mirrors ModelProtocolReady (pool membership for native
 // paths, then basic protocol evidence) without leaving the attempt transaction.
-func modelProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, client, upstream string, now time.Time) (bool, error) {
+//
+// An auto-managed channel is owned by the pool, so it must satisfy pool membership
+// here exactly as the planner required it: falling through to basic protocol
+// evidence let a key whose probe was just reset (or failed) still pass on evidence
+// the reset had invalidated.
+func modelProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, client, upstream string, now time.Time, autoManaged bool) (bool, error) {
 	if client == "" || upstream == "" || model == "" {
 		return false, nil
 	}
@@ -637,14 +706,17 @@ func modelProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, c
 	if err != nil {
 		return false, err
 	}
-	if client == upstream {
+	if client == upstream || autoManaged {
 		endpoints, hashErr := protocolEndpointHashes(ctx, tx, token)
 		if hashErr != nil {
 			return false, hashErr
 		}
-		ready, err := poolProtocolReadyTx(ctx, tx, token, model, upstream, endpoints, now)
-		if err != nil || ready {
-			return ready, err
+		ready, readyErr := poolProtocolReadyTx(ctx, tx, token, model, upstream, endpoints, now)
+		if readyErr != nil || ready {
+			return ready, readyErr
+		}
+		if autoManaged {
+			return false, nil
 		}
 	}
 	evidence, err := protocolEvidence(ctx, tx, token, model, client, upstream, "basic", snapshot, now)
@@ -690,7 +762,10 @@ func (s *Store) RecordAttemptStart(ctx context.Context, request domain.ProxyRequ
 	if amount < old {
 		return fmt.Errorf("reservation cannot decrease during execution")
 	}
-	if amount > old && p.BudgetMicro != nil {
+	// Same rule as ReserveAttempt: a zero-priced attempt still needs the budget to
+	// be unexhausted, otherwise concurrent requests can spend it between planning
+	// and this record and the attempt proceeds with no headroom at all.
+	if p.BudgetMicro != nil {
 		var used int64
 		if err = tx.QueryRowContext(ctx, "SELECT COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests WHERE key_id=?", keyID).Scan(&used); err != nil {
 			return err

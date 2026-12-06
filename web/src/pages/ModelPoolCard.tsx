@@ -27,11 +27,13 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
   const firstHolder=holders[0]?.tokenId;
   const recordLink=probeFlowLink({tab:'timeline',tokenId:firstHolder,model:model.name});
   const failedLink=probeFlowLink({tab:'timeline',tokenId:firstHolder,model:model.name,status:'failed'});
+ // 没有 ready 协议时的空位文案跟 model.state 走：受阻模型（如来源站点全部停用）
+ // 必须写受阻原因，否则会退化成"未验证（尚无有效探测证据）"掩盖真实原因。
  return <article className={`model-pool-tile state-${model.state}`} style={{display:'block'}}>
   <button type="button" className="model-pool-tile-toggle" onClick={onToggle} aria-haspopup="dialog" aria-label={model.name+'，查看模型详情'} id={id+'-heading'}>
    <span className="model-pool-tile-top"><span className="model-pool-glyph"><BranchesOutlined/></span><span className="model-pool-title"><strong>{model.name}</strong><span>{model.routeId?`入口 #${model.routeId} · v${model.routeVersion}`:'通过探测后自动生成入口'}</span></span><Tag className="model-pool-state" color={state.color} title={state.detail}>{state.toneLabel}</Tag><span className="model-pool-expand-icon"><RightOutlined/></span></span>
    <span className="model-pool-tile-status"><span className="model-pool-ready"><strong>{model.readySources}</strong><em>/ {holderCount}</em><span>Key 可用</span></span><span className="model-pool-ready-note">{holderCount?'（仅统计目录含此模型的 Key）':'（没有 Key 目录含此模型）'}</span><span className="model-pool-meter"><i style={{width:readyPercent+'%'}}/></span></span>
-   <span className="model-pool-protocols"><span className="model-pool-row-label">协议</span>{protocols.length?protocols.map(p=><Tag key={p} color="blue">{protocolName(p)} · 基础对话</Tag>):<span className="model-pool-empty">{poolState('probe_required').label}</span>}</span>
+   <span className="model-pool-protocols"><span className="model-pool-row-label">协议</span>{protocols.length?protocols.map(p=><Tag key={p} color="blue">{protocolName(p)} · 基础对话</Tag>):<span className="model-pool-empty">{state.tone==='blocked'?state.label:poolState('probe_required').label}</span>}</span>
    <span className="model-pool-tile-meta"><span><span>来源站点</span><strong title={sites.join('、')}>{sites.join('、')||'—'}</strong></span><span><span>调度策略</span><strong>{strategies.find(s=>s.value===model.strategy)?.label||'待生成'}</strong></span></span>
    <span className="model-pool-tile-bottom"><span>{last?'最近探测 '+stamp(last):'尚未探测'}</span><span>查看详情 <RightOutlined/></span></span>
   </button>

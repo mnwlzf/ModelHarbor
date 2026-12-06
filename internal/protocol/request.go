@@ -152,8 +152,16 @@ func detectSoftRequirements(p string, o Obj, r *Requirements) {
 		r.WebSearch = true
 	}
 	for _, value := range list(o["tools"]) {
-		switch str(object(value)["type"]) {
-		case "web_search", "web_search_preview":
+		tool := object(value)
+		// Every provider-executed tool type counts, not just the two Chat spellings:
+		// the soft dimension exists so real traffic can prove or refute the path, and
+		// a code_execution or url_context request was invisible to it.
+		if IsServerToolType(str(tool["type"])) {
+			r.WebSearch = true
+			continue
+		}
+		// Gemini declares its hosted tools as sibling keys of functionDeclarations.
+		if len(GeminiPaidToolKeys(tool)) > 0 {
 			r.WebSearch = true
 		}
 	}

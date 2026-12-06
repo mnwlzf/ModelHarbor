@@ -58,7 +58,7 @@ export default function DownstreamKeys(){
  <Form.Item label="调度策略" name="strategy"><Select options={[{value:'',label:'跟随路由'},...strategies]}/></Form.Item>
  <div className="form-two"><Form.Item label="实际倍率下限" name="minRate"><InputNumber min={0} max={100000}/></Form.Item><Form.Item label="实际倍率上限" name="maxRate"><InputNumber min={0} max={100000}/></Form.Item></div>
  <div className="form-two"><Form.Item label="每分钟请求上限（RPM）" name="maxRpm" extra="0 表示无限制" rules={[{required:true}]}><InputNumber min={0} max={100000} precision={0}/></Form.Item><Form.Item label="最大并发" name="maxInflight" extra="0 表示无限制" rules={[{required:true}]}><InputNumber min={0} max={1000} precision={0}/></Form.Item></div>
- <div className="form-two"><Form.Item label="终身消费额度（记账单位）" name="budget" extra="预算 0 表示拒绝任何消费，不是不限；留空才是不限"><InputNumber min={0} max={1000000000} precision={6} placeholder="留空不限"/></Form.Item><Form.Item label="单请求费用上限（含尝试）" name="requestBudget"><InputNumber min={0} max={1000000000} precision={6} placeholder="留空不限"/></Form.Item></div>
+ <div className="form-two"><Form.Item label="终身消费额度（记账单位）" name="budget" extra="预算 0 表示拒绝任何消费，不是不限；留空才是不限"><InputNumber min={0} max={1000000000} precision={6} placeholder="留空不限"/></Form.Item><Form.Item label="单请求费用上限（含尝试）" name="requestBudget" extra="填 0 会让每个请求都超限被拒；留空才是不限"><InputNumber min={0} max={1000000000} precision={6} placeholder="留空不限"/></Form.Item></div>
  <Form.Item label="到期时间（含时区，选填）" name="expiresAt"><Input placeholder="2027-01-01T00:00:00+08:00"/></Form.Item>
  <Alert type="warning" title="费用未知时保留预占" description="启用额度限制后，候选必须配置有效最终价格；首版支持文本和函数工具，不支持图片、音频、文件及内建付费工具。未知结果保留预占，需后续对账。"/>
  <Button block type="primary" htmlType="submit" loading={create.isPending} style={{marginTop:20}}>签发并显示一次密钥</Button></Form></Drawer>

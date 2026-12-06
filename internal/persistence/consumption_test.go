@@ -250,6 +250,128 @@ func TestConsumptionFreshnessReportsCollectionState(t *testing.T) {
 	require.NotEqualValues(t, "", f.LastCollectionAt, "collection heartbeat missing")
 }
 
+// A deleted account must not turn the ledger into "账号 #id": the attempt snapshot
+// still carries the site and account names that produced the row, and every group
+// keeps the site it belongs to.
+func TestConsumptionNamesFallBackToAttemptSnapshot(t *testing.T) {
+	s, site, account, token, key := consumptionStore(t)
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	base := consumptionSeed{sequence: 1, model: "gpt", day: "2026-12-03", status: "matched",
+		matchedAt: now.Unix(), billing: domain.UpstreamBilling{Status: "matched", ActualCostUSD: money("0.5")},
+		keyID: key, tokenID: token, accountID: account, siteID: site}
+	first := base
+	first.requestID = "r1"
+	seedConsumption(t, s, first)
+	second := base
+	second.requestID = "r2"
+	seedConsumption(t, s, second)
+	// Both accounts and their keys were deleted inside the reconciliation window.
+	_, err := s.DB.Exec(`UPDATE billing_pending SET account_id=9999 WHERE request_id IN ('r1','r2')`)
+	require.NoError(t, err)
+	_, err = s.DB.Exec(`UPDATE proxy_attempts SET token_id=9999,data=? WHERE request_id='r1'`, `{"siteName":"站点快照","accountName":"账号快照"}`)
+	require.NoError(t, err)
+	_, err = s.DB.Exec(`UPDATE proxy_attempts SET token_id=9998,data=? WHERE request_id='r2'`, `{"siteName":"站点快照"}`)
+	require.NoError(t, err)
+
+	report, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-12-03", End: "2026-12-04"}, now)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, len(report.Accounts), "accounts=%+v", report.Accounts)
+	require.Equal(t, "账号快照", report.Accounts[0].Name, "deleted account name not recovered: %+v", report.Accounts[0])
+	require.EqualValues(t, site, report.Accounts[0].SiteID, "account group lost its site: %+v", report.Accounts[0])
+	require.EqualValues(t, site, report.Tokens[0].SiteID, "token group lost its site: %+v", report.Tokens[0])
+	require.EqualValues(t, site, report.Keys[0].SiteID, "key group lost its site: %+v", report.Keys[0])
+	byToken := map[int64]domain.ConsumptionGroup{}
+	for _, item := range report.Tokens {
+		byToken[item.TokenID] = item
+	}
+	require.Equal(t, "sub / 账号快照", byToken[9999].Detail, "%+v", byToken[9999])
+	// Only the site is known for the second row: a dangling "站点 / " is a non-empty
+	// string the page cannot filter out, so the missing half is dropped instead.
+	require.Equal(t, "sub", byToken[9998].Detail, "dangling separator kept: %q", byToken[9998].Detail)
+}
+
+// A negative provider amount is not a real bill. Treating it as a value silently
+// reduced the window total, so every numeric source reports it as missing.
+func TestConsumptionNegativeAmountIsUnknown(t *testing.T) {
+	s, site, account, token, key := consumptionStore(t)
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	base := consumptionSeed{sequence: 1, model: "gpt", day: "2026-12-03", status: "matched",
+		matchedAt: now.Unix(), keyID: key, tokenID: token, accountID: account, siteID: site}
+	for _, tc := range []struct{ request, billing string }{
+		{"r1", `{"status":"matched","actualCostUsd":"-0.5"}`},
+		{"r2", `{"status":"matched","actualCostUsd":-2}`},
+		{"r3", `{"status":"matched","actualCostUsd":1.25}`},
+	} {
+		seed := base
+		seed.requestID = tc.request
+		seed.billing = domain.UpstreamBilling{Status: "matched"}
+		seedConsumption(t, s, seed)
+		_, err := s.DB.Exec(`UPDATE billing_pending SET billing=? WHERE request_id=?`, tc.billing, tc.request)
+		require.NoError(t, err)
+	}
+	report, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-12-03", End: "2026-12-04"}, now)
+	require.NoError(t, err)
+	require.NotNil(t, report.Totals.ActualUSD)
+	require.Equal(t, "1.25", *report.Totals.ActualUSD, "negative amount summed: %+v", report.Totals)
+	require.EqualValues(t, 1, report.Totals.Matched, "%+v", report.Totals)
+	require.EqualValues(t, 2, report.Totals.Unknown, "negative amounts not reported as unknown: %+v", report.Totals)
+}
+
+// "Has an amount" is not "is settled": a pending or expired row that still carries
+// a provisional amount must not be counted as a confirmed charge, while a
+// quota-derived estimate stays counted and flagged so the page can label it.
+func TestConsumptionBillableRequiresMatchedStatus(t *testing.T) {
+	s, site, account, token, key := consumptionStore(t)
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	base := consumptionSeed{sequence: 1, model: "gpt", day: "2026-12-03", matchedAt: now.Unix(),
+		keyID: key, tokenID: token, accountID: account, siteID: site}
+	pending := base
+	pending.requestID, pending.status = "r1", "pending"
+	pending.billing = domain.UpstreamBilling{Status: "pending", ActualCostUSD: money("1.5")}
+	seedConsumption(t, s, pending)
+	expired := base
+	expired.requestID, expired.status = "r2", "expired"
+	expired.billing = domain.UpstreamBilling{Status: "expired", ActualCostUSD: money("2")}
+	seedConsumption(t, s, expired)
+	rejected := base
+	rejected.requestID, rejected.status = "r3", "not_applicable"
+	rejected.billing = domain.UpstreamBilling{Status: "not_applicable", ActualCostUSD: money("0"), CostSource: "explicit_rejection"}
+	seedConsumption(t, s, rejected)
+	derived := base
+	derived.requestID, derived.status = "r4", "matched"
+	derived.billing = domain.UpstreamBilling{Status: "matched", ActualCostUSD: money("0.25"), QuotaUnits: count(3), CostSource: "quota_derived"}
+	seedConsumption(t, s, derived)
+
+	report, err := s.ConsumptionReport(context.Background(), ConsumptionFilter{Start: "2026-12-03", End: "2026-12-04"}, now)
+	require.NoError(t, err)
+	require.NotNil(t, report.Totals.ActualUSD)
+	require.Equal(t, "0.25", *report.Totals.ActualUSD, "unsettled amounts counted: %+v", report.Totals)
+	require.EqualValues(t, 1, report.Totals.Matched, "%+v", report.Totals)
+	require.EqualValues(t, 1, report.Totals.QuotaDerived, "quota-derived estimate lost: %+v", report.Totals)
+	require.EqualValues(t, 1, report.Totals.Pending, "%+v", report.Totals)
+	require.EqualValues(t, 1, report.Totals.Unknown, "expired row counted as settled: %+v", report.Totals)
+	require.EqualValues(t, 1, report.Totals.NotApplicable, "%+v", report.Totals)
+}
+
+// The window is inclusive and bounded by the same number that validates it: the
+// oldest answerable day must not be clamped into the window by one check and then
+// rejected by the next.
+func TestConsumptionWindowAcceptsOldestDay(t *testing.T) {
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	// 31 days including both ends is exactly the documented window.
+	f, _, err := ConsumptionFilter{Start: "2026-11-04", End: "2026-12-04"}.Normalize(now)
+	require.NoError(t, err)
+	require.Equal(t, "2026-11-04", f.Start)
+	// One day of client skew below the oldest answerable day is clamped, not rejected.
+	f, _, err = ConsumptionFilter{Start: "2026-11-03", End: "2026-12-04"}.Normalize(now)
+	require.NoError(t, err, "oldest day rejected after being clamped: %v", err)
+	require.Equal(t, "2026-11-04", f.Start)
+	require.Equal(t, "2026-12-04", f.End)
+	// Two days below it is genuinely outside the ledger window.
+	_, _, err = ConsumptionFilter{Start: "2026-11-02", End: "2026-12-04"}.Normalize(now)
+	require.Error(t, err)
+}
+
 func TestConsumptionWindowValidation(t *testing.T) {
 	s, _, _, _, _ := consumptionStore(t)
 	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
@@ -296,4 +418,9 @@ func TestConsumptionMigrationBackfillsMatchedTime(t *testing.T) {
 	if err := s.DB.QueryRow(`SELECT matched_at FROM billing_pending WHERE request_id='r1'`).Scan(&again); err != nil || again != matched {
 		t.Fatalf("matched_at changed: %d %v", again, err)
 	}
+	// The freshness probe and the backfill filter by status alone; the day- and
+	// scope-leading indexes cannot serve them.
+	var indexes int
+	require.NoError(t, s.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('billing_pending_status_idx','billing_pending_matched_idx')`).Scan(&indexes))
+	require.EqualValues(t, 2, indexes, "status-leading indexes missing: %d", indexes)
 }

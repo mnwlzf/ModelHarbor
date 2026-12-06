@@ -198,7 +198,7 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		remaining = *p.BudgetMicro - used
 	}
 	if request != nil {
-		d.RequiredCapabilities = requestFeatures(request.Requirements)
+		d.RequiredCapabilities = requestFeatures(request.Requirements, request.Continuation)
 	}
 	settings := map[int64]domain.ChannelGatewaySettings{}
 	for _, v := range cfg.Channels {

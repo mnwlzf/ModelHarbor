@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -39,4 +40,34 @@ func containsCode(body []byte, code string) bool {
 		return false
 	}
 	return envelope.Error.Code == code
+}
+
+// A credential the upstream explicitly rejects must not be stored: the account
+// used to be created with 201 and the failed identity binding was only logged,
+// leaving an account whose management credential can never work.
+func TestAccountCreationRejectsUpstreamRejectedCredential(t *testing.T) {
+	upstream := identityUpstream(t)
+	defer upstream.Close()
+	h := testHandler(t)
+	body, _ := json.Marshal(map[string]string{"name": "site", "platform": "sub2api", "baseUrl": upstream.URL})
+	require.EqualValues(t, http.StatusCreated, post(h, "/api/v1/admin/sites", string(body)).Code)
+
+	w := post(h, "/api/v1/admin/sites/1/accounts", `{"name":"rejected","accessToken":"rejected-secret"}`)
+	require.EqualValues(t, http.StatusBadRequest, w.Code, "rejected credential accepted: %d %s", w.Code, w.Body.String())
+	require.True(t, containsCode(w.Body.Bytes(), "invalid_management_credential"), "body=%s", w.Body.String())
+	if w := request(h, http.MethodGet, "/api/v1/admin/sites/1/accounts", "", true); w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"rejected"`) {
+		t.Fatalf("rejected account was created: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// An unreachable upstream is not a rejected credential: the operator may still
+// create the account now and verify it once the site answers again.
+func TestAccountCreationAllowsUnreachableUpstream(t *testing.T) {
+	upstream := identityUpstream(t)
+	defer upstream.Close()
+	h := testHandler(t)
+	body, _ := json.Marshal(map[string]string{"name": "site", "platform": "sub2api", "baseUrl": upstream.URL})
+	require.EqualValues(t, http.StatusCreated, post(h, "/api/v1/admin/sites", string(body)).Code)
+	w := post(h, "/api/v1/admin/sites/1/accounts", `{"name":"offline","accessToken":"unreachable-secret"}`)
+	require.EqualValues(t, http.StatusCreated, w.Code, "unreachable upstream blocked creation: %d %s", w.Code, w.Body.String())
 }

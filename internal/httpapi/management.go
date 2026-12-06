@@ -60,9 +60,14 @@ func (s *Server) SyncManagement(ctx context.Context, id int64) (resultErr error)
 		return s.Store.SaveManagementSnapshot(ctx, id, snapshot, credential)
 	})
 	if err != nil {
-		failureCtx, failureCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer failureCancel()
-		_ = s.Store.RecordManagementFailure(failureCtx, id, "sync_failed")
+		// "Not supported" and "disabled" are states, not failures: recording them
+		// painted every New API and every disabled account with a permanent
+		// last_error='sync_failed' after one "sync all".
+		if !errors.Is(err, managementauth.ErrUnsupported) && !errors.Is(err, managementauth.ErrDisabled) {
+			failureCtx, failureCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer failureCancel()
+			_ = s.Store.RecordManagementFailure(failureCtx, id, "sync_failed")
+		}
 	}
 	return err
 }
@@ -270,7 +275,7 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, "invalid_account", "名称或管理凭证无效")
 			return
 		}
-		rotation, err := s.ensureCredentialIdentity(r.Context(), id, credential)
+		rotation, verified, err := s.ensureCredentialIdentity(r.Context(), id, credential)
 		if err != nil {
 			if errors.Is(err, persistence.ErrManagementIdentity) {
 				problem(w, http.StatusConflict, "management_identity_mismatch", "新凭证属于另一个上游用户，请先删除该账号下已有的调用 Key 或改用原账号凭证")
@@ -286,8 +291,10 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 		switch rotation {
 		case rotationRenew:
 			// Verified same upstream user: a renewed credential keeps the
-			// snapshot, sessions, upstream ids and billing metadata intact.
-			if err = s.Store.RenewAccountCredential(r.Context(), id, in.Name, credential); err != nil {
+			// snapshot, sessions, upstream ids and billing metadata intact. The
+			// verified credential is the CAS baseline, so a rotation that raced
+			// this check is reported as a conflict instead of being overwritten.
+			if err = s.Store.RenewAccountCredential(r.Context(), id, in.Name, credential, verified, nil); err != nil {
 				s.accountEditError(w, err)
 				return
 			}
@@ -335,6 +342,11 @@ func (s *Server) accountEditError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, persistence.ErrAccountHasKeys):
 		problem(w, http.StatusConflict, "account_has_keys", "账号下已有调用 Key，不能直接更换上游身份；请用原身份凭证续期，或先删除该账号下的调用 Key")
+	case errors.Is(err, persistence.ErrManagementChanged):
+		// Verification and write are separated by the account lock: a credential
+		// replaced in between is a conflict for the operator to retry, not a
+		// server fault.
+		s.managementError(w, err)
 	case errors.Is(err, sql.ErrNoRows):
 		s.managementError(w, err)
 	default:

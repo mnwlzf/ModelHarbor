@@ -3,6 +3,8 @@ package gateway
 import (
 	"encoding/json"
 	"testing"
+
+	"modelharbor/internal/domain"
 )
 
 // scanGoldenCase pins the two request scanners to observable behaviour instead
@@ -105,7 +107,7 @@ func scanGoldenCases() []scanGoldenCase {
 func TestScanGoldenTextCostOnly(t *testing.T) {
 	for _, c := range scanGoldenCases() {
 		t.Run(c.name, func(t *testing.T) {
-			if got := textCostOnly([]byte(c.body)); got != c.tokenOnly {
+			if got := textCostOnly([]byte(c.body), domain.KeyPolicy{}); got != c.tokenOnly {
 				t.Fatalf("textCostOnly = %v, want %v\nbody: %s", got, c.tokenOnly, c.body)
 			}
 		})
@@ -141,7 +143,7 @@ func TestScanGoldenFormattingIndependent(t *testing.T) {
 			if err != nil {
 				t.Fatalf("%s: %v", c.name, err)
 			}
-			if got := textCostOnly(reencoded); got != c.tokenOnly {
+			if got := textCostOnly(reencoded, domain.KeyPolicy{}); got != c.tokenOnly {
 				t.Fatalf("%s: textCostOnly = %v after re-encoding, want %v", c.name, got, c.tokenOnly)
 			}
 			if got := hasStateReference(reencoded); got != c.stateful {

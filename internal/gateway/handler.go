@@ -258,7 +258,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Local reservation estimate only; the upstream payload stays untouched.
 		output = defaultOutputEstimate
 	}
-	if !textCostOnly(raw) {
+	if !textCostOnly(raw, policy) {
 		reject(400, "non_token_feature_not_supported")
 		return
 	}
@@ -508,6 +508,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		candidate := e.Select(decision, true)
 		if candidate == nil {
 			if request.AttemptCount == 0 {
+				budgetReason := ""
 				for _, c := range decision.Candidates {
 					if c.Reason == "protocol_conversion_unsupported" {
 						request.Status = "rejected"
@@ -518,6 +519,15 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					if c.Reason == "request_capability_unverified" {
 						request.ErrorCode = "request_capability_unverified"
 					}
+					if c.Reason == "budget_exceeded" || c.Reason == "request_cost_limit" {
+						budgetReason = c.Reason
+					}
+				}
+				// Every candidate was filtered by a quota rather than by an outage, so
+				// report the quota: "no eligible upstream" told the client to retry
+				// against a service that was healthy.
+				if budgetReason != "" && request.ErrorCode == "no_eligible_upstream" {
+					request.ErrorCode = budgetReason
 				}
 			}
 			if e.Logger != nil {
@@ -688,8 +698,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		nextReserve := totalReserve + reserve
 		if policy.MaxRequestMicro != nil && nextReserve > *policy.MaxRequestMicro {
 			release(v)
+			// Skip this candidate instead of aborting: the ceiling is per request,
+			// so a cheaper channel on the same route can still satisfy it.
 			request.ErrorCode = "request_cost_limit"
-			break
+			if e.Logger != nil {
+				e.Logger.Info("gateway.candidate_over_request_ceiling", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "reserve_micro", reserve, "ceiling_micro", *policy.MaxRequestMicro)
+			}
+			continue
 		}
 		seq := request.AttemptCount + 1
 		attempt := domain.ProxyAttempt{RequestID: id, Sequence: seq, SiteID: site.ID, AccountID: account.ID, TokenID: token.ID, ChannelID: v.Channel.ID, SiteName: site.Name, AccountName: account.Name, TokenName: token.Name, UpstreamModel: v.Channel.UpstreamModel, Protocol: protocol, Status: "running", StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Usage: domain.Usage{Source: "unknown"}, Decision: decision}
@@ -711,7 +726,15 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			case errors.Is(err, persistence.ErrBudget):
+				// The budget is a key-wide ceiling, but the candidate that ran out of
+				// headroom is not necessarily the cheapest one: try the rest before
+				// telling the client the key is exhausted.
 				request.ErrorCode = "key_limit_or_budget_exceeded"
+				localRetries++
+				if e.Logger != nil {
+					e.Logger.Info("gateway.candidate_over_budget", "request_id", id, "route_id", route.ID, "channel_id", v.Channel.ID, "attempt", seq)
+				}
+				continue
 			default:
 				request.ErrorCode = "attempt_log_unavailable"
 			}
@@ -810,7 +833,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		saveErr := e.Store.SaveAttempt(logctx, attempt)
-		e.observeBusiness(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol, Snapshot: capturedSnapshot, Requested: requestFeatures(prepared.Requirements), Results: requestToolResults(protocol, payload)}, result, time.Since(attemptStart).Milliseconds())
+		e.observeBusiness(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol, Snapshot: capturedSnapshot, Requested: requestFeatures(prepared.Requirements, prepared.Continuation), Results: requestToolResults(protocol, payload)}, result, time.Since(attemptStart).Milliseconds())
 		diagnostics.Log(ctx, slog.LevelInfo, "gateway.attempt_settled", "attempt", seq, "channel_id", v.Channel.ID, "cost_source", attempt.CostSource, "cost_micro", attempt.CostMicro, "remaining_reserved_micro", reserved, "outcome_unknown", unknown, "persisted", saveErr == nil, "cache_read_tokens", result.Usage.CacheRead, "cache_write_tokens", result.Usage.CacheWrite)
 		if result.Retry {
 			scope := fmt.Sprintf("token:%d", token.ID)
@@ -913,7 +936,11 @@ func downstreamStatus(code string, upstream int) int {
 		"continuation_not_enabled", "continuation_context_limit", "request_capability_unverified":
 		return http.StatusBadRequest
 	case "upstream_rate_limited", "key_rpm_limit", "key_concurrency_limit",
-		"upstream_concurrency_full", "key_limit_or_budget_exceeded":
+		"upstream_concurrency_full", "key_limit_or_budget_exceeded",
+		// A budget or a per-request ceiling is a client quota, not an outage: the
+		// planner's own reasons reached the client as 503 while the same condition
+		// on the attempt path was already 429.
+		"budget_exceeded", "request_cost_limit", "key_budget_exhausted":
 		return http.StatusTooManyRequests
 	case "upstream_auth_rejected", "upstream_http_error", "upstream_invalid_json",
 		"upstream_invalid_envelope", "upstream_invalid_tool_arguments", "upstream_error_envelope",
@@ -923,6 +950,10 @@ func downstreamStatus(code string, upstream int) int {
 	case "no_eligible_upstream", "routing_unavailable", "storage_unavailable",
 		"invalid_route_configuration", "attempt_log_unavailable", "request_log_finalize_failed":
 		return http.StatusServiceUnavailable
+	case "request_deadline_exceeded":
+		// The route's own deadline expired. That is a gateway timeout, not a bad
+		// upstream answer: a client retries a 504 differently from a 502.
+		return http.StatusGatewayTimeout
 	}
 	if upstream >= 400 && upstream <= 599 {
 		return upstream
@@ -957,7 +988,12 @@ func eligibleCount(candidates []domain.GatewayCandidate) int {
 // Both scanners run before the request is attributed to a protocol, so the
 // whitelist covers all four dialects at once: chat/messages content blocks,
 // Responses input items, and Gemini contents/tools.
-func textCostOnly(raw []byte) bool {
+//
+// The policy is part of the verdict, not a detail of it: a key with a budget or a
+// per-request ceiling cannot be charged for a provider-executed tool, because the
+// local estimator prices tokens only. Enabling MODELHARBOR_ALLOW_PAID_SERVER_TOOLS
+// must not turn a capped key into a way to spend uncounted money.
+func textCostOnly(raw []byte, policy domain.KeyPolicy) bool {
 	if !gjson.ValidBytes(raw) {
 		return false
 	}
@@ -965,10 +1001,11 @@ func textCostOnly(raw []byte) bool {
 	if !body.IsObject() {
 		return true
 	}
+	paidTools := paidServerToolsUsable(policy)
 	// Hosted search is billed per query upstream and is invisible to the local
 	// estimator, so it needs the same explicit operator opt-in as a
 	// provider-executed tool.
-	if body.Get("web_search_options").Exists() && !protocolpkg.PaidServerToolsAllowed() {
+	if body.Get("web_search_options").Exists() && !paidTools {
 		return false
 	}
 	// Request-level media and cache handles. `cachedContent` names an upstream
@@ -1052,7 +1089,7 @@ func textCostOnly(raw []byte) bool {
 			continue
 		}
 		if len(protocolpkg.GeminiPaidToolKeys(declaration)) > 0 {
-			if !protocolpkg.PaidServerToolsAllowed() {
+			if !paidTools {
 				return false
 			}
 			continue
@@ -1060,9 +1097,9 @@ func textCostOnly(raw []byte) bool {
 		typ, _ := declaration["type"].(string)
 		// Provider-executed tools (web search, read url, ...) are billed per use
 		// by the provider and cannot be priced here, so they require an explicit
-		// operator opt-in.
+		// operator opt-in and an uncapped key.
 		if protocolpkg.IsServerToolType(typ) {
-			if !protocolpkg.PaidServerToolsAllowed() {
+			if !paidTools {
 				return false
 			}
 			continue
@@ -1074,6 +1111,17 @@ func textCostOnly(raw []byte) bool {
 		}
 	}
 	return true
+}
+
+// paidServerToolsUsable reports whether this key may call a provider-executed,
+// per-use billed tool. The switch alone is not enough: a key with a budget or a
+// per-request ceiling would spend money the local estimate never counts, so the
+// capability stays off for capped keys.
+func paidServerToolsUsable(p domain.KeyPolicy) bool {
+	if p.BudgetMicro != nil || p.MaxRequestMicro != nil {
+		return false
+	}
+	return protocolpkg.PaidServerToolsAllowed()
 }
 
 // listingClients is the dialect set /v1/models advertises: a model is listed

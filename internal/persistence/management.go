@@ -254,7 +254,14 @@ func (s *Store) setAccountCredential(ctx context.Context, id int64, name string,
 // the upstream ids stored on keys and every billing association stay attached to
 // the same identity. The management epoch is deliberately not bumped, so
 // reconciliation queued under this identity is not detached by a renewal.
-func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, credential string) error {
+//
+// verified is the credential the caller verified against the upstream before
+// calling. It is used as the CAS condition inside the transaction: a renewal
+// decided on a secret that another writer already replaced must fail instead of
+// overwriting that write. expiresAt is the access-token expiry proven by this
+// renewal; nil clears the old value rather than keeping an expiry that has
+// already passed.
+func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, credential, verified string, expiresAt *int64) error {
 	if credential == "" || len(credential) > 8192 || strings.ContainsAny(credential, "\r\n\x00") {
 		return errors.New("invalid management credential")
 	}
@@ -281,6 +288,13 @@ func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, cred
 			return err
 		}
 	}
+	// The upstream check happened before this lock, so the stored secret may have
+	// moved on. Comparing the verified version here keeps two concurrent renewals
+	// from being last-writer-wins, which silently dropped a rename or a fresher
+	// credential.
+	if subtle.ConstantTimeCompare([]byte(plain), []byte(verified)) != 1 {
+		return ErrManagementChanged
+	}
 	rotated := false
 	if subtle.ConstantTimeCompare([]byte(plain), []byte(credential)) != 1 {
 		sealed, sealErr := s.Vault.Seal(credential, fmt.Sprintf("account:%d", id))
@@ -299,6 +313,25 @@ func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, cred
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE accounts SET name=? WHERE id=?`, name, id); err != nil {
 		return err
+	}
+	// Describe() reads accessState/refreshRecoveryRequired before anything else, so
+	// a credential that just proved usable still reported reauth_required until an
+	// operator re-verified by hand. Rewrite the session metadata (only rows that
+	// exist; a management-only account has nothing to repair) as the success state.
+	if _, err = tx.ExecContext(ctx, `UPDATE account_sessions SET metadata=? WHERE account_id=?`, sessionSuccessMetadata(), id); err != nil {
+		return err
+	}
+	if expiresAt != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE account_sessions SET expires_at=? WHERE account_id=?`, *expiresAt, id); err != nil {
+			return err
+		}
+	} else {
+		// No expiry was proven by this renewal. Keeping the previous one would leave
+		// a token that Describe() reads as already expired, i.e. permanently
+		// refresh_due with a timestamp nobody refreshed.
+		if _, err = tx.ExecContext(ctx, `UPDATE account_sessions SET expires_at=NULL WHERE account_id=?`, id); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err

@@ -13,16 +13,20 @@ import {probeFlowLink} from '../probeFlowText';
 // unknown backend key must never surface raw English.
 const stamp=(v:string)=>v?new Date(v).toLocaleString():'—';
 export default function ModelPool({tokenId,onDirtyChange}:{tokenId:number;onDirtyChange?:(dirty:boolean)=>void}){
- const client=useQueryClient();const{message}=App.useApp();const[editing,setEditing]=useState(false);
+ const client=useQueryClient();const{message,modal}=App.useApp();const[editing,setEditing]=useState(false);
  const key=['model-pool',tokenId];
  const q=useQuery({queryKey:key,queryFn:()=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`),refetchInterval:editing?false:15000});
  const setEdit=(value:boolean)=>{setEditing(value);onDirtyChange?.(value)};
- const resetProbes=useMutation({mutationFn:()=>api<{reset:number}>(`/tokens/${tokenId}/probe-reset`,{method:'POST'}),onSuccess:r=>{client.invalidateQueries({queryKey:key});message.success(`已重置 ${r.reset} 个探测，10 分钟内优先执行`);},onError:e=>message.error(e.message)});
+ // A manual reset spends real probe budget, so it asks first, and it only reports
+ // the priority window when probing is actually on for this key: a disabled key is
+ // skipped outright and an autoProbe=false key only refreshes its catalog.
+ const resetProbes=useMutation({mutationFn:()=>api<{reset:number}>(`/tokens/${tokenId}/probe-reset`,{method:'POST'}),onSuccess:r=>{client.invalidateQueries({queryKey:key});client.invalidateQueries({queryKey:['model-pools']});client.invalidateQueries({queryKey:['routes']});const probing=q.data?.config.enabled&&q.data?.config.autoProbe;if(!r.reset)message.warning('没有可重置的探测记录：此 Key 尚未发现模型或未开启自动探测');else if(probing)message.success(`已重置 ${r.reset} 个探测，10 分钟内优先执行`);else message.warning(`已重置 ${r.reset} 个探测记录，但此 Key 未开启自动探测，不会执行探测`);},onError:e=>message.error(e.message)});
+ const askReset=()=>modal.confirm({title:'重新探测此 Key 的全部模型？',content:'会立即消耗真实探测预算：常规复测、恢复与高级验证共用同源分钟间隔、每小时 30 次及每日次数上限。',okText:'开始重新探测',cancelText:'取消',onOk:()=>resetProbes.mutate()});
 const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`,{method:'PUT',body:JSON.stringify(v)}),onSuccess:data=>{client.setQueryData(key,data);setEdit(false);client.invalidateQueries({queryKey:['routes']});client.invalidateQueries({queryKey:['model-pools']});message.success('模型池配置已保存');},onError:e=>message.error(e.message)});
  const cfg=q.data?.config;
 // 反向入口：/probe-flow?tab=overview&tokenId={token.id}
- return <Card title="此 Key 的自动维护与探测" size="small" extra={<Space><Link to={probeFlowLink({tab:'overview',tokenId})}><Button size="small" icon={<RadarChartOutlined/>}>查看探测流程</Button></Link><Button size="small" loading={resetProbes.isPending} disabled={editing} onClick={()=>resetProbes.mutate()}>重新探测</Button><Button size="small" onClick={()=>q.refetch()} disabled={editing} loading={q.isFetching}>刷新状态</Button></Space>}>
-  <Alert type="warning" showIcon title="基础对话通过不代表编程工具或完整客户端兼容；真实验证会消耗余额" description="开启真实探测后也会在冷却结束后执行受限恢复验证，成功后才重新参与路由。基础探测最多输出 32 Token；编程验证每项最多输出 256 Token，工具调用与回传分次执行。常规复测、恢复和高级验证共用同源分钟间隔、每小时30次及每日次数上限；新导入Key的首次探测使用独立一次性队列。真实客户端验收仍待完成。"/>
+ return <Card title="此 Key 的自动维护与探测" size="small" extra={<Space><Link to={probeFlowLink({tab:'overview',tokenId})}><Button size="small" icon={<RadarChartOutlined/>}>查看探测流程</Button></Link><Button size="small" loading={resetProbes.isPending} disabled={editing||!cfg?.enabled} onClick={askReset}>重新探测</Button><Button size="small" onClick={()=>q.refetch()} disabled={editing} loading={q.isFetching}>刷新状态</Button></Space>}>
+  <Alert type="warning" showIcon title="基础对话通过不代表编程工具或完整客户端兼容；真实验证会消耗余额" description="开启真实探测后也会在冷却结束后执行受限恢复验证，成功后才重新参与路由。基础探测最多输出 32 Token；编程验证每项最多输出 256 Token，工具调用与回传分次执行。常规复测、恢复和高级验证共用同源分钟间隔、每小时30次及每日次数上限；新导入Key的首次探测使用独立一次性队列。"/>
   <Alert type="info" showIcon title="新发现模型默认启用" description="目录刷新保留手动禁用名单；新模型无需额外启用开关。只有开启自动维护与真实探测，才会按所选协议、间隔和次数上限执行付费探测；进入模型池仍需满足有效探测等条件。"/>
   {q.error&&<Alert type="error" title={q.error.message}/>}
   {cfg&&<>

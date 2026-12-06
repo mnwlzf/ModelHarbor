@@ -55,7 +55,8 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 	if err := tx.QueryRowContext(ctx, `SELECT s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, tokenID).Scan(&optionsJSON); err != nil {
 		return err
 	}
-	if !siteAutoProbeEnabled(optionsJSON) {
+	optedOut := !siteAutoProbeEnabled(optionsJSON)
+	if optedOut {
 		cfg.Enabled, cfg.AutoProbe = false, false
 	}
 	raw, err := json.Marshal(cfg)
@@ -65,7 +66,7 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_config(token_id,version,config) VALUES(?,?,?) ON CONFLICT(token_id) DO NOTHING`, tokenID, cfg.Version, string(raw)); err != nil {
 		return err
 	}
-	billing := importedKeyBilling(key, snapshot, now, cfg.RefreshMinutes, accountAutoSync(ctx, tx, tokenID))
+	billing := importedKeyBilling(key, snapshot, now, managementIntervalMinutes(ctx, tx, tokenID), accountAutoSync(ctx, tx, tokenID))
 	raw, err = json.Marshal(billing)
 	if err != nil {
 		return err
@@ -77,6 +78,10 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 	if excluded {
 		// No first-discovery lane for excluded groups; the operator can still
 		// enable probing explicitly after reviewing the group.
+		status = "skipped"
+	}
+	if optedOut {
+		// The site disabled automatic probing, so there is nothing to schedule.
 		status = "skipped"
 	}
 	if skip, _ := ctx.Value(skipFirstPoolKey{}).(bool); skip {
@@ -113,7 +118,7 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 			return nil
 		}
 	}
-	next := importedKeyBilling(key, snapshot, now, poolRefreshMinutes(ctx, tx, tokenID), accountAutoSync(ctx, tx, tokenID))
+	next := importedKeyBilling(key, snapshot, now, managementIntervalMinutes(ctx, tx, tokenID), accountAutoSync(ctx, tx, tokenID))
 	if exists {
 		// Preserve operator concurrency limits, including an explicit 0 (unlimited).
 		next.MaxAccountInflight, next.MaxKeyInflight = current.MaxAccountInflight, current.MaxKeyInflight
@@ -121,7 +126,9 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 		// effective rate. Keep it only while nothing upstream changed: moving the key
 		// to another group, switching to a subscription group or repricing it must
 		// invalidate the old number instead of renewing a stale price forever.
-		if current.BillingSource == "sub2api_key_group" && current.EffectiveRate != nil && billingStillMatches(current, key, snapshot) {
+		// A subscription group has no per-token rate at all, so it must never inherit
+		// a balance-mode effective rate.
+		if current.BillingSource == "sub2api_key_group" && current.EffectiveRate != nil && next.BillingMode == "balance" && billingStillMatches(current, key, snapshot) {
 			next.BillingMode = current.BillingMode
 			next.BillingSource = current.BillingSource
 			next.EffectiveRate = current.EffectiveRate
@@ -139,7 +146,7 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 
 // billingStillMatches reports whether a previously verified key-group price is
 // still backed by the freshly synced snapshot: same group, still a standard
-// (token-billed) group, and an unchanged group rate.
+// (token-billed) group, no peak multiplier and unchanged rates.
 func billingStillMatches(current domain.TokenGatewaySettings, key domain.ManagementKey, snapshot domain.ManagementSnapshot) bool {
 	if key.GroupID == nil {
 		return false
@@ -157,19 +164,34 @@ func billingStillMatches(current domain.TokenGatewaySettings, key domain.Managem
 		if group.SubscriptionType != "" && group.SubscriptionType != "standard" {
 			return false
 		}
-		rate := group.Rate
-		if rate == nil {
-			rate = group.UserRate
+		// A peak multiplier means the price is no longer the flat rate that was
+		// verified: renewing it would bill the off-peak number during peak hours.
+		if group.PeakEnabled {
+			return false
 		}
-		if rate == nil || current.GroupRate == nil {
-			// Without a comparable rate there is nothing to contradict the verified
-			// value, so it stays usable.
-			return true
+		// Compare every rate the snapshot reports. group.Rate is the base rate the
+		// verification recorded, while group.UserRate is the per-user override that
+		// actually prices this key, so a change to the override alone also makes the
+		// old number stale. An unknown stored rate never contradicts the snapshot.
+		if group.Rate != nil && !sameRate(*group.Rate, current.GroupRate) {
+			return false
 		}
-		diff := *rate - *current.GroupRate
-		return diff < 1e-9 && diff > -1e-9
+		if group.UserRate != nil && !sameRate(*group.UserRate, current.GroupRate) {
+			return false
+		}
+		return true
 	}
 	return false
+}
+
+// sameRate compares an upstream rate with the verified one; a missing verified
+// rate is not a contradiction.
+func sameRate(rate float64, verified *float64) bool {
+	if verified == nil {
+		return true
+	}
+	diff := rate - *verified
+	return diff < 1e-9 && diff > -1e-9
 }
 
 // enforceProbeExclusion disables automatic probing for an existing key that
@@ -211,18 +233,37 @@ func enforceProbeExclusion(ctx context.Context, tx *sql.Tx, tokenID int64, key d
 	return err
 }
 
-// poolRefreshMinutes reads the key's configured catalog interval, defaulting to
-// the safe 30-minute baseline when no pool config exists yet.
-func poolRefreshMinutes(ctx context.Context, tx *sql.Tx, tokenID int64) int {
-	var raw string
-	if err := tx.QueryRowContext(ctx, `SELECT config FROM model_pool_config WHERE token_id=?`, tokenID).Scan(&raw); err != nil {
-		return 30
+// managementIntervalMinutes reads the account's configured background sync
+// interval. A sync-derived billing confirmation must live long enough to cover
+// the cadence that renews it: reading the catalog refresh interval here let the
+// confirmation lapse between two management syncs.
+func managementIntervalMinutes(ctx context.Context, tx *sql.Tx, tokenID int64) int {
+	var settings string
+	if err := tx.QueryRowContext(ctx, `SELECT m.settings FROM account_tokens t JOIN account_management m ON m.account_id=t.account_id WHERE t.id=?`, tokenID).Scan(&settings); err != nil {
+		return 0
 	}
-	var cfg domain.ModelPoolConfig
-	if json.Unmarshal([]byte(raw), &cfg) != nil || cfg.RefreshMinutes < 5 || cfg.RefreshMinutes > 1440 {
-		return 30
+	var cfg domain.ManagementSettings
+	if json.Unmarshal([]byte(settings), &cfg) != nil || cfg.IntervalMinutes < 0 || cfg.IntervalMinutes > 24*60 {
+		return 0
 	}
-	return cfg.RefreshMinutes
+	return cfg.IntervalMinutes
+}
+
+// billingWindow decides how long a sync- or inspection-derived confirmation may
+// be trusted. A background-refreshed account covers at least two sync intervals;
+// an account synced only by the operator keeps the long manual window, because a
+// short one turned every healthy key into "billing_required" between syncs.
+func billingWindow(intervalMinutes int, autoSync bool) time.Duration {
+	if !autoSync {
+		return manualBillingWindow
+	}
+	window := time.Hour
+	if intervalMinutes > 0 {
+		if doubled := time.Duration(intervalMinutes) * 2 * time.Minute; doubled > window {
+			window = doubled
+		}
+	}
+	return window
 }
 
 // accountAutoSync reports whether a token's account is refreshed in the
@@ -245,21 +286,12 @@ func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnap
 	if snapshot.Source != "sub2api-management" || snapshot.Profile.ID <= 0 || snapshot.Profile.Status != "active" || key.ID <= 0 || key.Status != "active" || key.GroupID == nil || *key.GroupID <= 0 {
 		return v
 	}
-	// A background-refreshed account confirms at least two catalog intervals
-	// ahead, so a slow maintenance cadence cannot let the confirmation lapse
-	// between syncs. A manually synced account has no background refresh: a
-	// one-hour window used to turn every healthy key into "billing_required" an
-	// hour after each manual sync, which surfaced as a whole-pool 503.
-	window := manualBillingWindow
-	if autoSync {
-		window = time.Hour
-		if intervalMinutes > 0 {
-			if doubled := time.Duration(intervalMinutes) * 2 * time.Minute; doubled > window {
-				window = doubled
-			}
-		}
-	}
-	until := now.Add(window)
+	// A background-refreshed account confirms at least two sync intervals ahead,
+	// so a slow maintenance cadence cannot let the confirmation lapse between
+	// syncs. A manually synced account has no background refresh: a one-hour
+	// window used to turn every healthy key into "billing_required" an hour after
+	// each manual sync, which surfaced as a whole-pool 503.
+	until := now.Add(billingWindow(intervalMinutes, autoSync))
 	if key.ExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, key.ExpiresAt)
 		if err != nil || !now.Before(expires) {

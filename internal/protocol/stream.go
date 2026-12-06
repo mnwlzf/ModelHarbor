@@ -465,9 +465,14 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 			if finish := str(c["finishReason"]); finish != "" {
 				s.finishSeen = true
 				switch finish {
-				case "STOP":
+				case "STOP", "FINISH_REASON_UNSPECIFIED":
+					// UNSPECIFIED is the proto default: Gemini sends it on ordinary
+					// completions, and the native path already tolerates it, so a
+					// converted stream must not turn it into a hard failure.
 				case "MAX_TOKENS":
 					s.Response.Finish = "length"
+				case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII":
+					s.Response.Finish = "content_filter"
 				default:
 					return nil, fmt.Errorf("blocked Gemini stream")
 				}

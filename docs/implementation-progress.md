@@ -2,6 +2,18 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-06 · 第四轮复审 P0 / P1 / P2 收口
+
+- **P0（4 项）**：`MODELHARBOR_DISABLE_WORKERS` 关闭全部后台协程，隔离实例改用 `modelharbor -snapshot`（`VACUUM INTO`）替代热 WAL 文件拷贝，避免验收副本轮换线上 Refresh Token 与真实探测；`SeedBillingPending` 对已删账号写 `detached/account_deleted` 终态（原来 `continue` 会让这些行永久占据 `ORDER BY rowid LIMIT 500` 窗口饿死全站对账），`COALESCE` 补 `, 0`；`CreateAccountWithIdentity` 把唯一性校验、建账号、写 `account_sessions` 收进同一账号锁+事务，`/auth/me` 401 直接 400；`textCostOnly(raw, policy)` 让有 `BudgetMicro`/`MaxRequestMicro` 的 Key 即便开了 `MODELHARBOR_ALLOW_PAID_SERVER_TOOLS` 也不能调用未计量的付费服务端工具。
+- **P1-A**：`ApplyBillingInspection` 单事务合并、人工计费返 `ErrBillingManual` 不再被覆盖；禁用 Key 不再打上游、缺 `EffectiveRate` 不算"已确认"、有效期按 `account_management.settings.intervalMinutes` 而非目录刷新间隔；站点不存在返 404、`syncAll` 过滤 new-api/禁用站点与账号、`ErrUnsupported`/`ErrDisabled` 不再写 `sync_failed`；默认探测回填按 `ProbeGroupExcluded` 过滤画图分组，站点 opt-out 落显式 `enabled=false` 行；`ResetTokenProbes` 事务化并 bump `lease_visit`/`catalog_version`、清 `protocol_evidence`、`PoolOrigin` 归一化 gate、429/5xx 清 `manual_until`；前端补二次确认、禁用态与缓存失效。
+- **P1-B**：401 与 403 分级（403 → 模型级，不再整账号停 15 分钟）；`probe_feature_not_observed`/`protocol_conversion_unsupported` 移出瞬态名单；多端点证据不再被兄弟端点的瞬态失败清零；`PoolStatus` 不再隐藏旧端点行（改报 `probe_required`）；改站点配置顺带清 `backoff_until`/`model_pool_gates`/`account_backoffs`。
+- **P1-C6/C7**：预算复检不再依赖 `amount > old`；`ErrBudget`/超单次上限改为跳过候选找更便宜的并映射 429；auto-managed 通道复检必须过池门控、首轮 `store:true` 补 `continuation`、软能力新鲜失败进复检；SSE 事件上限改用 `len(token)==0`；`FINISH_REASON_UNSPECIFIED` 容忍、`content_filter` 双向映射（含 SAFETY）；参数覆盖不再给 chat 注入 `top_k`、Gemini 清冲突 snake_case 且不写空 `generationConfig`；校验放行 Responses `web_search_call` 与 Messages `*_tool_result_error`、软能力检测覆盖全部服务端工具、400 投毒收窄到真正的 body 拒绝。
+- **P1-C8/C9**：续期重写 metadata/`expires_at` 并加凭证 CAS；会话迁移覆盖纯快照账号并加 `json_type='integer'`；`billingStillMatches` 纳入 `PeakEnabled` 与 `UserRate`、续期要求 balance 模式；消费页快照名回退、`" / "` 残留、分组 `SiteID`、负数金额、`billable()`、31 天窗口自洽、`status` 打头索引；keyadmin 区分 401/403，keygroups 重试不再重跑失败分组；前端补原因码、受阻文案、7 个对账码、`coverage()` 向下取整、筛选清 `tokenId`、`optionFilterProp`、日期边界与跨零点滚动、已删站点兜底项。
+- **P2**：`request_deadline_exceeded` → 504；`requestToolResults` 在 assistant `function_call` 处停止；`candidateProtocol` 保留原生失败码；`SetRouteGatewaySettings` 拒绝重复活通道与来自 payload 的已退池通道；`holderSources` 分母排除禁用 Key；能力探测冷却按 `fail_count` 指数增长（新增 `protocol_evidence.fail_count` 列）；`tokenWriteError` 映射 `ErrKeyGone`、创建 Key 的 404 不再报"Key 已消失"；前端补 `budget_exceeded`/`request_deadline_exceeded` 等中文、单请求上限 0 的警示、`style.css` 标签网格收窄、本地托管 Key 的额度/到期编辑禁用、概览页过时文案。
+- 验证：`go build ./...` 通过，`go test ./internal/... -count=1` 16/16 包 ok（gateway 102s、persistence 75s、httpapi 23s），`web` 的 `tsc --noEmit` 与 `npm test` 45/45 通过；全程未触达真实上游。
+- 说明：本机无外网且 `testify v1.10.0` 的 zip 不在模块缓存，测试用 `.tmp/local.mod`（已 gitignore，指向缓存内的 v1.11.1）运行，`go.mod`/`go.sum` 未改；有网环境直接 `go test ./...` 即可。P2-2/P2-5/P2-7 复核后确认已修复或不成立，未重复改。
+
+
 ## 2026-12-06 · 验收用例扩到 12 个并加一键入口
 
 - 按“只关注验收测试”的要求继续补用例，不碰运行实例与业务代码。新增 4 个只读 api 用例：`api/status`（`database=ready`、`capabilities`）、`api/gateway-auth`（`/v1/chat/completions`、`/v1/messages` 无 Key 与假 Key 都是 401 `invalid_api_key`，请求在鉴权处被拒、不触上游）、`api/consumption`（金额页接口形状 + 结束日早于开始日返回 `invalid_range`）、`api/routes-keys`（`/routes`、`/downstream-keys` 返回数组而非对象）。

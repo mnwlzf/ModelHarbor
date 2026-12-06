@@ -94,6 +94,10 @@ type ProtocolEvidence struct {
 	ValidUntil       string `json:"validUntil"`
 	ErrorCode        string `json:"errorCode"`
 	Source           string `json:"source"`
+	// FailCount counts consecutive unsuccessful attempts for this capability. The
+	// capability cooldown grows with it, so a permanently rejected capability stops
+	// consuming the paid probe budget on every maintenance pass.
+	FailCount int `json:"failCount"`
 }
 
 type ProtocolProbeObservation struct {

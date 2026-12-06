@@ -336,32 +336,29 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	// A Sub2API account created with a management credential must not split one
 	// upstream user across two local accounts: that would fork concurrency,
-	// cooldowns and billing. Verification is best effort (an unreachable upstream
-	// still allows creating the account), but a verified identity is enforced.
+	// cooldowns and billing. An unreachable upstream still allows creating the
+	// account, but a credential the upstream explicitly rejects must not be
+	// stored, and the identity binding is written in the same transaction as the
+	// account so two concurrent requests cannot both win.
 	identity := int64(0)
 	if site.Platform == "sub2api" && in.AccessToken != "" {
-		if profile, verifyErr := platform.VerifySub2APISession(r.Context(), site, in.AccessToken); verifyErr == nil {
+		profile, verifyErr := platform.VerifySub2APISession(r.Context(), site, in.AccessToken)
+		switch {
+		case verifyErr == nil:
 			identity = profile.ID
-			bound, boundErr := s.Store.IdentityBoundElsewhere(r.Context(), siteID, identity, 0)
-			if boundErr != nil {
-				s.internal(w, boundErr)
-				return
-			}
-			if bound {
-				problem(w, 409, "session_identity_bound", "该上游用户已在同站点绑定其它账号，请复用原账号或先解除绑定")
-				return
-			}
+		case errors.Is(verifyErr, platform.ErrManagementUnauthorized):
+			problem(w, 400, "invalid_management_credential", "上游拒绝该管理凭证，请检查令牌后重试")
+			return
 		}
 	}
-	id, e := s.Store.CreateAccount(r.Context(), domain.Account{SiteID: siteID, Name: in.Name, Enabled: true}, in.AccessToken)
+	id, e := s.Store.CreateAccountWithIdentity(r.Context(), domain.Account{SiteID: siteID, Name: in.Name, Enabled: true}, in.AccessToken, identity)
+	if errors.Is(e, persistence.ErrSessionAccountDuplicate) {
+		problem(w, 409, "session_identity_bound", "该上游用户已在同站点绑定其它账号，请复用原账号或先解除绑定")
+		return
+	}
 	if e != nil {
 		s.internal(w, e)
 		return
-	}
-	if identity > 0 {
-		if bindErr := s.Store.BindSessionIdentity(r.Context(), id, identity); bindErr != nil {
-			s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.account_identity_bind_failed", "account_id", id, "error_class", diagnostics.ErrorClass(bindErr))
-		}
 	}
 	write(w, 201, map[string]int64{"id": id})
 }

@@ -119,8 +119,10 @@
 .model-pool-probe-title strong{font-size:12px;font-weight:600;color:#33475a}
 .model-pool-probe-caps>div>:first-child{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:6px!important}
 .model-pool-probe-caps>div>:first-child>*{margin:0!important;min-width:0}
-.model-pool-probe-caps .ant-tag{width:100%;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;line-height:20px;padding-inline:6px}
-.model-pool-probe-caps .ant-tag-default{background:#f8fafb;border-color:#e9edf0;color:#98a4ad}
+/* Only the first row is a tag grid. Without the child scope these rules also
+   stretched every tag in the trailing notes row to full width. */
+.model-pool-probe-caps>div>:first-child .ant-tag{width:100%;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px;line-height:20px;padding-inline:6px}
+.model-pool-probe-caps>div>:first-child .ant-tag-default{background:#f8fafb;border-color:#e9edf0;color:#98a4ad}
 .model-pool-probe-caps>div>div{margin-top:10px}
 .model-pool-probe dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:12px 0 0}
 .model-pool-probe dl>div{min-width:0;background:#f8fafb;border:1px solid #eef1f4;border-radius:8px;padding:7px 10px}

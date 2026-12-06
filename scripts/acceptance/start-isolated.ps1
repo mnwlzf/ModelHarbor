@@ -3,12 +3,15 @@
     Starts (or stops) the isolated ModelHarbor instance used by the acceptance web cases.
 
 .DESCRIPTION
-    Copies the live data directory (database, master key, admin token) into a
-    scratch directory and serves it on a separate port, so browser and
-    destructive cases never touch the instance the user is working with.
+    Snapshots the live database (VACUUM INTO), copies the master key and admin
+    token into a scratch directory, and serves it on a separate port, so browser
+    and destructive cases never touch the instance the user is working with.
 
     The copy keeps the real pool and probe data, which is what the web cases
-    assert on; the live instance is never stopped or written to.
+    assert on; the live instance is never stopped or written to. Background
+    workers are disabled in the copy (MODELHARBOR_DISABLE_WORKERS=1): a second
+    refresh loop would rotate the live instance's one-time refresh token and a
+    second pool worker would spend real probe quota upstream.
 
     See docs/acceptance.md section 4 rule 6 (data isolation).
 
@@ -51,15 +54,25 @@ if ($Stop) {
 Stop-Instance
 if (Test-Path $work) { Remove-Item $work -Recurse -Force }
 New-Item -ItemType Directory -Force $work | Out-Null
-Copy-Item (Join-Path $repoRoot 'data\modelharbor.db*') $work
+
+$exePath = Join-Path $repoRoot $Exe
+if (-not (Test-Path $exePath)) { throw "$Exe not found; build it first (scripts\go.ps1 build -trimpath -o bin\modelharbor.exe ./cmd/modelharbor)" }
+
+# Copy the database through the engine's own online backup path. A plain copy of
+# modelharbor.db* while the live instance writes can capture a torn snapshot.
+& $exePath -snapshot (Join-Path $repoRoot 'data\modelharbor.db') (Join-Path $work 'modelharbor.db')
+if ($LASTEXITCODE -ne 0) { throw "snapshot of data\modelharbor.db failed (exit $LASTEXITCODE)" }
 Copy-Item (Join-Path $repoRoot 'data\admin.token'), (Join-Path $repoRoot 'data\master.key') $work
 
 $env:MODELHARBOR_ADDRESS = "127.0.0.1:$Port"
 $env:MODELHARBOR_DATA_DIR = $work
 $env:MODELHARBOR_ADMIN_TOKEN = (Get-Content (Join-Path $repoRoot 'data\admin.token') -Raw).Trim()
+# A second instance must never run the background loops: its credential refresh
+# would rotate the one-time refresh token the live instance still owns (forcing
+# it into reauth_required), and its pool worker would spend real probe quota
+# against the providers.
+$env:MODELHARBOR_DISABLE_WORKERS = '1'
 
-$exePath = Join-Path $repoRoot $Exe
-if (-not (Test-Path $exePath)) { throw "$Exe not found; build it first (scripts\go.ps1 build -trimpath -o bin\modelharbor.exe ./cmd/modelharbor)" }
 $proc = Start-Process -FilePath $exePath -WorkingDirectory $repoRoot -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput (Join-Path $work 'stdout.log') -RedirectStandardError (Join-Path $work 'stderr.log')
 $proc.Id | Set-Content $pidFile

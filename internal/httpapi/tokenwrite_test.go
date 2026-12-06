@@ -132,6 +132,40 @@ func TestTokenWriteRejectsUnsafeEditAndMissingAccount(t *testing.T) {
 
 var _ = persistence.ErrTokenRouted
 
+// An upstream 403 is a permission problem, not an expired credential: reporting it
+// as "management session required" sent operators to re-authenticate an account
+// that simply may not create or change keys.
+func TestTokenWriteReportsUpstreamPermissionDenied(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/auth/me" {
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"id": 5, "username": "u", "status": "active", "balance": 1}})
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer upstream.Close()
+	h, store := handler(t)
+	ctx := context.Background()
+	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: upstream.URL, Enabled: true})
+	require.NoError(t, err)
+	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "management-secret")
+	require.NoError(t, err)
+	token, err := store.CreateAccountToken(ctx, account, "local-key", "sk-local-secret", false)
+	require.NoError(t, err)
+	groupID := int64(2)
+	err = store.SaveManagementSnapshot(ctx, account, domain.ManagementSnapshot{
+		Profile: domain.ManagementProfile{ID: 5},
+		Groups:  []domain.ManagementGroup{{ID: groupID, Name: "g", Platform: "openai", Status: "active"}},
+		Keys:    []domain.ManagementKey{{ID: 77, Name: "local-key", GroupID: &groupID, Status: "active", Secret: "sk-local-secret"}},
+	}, "management-secret")
+	require.NoError(t, err)
+
+	w := request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), `{"quota":25}`, true)
+	require.EqualValues(t, 409, w.Code, "forbidden write=%d %s", w.Code, w.Body.String())
+	require.True(t, strings.Contains(w.Body.String(), "upstream_forbidden"), "forbidden write=%d %s", w.Code, w.Body.String())
+	require.False(t, strings.Contains(w.Body.String(), "management_session_required"), "403 reported as an expired credential: %s", w.Body.String())
+}
+
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)

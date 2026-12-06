@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -160,14 +162,20 @@ const (
 // uses it to choose the affected scope, and the read path stores it so the
 // timeline can group a failure without re-deriving it.
 //
-//	account   401/402/403/429, rejected credential, exhausted balance, rate limit
-//	model     400/404/422, a model the upstream does not serve
+//	account   401/402/429, rejected credential, exhausted balance, rate limit
+//	model     403/400/404/422, a model or route this key may not use
 //	transport timeout, connection reset, DNS, an unattributed upstream error
 //	none      success
 func ClassifyProbeFailure(httpStatus int, errorCode string) string {
 	switch httpStatus {
-	case 401, 402, 403, 429:
+	case 401, 402, 429:
 		return FailureAccount
+	case 403:
+		// A 403 is "this key may not use this model/route" far more often than "the
+		// credential is dead". Parking the whole account for it hid every healthy
+		// model behind one forbidden one, and the recovery lane then re-probed them
+		// all against the same wall.
+		return FailureModel
 	}
 	switch errorCode {
 	case "upstream_auth_rejected", "billing_required", "upstream_rate_limited", "account_unavailable":
@@ -277,8 +285,10 @@ func enabledPoolConfig() domain.ModelPoolConfig {
 }
 
 // EnableKeyProbing turns automatic discovery and probing on for one key unless its
-// site opted out. It never overwrites an existing configuration, so an operator who
-// disabled a key keeps that decision.
+// site opted out or the key belongs to a group this gateway must not probe (image,
+// video, audio, embedding: billed per item, not per token). It never overwrites an
+// existing configuration, so an operator who disabled a key keeps that decision,
+// and every opt-out is written as a row so a later switch flip cannot resurrect it.
 func (s *Store) EnableKeyProbing(ctx context.Context, token int64) error {
 	var options string
 	if err := s.DB.QueryRowContext(ctx, `SELECT s.options
@@ -288,16 +298,69 @@ func (s *Store) EnableKeyProbing(ctx context.Context, token int64) error {
 		WHERE t.id=?`, token).Scan(&options); err != nil {
 		return err
 	}
-	if !siteAutoProbeEnabled(options) {
-		return nil
-	}
 	cfg := enabledPoolConfig()
+	// Every branch below persists a row, including the opt-outs. Returning early
+	// without one made the backfill treat the key as "never configured", so
+	// flipping a site switch back on silently enabled probing for every key it
+	// had ever skipped.
+	if !siteAutoProbeEnabled(options) {
+		cfg.Enabled, cfg.AutoProbe = false, false
+	} else if excluded, err := s.probeGroupExcluded(ctx, token); err != nil {
+		return err
+	} else if excluded {
+		// A drawing/video/audio group is billed per item: keep the key usable but
+		// never spend money probing it. An operator can still enable it by hand.
+		cfg.AutoProbe = false
+	}
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		return err
 	}
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO model_pool_config(token_id,version,config) VALUES(?,?,?) ON CONFLICT(token_id) DO NOTHING`, token, cfg.Version, string(raw))
 	return err
+}
+
+// probeGroupExcluded reports whether the key's management group is one this
+// gateway must never probe. The backfill used to ignore group identity entirely,
+// so a key sitting in a drawing group was probed (and billed) as soon as the
+// process restarted without a stored configuration row.
+func (s *Store) probeGroupExcluded(ctx context.Context, token int64) (bool, error) {
+	var snapshot string
+	var upstreamID int64
+	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(m.snapshot,''), COALESCE(t.upstream_id,0)
+		FROM account_tokens t
+		LEFT JOIN account_management m ON m.account_id=t.account_id
+		WHERE t.id=?`, token).Scan(&snapshot, &upstreamID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	if snapshot == "" || upstreamID <= 0 {
+		return false, nil
+	}
+	var snap domain.ManagementSnapshot
+	if json.Unmarshal([]byte(snapshot), &snap) != nil {
+		return false, nil
+	}
+	groupID := int64(0)
+	for _, key := range snap.Keys {
+		if key.ID == upstreamID && key.GroupID != nil {
+			groupID = *key.GroupID
+			break
+		}
+	}
+	if groupID == 0 {
+		return false, nil
+	}
+	for _, group := range snap.Groups {
+		if group.ID == groupID {
+			skip, _ := ProbeGroupExcluded(group)
+			return skip, nil
+		}
+	}
+	return false, nil
 }
 
 // EnableDefaultProbing backfills automatic probing for keys that were never
@@ -342,30 +405,66 @@ const manualProbeWindow = 10 * time.Minute
 // the recorded endpoint so the next probe rebinds to the current target, and opens
 // a short priority window: a manual action must not wait for the per-origin gate or
 // the daily/hourly probe budgets that guard automatic maintenance.
+//
+// Everything happens in one transaction and the visit id is bumped, so an in-flight
+// worker cannot write its pre-reset result back over the rows this call just
+// cleared (poolCurrent fences on version, catalog and visit).
 func (s *Store) ResetTokenProbes(ctx context.Context, tokenID int64, now time.Time) (int, error) {
-	res, err := s.DB.ExecContext(ctx, `UPDATE model_pool_probes SET status='pending',tested_at=0,valid_until=0,next_at=0,due_at=0,fail_count=0,error_code='',endpoint='' WHERE token_id=?`, tokenID)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var baseURL string
+	// A reset for a key that no longer exists is a 404, not a silent no-op.
+	if err = tx.QueryRowContext(ctx, `SELECT s.base_url FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, tokenID).Scan(&baseURL); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='pending',tested_at=0,valid_until=0,next_at=0,due_at=0,fail_count=0,error_code='',endpoint='' WHERE token_id=?`, tokenID)
 	if err != nil {
 		return 0, err
 	}
 	n, _ := res.RowsAffected()
-	if _, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=0,lease_until=0,last_error='',backoff_until=0,manual_until=? WHERE token_id=?`, now.Add(manualProbeWindow).Unix(), tokenID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=0,lease_until=0,lease_visit=lease_visit+1,catalog_version=catalog_version+1,last_error='',backoff_until=0,manual_until=? WHERE token_id=?`, now.Add(manualProbeWindow).Unix(), tokenID); err != nil {
+		return 0, err
+	}
+	// Protocol evidence is the fallback the gateway uses when the pool probe is not
+	// ready; leaving it untouched let a manually reset key still pass the native
+	// gate on evidence from before the reset.
+	if _, err = tx.ExecContext(ctx, `UPDATE protocol_evidence SET valid_until=0,status=CASE WHEN status='passed' THEN 'unverified' ELSE status END WHERE token_id=?`, tokenID); err != nil {
 		return 0, err
 	}
 	// A pending first-discovery row or a site-wide gate would otherwise keep the
 	// manual reset waiting behind automatic work.
-	if _, err = s.DB.ExecContext(ctx, `DELETE FROM model_pool_first_queue WHERE token_id=? AND status='pending'`, tokenID); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM model_pool_first_queue WHERE token_id=? AND status='pending'`, tokenID); err != nil {
 		return 0, err
 	}
-	if _, err = s.DB.ExecContext(ctx, `DELETE FROM model_pool_gates WHERE origin IN (SELECT s.base_url FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?)`, tokenID); err != nil {
-		return 0, err
+	// Gates are keyed by the normalized origin (scheme://host), never by the raw
+	// base_url: a site with a path prefix or an upper-case host used to keep its
+	// gate forever and the manual reset waited behind it.
+	if origin := PoolOrigin(baseURL); origin != "" {
+		if _, err = tx.ExecContext(ctx, `DELETE FROM model_pool_gates WHERE origin=?`, origin); err != nil {
+			return 0, err
+		}
 	}
 	// An operator asking for a fresh probe also lifts this account's own
 	// backoff; otherwise a 429 that expired minutes ago would keep the manual
 	// request queued behind an automatic policy.
-	if _, err = s.DB.ExecContext(ctx, `DELETE FROM model_pool_account_backoffs WHERE account_id=(SELECT account_id FROM account_tokens WHERE id=?)`, tokenID); err != nil {
+	if _, err = tx.ExecContext(ctx, `DELETE FROM model_pool_account_backoffs WHERE account_id=(SELECT account_id FROM account_tokens WHERE id=?)`, tokenID); err != nil {
 		return 0, err
 	}
-	return int(n), nil
+	return int(n), tx.Commit()
+}
+
+// PoolOrigin normalizes a site base URL to the origin key used by the shared
+// provider gates (model_pool_gates). Every writer and reader must agree on this
+// spelling or a gate becomes unreachable.
+func PoolOrigin(baseURL string) string {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	return strings.ToLower(u.Scheme + "://" + u.Host)
 }
 
 func defaultPoolConfig() domain.ModelPoolConfig {
@@ -490,10 +589,7 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 	if err != nil {
 		return v, err
 	}
-	filter, filterArgs := endpointAllowedSQL("x.endpoint", endpoints)
-	args := []any{time.Now().Unix(), token}
-	args = append(args, filterArgs...)
-	rows, err := s.DB.QueryContext(ctx, `SELECT x.model,x.protocol,x.status,x.tested_at,x.valid_until,x.due_at,x.next_at,x.error_code,x.usage,
+	rows, err := s.DB.QueryContext(ctx, `SELECT x.model,x.protocol,x.status,x.tested_at,x.valid_until,x.due_at,x.next_at,x.error_code,x.usage,x.endpoint,
  CASE WHEN c.token_id IS NULL OR json_extract(c.config,'$.enabled')<>1 THEN 'pool_disabled'
  WHEN t.enabled<>1 OR a.enabled<>1 OR s.enabled<>1 THEN 'source_disabled'
  WHEN m.enabled<>1 OR m.manual_disabled=1 THEN 'model_disabled' WHEN m.available<>1 THEN 'model_missing'
@@ -504,11 +600,18 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
  WHEN r.id IS NOT NULL AND r.enabled=0 THEN 'route_disabled' ELSE 'ready' END
  FROM model_pool_probes x JOIN account_tokens t ON t.id=x.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id JOIN token_models m ON m.token_id=x.token_id AND m.name=x.model
  LEFT JOIN model_pool_config c ON c.token_id=x.token_id LEFT JOIN routes r ON r.name=x.model
- WHERE x.token_id=?`+filter+` ORDER BY x.model,x.protocol LIMIT 4000`, args...)
+ WHERE x.token_id=? ORDER BY x.model,x.protocol LIMIT 4000`, time.Now().Unix(), token)
 	if err != nil {
 		return v, err
 	}
 	defer rows.Close()
+	// A row proven against an endpoint the site no longer exposes is not ready, but
+	// hiding it made the model silently vanish from this view; it is reported as
+	// probe_required instead so the operator can see why and re-probe.
+	allowedEndpoints := map[string]bool{}
+	for _, e := range endpoints {
+		allowedEndpoints[e] = true
+	}
 	stamp := func(n int64) string {
 		if n == 0 {
 			return ""
@@ -518,9 +621,15 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 	for rows.Next() {
 		var p domain.ModelPoolProbe
 		var tested, valid, due, next int64
-		var raw string
-		if err = rows.Scan(&p.Model, &p.Protocol, &p.Status, &tested, &valid, &due, &next, &p.ErrorCode, &raw, &p.RouteState); err != nil {
+		var raw, endpoint string
+		if err = rows.Scan(&p.Model, &p.Protocol, &p.Status, &tested, &valid, &due, &next, &p.ErrorCode, &raw, &endpoint, &p.RouteState); err != nil {
 			return v, err
+		}
+		if p.RouteState == "ready" && endpoint != "" && !allowedEndpoints[endpoint] {
+			p.RouteState = "probe_required"
+			if p.ErrorCode == "" {
+				p.ErrorCode = "endpoint_changed"
+			}
 		}
 		p.TestedAt, p.ValidUntil, p.DueAt, p.NextAt = stamp(tested), stamp(valid), stamp(due), stamp(next)
 		var u struct {
@@ -1337,7 +1446,12 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if probeEndpoint == "" {
 		probeEndpoint = snapshot.Endpoint
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND endpoint=? THEN valid_until ELSE ? END,due_at=CASE WHEN ? THEN due_at ELSE ? END,next_at=?,error_code=?,usage=?,credential=?,endpoint=? WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, status, status, w.SealedKey, probeEndpoint, valid, keepDue, due, next, code, string(raw), w.SealedKey, probeEndpoint, w.TokenID, w.Model, w.Protocol); err != nil {
+	// A transient retry from a sibling endpoint must not retire evidence that
+	// another endpoint actually earned: the row keeps its credential, its endpoint
+	// and its validity, and only a hard verdict (failed) replaces them. Comparing
+	// the endpoint here used to clear valid_until whenever the rotating probe hit a
+	// different endpoint of the same site.
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? THEN valid_until ELSE ? END,due_at=CASE WHEN ? THEN due_at ELSE ? END,next_at=?,error_code=?,usage=?,credential=CASE WHEN ?='retry' THEN credential ELSE ? END,endpoint=CASE WHEN ?='retry' THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, status, status, w.SealedKey, valid, keepDue, due, next, code, string(raw), status, w.SealedKey, status, probeEndpoint, w.TokenID, w.Model, w.Protocol); err != nil {
 		return err
 	}
 	// The attempt history is committed with the evidence it explains: a rolled
@@ -1365,6 +1479,7 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	}
 	return tx.Commit()
 }
+
 // recordProbeOutcome stores one probe attempt inside the caller's transaction
 // and points the probe row at it. It is the single write path for both basic and
 // capability probes, so the timeline can never disagree with the evidence table.
@@ -1442,7 +1557,7 @@ func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now
 	// the shared origin gate or touching a sibling key.
 	if catalogFailure(code) {
 		until := now.Add(delay).Unix()
-		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,backoff_until=MAX(backoff_until,?),next_refresh=MAX(next_refresh,?) WHERE token_id=? AND version=?`, code, until, until, w.TokenID, w.Version); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,backoff_until=MAX(backoff_until,?),next_refresh=MAX(next_refresh,?),manual_until=0 WHERE token_id=? AND version=?`, code, until, until, w.TokenID, w.Version); err != nil {
 			return err
 		}
 		return tx.Commit()
@@ -1475,12 +1590,15 @@ func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now
 		// The key's catalog refresh is still pushed back: an unreadable listing is
 		// how a rejected credential usually surfaces, and retrying it immediately
 		// would only repeat the rejection.
-		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?) WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?),manual_until=0 WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?) WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
+	// A transport or rate-limit failure also ends the manual priority window: a
+	// manual reset must not keep the 15-second tick hammering a provider that just
+	// asked for less traffic, which is how a source quota (30/hr) disappears.
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?),manual_until=0 WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=MAX(next_at,excluded.next_at)`, w.Origin, now.Add(delay).Unix()); err != nil {

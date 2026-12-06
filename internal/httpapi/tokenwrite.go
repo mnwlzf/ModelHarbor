@@ -139,10 +139,18 @@ func (s *Server) tokenWriteError(w http.ResponseWriter, err error) {
 		problem(w, 409, "management_session_required", "上游会话不可用，请先在账号中续期或更新管理凭证")
 	case errors.Is(err, platform.ErrManagementUnauthorized):
 		problem(w, 409, "management_session_required", "上游拒绝管理凭证，请更新认证后重试")
+	case errors.Is(err, platform.ErrManagementForbidden):
+		// The credential is valid but lacks the upstream permission for this action;
+		// telling the operator to renew the credential only wasted a verification.
+		problem(w, 409, "upstream_forbidden", "上游拒绝此操作（权限不足），请检查该管理凭证的上游权限")
 	case errors.Is(err, managementauth.ErrRefreshBackoff):
 		problem(w, 409, "management_backoff", "上游会话续期正在退避，请稍后重试")
 	case errors.Is(err, managementauth.ErrUnsupported):
 		problem(w, 400, "unsupported_platform", "当前平台不支持上游写操作")
+	case errors.Is(err, platform.ErrKeyGone):
+		// The local key still exists; the upstream copy is gone. Saying so lets the
+		// operator delete or re-import it instead of reading a generic 502.
+		problem(w, 404, "upstream_key_gone", "该 Key 在上游已不存在，请删除本地记录或重新导入")
 	case errors.Is(err, persistence.ErrTokenRouted):
 		problem(w, 409, "token_in_use", "该 Key 仍被路由引用，请先移除相关路由候选")
 	default:

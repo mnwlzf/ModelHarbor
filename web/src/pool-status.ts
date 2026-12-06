@@ -42,6 +42,10 @@ const reasons: Record<string, PoolReason> = {
   upstream_key_expired: { tone: 'blocked', detail: '上游 Key 已到期' },
   upstream_quota_exhausted: { tone: 'blocked', detail: '上游 Key 配额已耗尽' },
   upstream_group_unavailable: { tone: 'blocked', detail: '上游分组不可用' },
+  // 订阅 Key 与未知计费模式都算不出余额，属"有明确原因阻止选路"而不是"还没有证据"，
+  // 所以落在 blocked；否则模型卡会写"未验证（状态待确认）"掩盖真实原因。
+  subscription_not_supported: { tone: 'blocked', detail: '订阅 Key 暂不参与' },
+  billing_mode_unverified: { tone: 'blocked', detail: '计费类型未核验' },
   upstream_key_missing: { tone: 'blocked', detail: '上游 Key 已不存在' },
   request_capability_failed: { tone: 'blocked', detail: '该能力曾失败' },
 };

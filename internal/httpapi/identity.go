@@ -38,19 +38,24 @@ const (
 // cooldowns) inside one local account. A credential that cannot be verified at
 // all is reported as unproven rather than accepted: only the caller's write path
 // decides what an unproven credential may replace.
-func (s *Server) ensureCredentialIdentity(ctx context.Context, id int64, credential string) (credentialRotation, error) {
+//
+// The returned string is the credential the decision was based on. A renewal must
+// pass it back as its CAS condition, otherwise a credential replaced between this
+// verification and the write would be overwritten by a decision made on the old
+// secret.
+func (s *Server) ensureCredentialIdentity(ctx context.Context, id int64, credential string) (credentialRotation, string, error) {
 	// AccountConnection loads the site's proxy and custom headers. Verifying
 	// without them fails on proxied or WAF-protected sites, and a failed check
 	// must never be mistaken for "not a different user".
 	site, _, current, err := s.Store.AccountConnection(ctx, id)
 	if err != nil {
-		return rotationNoop, err
+		return rotationNoop, "", err
 	}
 	if credential == "" || credential == current {
-		return rotationNoop, nil
+		return rotationNoop, current, nil
 	}
 	if site.Platform != "sub2api" {
-		return rotationLegacy, nil
+		return rotationLegacy, current, nil
 	}
 	// The bound identity is the upstream profile recorded by the last
 	// management snapshot; session-based accounts additionally bind it on the
@@ -65,7 +70,7 @@ func (s *Server) ensureCredentialIdentity(ctx context.Context, id int64, credent
 		switch {
 		case errors.Is(sessionErr, sql.ErrNoRows):
 		case sessionErr != nil:
-			return rotationNoop, sessionErr
+			return rotationNoop, current, sessionErr
 		case session.UpstreamUserID != nil:
 			identity = *session.UpstreamUserID
 		}
@@ -79,26 +84,26 @@ func (s *Server) ensureCredentialIdentity(ctx context.Context, id int64, credent
 	}
 	profile, verifyErr := platform.VerifySub2APISession(ctx, site, credential)
 	if verifyErr != nil {
-		return rotationUnproven, nil
+		return rotationUnproven, current, nil
 	}
 	// One upstream user must not be connected twice on the same site: that would
 	// split one credential across two balance, cooldown and concurrency domains.
 	// This holds even when the local account has no recorded identity yet.
 	bound, err := s.Store.IdentityBoundElsewhere(ctx, site.ID, profile.ID, id)
 	if err != nil {
-		return rotationNoop, err
+		return rotationNoop, current, err
 	}
 	if bound {
-		return rotationNoop, persistence.ErrSessionAccountDuplicate
+		return rotationNoop, current, persistence.ErrSessionAccountDuplicate
 	}
 	if identity <= 0 {
 		// Nothing local proves who the account belonged to, so the credential
 		// cannot be accepted as a renewal; the caller may still apply it to an
 		// account that has no keys to inherit.
-		return rotationUnproven, nil
+		return rotationUnproven, current, nil
 	}
 	if profile.ID != identity {
-		return rotationNoop, persistence.ErrManagementIdentity
+		return rotationNoop, current, persistence.ErrManagementIdentity
 	}
-	return rotationRenew, nil
+	return rotationRenew, current, nil
 }

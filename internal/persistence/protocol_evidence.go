@@ -281,9 +281,20 @@ func saveProtocolEvidence(ctx context.Context, tx *sql.Tx, token int64, model, c
 	if snapshot.Config != "" && snapshot.Endpoint != "" {
 		evidenceEndpoint = snapshot.Endpoint
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
- ON CONFLICT(token_id,model,client_protocol,upstream_protocol,feature) DO UPDATE SET status=excluded.status,tested_at=excluded.tested_at,valid_until=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.endpoint=excluded.endpoint AND protocol_evidence.version=excluded.version THEN protocol_evidence.valid_until ELSE excluded.valid_until END,error_code=excluded.error_code,source=excluded.source,observation=CASE WHEN excluded.status='passed' THEN protocol_evidence.observation ELSE '{}' END,credential=excluded.credential,endpoint=excluded.endpoint,config=excluded.config,version=excluded.version
- WHERE protocol_evidence.tested_at<=excluded.tested_at`, token, model, client, upstream, feature, status, now.Unix(), valid, code, source, current.Credential, evidenceEndpoint, evidenceConfig, ProtocolEvidenceVersion)
+	// The cooldown after a failed attempt grows with the number of consecutive
+	// failures, so a capability the upstream keeps rejecting stops consuming the
+	// paid probe budget at the base cadence. A pass resets the counter.
+	var previousFailures int
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT fail_count FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=?),0)`, token, model, client, upstream, feature).Scan(&previousFailures); err != nil {
+		return err
+	}
+	failures := 0
+	if status != "passed" {
+		failures = previousFailures + 1
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version,fail_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+ ON CONFLICT(token_id,model,client_protocol,upstream_protocol,feature) DO UPDATE SET status=excluded.status,tested_at=excluded.tested_at,valid_until=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.version=excluded.version THEN protocol_evidence.valid_until ELSE excluded.valid_until END,error_code=excluded.error_code,source=excluded.source,observation=CASE WHEN excluded.status='passed' THEN protocol_evidence.observation ELSE '{}' END,credential=CASE WHEN excluded.status='retry' THEN protocol_evidence.credential ELSE excluded.credential END,endpoint=CASE WHEN excluded.status='retry' THEN protocol_evidence.endpoint ELSE excluded.endpoint END,config=excluded.config,version=excluded.version,fail_count=excluded.fail_count
+ WHERE protocol_evidence.tested_at<=excluded.tested_at`, token, model, client, upstream, feature, status, now.Unix(), valid, code, source, current.Credential, evidenceEndpoint, evidenceConfig, ProtocolEvidenceVersion, failures)
 	if err != nil {
 		return err
 	}
@@ -296,7 +307,7 @@ func protocolEvidence(ctx context.Context, db queryRower, token int64, model, cl
 	var credential, endpoint string
 	var version int
 	var observation string
-	err := db.QueryRowContext(ctx, `SELECT status,tested_at,valid_until,error_code,source,credential,endpoint,version,observation FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND credential=? AND version=? AND (config='' OR ?='' OR config=?) ORDER BY tested_at DESC LIMIT 1`, token, model, client, upstream, feature, snapshot.Credential, ProtocolEvidenceVersion, snapshot.Config, snapshot.Config).Scan(&v.Status, &tested, &valid, &v.ErrorCode, &v.Source, &credential, &endpoint, &version, &observation)
+	err := db.QueryRowContext(ctx, `SELECT status,tested_at,valid_until,error_code,source,credential,endpoint,version,observation,fail_count FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND credential=? AND version=? AND (config='' OR ?='' OR config=?) ORDER BY tested_at DESC LIMIT 1`, token, model, client, upstream, feature, snapshot.Credential, ProtocolEvidenceVersion, snapshot.Config, snapshot.Config).Scan(&v.Status, &tested, &valid, &v.ErrorCode, &v.Source, &credential, &endpoint, &version, &observation, &v.FailCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return v, nil
 	}
@@ -337,6 +348,14 @@ func (s *Store) ProtocolEvidence(ctx context.Context, token int64, model, client
 		return domain.ProtocolEvidence{}, err
 	}
 	return protocolEvidence(ctx, s.DB, token, model, client, upstream, feature, snapshot, time.Now())
+}
+
+// migrateProtocolEvidenceBackoff adds the consecutive-failure counter that lets a
+// capability's re-check cooldown grow. Without it every failing capability was
+// retried on the fixed base cadence, so one permanently rejected capability kept
+// spending the paid probe budget on every maintenance pass.
+func (s *Store) migrateProtocolEvidenceBackoff() error {
+	return s.requireColumns("protocol_evidence", map[string]string{"fail_count": "INTEGER NOT NULL DEFAULT 0"})
 }
 
 // migrateProtocolEvidenceConfig backfills the configuration fingerprint on rows

@@ -1,10 +1,10 @@
-import {useMemo,useState} from 'react';
+import {useEffect,useMemo,useState} from 'react';
 import {Link} from 'react-router-dom';
 import {Alert,Button,Card,Empty,Input,Select,Space,Table,Tabs,Tag,Tooltip} from 'antd';
 import {ArrowRightOutlined,ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
 import {api,type Account,type BillingSyncAccount,type ConsumptionDay,type ConsumptionGroup,type ConsumptionRecord,type ConsumptionRecordPage,type ConsumptionReport,type Site} from '../api';
-import {compactTokens as tokens,coverage,freshnessState,freshnessText,pauseSummary,presetRange,usd,utcToday} from '../consumption';
+import {compactTokens as tokens,coverage,freshnessState,freshnessText,pauseSummary,presetRange,shiftDay,usd,utcToday} from '../consumption';
 
 const at=(v:string)=>v?new Date(v).toLocaleString('zh-CN',{hour12:false}):'—';
 const count=(n:number)=>n.toLocaleString('zh-CN');
@@ -13,7 +13,11 @@ const dayStates:Record<string,[string,string]>= {settled:['已结清','green'],p
 const statusLabels:Record<string,[string,string]>={matched:['已对账','green'],pending:['待补账','blue'],expired:['超出回补期','orange'],unmatchable:['无法对账','orange'],detached:['已隔离','orange'],not_applicable:['无需对账','default']};
 
 export default function Consumption(){
- const today=utcToday();
+ // today 只算一次会停在打开页面那天：按分钟推进一个 tick，跨 UTC 零点后"今日/近 7 天"
+ // 必须跟着换日期，否则页面会静默查询旧的一天。
+ const[tick,setTick]=useState(()=>Date.now());
+ useEffect(()=>{const timer=setInterval(()=>setTick(Date.now()),60000);return()=>clearInterval(timer)},[]);
+ const today=useMemo(()=>utcToday(new Date(tick)),[tick]);
  // Land on the last seven UTC days: "today" is often empty right after the UTC
  // boundary, and an empty first paint makes the page look broken.
  const[range,setRange]=useState(()=>{const next=presetRange('7d',utcToday());return{preset:'7d',start:next?.start||utcToday(),end:next?.end||utcToday()}});
@@ -26,6 +30,12 @@ export default function Consumption(){
  const[keyLabel,setKeyLabel]=useState('');
  const[page,setPage]=useState(1);
  const[dimension,setDimension]=useState('models');
+ // 预设窗口跟着 UTC 日期滚动：跨零点后按新的 today 重新取整，而不是继续查旧的 7 天。
+ useEffect(()=>{
+  if(range.preset==='custom')return;
+  const next=presetRange(range.preset,today);
+  if(next&&(next.start!==range.start||next.end!==range.end))setRange({preset:range.preset,...next});
+ },[today,range.preset,range.start,range.end]);
  const params=useMemo(()=>{const q=new URLSearchParams({start:range.start,end:range.end});if(siteId)q.set('siteId',String(siteId));if(accountId)q.set('accountId',String(accountId));if(tokenId)q.set('tokenId',String(tokenId));if(model)q.set('model',model);if(keyId)q.set('keyId',String(keyId));return q.toString()},[range.start,range.end,siteId,accountId,tokenId,model,keyId]);
  const report=useQuery({queryKey:['consumption',params],queryFn:()=>api<ConsumptionReport>('/consumption?'+params),refetchInterval:30000});
  const records=useQuery({queryKey:['consumption-records',params,page],queryFn:()=>api<ConsumptionRecordPage>('/consumption/records?'+params+'&page='+page+'&pageSize=20')});
@@ -58,12 +68,25 @@ export default function Consumption(){
   const list=siteExists?(accounts.data||[]).map(a=>({value:a.id,label:a.name})):(data?.accounts||[]).map(g=>({value:g.accountId,label:groupLabel(g.detail,g.name,'账号 #'+g.accountId)}));
   return accountId&&!list.some(option=>option.value===accountId)?[{value:accountId,label:accountLabel||'账号 #'+accountId},...list]:list;
  },[siteExists,accounts.data,data?.accounts,accountId,accountLabel]);
+ // 站点选项只来自 /sites：siteId 指向已删除站点时要补一个兜底项，
+ // 否则 Select 只显示裸数字 ID，看起来像查询出错。
+ const siteOptions=useMemo(()=>{
+  const list=(sites.data||[]).map(site=>({value:site.id,label:site.name}));
+  return siteId&&!list.some(option=>option.value===siteId)?[{value:siteId,label:'站点 #'+siteId+'（已删除）'},...list]:list;
+ },[sites.data,siteId]);
  const anyFilter=!!(siteId||accountId||tokenId||model||keyId);
  const pickPreset=(value:string)=>{
   const next=presetRange(value,today);
   setPage(1);
   setRange(current=>next?{preset:value,...next}:{...current,preset:'custom'});
  };
+ // 换站点或换账号必须一并清掉 tokenId（同 filterBy）：上游 Key 属于原站点，
+ // 留着就会在新站点范围内做越权筛选，还常常查出空结果。
+ const pickSite=(value:number|undefined)=>{setSiteId(value);setAccountId(undefined);setAccountLabel('');setTokenId(undefined);setPage(1)};
+ const pickAccount=(value:number|undefined)=>{setAccountId(value);setAccountLabel(accountOptions.find(option=>option.value===value)?.label||'');setTokenId(undefined);setPage(1)};
+ // 起始日最多回看 30 天（后端可用窗口 ConsumptionWindowDays=31，含今天），
+ // 清空时回退到默认近 7 天，不能把 start='' 发给后端（会得到 invalid start day）。
+ const pickStart=(value:string)=>{setPage(1);if(value){setRange(current=>({...current,start:value}));return}const fallback=presetRange('7d',today);if(fallback)setRange({preset:'7d',...fallback})};
  const clearFilters=()=>{setSiteId(undefined);setAccountId(undefined);setAccountLabel('');setTokenId(undefined);setModel(undefined);setKeyId(undefined);setKeyLabel('');setPage(1)};
  const filterBy=(kind:string,row:ConsumptionGroup)=>{
   setPage(1);
@@ -76,16 +99,16 @@ export default function Consumption(){
  const dims:[string,string,ConsumptionGroup[]][]=[['models','按模型',data?.models||[]],['sites','按站点',data?.sites||[]],['accounts','按账号',data?.accounts||[]],['tokens','按上游 Key',data?.tokens||[]],['keys','按分发 Key',data?.keys||[]]];
  const rows=dims.find(([key])=>key===dimension)?.[2]||[];
  return <Space orientation="vertical" size={16} style={{width:'100%'}}>
- <div className="page-heading"><div><div className="eyebrow">UPSTREAM LEDGER</div><h1>金额数据</h1><p>Sub2API 上游日志级实际消费，按请求精确对账，最多延迟约 5 分钟。</p></div><Space><Button icon={<ReloadOutlined/>} loading={report.isFetching} onClick={()=>{report.refetch();records.refetch();}}>刷新</Button><Link to="/logs?tab=billing"><Button type="primary" ghost icon={<ArrowRightOutlined/>}>账单补全</Button></Link></Space></div>
+ <div className="page-heading"><div><div className="eyebrow">UPSTREAM LEDGER</div><h1>金额数据</h1><p>Sub2API 上游日志级实际消费，按请求精确对账，最多延迟约 5 分钟。</p></div><Space><Button icon={<ReloadOutlined/>} loading={report.isFetching} onClick={()=>{setTick(Date.now());report.refetch();records.refetch();}}>刷新</Button><Link to="/logs?tab=billing"><Button type="primary" ghost icon={<ArrowRightOutlined/>}>账单补全</Button></Link></Space></div>
  <Alert type="info" showIcon title="金额只来自上游日志，不用本地估算补齐" description="按账号 + X-Client-Request-ID + 模型精确关联上游 usage 记录；待补账、无法对账单独计数，不按 0 参与合计。美元账单与本地记账单位额度分开展示，互不冲抵。日账按 UTC 划分，与上游查询口径一致（东八区自然日以本地 08:00 为界）。"/>
  {report.error&&<Alert type="error" showIcon title={report.error.message}/>}
  <Space wrap size={12} className="consumption-filters">
   <Select value={range.preset} options={presets} style={{width:118}} onChange={pickPreset}/>
-  {range.preset==='custom'&&<Space size={6}><Input type="date" value={range.start} max={range.end>today?today:range.end} onChange={e=>{setPage(1);setRange({...range,start:e.target.value})}}/><span className="muted">至</span><Input type="date" value={range.end} min={range.start} max={today} onChange={e=>{setPage(1);setRange({...range,end:e.target.value})}}/></Space>}
-  <Select allowClear placeholder="全部站点" style={{width:160}} value={siteId} options={(sites.data||[]).map(s=>({value:s.id,label:s.name}))} onChange={v=>{setSiteId(v);setAccountId(undefined);setAccountLabel('');setPage(1)}}/>
-  <Select allowClear showSearch placeholder="全部账号" style={{width:170}} value={accountId} options={accountOptions} onChange={v=>{setAccountId(v);setAccountLabel(accountOptions.find(option=>option.value===v)?.label||'');setPage(1)}}/>
-  <Select allowClear showSearch placeholder="全部模型（上游名称）" style={{width:210}} value={model} options={modelOptions} onChange={v=>{setModel(v);setPage(1)}}/>
-  <Select allowClear showSearch placeholder="全部分发 Key" style={{width:190}} value={keyId} options={keyOptions} onChange={v=>{setKeyId(v);setKeyLabel(keyOptions.find(option=>option.value===v)?.label||'');setPage(1)}}/>
+  {range.preset==='custom'&&<Space size={6}><Input type="date" value={range.start} min={shiftDay(today,-30)} max={range.end>today?today:range.end} onChange={e=>pickStart(e.target.value)}/><span className="muted">至</span><Input type="date" value={range.end} min={range.start} max={today} onChange={e=>{setPage(1);setRange({...range,end:e.target.value})}}/></Space>}
+  <Select allowClear placeholder="全部站点" style={{width:160}} value={siteId} options={siteOptions} onChange={pickSite}/>
+  <Select allowClear showSearch optionFilterProp="label" placeholder="全部账号" style={{width:170}} value={accountId} options={accountOptions} onChange={pickAccount}/>
+  <Select allowClear showSearch optionFilterProp="label" placeholder="全部模型（上游名称）" style={{width:210}} value={model} options={modelOptions} onChange={v=>{setModel(v);setPage(1)}}/>
+  <Select allowClear showSearch optionFilterProp="label" placeholder="全部分发 Key" style={{width:190}} value={keyId} options={keyOptions} onChange={v=>{setKeyId(v);setKeyLabel(keyOptions.find(option=>option.value===v)?.label||'');setPage(1)}}/>
   {tokenId&&<Tag closable onClose={()=>{setTokenId(undefined);setPage(1)}}>上游 Key #{tokenId}</Tag>}
   {anyFilter&&<Button type="link" onClick={clearFilters}>清除筛选</Button>}
  </Space>

@@ -5,13 +5,15 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+	"modelharbor/internal/persistence"
 	protocolpkg "modelharbor/internal/protocol"
 )
 
 // softCapabilityWindow bounds how long a rejected soft capability keeps a path
 // out of rotation. No probe can re-establish an image or hosted-search path, so
-// a permanent block would make a fixed channel unreachable forever.
-const softCapabilityWindow = 24 * time.Hour
+// a permanent block would make a fixed channel unreachable forever. The durable
+// attempt re-check uses the same window, so it is owned by the store.
+const softCapabilityWindow = persistence.SoftCapabilityWindow
 
 // softRequestFeatures keeps the requested capabilities that only real traffic
 // can prove. They never become a hard gate: an unverified soft capability is
@@ -26,7 +28,7 @@ func softRequestFeatures(requested []string) []string {
 	return out
 }
 
-func requestFeatures(r protocolpkg.Requirements) []string {
+func requestFeatures(r protocolpkg.Requirements, continuation bool) []string {
 	out := []string{"basic"}
 	if r.Streaming {
 		out = append(out, "streaming")
@@ -45,6 +47,13 @@ func requestFeatures(r protocolpkg.Requirements) []string {
 		if r.Tools {
 			out = append(out, "reasoning_tools")
 		}
+	}
+	// A stored Responses turn keeps server-side state and later continues it, so it
+	// needs the continuation capability from the first turn on. The planner gates
+	// the capability on evidence; without this flag the durable attempt re-check
+	// never saw it and the gate applied to conversions only.
+	if continuation {
+		out = append(out, "continuation")
 	}
 	// Reported so a decision shows what the request needs, even though these two
 	// dimensions are only ever gated on failure evidence.
@@ -93,14 +102,26 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 		return "", "protocol_not_supported", nil
 	}
 	reason := "protocol_not_supported"
+	// The native path is what the client actually asked for. A conversion candidate
+	// that fails later must not replace its reason: the last write used to win, so a
+	// route blocked by "model_probe_required" reported a 400 conversion error
+	// instead of the real blocker.
+	nativeReason := ""
 	for _, upstream := range protocols {
+		native := upstream == client
+		fail := func(r string) {
+			reason = r
+			if native && nativeReason == "" {
+				nativeReason = r
+			}
+		}
 		if request != nil && request.Continuation && upstream != "responses" {
-			reason = "native_protocol_required"
+			fail("native_protocol_required")
 			continue
 		}
 		if request != nil {
 			if err := request.CanSend(upstream); err != nil {
-				reason = "protocol_conversion_unsupported"
+				fail("protocol_conversion_unsupported")
 				continue
 			}
 		}
@@ -111,7 +132,7 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 			return "", "", err
 		}
 		if !ready {
-			reason = "model_probe_required"
+			fail("model_probe_required")
 			continue
 		}
 		// Auto-managed channels additionally need a valid pool membership; the
@@ -127,7 +148,7 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 				return "", "", err
 			}
 			if !ready {
-				reason = "model_probe_required"
+				fail("model_probe_required")
 				continue
 			}
 		}
@@ -174,7 +195,7 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 			}
 			if v.Status != "passed" {
 				verified = false
-				reason = "request_capability_unverified"
+				fail("request_capability_unverified")
 				break
 			}
 		}
@@ -190,7 +211,7 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 			}
 			if v.Status == "failed" && softFailureFresh(v.TestedAt, time.Now()) {
 				verified = false
-				reason = "request_capability_failed"
+				fail("request_capability_failed")
 				break
 			}
 		}
@@ -198,6 +219,11 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 			continue
 		}
 		return upstream, "eligible", nil
+	}
+	if nativeReason != "" {
+		// The client's own protocol is what it asked for; a later conversion
+		// candidate's failure must not hide that reason from the caller.
+		return "", nativeReason, nil
 	}
 	return "", reason, nil
 }

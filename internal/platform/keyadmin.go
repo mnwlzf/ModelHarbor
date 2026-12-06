@@ -138,6 +138,11 @@ func CreateSub2APIKey(ctx context.Context, site domain.Site, access, name string
 // local deletion instead of leaving a permanently disabled ghost key.
 var ErrKeyGone = errors.New("upstream key no longer exists")
 
+// ErrManagementForbidden means the credential is valid but the upstream user may
+// not perform this action (HTTP 403). Reporting it as an expired credential sent
+// operators to re-authenticate an account that was merely missing a permission.
+var ErrManagementForbidden = errors.New("upstream management permission denied")
+
 // CreatedKey is the upstream identity of a freshly created invocation key.
 type CreatedKey struct {
 	ID     int64
@@ -187,15 +192,24 @@ func sub2apiKeyRequest(ctx context.Context, site domain.Site, access, method, pa
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
-	case http.StatusUnauthorized, http.StatusForbidden:
+	case http.StatusUnauthorized:
 		return nil, ErrManagementUnauthorized
+	case http.StatusForbidden:
+		// 401 means the credential is no longer accepted; 403 means it is accepted
+		// but this user may not create/change keys. They must not share one error,
+		// or a permission problem is reported as "credential expired".
+		return nil, ErrManagementForbidden
 	case http.StatusNoContent:
 		return nil, nil
 	case http.StatusNotFound:
-		// The key no longer exists upstream, whatever call we made: a GET identity
-		// check or a PATCH must not look like a transport failure, otherwise a key
-		// deleted on the upstream side can never be removed locally.
+		// A 404 on a call that addresses one existing key means the key is gone
+		// upstream. On the collection endpoint it means the API path itself is wrong
+		// (an older or different deployment), so reporting "key no longer exists"
+		// there hid a configuration problem behind a nonsense message.
 		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64*1024))
+		if strings.HasSuffix(strings.TrimRight(path, "/"), "/keys") {
+			return nil, fmt.Errorf("upstream key API not found (HTTP 404); check the site address and version")
+		}
 		return nil, ErrKeyGone
 	case http.StatusConflict:
 		if method == http.MethodDelete {

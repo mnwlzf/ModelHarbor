@@ -41,7 +41,9 @@ func TestPlanFiltersCandidateOverRemainingBudget(t *testing.T) {
 	_, key, err := e.Store.CreateDownstreamKey(context.Background(), domain.KeyPolicy{Name: "tiny-budget", RouteIDs: []int64{route.ID}, MaxRpm: 0, MaxInflight: 0, BudgetMicro: &tiny})
 	require.NoError(t, err)
 	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hello"}]}`)
-	require.EqualValues(t, http.StatusServiceUnavailable, w.Code, "status=%d body=%s", w.Code, w.Body.String())
+	// A budget ceiling is a client quota, not an outage: the same condition is a
+	// 429 on the attempt path, so the planning path must not answer 503.
+	require.EqualValues(t, http.StatusTooManyRequests, w.Code, "status=%d body=%s", w.Code, w.Body.String())
 	require.EqualValues(t, 0, calls, "oversized candidate was attempted: %d", calls)
 }
 

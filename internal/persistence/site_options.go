@@ -149,8 +149,24 @@ func (s *Store) UpdateSiteConfiguration(ctx context.Context, id int64, name, bas
 		if _, e = tx.ExecContext(ctx, `DELETE FROM model_pool_first_attempts WHERE `+tokenWhere, id); e != nil {
 			return e
 		}
-		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_config SET catalog_version=catalog_version+1,next_refresh=0,lease_until=0 WHERE `+tokenWhere, id); e != nil {
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_config SET catalog_version=catalog_version+1,next_refresh=0,lease_until=0,backoff_until=0 WHERE `+tokenWhere, id); e != nil {
 			return e
+		}
+		// A key backoff or a provider gate is a consequence of the old address, not
+		// of the new one: leaving them in place kept a repaired site unprobed for the
+		// whole 15–60 minute backoff window even though the cause was gone.
+		if _, e = tx.ExecContext(ctx, `DELETE FROM model_pool_account_backoffs WHERE account_id IN (SELECT id FROM accounts WHERE site_id=?)`, id); e != nil {
+			return e
+		}
+		if origin := PoolOrigin(base); origin != "" {
+			if _, e = tx.ExecContext(ctx, `DELETE FROM model_pool_gates WHERE origin=?`, origin); e != nil {
+				return e
+			}
+		}
+		if origin := PoolOrigin(old); origin != "" && origin != PoolOrigin(base) {
+			if _, e = tx.ExecContext(ctx, `DELETE FROM model_pool_gates WHERE origin=?`, origin); e != nil {
+				return e
+			}
 		}
 		// The first-discovery lane belongs to the previous endpoint too, but an
 		// explicitly skipped key must not be revived by an unrelated edit.

@@ -142,7 +142,11 @@ func requestToolResults(p string, payload map[string]json.RawMessage) []string {
 		}
 		for i := len(items) - 1; i >= 0; i-- {
 			item := items[i]
-			if item.Type == "message" && item.Role == "assistant" {
+			// A Responses assistant turn is a `function_call` (or `reasoning`) item,
+			// usually without any `message`. Stopping only at an assistant message
+			// walked past it and reported the previous round's outputs as this
+			// round's tool results.
+			if item.Type == "function_call" || item.Type == "reasoning" || item.Type == "message" && item.Role == "assistant" {
 				break
 			}
 			if item.Type == "function_call_output" {
@@ -189,6 +193,24 @@ func capabilityRejectionCode(result RelayResult) string {
 	return result.Code
 }
 
+// isBodyRejection reports a request the upstream refused because of the body it
+// received. Only those can be attributed to a soft capability: a 404 means the
+// path or model is wrong, and a 401/403/429/5xx says nothing about the requested
+// feature. Treating every 4xx as a capability verdict used to mark a chain
+// unusable for a day after one unrelated rejection.
+func isBodyRejection(result RelayResult) bool {
+	if result.Committed {
+		return false
+	}
+	switch result.Code {
+	case "upstream_request_rejected":
+		return result.HTTPStatus == 400 || result.HTTPStatus == 422
+	case "upstream_http_error":
+		return result.HTTPStatus == 415
+	}
+	return false
+}
+
 func (e *Engine) observeBusiness(ctx context.Context, v persistence.BusinessObservation, result RelayResult, durationMs int64) {
 	observation := domain.ProtocolProbeObservation{PoolObservation: domain.PoolObservation{HTTPStatus: result.HTTPStatus, DurationMs: durationMs, UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}, Usage: result.Usage}
 	obsctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -203,7 +225,7 @@ func (e *Engine) observeBusiness(ctx context.Context, v persistence.BusinessObse
 		switch {
 		case result.Status == "succeeded":
 			status = "passed"
-		case result.HTTPStatus == 400 || result.HTTPStatus == 415 || result.HTTPStatus == 422:
+		case isBodyRejection(result):
 			status, code = "failed", capabilityRejectionCode(result)
 		}
 		if status != "" {

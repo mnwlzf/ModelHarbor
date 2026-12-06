@@ -3,11 +3,11 @@ package modelpool
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -91,11 +91,10 @@ func (w *Worker) work(ctx context.Context, id int64, now time.Time) (workErr err
 	}
 	// Gate by configured site origin, shared by all its accounts and keys.
 	// Alternate inference endpoints still share this conservative gate.
-	u, err := url.Parse(site.BaseURL)
-	if err != nil {
-		return err
+	origin := persistence.PoolOrigin(site.BaseURL)
+	if origin == "" {
+		return errors.New("invalid site url")
 	}
-	origin := strings.ToLower(u.Scheme + "://" + u.Host)
 	job, ok, err := w.Store.ReservePoolWork(ctx, id, origin, now)
 	if err != nil || !ok {
 		if err != nil {
@@ -277,3 +276,4 @@ func probePayload(model, protocol string) map[string]json.RawMessage {
 	}
 	return out
 }
+

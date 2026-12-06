@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"testing"
+	"time"
 
 	"modelharbor/internal/domain"
 
@@ -35,7 +36,7 @@ func TestVerifiedRenewalKeepsIdentityAndBillingState(t *testing.T) {
 	require.NoError(t, err)
 
 	rotated := "management-secret-2"
-	err = s.RenewAccountCredential(ctx, id, "renewed", rotated)
+	err = s.RenewAccountCredential(ctx, id, "renewed", rotated, management, nil)
 	require.NoError(t, err, "verified renewal rejected: %v", err)
 	_, account, current, err := s.AccountConnection(ctx, id)
 	if err != nil || current != rotated || account.Name != "renewed" {
@@ -107,4 +108,78 @@ func TestMigrateSessionsBackfillsUpstreamIdentityFromSnapshot(t *testing.T) {
 	if bound, err = s.IdentityBoundElsewhere(ctx, 1, 78, id); err != nil || bound {
 		t.Fatalf("unrelated identity reported as bound elsewhere: %v %v", bound, err)
 	}
+}
+
+// The upstream identity check happens before the account lock, so the stored
+// credential can move between verification and the write. A renewal decided on
+// the credential it verified must fail as a conflict instead of overwriting the
+// newer write (last-writer-wins silently dropped a rename or a fresh credential).
+func TestRenewalRejectsCredentialReplacedAfterVerification(t *testing.T) {
+	s, id, management, _ := managementStore(t)
+	ctx := context.Background()
+	site, _, _, err := s.AccountConnection(ctx, id)
+	require.NoError(t, err)
+	expiry := time.Now().Add(time.Hour).Unix()
+	_, err = s.DB.ExecContext(ctx, `INSERT OR REPLACE INTO account_sessions(account_id,site_id,refresh,expires_at,upstream_user_id,metadata) VALUES(?,?,'',?,?,?)`,
+		id, site.ID, expiry, 77, sessionSuccessMetadata())
+	require.NoError(t, err)
+
+	// B verified and committed first.
+	err = s.RenewAccountCredential(ctx, id, "renamed-by-b", "management-secret-b", management, &expiry)
+	require.NoError(t, err)
+	type state struct {
+		name, credential, metadata string
+		expires                    sql.NullInt64
+	}
+	read := func() state {
+		t.Helper()
+		var v state
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT name,credential FROM accounts WHERE id=?`, id).Scan(&v.name, &v.credential))
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT metadata,expires_at FROM account_sessions WHERE account_id=?`, id).Scan(&v.metadata, &v.expires))
+		return v
+	}
+	before := read()
+
+	// A still holds the credential it verified before B committed.
+	err = s.RenewAccountCredential(ctx, id, "renamed-by-a", "management-secret-a", management, nil)
+	require.True(t, errors.Is(err, ErrManagementChanged), "stale renewal accepted: %v", err)
+	after := read()
+	require.Equal(t, before.name, after.name, "stale renewal renamed the account: %+v", after)
+	require.Equal(t, before.credential, after.credential, "stale renewal replaced the credential")
+	require.Equal(t, before.metadata, after.metadata, "stale renewal rewrote the session metadata")
+	require.Equal(t, before.expires, after.expires, "stale renewal rewrote the expiry")
+	if _, _, current, err := s.AccountConnection(ctx, id); err != nil || current != "management-secret-b" {
+		t.Fatalf("credential lost: %q %v", current, err)
+	}
+}
+
+// A management-only account has a snapshot but no session row. An inner join on
+// account_sessions kept it out of both the identity backfill and the unique index
+// for good, and a non-integer id in the snapshot must be ignored rather than
+// failing the scan or silently disabling the uniqueness guard.
+func TestMigrateSessionsBindsSnapshotOnlyAccounts(t *testing.T) {
+	s, id, management, _ := managementStore(t)
+	ctx := context.Background()
+	snap := domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: 77, Status: "active"}}
+	require.NoError(t, s.SaveManagementSnapshot(ctx, id, snap, management))
+	require.NoError(t, s.migrateSessions())
+	var site int64
+	var user sql.NullInt64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT site_id,upstream_user_id FROM account_sessions WHERE account_id=?`, id).Scan(&site, &user))
+	require.True(t, user.Valid && user.Int64 == 77, "snapshot-only account not bound: %+v", user)
+	require.EqualValues(t, 1, site, "session row missing its site: %d", site)
+
+	// A string id is not an upstream user id: it must not be bound nor counted.
+	other, err := s.CreateAccount(ctx, domain.Account{SiteID: 1, Name: "string-id", Enabled: true}, "string-id-management")
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,settings,snapshot) VALUES(?,?,?)`,
+		other, `{"autoSync":false,"intervalMinutes":30,"notes":""}`, `{"profile":{"id":"99","status":"active"}}`)
+	require.NoError(t, err)
+	require.NoError(t, s.migrateSessions(), "string id broke the migration")
+	var count int
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM account_sessions WHERE account_id=?`, other).Scan(&count))
+	require.EqualValues(t, 0, count, "string id bound a session")
+	bound, err := s.IdentityBoundElsewhere(ctx, 1, 99, other)
+	require.NoError(t, err)
+	require.False(t, bound, "string id counted as a bound identity")
 }

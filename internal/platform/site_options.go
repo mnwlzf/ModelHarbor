@@ -237,15 +237,36 @@ func ApplyParamOverrideFor(protocol string, payload map[string]json.RawMessage, 
 				config = map[string]any{}
 			}
 		}
+		applied := false
 		for k, v := range options.ParamOverride {
 			switch k {
 			case "temperature":
 				config["temperature"] = v
+				// Gemini reads sampling values only from generationConfig. A top-level
+				// copy the client sent is not part of the schema and would compete with
+				// the override, so the override wins and the stray copy goes.
+				delete(out, "temperature")
+				applied = true
 			case "top_p":
 				config["topP"] = v
+				delete(config, "top_p")
+				delete(out, "top_p")
+				delete(out, "topP")
+				applied = true
 			case "top_k":
 				config["topK"] = v
+				delete(config, "top_k")
+				delete(out, "top_k")
+				delete(out, "topK")
+				applied = true
 			}
+		}
+		// ProtoJSON accepts both spellings, so leaving a snake_case sibling in place
+		// would send two values for one field and let the provider pick either.
+		if !applied || len(config) == 0 {
+			// Nothing to override (or nothing that Gemini accepts): never write an
+			// empty generationConfig, which some upstreams reject outright.
+			return out
 		}
 		if encoded, err := json.Marshal(config); err == nil {
 			out["generationConfig"] = encoded
@@ -259,7 +280,9 @@ func ApplyParamOverrideFor(protocol string, payload map[string]json.RawMessage, 
 	case "responses":
 		// Responses accepts neither penalties nor top_k.
 	default:
-		allowed["top_k"], allowed["frequency_penalty"], allowed["presence_penalty"] = true, true, true
+		// Chat has no top_k in its schema: injecting one made strict upstreams reject
+		// an otherwise valid request.
+		allowed["frequency_penalty"], allowed["presence_penalty"] = true, true
 	}
 	for k, v := range options.ParamOverride {
 		if !allowed[k] {

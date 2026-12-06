@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"context"
+	"strconv"
 	"testing"
 	"time"
 
@@ -60,4 +61,27 @@ func TestConsumptionFreshnessCountsOriginPauses(t *testing.T) {
 	require.NoError(t, err)
 	got = freshness().PausedAccounts
 	require.EqualValues(t, 1, got, "account pause lost after origin resume: %d", got)
+}
+
+// Resuming an account must clear its pause reason together with the pause: the
+// stale error was displayed as the account's current reason. Only the account's
+// own scopes are cleared, so a site-level pause of another origin keeps its own.
+func TestResumeBillingAccountClearsOwnPauseReason(t *testing.T) {
+	s, _, account, _, _ := consumptionStore(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	task := BillingTask{AccountID: account, Origin: "https://example.test"}
+	require.NoError(t, s.BillingReadFailed(ctx, task, now, "upstream_unauthorized", time.Hour, true))
+	_, err := s.DB.Exec(`INSERT INTO billing_gates(scope,cooldown,paused,last_error) VALUES('origin:https://other.test',0,1,'upstream_forbidden')`)
+	require.NoError(t, err)
+
+	require.NoError(t, s.ResumeBillingAccount(ctx, account))
+	var paused int
+	var code string
+	require.NoError(t, s.DB.QueryRow(`SELECT paused,last_error FROM billing_gates WHERE scope=?`, "account:"+strconv.FormatInt(account, 10)).Scan(&paused, &code))
+	require.EqualValues(t, 0, paused, "account pause not released")
+	require.Equal(t, "", code, "stale pause reason kept: %q", code)
+	require.NoError(t, s.DB.QueryRow(`SELECT paused,last_error FROM billing_gates WHERE scope='origin:https://other.test'`).Scan(&paused, &code))
+	require.EqualValues(t, 1, paused, "another site's pause was released")
+	require.Equal(t, "upstream_forbidden", code, "another site's reason was cleared: %q", code)
 }

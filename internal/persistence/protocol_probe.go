@@ -178,13 +178,22 @@ func refreshCandidate(e domain.ProtocolEvidence, now time.Time) (int64, bool) {
 	return tested.Unix(), true
 }
 
-// probeCooldown keeps a feature quiet for half an hour after it was last
-// attempted, so one broken capability cannot burn the whole visit budget. A
+// probeCooldown keeps a feature quiet after it was last attempted, so one broken
+// capability cannot burn the whole visit budget. The window grows with the number
+// of consecutive failures (the same curve the model probe uses) and is capped so a
+// capability is never parked forever by a transient upstream problem. A
 // reasoning_tools retry without an error code is the expected second half of a
 // two-visit chain and must be allowed to run immediately.
 func probeCooldown(feature string, e domain.ProtocolEvidence, now time.Time) bool {
 	tested, err := time.Parse(time.RFC3339, e.TestedAt)
-	if err != nil || tested.IsZero() || !now.Before(tested.Add(30*time.Minute)) {
+	if err != nil || tested.IsZero() {
+		return false
+	}
+	window := probeRetryDelay(e.FailCount)
+	if window > probeParkDelay {
+		window = probeParkDelay
+	}
+	if !now.Before(tested.Add(window)) {
 		return false
 	}
 	return !(feature == "reasoning_tools" && e.Status == "retry" && e.ErrorCode == "")
@@ -548,12 +557,17 @@ func observationPool(obs []domain.ProtocolProbeObservation) domain.PoolObservati
 
 // transientProbeFailure lists failures that do not disprove the capability: a
 // rate limit, an ambiguous transport/response failure, or local probe-context
-// expiry. Everything else (explicit 4xx, wrong tool shape, conversion rejection)
-// is a hard verdict and must clear the older pass.
+// expiry. Everything else (explicit 4xx, wrong tool shape, conversion rejection,
+// and a 200 that simply never showed the feature) is a hard verdict and must
+// clear the older pass.
+//
+// `probe_feature_not_observed` and `protocol_conversion_unsupported` used to sit
+// in this list, which meant a capability that had silently degraded kept its old
+// "passed" validity forever: a 200 without the promised tool/thinking/continuation
+// block is evidence against the capability, not a retryable accident.
 func transientProbeFailure(code string) bool {
 	switch code {
-	case "probe_tool_context_expired", "probe_response_context_expired", "probe_feature_not_observed",
-		"protocol_conversion_unsupported",
+	case "probe_tool_context_expired", "probe_response_context_expired",
 		"upstream_rate_limited", "upstream_http_error", "upstream_transport_unknown",
 		"upstream_body_incomplete", "upstream_invalid_json", "upstream_error_envelope",
 		"upstream_stream_incomplete", "upstream_response_failed", "endpoint_unavailable":
@@ -563,22 +577,22 @@ func transientProbeFailure(code string) bool {
 }
 
 // retainedPassedEvidence reports whether the stored evidence for exactly this
-// capability is still an unexpired pass for the same credential, endpoint and
-// evidence revision. A row written for a different endpoint (or an older
-// scoring revision) proves nothing about the current target and must not shadow
-// a failure.
+// capability is still an unexpired pass for the same credential and evidence
+// revision. The endpoint is deliberately not part of the identity: a site with
+// several apiEndpoints probes them in rotation, and a transient failure on one
+// endpoint says nothing about the pass another endpoint earned.
 func retainedPassedEvidence(ctx context.Context, tx *sql.Tx, token int64, model, client, upstream, feature string, snapshot ProtocolSnapshot, now time.Time) (bool, error) {
-	var status, credential, endpoint string
+	var status, credential string
 	var valid int64
 	var version int
-	err := tx.QueryRowContext(ctx, `SELECT status,valid_until,credential,endpoint,version FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=?`, token, model, client, upstream, feature).Scan(&status, &valid, &credential, &endpoint, &version)
+	err := tx.QueryRowContext(ctx, `SELECT status,valid_until,credential,version FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=?`, token, model, client, upstream, feature).Scan(&status, &valid, &credential, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	if credential != snapshot.Credential || endpoint != snapshot.Endpoint || version != ProtocolEvidenceVersion {
+	if credential != snapshot.Credential || version != ProtocolEvidenceVersion {
 		return false, nil
 	}
 	return (status == "passed" || status == "retry") && valid > now.Unix(), nil

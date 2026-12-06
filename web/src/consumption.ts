@@ -37,7 +37,9 @@ export function coverage(t?:AmountTotals|null):string{
  if(!t)return '—';
  const total=t.matched+t.pending+t.unknown;
  if(!total)return t.notApplicable?'无需对账':'—';
- return Math.round(t.matched/total*100)+'%';
+ // 向下取整：999/1000 显示 100% 会与"pending/unknown 算未覆盖"自相矛盾，也会让
+ // 最后一批待补账在页面上完全消失。
+ return Math.floor(t.matched/total*100)+'%';
 }
 
 export function compactTokens(n:number|null|undefined):string{

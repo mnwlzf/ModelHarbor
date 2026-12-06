@@ -100,6 +100,54 @@ func TestImportedKeyBillingKeepsManualConfirmationUsable(t *testing.T) {
 	require.Equal(t, now.Add(time.Hour).Format(time.RFC3339), auto.ValidUntil)
 }
 
+// A verified key-group rate must stop being renewed as soon as the group's price
+// can no longer be the number that was verified: a per-user override moves the
+// effective price without touching the base rate, and a peak multiplier means the
+// flat rate only covers off-peak hours.
+func TestBillingStillMatchesRejectsPeakAndUserRateChanges(t *testing.T) {
+	groupID := int64(4)
+	base, override := 1.2, 0.8
+	key := domain.ManagementKey{ID: 2, GroupID: &groupID, Status: "active"}
+	verified := domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_key_group", GroupID: "4", GroupRate: &base, EffectiveRate: &base}
+	snapshot := func(mutate func(*domain.ManagementGroup)) domain.ManagementSnapshot {
+		group := domain.ManagementGroup{ID: groupID, Status: "active", SubscriptionType: "standard", Rate: &base}
+		mutate(&group)
+		return domain.ManagementSnapshot{Source: "sub2api-management", Profile: domain.ManagementProfile{ID: 77, Status: "active"}, Groups: []domain.ManagementGroup{group}}
+	}
+	require.True(t, billingStillMatches(verified, key, snapshot(func(*domain.ManagementGroup) {})), "unchanged group rejected")
+	require.False(t, billingStillMatches(verified, key, snapshot(func(g *domain.ManagementGroup) { g.UserRate = &override })), "user rate change renewed a stale price")
+	require.False(t, billingStillMatches(verified, key, snapshot(func(g *domain.ManagementGroup) { g.PeakEnabled = true })), "peak group renewed a flat rate")
+	repriced := 1.5
+	require.False(t, billingStillMatches(verified, key, snapshot(func(g *domain.ManagementGroup) { g.Rate = &repriced })), "repriced group renewed the old rate")
+	require.True(t, billingStillMatches(verified, key, snapshot(func(g *domain.ManagementGroup) { g.Rate = nil })), "group without a rate contradicted nothing")
+}
+
+// Only a balance (token-billed) group has a per-token rate. Renewing a verified
+// rate onto a subscription group invented a price for a plan that is not billed
+// per token.
+func TestRefreshImportedKeyBillingRequiresBalanceMode(t *testing.T) {
+	s, _, _, token := managementStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	rate := 0.08
+	err := s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_key_group", EffectiveRate: &rate, GroupRate: &rate, GroupID: "80", ValidUntil: now.Add(time.Hour).Format(time.RFC3339), MaxAccountInflight: 2, MaxKeyInflight: 2})
+	require.NoError(t, err)
+	groupID := int64(80)
+	key := domain.ManagementKey{ID: 1, GroupID: &groupID, Status: "active"}
+	// The key moved to a subscription group; the reported rate itself did not move.
+	snap := domain.ManagementSnapshot{Source: "sub2api-management", Profile: domain.ManagementProfile{ID: 77, Status: "active"}, Groups: []domain.ManagementGroup{{ID: groupID, Status: "active", SubscriptionType: "subscription", Rate: &rate}}}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	require.NoError(t, refreshImportedKeyBilling(ctx, tx, token, key, snap, now))
+	require.NoError(t, tx.Commit())
+	got, err := s.TokenGatewaySettings(ctx, token)
+	require.NoError(t, err)
+	require.Equal(t, "subscription", got.BillingMode, "billing mode not re-derived: %+v", got)
+	require.Nil(t, got.EffectiveRate, "subscription group inherited a balance rate: %+v", got)
+	require.Equal(t, "sub2api_management_import", got.BillingSource, "%+v", got)
+}
+
 func TestInitializeImportedKeyDefaultsPreservesExplicitSettings(t *testing.T) {
 	s, _, _, token := managementStore(t)
 	ctx := context.Background()

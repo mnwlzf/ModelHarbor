@@ -103,9 +103,37 @@ func TestCapabilityRefreshPrefersLongestUntested(t *testing.T) {
 	require.EqualValues(t, "tools", job.Feature, "longest-untested evidence not refreshed first: %+v", job)
 }
 
-// A failed re-check must not revoke evidence that is still valid: it is stored
-// as `retry` with the original expiry so the capability stays usable, and the
-// feature is put back in its retry cooldown instead of being re-probed at once.
+// A re-check that returns 200 but never shows the feature is evidence against the
+// capability, not a retryable accident: it must clear the older pass. Treating it
+// as transient kept a silently degraded capability marked "passed" until its old
+// validity expired, so routing kept choosing a path that no longer served it.
+func TestFeatureNotObservedRevokesStillValidEvidence(t *testing.T) {
+	s, token, snapshot, now := codingRefreshStore(t)
+	ctx := context.Background()
+	for _, feature := range []string{"streaming", "tools", "tool_roundtrip", "streaming_tools"} {
+		savePassedCapability(t, s, token, snapshot, feature, now, 2*time.Hour)
+	}
+	at := now.Add(61 * time.Minute)
+	job, ok, err := s.ReservePoolWork(ctx, token, "http://example.com", at)
+	if err != nil || !ok || job.Feature != "streaming" {
+		t.Fatal(job, ok, err)
+	}
+	err = s.CommitCodingProbe(ctx, job, "failed", "probe_feature_not_observed", nil, at)
+	require.NoError(t, err)
+	e, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "streaming")
+	if err != nil || e.Status != "failed" {
+		t.Fatalf("silent capability degradation kept a passed verdict: %+v %v", e, err)
+	}
+	status, validAfter := evidenceRow(t, s, token, "streaming")
+	if status != "failed" || validAfter != 0 {
+		t.Fatalf("hard verdict must clear the older pass: %q %d", status, validAfter)
+	}
+}
+
+// A transient re-check (rate limit / transport) must not revoke evidence that is
+// still valid: it is stored as `retry` with the original expiry so the capability
+// stays usable, and the feature is put back in its retry cooldown instead of being
+// re-probed at once.
 func TestFailedRefreshKeepsStillValidPassedEvidence(t *testing.T) {
 	s, token, snapshot, now := codingRefreshStore(t)
 	ctx := context.Background()
@@ -118,11 +146,11 @@ func TestFailedRefreshKeepsStillValidPassedEvidence(t *testing.T) {
 	if err != nil || !ok || job.Feature != "streaming" {
 		t.Fatal(job, ok, err)
 	}
-	err = s.CommitCodingProbe(ctx, job, "failed", "probe_feature_not_observed", nil, at)
+	err = s.CommitCodingProbe(ctx, job, "failed", "upstream_rate_limited", nil, at)
 	require.NoError(t, err)
 	e, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "streaming")
 	if err != nil || e.Status != "passed" {
-		t.Fatalf("failed re-check revoked a still-valid capability: %+v %v", e, err)
+		t.Fatalf("transient re-check revoked a still-valid capability: %+v %v", e, err)
 	}
 	status, validAfter := evidenceRow(t, s, token, "streaming")
 	if status != "retry" || validAfter != validBefore {

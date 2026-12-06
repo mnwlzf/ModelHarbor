@@ -251,7 +251,9 @@ func TestClassifyProbeFailureMapping(t *testing.T) {
 	}{
 		{401, "upstream_auth_rejected", FailureAccount},
 		{402, "billing_required", FailureAccount},
-		{403, "", FailureAccount},
+		// A 403 is "this key may not use this model/route", not "the credential is
+		// dead": parking the whole account for it hid every healthy model.
+		{403, "", FailureModel},
 		{429, "upstream_rate_limited", FailureAccount},
 		{404, "", FailureModel},
 		{400, "upstream_request_rejected", FailureModel},

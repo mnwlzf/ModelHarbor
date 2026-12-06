@@ -3,11 +3,10 @@ package modelpool
 import (
 	"context"
 	"log/slog"
-	"net/url"
-	"strings"
 	"time"
 
 	"modelharbor/internal/diagnostics"
+	"modelharbor/internal/persistence"
 )
 
 // RunFirst owns a separate bounded first-discovery lane. It never sleeps on the
@@ -45,11 +44,12 @@ func (w *Worker) TickFirst(ctx context.Context, now time.Time) error {
 		if !token.HasKey || site.Platform != "sub2api" && site.Platform != "new-api" {
 			continue
 		}
-		endpoint, parseErr := url.Parse(site.BaseURL)
-		if parseErr != nil {
+		// One spelling of the origin for every gate reader and writer: a gate keyed
+		// by a differently normalized URL is a gate nobody can find.
+		origin := persistence.PoolOrigin(site.BaseURL)
+		if origin == "" {
 			continue
 		}
-		origin := strings.ToLower(endpoint.Scheme + "://" + endpoint.Host)
 		job, ok, reserveErr := w.Store.ReserveFirstPoolWork(ctx, id, origin, now)
 		if reserveErr != nil {
 			// One broken key must not abort the whole first-check lane.

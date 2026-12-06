@@ -53,7 +53,11 @@ func (f ConsumptionFilter) Normalize(now time.Time) (ConsumptionFilter, time.Tim
 	// rolled over. Accept one day of slack and clamp the window into what the
 	// ledger can answer, instead of failing the whole page.
 	slack := 24 * time.Hour
-	oldest := today.AddDate(0, 0, -ConsumptionWindowDays)
+	// The window is inclusive, so the oldest answerable day is today-(N-1) and the
+	// range holds exactly N days. Deriving it from -N made the accepted range one
+	// day wider than the check below, which then rejected a day it had just
+	// clamped into the window.
+	oldest := today.AddDate(0, 0, -(ConsumptionWindowDays - 1))
 	if end.After(today.Add(slack)) {
 		return f, today, fmt.Errorf("end day is in the future")
 	}
@@ -71,6 +75,8 @@ func (f ConsumptionFilter) Normalize(now time.Time) (ConsumptionFilter, time.Tim
 		// window collapses onto the newest day the ledger can answer.
 		start = end
 	}
+	// Defensive: after the clamps above this can no longer trigger, which is what
+	// makes "allowed" and "rejected" describe the same window.
 	if int(end.Sub(start).Hours()/24)+1 > ConsumptionWindowDays {
 		return f, today, fmt.Errorf("window exceeds %d days", ConsumptionWindowDays)
 	}
@@ -85,7 +91,9 @@ func (f ConsumptionFilter) Normalize(now time.Time) (ConsumptionFilter, time.Tim
 }
 
 // The select deliberately keeps provider JSON as the only amount source and
-// never joins a local price estimate into a provider amount.
+// never joins a local price estimate into a provider amount. Site and account
+// names fall back to the attempt snapshot: the live rows are gone once an account
+// is deleted, and the ledger must still say which upstream produced the row.
 const consumptionSelect = `SELECT p.day,p.model,p.account_id,p.site_id,
  COALESCE(a.token_id,0),COALESCE(r.key_id,0),
  p.status,
@@ -99,7 +107,9 @@ const consumptionSelect = `SELECT p.day,p.model,p.account_id,p.site_id,
  COALESCE(json_extract(p.billing,'$.cacheCreation'),json_extract(p.billing,'$.CacheCreation')),
  COALESCE(json_extract(p.billing,'$.matchedAt'),''),
  p.request_id,p.sequence,
- COALESCE(s.name,''),COALESCE(ac.name,''),COALESCE(t.name,''),
+ COALESCE(NULLIF(s.name,''),json_extract(a.data,'$.siteName'),''),
+ COALESCE(NULLIF(ac.name,''),json_extract(a.data,'$.accountName'),''),
+ COALESCE(t.name,''),
  COALESCE(json_extract(k.policy,'$.name'),''),COALESCE(json_extract(k.policy,'$.prefix'),'')
  FROM billing_pending p
  LEFT JOIN proxy_requests r ON r.id=p.request_id
@@ -157,10 +167,13 @@ type consumptionAccumulator struct {
 	requests                                map[string]struct{}
 }
 
-// billable reports whether the row is a real provider log row with a known
-// amount. An explicit rejection may carry a zero amount but is not billable.
+// billable reports whether the row is a settled provider bill. Only a "matched"
+// row has a provider amount that reconciliation confirmed; "not_applicable" is an
+// explicit rejection and every other status is still outstanding. "Has an amount"
+// must not stand in for "is settled", or a pending row with a provisional amount
+// would be reported as a confirmed charge.
 func (row consumptionRow) billable() bool {
-	return row.status != "not_applicable" && row.actual != nil
+	return row.status == "matched" && row.actual != nil
 }
 
 func (a *consumptionAccumulator) apply(row consumptionRow) {
@@ -176,6 +189,10 @@ func (a *consumptionAccumulator) apply(row consumptionRow) {
 			a.quota += *row.quota
 		}
 		if row.costSource == "quota_derived" {
+			// A quota-derived amount is an estimate the page must label, not a
+			// provider-reported USD charge: it stays in the sum (it is the only
+			// amount the ledger has) but is counted separately so the "上游实报"
+			// figure never claims it as an exact charge.
 			a.quotaDerived++
 		}
 		a.input += intValue(row.input)
@@ -228,19 +245,30 @@ func decimalFrom(v any) *big.Rat {
 	case nil:
 		return nil
 	case int64:
-		return new(big.Rat).SetInt64(x)
+		return validAmount(new(big.Rat).SetInt64(x))
 	case float64:
 		if r, ok := new(big.Rat).SetString(strconv.FormatFloat(x, 'f', -1, 64)); ok {
-			return r
+			return validAmount(r)
 		}
 	case string:
-		if r, ok := new(big.Rat).SetString(strings.TrimSpace(x)); ok && r.Sign() >= 0 {
-			return r
+		if r, ok := new(big.Rat).SetString(strings.TrimSpace(x)); ok {
+			return validAmount(r)
 		}
 	case []byte:
 		return decimalFrom(string(x))
 	}
 	return nil
+}
+
+// validAmount rejects a negative provider amount. A negative cost is never a real
+// bill, and summing it would silently reduce the window total, so it is reported
+// as missing (unknown) exactly like an absent amount. Every numeric source goes
+// through this check instead of only the string one.
+func validAmount(v *big.Rat) *big.Rat {
+	if v == nil || v.Sign() < 0 {
+		return nil
+	}
+	return v
 }
 
 func countFrom(v any) *int64 {
@@ -287,6 +315,7 @@ type consumptionGroup struct {
 	acc    *consumptionAccumulator
 	name   string
 	detail string
+	siteID int64
 }
 
 // ConsumptionReport aggregates the reconciled provider ledger over the window.
@@ -318,13 +347,13 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 	dayRequests := map[string]map[string]struct{}{}
 	sites, accounts, tokens, keys := map[int64]*consumptionGroup{}, map[int64]*consumptionGroup{}, map[int64]*consumptionGroup{}, map[int64]*consumptionGroup{}
 	models := map[string]*consumptionGroup{}
-	ensure := func(target map[int64]*consumptionGroup, id int64, name, detail, fallback string) *consumptionGroup {
+	ensure := func(target map[int64]*consumptionGroup, id, siteID int64, name, detail, fallback string) *consumptionGroup {
 		entry := target[id]
 		if entry == nil {
 			if name == "" {
 				name = fallback
 			}
-			entry = &consumptionGroup{acc: &consumptionAccumulator{}, name: name, detail: detail}
+			entry = &consumptionGroup{acc: &consumptionAccumulator{}, name: name, detail: detail, siteID: siteID}
 			target[id] = entry
 		}
 		return entry
@@ -350,10 +379,21 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 		accountLabel := "账号 #" + strconv.FormatInt(row.accountID, 10)
 		tokenLabel := "上游 Key #" + strconv.FormatInt(row.tokenID, 10)
 		keyLabel := "分发 Key #" + strconv.FormatInt(row.keyID, 10)
-		ensure(sites, row.siteID, row.siteName, "", siteLabel).acc.apply(row)
-		ensure(accounts, row.accountID, row.accountName, row.siteName, accountLabel).acc.apply(row)
-		ensure(tokens, row.tokenID, row.tokenName, row.siteName+" / "+row.accountName, tokenLabel).acc.apply(row)
-		ensure(keys, row.keyID, row.keyName, row.keyPrefix, keyLabel).acc.apply(row)
+		// Join the two halves only when both exist: a deleted account used to leave
+		// the detail as "站点 / ", and the page's filter(Boolean) cannot drop a
+		// non-empty string like that.
+		tokenDetail := row.siteName
+		if row.accountName != "" {
+			if tokenDetail == "" {
+				tokenDetail = row.accountName
+			} else {
+				tokenDetail += " / " + row.accountName
+			}
+		}
+		ensure(sites, row.siteID, row.siteID, row.siteName, "", siteLabel).acc.apply(row)
+		ensure(accounts, row.accountID, row.siteID, row.accountName, row.siteName, accountLabel).acc.apply(row)
+		ensure(tokens, row.tokenID, row.siteID, row.tokenName, tokenDetail, tokenLabel).acc.apply(row)
+		ensure(keys, row.keyID, row.siteID, row.keyName, row.keyPrefix, keyLabel).acc.apply(row)
 		if models[row.model] == nil {
 			models[row.model] = &consumptionGroup{acc: &consumptionAccumulator{}, name: row.model}
 		}
@@ -433,6 +473,9 @@ func buildConsumptionGroups(kind string, source map[int64]*consumptionGroup) []d
 		case "key":
 			item.ID, item.KeyID = id, id
 		}
+		// Every dimension is reached from a ledger row that carries its site, so an
+		// account or key row can be filtered by site without another lookup.
+		item.SiteID = entry.siteID
 		out = append(out, item)
 	}
 	sortGroups(out)
@@ -634,6 +677,12 @@ func (s *Store) migrateConsumption() error {
 		return err
 	}
 	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS billing_pending_account_day_idx ON billing_pending(account_id,day)`); err != nil {
+		return err
+	}
+	// The freshness probe and the matched_at backfill below filter by status only,
+	// which neither the day- nor the scope-leading index can serve; without a
+	// status prefix they scan the whole queue table on every page load.
+	if _, err = tx.Exec(`CREATE INDEX IF NOT EXISTS billing_pending_matched_idx ON billing_pending(status,matched_at)`); err != nil {
 		return err
 	}
 	var applied int
