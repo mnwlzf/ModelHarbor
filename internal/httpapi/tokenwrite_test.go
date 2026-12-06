@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -113,6 +114,12 @@ func TestTokenWriteRejectsUnsafeEditAndMissingAccount(t *testing.T) {
 	if w := request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), `{"expiresAt":"tomorrow"}`, true); w.Code != 400 {
 		require.EqualValues(t, 400, w.Code, "bad expiry=%d", w.Code)
 	}
+	// An edit that carries no field changed nothing; it used to answer 200
+	// "上游与本地均已更新" (and spend an upstream write) for an empty request.
+	if w := request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), `{}`, true); w.Code != 400 {
+		require.EqualValues(t, 400, w.Code, "empty edit=%d %s", w.Code, w.Body.String())
+		require.True(t, strings.Contains(w.Body.String(), "invalid_token_edit"), "empty edit=%d %s", w.Code, w.Body.String())
+	}
 	if w := request(h, "PUT", "/api/v1/admin/tokens/999", `{"name":"x"}`, true); w.Code != 404 {
 		require.EqualValues(t, 404, w.Code, "missing=%d", w.Code)
 	}
@@ -208,6 +215,52 @@ func TestTokenWriteReportsUpstreamPermissionDenied(t *testing.T) {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// A rename only changes a local column, so it must not start a snapshot refresh
+// either. On an account whose management session needs renewal that refresh failed on
+// its own and overwrote the real last_error with sync_failed, after spending one more
+// upstream call for a label that never left the database.
+func TestTokenLocalRenameDoesNotRefreshSnapshot(t *testing.T) {
+	managementCalls := make(chan struct{}, 8)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only the snapshot sync starts with /auth/me; the key identity check the
+		// write itself performs reads /api/v1/keys/{id}.
+		if r.URL.Path == "/api/v1/auth/me" {
+			select {
+			case managementCalls <- struct{}{}:
+			default:
+			}
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer upstream.Close()
+	h, store := handler(t)
+	ctx := context.Background()
+	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: upstream.URL, Enabled: true})
+	require.NoError(t, err)
+	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "management-secret")
+	require.NoError(t, err)
+	token, err := store.CreateAccountToken(ctx, account, "local-key", "sk-local-secret", false)
+	require.NoError(t, err)
+	groupID := int64(2)
+	require.NoError(t, store.SaveManagementSnapshot(ctx, account, domain.ManagementSnapshot{
+		Profile: domain.ManagementProfile{ID: 5},
+		Groups:  []domain.ManagementGroup{{ID: groupID, Name: "g", Platform: "openai", Status: "active"}},
+		Keys:    []domain.ManagementKey{{ID: 77, Name: "local-key", GroupID: &groupID, Status: "active", Secret: "sk-local-secret"}},
+	}, "management-secret"))
+
+	w := request(h, "PUT", "/api/v1/admin/tokens/"+itoa(token), `{"name":"renamed"}`, true)
+	require.EqualValues(t, 200, w.Code, "rename=%d %s", w.Code, w.Body.String())
+	require.Contains(t, w.Body.String(), `"upstreamSynced":false`)
+	select {
+	case <-managementCalls:
+		t.Fatal("a local rename started an upstream snapshot refresh")
+	case <-time.After(300 * time.Millisecond):
+	}
+	var lastError string
+	require.NoError(t, store.DB.QueryRow(`SELECT COALESCE(last_error,'') FROM account_management WHERE account_id=?`, account).Scan(&lastError))
+	require.Equal(t, "", lastError, "the refresh that should not have run overwrote the account error")
 }
 
 // httpHandlerFor answers the management endpoints so background snapshot
