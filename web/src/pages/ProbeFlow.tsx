@@ -223,8 +223,11 @@ function StateMachineDrawer({open,onClose}:{open:boolean;onClose:()=>void}){
    <section>
     <Typography.Title level={5}>失败三分类与影响范围</Typography.Title>
     <Descriptions size="small" column={1} bordered items={[
-     {key:'account',label:'账号受限',children:'401 / 402 余额 / 403 权限 / 429 限流 → 只影响该账号：账号退避，不写站点 gate，不占其他账号额度'},
-     {key:'model',label:'模型不可用',children:'404 模型不存在 / 400 模型不支持 / 目录无此模型 → 按 (Key, 模型) 退避，其他账号仍各自验证一次'},
+     // 与后端 persistence.ClassifyProbeFailure 同一口径：401/402/429 只影响账号，
+     // 403 是「这把 Key 不能用这个模型/路由」，属于模型级失败。把 403 写在账号受限
+     // 下会让运营停掉整把 Key，而实际只需要换模型。
+     {key:'account',label:'账号受限',children:'401 凭证 / 402 余额 / 429 限流 → 只影响该账号：账号退避，不写站点 gate，不占其他账号额度'},
+     {key:'model',label:'模型不可用',children:'403 权限 / 400 不支持 / 404 模型不存在 / 目录无此模型 → 按 (Key, 模型) 退避，其他账号仍各自验证一次'},
      {key:'transport',label:'网络异常',children:'超时 / 连接重置 / DNS → 站点级短退避（指数），不影响其他站点'},
     ]}/>
    </section>

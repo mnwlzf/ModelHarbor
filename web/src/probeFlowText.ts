@@ -73,7 +73,17 @@ export const probeErrorText: Record<string, string> = {
   upstream_transport_unknown: '网络中断，结果未知',
   probe_feature_not_observed: '未观察到该能力',
   // 矩阵新增的运行时阻塞码也可能出现在事件/详情的 errorCode 里，必须给中文。
+  // 后端 402 记录的码是 billing_required，属于账号级失败。
   billing_required: '计费证据失效，请核验计费',
+  // relay / 探测层会写出的码，缺了它们时间线与事件详情只能显示英文标识符。
+  upstream_invalid_json: '上游响应不是合法 JSON',
+  upstream_invalid_tool_arguments: '上游工具调用参数无法解析',
+  upstream_response_failed: '上游响应失败',
+  upstream_not_sse: '上游未按 SSE 流式返回',
+  upstream_stream_line_too_large: '上游流式单行超出长度上限',
+  probe_response_context_expired: '探测上下文已过期，将重试',
+  // 不是失败：PoolStatus 把绑定到已移除端点的行改判 probe_required 并打上这个码。
+  endpoint_changed: '端点已变更，需重新探测',
 };
 
 // 调度决策不是契约 §6 的枚举，但同样会出现在时间线上，必须给中文。
@@ -112,6 +122,9 @@ export const probeStateLabel = (value?: string | null) => lookup(probeStateText,
 export const probeErrorLabel = (code?: string | null, translate?: (value: string) => string) => {
   if (!code) return '—';
   if (hasOwn(probeErrorText, code)) return probeErrorText[code];
+  // 后端的两种输入都要兼容：既可能返回英文码，也可能已经返回中文文案（后端
+  // probeFlowErrorText 命中时）。中文输入原样展示，不能包成「未知错误（中文）」。
+  if (hasChinese(code)) return code;
   const external = translate?.(code)?.trim();
   if (external && external !== code) return external;
   return `未知错误（${code}）`;

@@ -244,6 +244,38 @@ test('错误码直接显示中文，未知码也有中文兜底', () => {
     assert.match(probeErrorLabel(code), /[\u4e00-\u9fa5]/, code);
     assert.notEqual(probeErrorLabel(code), `未知错误（${code}）`, `${code} 必须已补全`);
   }
+  // relay / 探测层实际会写出的码：本地词典与 api.ts 的 reasonLabels 都要给中文，
+  // 否则时间线、事件详情与模型池卡片只能显示英文标识符。
+  const relayCodes = {
+    upstream_invalid_json: '上游响应不是合法 JSON',
+    upstream_invalid_tool_arguments: '上游工具调用参数无法解析',
+    upstream_response_failed: '上游响应失败',
+    upstream_not_sse: '上游未按 SSE 流式返回',
+    upstream_stream_line_too_large: '上游流式单行超出长度上限',
+    probe_response_context_expired: '探测上下文已过期，将重试',
+    endpoint_changed: '端点已变更，需重新探测',
+  };
+  for (const [code, label] of Object.entries(relayCodes)) {
+    assert.equal(probeErrorLabel(code), label, code);
+    assert.equal(reasonText(code), label, `${code} 也必须进 api.ts 的 reasonLabels`);
+    assert.notEqual(probeErrorLabel(code), `未知错误（${code}）`, `${code} 必须已补全`);
+  }
+  // 后端两种输入都要兼容：可能给英文码，也可能已经给中文文案。中文输入必须原样
+  // 展示，不能再被包成「未知错误（计费证据失效，请核验计费）」。
+  assert.equal(probeErrorLabel('计费证据失效，请核验计费'), '计费证据失效，请核验计费');
+  assert.equal(probeErrorLabel('上游响应失败'), '上游响应失败');
+  assert.equal(probeErrorLabel('计费证据失效，请核验计费', code => code), '计费证据失效，请核验计费');
+});
+
+test('403 属于模型/权限受限，不再写在「账号受限」下', () => {
+  const flow = page('ProbeFlow.tsx');
+  // 后端口径见 persistence.ClassifyProbeFailure：401/402/429 → account，403 → model。
+  const account = flow.match(/\{key:'account',label:'账号受限',children:'([^']*)'\}/);
+  const model = flow.match(/\{key:'model',label:'模型不可用',children:'([^']*)'\}/);
+  assert.ok(account && model, '状态机说明必须仍然给出失败三分类');
+  assert.doesNotMatch(account[1], /403/, `403 不能写在账号受限下：${account[1]}`);
+  assert.match(model[1], /403/, `403 必须归到模型不可用：${model[1]}`);
+  for (const status of ['401', '402', '429']) assert.match(account[1], new RegExp(status), `账号受限必须保留 ${status}：${account[1]}`);
 });
 
 test('「为什么不可用」按真实受阻项生成', () => {
