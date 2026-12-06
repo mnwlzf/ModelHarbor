@@ -80,3 +80,25 @@ func TestApplyBillingInspectionRejectsStaleEvidence(t *testing.T) {
 	_, err = s.ApplyBillingInspection(ctx, token, newer, fresh)
 	require.NoError(t, err)
 }
+
+// The trust window follows the account's sync policy, so a policy edit belongs to the
+// guard too: switching autoSync while an inspection was in flight had already
+// rescheduled every window, and the inspection then stored a window derived from the
+// policy that no longer applied.
+func TestApplyBillingInspectionRejectsChangedSyncPolicy(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	guard, err := s.BillingInspectionGuard(ctx, account)
+	require.NoError(t, err)
+	rate := 0.5
+	next := domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_key_group", EffectiveRate: &rate, GroupRate: &rate, GroupID: "80", ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 30}))
+	_, err = s.ApplyBillingInspection(ctx, token, next, guard)
+	require.True(t, errors.Is(err, ErrBillingInspectionStale), "evidence derived from the old sync policy was stored: %v", err)
+
+	fresh, err := s.BillingInspectionGuard(ctx, account)
+	require.NoError(t, err)
+	_, err = s.ApplyBillingInspection(ctx, token, next, fresh)
+	require.NoError(t, err)
+}

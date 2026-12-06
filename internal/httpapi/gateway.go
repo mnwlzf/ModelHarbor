@@ -434,6 +434,14 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 // from. Taking LockAccount only after Auth.Do returned left a gap in which a
 // management sync could commit a newer snapshot; without the guard this write then
 // overwrote that snapshot's evidence with a window derived from the older one.
+//
+// The guard is read inside the callback, not before Auth.Do: the manager rotates the
+// management credential itself (a preventive refresh, or a 401 retry), so a guard
+// taken before the call carries ciphertext that is already gone by the time the
+// result is stored, and every inspection of a refreshable account was refused as
+// stale. Inside the callback the credential is the one the inspection actually used,
+// and Auth.Do still holds LockAccount, so no concurrent sync can move the snapshot
+// between the read and the upstream call.
 func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID int64) (domain.TokenGatewaySettings, error) {
 	site, account, _, key, err := s.Store.TokenCredential(ctx, tokenID)
 	if err != nil {
@@ -442,15 +450,20 @@ func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID in
 	if site.Platform != "sub2api" {
 		return domain.TokenGatewaySettings{}, errBillingUnsupported
 	}
-	// Read the guard before the upstream call: a guard taken afterwards would
-	// accept a snapshot that changed while the call was in flight.
-	guard, err := s.Store.BillingInspectionGuard(ctx, account.ID)
-	if err != nil {
-		return domain.TokenGatewaySettings{}, err
-	}
-	window, expiresAt := s.billingWindowFor(ctx, account.ID, tokenID, upstreamID)
+	var guard persistence.BillingInspectionGuard
+	var window time.Duration
+	var expiresAt time.Time
 	var v domain.TokenGatewaySettings
 	err = s.Auth.Do(ctx, account.ID, func(managementSite domain.Site, credential string) error {
+		var guardErr error
+		guard, guardErr = s.Store.BillingInspectionGuard(ctx, account.ID)
+		if guardErr != nil {
+			return guardErr
+		}
+		// The window is read under the same lock as the guard: both describe the
+		// policy the result is derived from, and a policy change in between would
+		// make the stored window disagree with the snapshot the guard protects.
+		window, expiresAt = s.billingWindowFor(ctx, account.ID, tokenID, upstreamID)
 		var inspectErr error
 		v, inspectErr = platform.InspectSub2APIBillingForSite(ctx, managementSite, credential, key, upstreamID)
 		return inspectErr
@@ -490,6 +503,11 @@ func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID in
 // ManagementState read, and a window that cannot be derived (or that is implausible
 // for any policy) is downgraded to the conservative one hour instead of being
 // trusted.
+//
+// An expiry that cannot be parsed is not "no expiry": treating it as absent dropped
+// the only cap on the window and trusted a key for the whole manual month. It is
+// fail-closed to the same conservative hour the import path uses for an unreadable
+// expiry.
 func (s *Server) billingWindowFor(ctx context.Context, accountID, tokenID, upstreamID int64) (time.Duration, time.Time) {
 	window, expires := time.Hour, time.Time{}
 	state, err := s.Store.ManagementState(ctx, accountID)
@@ -506,6 +524,8 @@ func (s *Server) billingWindowFor(ctx context.Context, accountID, tokenID, upstr
 		}
 		if parsed, parseErr := time.Parse(time.RFC3339, key.ExpiresAt); parseErr == nil {
 			expires = parsed
+		} else if key.ExpiresAt != "" {
+			window = min(window, time.Hour)
 		}
 		break
 	}
@@ -525,7 +545,7 @@ func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {
 	}
 	v, err := s.inspectTokenBilling(r.Context(), id, in.UpstreamID)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows), errors.Is(err, persistence.ErrBillingTokenGone):
 		problem(w, 404, "key_not_found", "上游 Key 不存在")
 		return
 	case errors.Is(err, errBillingUnsupported):

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -95,6 +97,36 @@ func TestBillingWindowForUsesPolicyAndKeyExpiry(t *testing.T) {
 	require.Equal(t, time.Hour, persistence.BillingWindowFor(-1, true))
 }
 
+// An expiry the snapshot reports but cannot be read is not "no expiry": dropping it
+// removed the only cap on the confirmation and trusted the key for the whole manual
+// month, so it collapses to the conservative hour instead.
+func TestBillingWindowForFailsClosedOnUnreadableExpiry(t *testing.T) {
+	v, err := secure.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+	store, err := persistence.Open(filepath.Join(t.TempDir(), "window.db"), v)
+	require.NoError(t, err)
+	t.Cleanup(func() { store.DB.Close() })
+	ctx := context.Background()
+	site, err := store.CreateSite(ctx, domain.Site{Name: "s", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true})
+	require.NoError(t, err)
+	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "a", Enabled: true}, "management")
+	require.NoError(t, err)
+	token, err := store.CreateAccountToken(ctx, account, "k", "sk-window", true)
+	require.NoError(t, err)
+	groupID := int64(2)
+	require.NoError(t, store.SaveManagementSnapshot(ctx, account, domain.ManagementSnapshot{
+		Source:  "sub2api-management",
+		Profile: domain.ManagementProfile{ID: 7, Status: "active"},
+		Groups:  []domain.ManagementGroup{{ID: groupID, Status: "active", SubscriptionType: "standard"}},
+		Keys:    []domain.ManagementKey{{ID: 11, Name: "k", Secret: "sk-window", GroupID: &groupID, Status: "active", ExpiresAt: "not-a-timestamp"}},
+	}, "management"))
+
+	srv := &Server{Store: store}
+	window, at := srv.billingWindowFor(ctx, account, token, 0)
+	require.Equal(t, time.Hour, window, "an unreadable expiry fail-opened the window")
+	require.True(t, at.IsZero())
+}
+
 // A management sync that commits while an inspection is in flight must win. The
 // inspection used to take LockAccount only after its upstream call returned and then
 // write whatever window it had computed, overwriting evidence the newer snapshot had
@@ -174,4 +206,100 @@ func TestSiteSyncSkipsKeysWithoutUpstreamIdentity(t *testing.T) {
 	require.EqualValues(t, 0, body.Results[0].BillingConfirmed, "%s", w.Body.String())
 	require.EqualValues(t, 1, body.Results[0].BillingFailed, "%s", w.Body.String())
 	require.EqualValues(t, 0, atomic.LoadInt64(inspected), "a key without an upstream id was inspected")
+}
+
+// billingInspectionUpstream answers the endpoints one billing inspection touches.
+// deleteOnInspect, when non-nil, removes the local key while the upstream metadata
+// call is in flight, which is what a concurrent "delete key" looks like from here.
+func billingInspectionUpstream(t *testing.T, refreshes *int64, deleteOnInspect func()) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/refresh":
+			if refreshes != nil {
+				atomic.AddInt64(refreshes, 1)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"access_token": "fresh-access", "refresh_token": "fresh-refresh", "expires_in": 3600, "token_type": "Bearer"}})
+		case "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 7, "username": "user", "status": "active", "balance": 5}})
+		case "/api/v1/groups/available":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []any{map[string]any{"id": 2, "name": "standard", "platform": "openai", "status": "active", "rate_multiplier": 1.0, "subscription_type": "standard"}}})
+		case "/api/v1/groups/rates":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"2": 1.0}})
+		case "/api/v1/usage/dashboard/stats":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"today_actual_cost": 0, "total_actual_cost": 0, "today_cost": 0, "total_cost": 0, "today_requests": 0, "total_requests": 0, "today_tokens": 0, "total_tokens": 0}})
+		case "/api/v1/keys":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{
+				map[string]any{"id": 11, "user_id": 7, "name": "balance", "key": "sk-balance", "status": "active", "group_id": 2, "quota": 0, "quota_used": 0},
+			}, "total": 1, "page": 1, "page_size": 100, "pages": 1}})
+		case "/api/v1/keys/11":
+			if deleteOnInspect != nil {
+				deleteOnInspect()
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 11, "key": "sk-balance", "group_id": 2, "group": map[string]any{"id": 2, "subscription_type": "standard", "rate_multiplier": 1.0}}})
+		case "/v1/sub2api/billing":
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "group_rate_multiplier": 1.0, "effective_rate_multiplier": 0.5})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// A preventive (or 401) refresh rotates the management credential inside Auth.Do. The
+// inspection guard used to be read before that call, so it carried the ciphertext the
+// refresh had just replaced and every inspection of a refreshable account was refused
+// as 409 billing_inspection_stale — the site-wide sync then counted healthy keys as
+// billingFailed. Reading the guard inside the callback keeps the guard on the
+// credential the inspection actually used, while a snapshot that really moved in
+// between is still rejected (see TestBillingInspectionRefusesEvidenceFromAnOlderSnapshot).
+func TestBillingInspectionSurvivesCredentialRotation(t *testing.T) {
+	var refreshes int64
+	upstream := billingInspectionUpstream(t, &refreshes, nil)
+	h, store := handler(t)
+	createSyncedSite(t, h, upstream.URL)
+	require.EqualValues(t, http.StatusCreated, post(h, "/api/v1/admin/accounts/1/tokens", `{"name":"balance","apiKey":"sk-balance"}`).Code)
+	require.EqualValues(t, http.StatusOK, post(h, "/api/v1/admin/sites/1/sync?billing=false", "").Code)
+
+	// A session that is due for renewal: the next management call refreshes it and
+	// replaces accounts.credential before the inspection callback runs.
+	refreshCipher, err := store.Vault.Seal("old-refresh", "account-refresh:1")
+	require.NoError(t, err)
+	_, err = store.DB.Exec(`UPDATE account_sessions SET refresh=?,expires_at=? WHERE account_id=1`, refreshCipher, time.Now().Add(-time.Minute).UnixMilli())
+	require.NoError(t, err)
+	var before string
+	require.NoError(t, store.DB.QueryRow(`SELECT credential FROM accounts WHERE id=1`).Scan(&before))
+
+	w := post(h, "/api/v1/admin/tokens/1/inspect-billing", `{"upstreamId":11}`)
+	require.EqualValues(t, http.StatusOK, w.Code, "inspection after a credential rotation=%d %s", w.Code, w.Body.String())
+	require.EqualValues(t, 1, atomic.LoadInt64(&refreshes), "the test did not exercise a credential rotation")
+	var after string
+	require.NoError(t, store.DB.QueryRow(`SELECT credential FROM accounts WHERE id=1`).Scan(&after))
+	require.NotEqual(t, before, after, "the management credential was not rotated")
+
+	var settings domain.TokenGatewaySettings
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &settings))
+	require.Equal(t, "balance", settings.BillingMode, "%+v", settings)
+	require.NotNil(t, settings.EffectiveRate, "the confirmed price was dropped: %+v", settings)
+}
+
+// Deleting the key while its inspection is in flight used to answer 502 with the raw
+// SQLite foreign-key violation. The write target is simply gone, which is a 404 the
+// operator can act on.
+func TestBillingInspectionReportsDeletedKey(t *testing.T) {
+	h, store := handler(t)
+	var deleteOnce sync.Once
+	upstream := billingInspectionUpstream(t, nil, func() {
+		deleteOnce.Do(func() { _, _ = store.DB.Exec(`DELETE FROM account_tokens WHERE id=1`) })
+	})
+	createSyncedSite(t, h, upstream.URL)
+	require.EqualValues(t, http.StatusCreated, post(h, "/api/v1/admin/accounts/1/tokens", `{"name":"balance","apiKey":"sk-balance"}`).Code)
+	require.EqualValues(t, http.StatusOK, post(h, "/api/v1/admin/sites/1/sync?billing=false", "").Code)
+
+	w := post(h, "/api/v1/admin/tokens/1/inspect-billing", `{"upstreamId":11}`)
+	require.EqualValues(t, http.StatusNotFound, w.Code, "deleted key inspection=%d %s", w.Code, w.Body.String())
+	require.True(t, containsCode(w.Body.Bytes(), "key_not_found"), "body=%s", w.Body.String())
+	require.False(t, strings.Contains(w.Body.String(), "FOREIGN KEY"), "raw constraint leaked: %s", w.Body.String())
 }
