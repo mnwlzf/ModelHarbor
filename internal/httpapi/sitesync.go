@@ -45,14 +45,24 @@ type syncOutcome struct {
 // lock. It is keyed by store so independent servers (tests, several databases)
 // never wait on each other.
 //
-// The paths that do not take this gate are guarded by s.syncing instead:
-// SyncManagement, deleteAccount and deleteSite all LoadOrStore the account there,
-// and syncAccounts cannot take that same guard because it calls SyncManagement
-// (the nested LoadOrStore would return errSyncBusy immediately). A single or
-// background sync can therefore still commit between this pair's sync and its
-// confirmation; that narrower window is closed by the credential+snapshot guard
-// inside ApplyBillingInspection, which refuses to store evidence derived from the
-// older snapshot instead of overwriting the newer one.
+// Lock order: this gate is always taken before s.syncing. syncAccounts takes the
+// gate and then calls SyncManagement, which LoadOrStores s.syncing; the cascade
+// deletes (deleteAccount, deleteSite) take the same two layers in the same order.
+// Taking s.syncing first and then waiting for this gate would deadlock against a
+// syncAccounts that already owns the gate and is about to take s.syncing.
+//
+// A cascade delete must hold this gate, not only s.syncing: otherwise it could
+// slip into the window between the sync and its confirmation, and the confirmation
+// would write billing evidence for an account (and keys) that no longer exist.
+//
+// The paths that do not take this gate are still guarded by s.syncing: a single or
+// background SyncManagement only LoadOrStores the account there. It cannot take
+// this gate as well, because syncAccounts already holds it when it calls
+// SyncManagement (a nested take would wait for itself). A single or background
+// sync can therefore still commit between this pair's sync and its confirmation;
+// that narrower window is closed by the credential+snapshot guard inside
+// ApplyBillingInspection, which refuses to store evidence derived from the older
+// snapshot instead of overwriting the newer one.
 var syncConfirmGates = struct {
 	mu    sync.Mutex
 	gates map[syncConfirmGateKey]*syncConfirmGate
@@ -71,7 +81,11 @@ type syncConfirmGate struct {
 	refs int
 }
 
-func lockSyncConfirm(ctx context.Context, store *persistence.Store, accountID int64) (func(), error) {
+// acquireSyncConfirm registers one reference to the gate of (store, accountID) and
+// returns that gate together with the refcounted release of the reference. The
+// caller must call the release exactly once, whether or not it gets the slot: the
+// map entry may only be deleted when no holder or waiter can still reach it.
+func acquireSyncConfirm(store *persistence.Store, accountID int64) (*syncConfirmGate, func()) {
 	key := syncConfirmGateKey{store: store, account: accountID}
 	syncConfirmGates.mu.Lock()
 	gate := syncConfirmGates.gates[key]
@@ -81,7 +95,7 @@ func lockSyncConfirm(ctx context.Context, store *persistence.Store, accountID in
 	}
 	gate.refs++
 	syncConfirmGates.mu.Unlock()
-	release := func() {
+	return gate, func() {
 		syncConfirmGates.mu.Lock()
 		gate.refs--
 		// Deleting the entry once nobody holds or waits for it is what keeps the
@@ -92,6 +106,12 @@ func lockSyncConfirm(ctx context.Context, store *persistence.Store, accountID in
 		}
 		syncConfirmGates.mu.Unlock()
 	}
+}
+
+// lockSyncConfirm waits for the pair gate of one account. It is the form the sync
+// batch uses: waiting is the whole point there, and the request deadline bounds it.
+func lockSyncConfirm(ctx context.Context, store *persistence.Store, accountID int64) (func(), error) {
+	gate, release := acquireSyncConfirm(store, accountID)
 	select {
 	case gate.slot <- struct{}{}:
 		return func() {
@@ -101,6 +121,27 @@ func lockSyncConfirm(ctx context.Context, store *persistence.Store, accountID in
 	case <-ctx.Done():
 		release()
 		return nil, ctx.Err()
+	}
+}
+
+// tryLockSyncConfirm is the non-blocking form of lockSyncConfirm: it reports
+// ok=false instead of waiting when another goroutine owns the pair. There is no
+// error return because contention is the only way it can fail, and callers that
+// must not hang an HTTP request turn ok=false into a 409.
+//
+// A failed attempt leaves nothing behind: the reference it registered is dropped
+// again, so the refcount still reaches zero once the real holder releases.
+func tryLockSyncConfirm(store *persistence.Store, accountID int64) (release func(), ok bool) {
+	gate, releaseRef := acquireSyncConfirm(store, accountID)
+	select {
+	case gate.slot <- struct{}{}:
+		return func() {
+			<-gate.slot
+			releaseRef()
+		}, true
+	default:
+		releaseRef()
+		return nil, false
 	}
 }
 

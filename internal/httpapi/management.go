@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -188,19 +189,77 @@ func (s *Server) managementError(w http.ResponseWriter, err error) {
 	}
 }
 
-// deleteAccount reserves the same guard as manual/scheduled management sync,
-// preventing either operation from starting while the other owns the account.
+// deletionGuards holds the two exclusion layers a cascade delete needs and
+// releases them in reverse acquisition order.
+//
+// Lock order: the per-account "sync + confirm billing" gate is taken before
+// s.syncing, because syncAccounts holds the gate and SyncManagement (called from
+// inside it) is what LoadOrStores s.syncing. A delete is part of the same unit: it
+// must not slip into the window between a sync and its confirmation, or the
+// confirmation would write billing evidence onto an account and keys that are gone.
+type deletionGuards struct {
+	server  *Server
+	gates   []func()
+	syncing []int64
+}
+
+func (g *deletionGuards) release() {
+	for i := len(g.syncing) - 1; i >= 0; i-- {
+		g.server.syncing.Delete(g.syncing[i])
+	}
+	for i := len(g.gates) - 1; i >= 0; i-- {
+		g.gates[i]()
+	}
+}
+
+// lockDeletion takes both layers for every account, in ascending account order, and
+// never blocks: an operator request must get a definite 409 instead of waiting
+// behind a long sync. On the first account it cannot take, everything already
+// acquired is released, so a refused delete leaves no partial hold behind — neither
+// in s.syncing nor in the pair-gate table.
+func (s *Server) lockDeletion(accountIDs []int64) (*deletionGuards, bool) {
+	ids := append([]int64(nil), accountIDs...)
+	// Ascending order: two overlapping deletes (or a delete racing a site delete)
+	// must never acquire the same two gates in opposite orders.
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	guards := &deletionGuards{server: s}
+	for _, accountID := range ids {
+		release, ok := tryLockSyncConfirm(s.Store, accountID)
+		if !ok {
+			guards.release()
+			return nil, false
+		}
+		guards.gates = append(guards.gates, release)
+	}
+	// s.syncing is taken only after every gate is held, which keeps the documented
+	// gate -> s.syncing order. LoadOrStore never blocks, so this step cannot
+	// deadlock with a concurrent delete either.
+	for _, accountID := range ids {
+		if _, loaded := s.syncing.LoadOrStore(accountID, true); loaded {
+			guards.release()
+			return nil, false
+		}
+		guards.syncing = append(guards.syncing, accountID)
+	}
+	return guards, true
+}
+
+// deleteAccount reserves the same guards as manual/scheduled management sync and
+// as the "sync + confirm billing" pair, preventing either operation from running
+// while the other owns the account. The guards are tried, not waited for: a busy
+// account is a 409 instead of a request that hangs behind a slow upstream.
 // It also removes the account's keys and rebuilds the affected routes.
 func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {
 		return
 	}
-	if _, loaded := s.syncing.LoadOrStore(id, true); loaded {
-		problem(w, http.StatusConflict, "busy", "此账号正在同步或处理中，请稍后重试")
+	guards, ok := s.lockDeletion([]int64{id})
+	if !ok {
+		problem(w, http.StatusConflict, "busy", "此账号正在同步或确认计费中，请稍后重试")
 		return
 	}
-	defer s.syncing.Delete(id)
+	defer guards.release()
 	summary, err := s.Store.DeleteAccountCascade(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -214,29 +273,30 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 // deleteSite removes a site with all accounts and keys, then rebuilds routes.
+// Every account of the site is guarded the same way deleteAccount guards one, so a
+// site delete cannot interleave with a sync-and-confirm pair either. All guards are
+// taken before the cascade starts and released if any account is busy: a partial
+// hold would both leak and block the accounts it did not get to delete.
 func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {
 		return
 	}
-	// Refuse while any account of this site is being synced.
 	accounts, err := s.Store.Accounts(r.Context(), id)
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
-	busy := []int64{}
+	ids := make([]int64, 0, len(accounts))
 	for _, account := range accounts {
-		if _, loaded := s.syncing.LoadOrStore(account.ID, true); loaded {
-			busy = append(busy, account.ID)
-			continue
-		}
-		defer s.syncing.Delete(account.ID)
+		ids = append(ids, account.ID)
 	}
-	if len(busy) > 0 {
-		problem(w, http.StatusConflict, "busy", "该站点下有账号正在同步或处理中，请稍后重试")
+	guards, ok := s.lockDeletion(ids)
+	if !ok {
+		problem(w, http.StatusConflict, "busy", "该站点下有账号正在同步或确认计费中，请稍后重试")
 		return
 	}
+	defer guards.release()
 	summary, err := s.Store.DeleteSiteCascade(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

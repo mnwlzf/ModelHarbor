@@ -246,6 +246,13 @@ func localRenameAllowed(err error) bool {
 	return false
 }
 
+// deleteAccountToken removes one key, locally and (when it has an upstream
+// counterpart) upstream. It deliberately does not take the "sync + confirm billing"
+// pair gate: it never reads or writes billing evidence, and the confirmation side
+// already refuses to store evidence for a key that disappeared while its upstream
+// inspection was in flight (persistence.ApplyBillingInspection re-checks the key
+// inside its write transaction and returns ErrBillingTokenGone). The account-level
+// deletes do need that gate, because they remove the target of the whole pair.
 func (s *Server) deleteAccountToken(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {
