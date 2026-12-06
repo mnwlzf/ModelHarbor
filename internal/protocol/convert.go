@@ -615,6 +615,12 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 			msg := Message{Role: role}
 			for _, v := range list(m["parts"]) {
 				part := object(v)
+				// A part is a proto oneof. Validation refuses a mixed part, but
+				// DecodeRequest is also called directly, and keeping only the first
+				// payload it matches drops the other one without a trace.
+				if part["text"] != nil && (part["functionCall"] != nil || part["functionResponse"] != nil) {
+					return r, fmt.Errorf("Gemini part mixes text with a function payload")
+				}
 				if part["text"] != nil && len(part) == 1 {
 					msg.Text += str(part["text"])
 				} else if f, ok := part["functionCall"]; ok {
@@ -1144,6 +1150,11 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 		candidate := object(candidates[0])
 		for i, v := range list(object(candidate["content"])["parts"]) {
 			part := object(v)
+			// A provider that puts text and a function call in one part would lose
+			// the call here: the text branch wins and the tool call is dropped.
+			if part["text"] != nil && part["functionCall"] != nil {
+				return r, fmt.Errorf("Gemini part mixes text and a function call")
+			}
 			if part["thought"] == true {
 				return r, fmt.Errorf("reasoning content cannot be translated")
 			}
