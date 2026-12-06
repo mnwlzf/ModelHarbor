@@ -35,10 +35,24 @@ const defaultOutputEstimate = 4096
 // restore the balance at any time.
 const billingCooldown = 15 * time.Minute
 
+// clientFacingError translates an internal attempt/request code into the stable
+// code and readable message the downstream client receives. Internal codes stay
+// unchanged in logs, request records and the admin UI; only the wire contract is
+// translated, and only for codes whose literal value describes gateway-internal
+// state the caller cannot act on.
+func clientFacingError(code string) (string, string) {
+	switch code {
+	case "content_blocked":
+		return "content_blocked", "内容被上游安全策略拦截，未生成任何输出"
+	}
+	return code, code
+}
+
 func proxyError(w http.ResponseWriter, protocol string, status int, code string) {
 	if marked, ok := w.(interface{ SetDiagnosticCode(string) }); ok {
 		marked.SetDiagnosticCode(code)
 	}
+	code, message := clientFacingError(code)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if protocol == "gemini" {
@@ -57,14 +71,14 @@ func proxyError(w http.ResponseWriter, protocol string, status int, code string)
 		case 503:
 			name = "UNAVAILABLE"
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": status, "status": name, "message": code}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": status, "status": name, "message": message}})
 		return
 	}
 	if protocol == "messages" {
-		_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": code}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "gateway_error", "code": code, "message": code}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "gateway_error", "code": code, "message": message}})
 }
 func downstreamCredential(r *http.Request) (string, bool) {
 	return requestauth.Credential(r, true, strings.HasPrefix(r.URL.Path, "/v1beta/"))
@@ -937,7 +951,10 @@ func explicitNoCost(r RelayResult) bool {
 		return false
 	}
 	switch r.Code {
-	case "upstream_auth_rejected", "upstream_rate_limited", "upstream_request_rejected", "invalid_request":
+	// A content block answers 200 with no candidate at all: the provider
+	// generated nothing, so the reservation must be released like any other
+	// explicit rejection instead of staying as an unknown charge.
+	case "upstream_auth_rejected", "upstream_rate_limited", "upstream_request_rejected", "invalid_request", "content_blocked":
 		return true
 	}
 	return r.HTTPStatus >= 400 && r.HTTPStatus < 500 && r.HTTPStatus != 408 && r.HTTPStatus != 499
@@ -952,7 +969,10 @@ func downstreamStatus(code string, upstream int) int {
 		"max_tokens_required", "invalid_conversation", "invalid_store",
 		"stateful_feature_not_supported", "non_token_feature_not_supported",
 		"protocol_conversion_unsupported", "continuation_state_unavailable",
-		"continuation_not_enabled", "continuation_context_limit", "request_capability_unverified":
+		"continuation_not_enabled", "continuation_context_limit", "request_capability_unverified",
+		// A content block is the provider's decision about the prompt, so the
+		// caller (not the channel) has to change the request.
+		"content_blocked":
 		return http.StatusBadRequest
 	case "upstream_rate_limited", "key_rpm_limit", "key_concurrency_limit",
 		"upstream_concurrency_full", "key_limit_or_budget_exceeded",
