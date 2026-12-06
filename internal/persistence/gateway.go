@@ -519,14 +519,15 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 	// with variable-arity fractions, so a string comparison both accepted live
 	// cooldowns with fractional seconds and rejected expired whole-second ones.
 	//
-	// An expired cooldown row is a scheduling reason, not a transport gate: the
-	// candidate was admitted after expiry and the pool worker queues the limited
-	// recovery visit (upstream_recovery_pending). Turning that state into
-	// ErrAttemptStale here would reject the very attempt the recovery is meant to
-	// authorize, so only a cooldown that is still running blocks the attempt.
-	// There is no AutomaticRecovery exemption here: a recovery visit is recorded
-	// through RecordAttemptStart like any other attempt and must still satisfy
-	// every other gate below (credential, capability evidence, key validity).
+	// Only a cooldown that is still running blocks the attempt. An expired row is
+	// the scheduling signal the pool worker turns into a limited recovery probe
+	// (upstream_recovery_pending); that probe runs on its own path and never calls
+	// RecordAttemptStart, so rejecting expired rows here would refuse ordinary
+	// traffic without ever authorizing a recovery. This tolerance cannot be used
+	// to skip the recovery: Plan reads the same row and marks a candidate with an
+	// expired cooldown and a pending recovery ineligible, and only a passing probe
+	// deletes the row. Every other gate below still applies to whatever attempt
+	// reaches this point.
 	rows, err := tx.QueryContext(ctx, `SELECT scope,until_at FROM gateway_cooldowns WHERE scope IN (?,?,?)`,
 		fmt.Sprintf("account:%d", a.AccountID), fmt.Sprintf("token:%d", a.TokenID), fmt.Sprintf("channel:%d", a.ChannelID))
 	if err != nil {

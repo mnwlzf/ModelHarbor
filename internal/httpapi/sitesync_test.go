@@ -1,16 +1,22 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"modelharbor/internal/persistence"
+	"modelharbor/internal/secure"
 )
 
 // syncUpstream answers the endpoints a manual sync touches and counts how often
@@ -63,6 +69,77 @@ func TestSiteSyncRejectsUnknownSite(t *testing.T) {
 	w := post(h, "/api/v1/admin/sites/99999/sync", "")
 	require.EqualValues(t, http.StatusNotFound, w.Code, "status=%d body=%s", w.Code, w.Body.String())
 	require.True(t, containsCode(w.Body.Bytes(), "site_not_found"), "body=%s", w.Body.String())
+}
+
+// The web button is disabled for a disabled site and for a platform without a
+// management API, but the endpoint stayed callable: it answered 200 and wrote a
+// last_error on every account instead of refusing the request.
+func TestSiteSyncRefusesDisabledAndUnsupportedSites(t *testing.T) {
+	upstream, inspected := syncUpstream(t)
+	h := testHandler(t)
+	createSyncedSite(t, h, upstream.URL)
+	require.EqualValues(t, http.StatusOK, request(h, http.MethodPatch, "/api/v1/admin/sites/1", `{"enabled":false}`, true).Code)
+	w := post(h, "/api/v1/admin/sites/1/sync", "")
+	require.EqualValues(t, http.StatusConflict, w.Code, "disabled site=%d %s", w.Code, w.Body.String())
+	require.True(t, containsCode(w.Body.Bytes(), "sync_disabled"), "body=%s", w.Body.String())
+
+	body, _ := json.Marshal(map[string]string{"name": "newapi", "platform": "new-api", "baseUrl": "https://newapi.example.test"})
+	require.EqualValues(t, http.StatusCreated, post(h, "/api/v1/admin/sites", string(body)).Code)
+	w = post(h, "/api/v1/admin/sites/2/sync", "")
+	require.EqualValues(t, http.StatusBadRequest, w.Code, "new-api site=%d %s", w.Code, w.Body.String())
+	require.True(t, containsCode(w.Body.Bytes(), "sync_unsupported"), "body=%s", w.Body.String())
+	require.EqualValues(t, 0, atomic.LoadInt64(inspected), "a refused site still reached the upstream")
+}
+
+// The pair gate is process-wide: it used to keep one entry per account (and per test
+// store) forever, so a long-lived process grew without bound and every closed test
+// database stayed reachable. A released pair must leave nothing behind.
+func TestSyncConfirmGateIsReleased(t *testing.T) {
+	upstream, _ := syncUpstream(t)
+	h := testHandler(t)
+	createSyncedSite(t, h, upstream.URL)
+	syncConfirmGates.mu.Lock()
+	before := len(syncConfirmGates.gates)
+	syncConfirmGates.mu.Unlock()
+	require.EqualValues(t, 0, before, "a previous run leaked %d gate entries", before)
+
+	require.EqualValues(t, http.StatusOK, post(h, "/api/v1/admin/sites/1/sync", "").Code)
+	syncConfirmGates.mu.Lock()
+	after := len(syncConfirmGates.gates)
+	syncConfirmGates.mu.Unlock()
+	require.EqualValues(t, 0, after, "the pair gate kept %d entries after the run", after)
+}
+
+// The gate must still serialize two syncs of the same account, and a waiter that
+// gives up (cancelled request) must not leave a reference behind.
+func TestSyncConfirmGateSerializesAndReleases(t *testing.T) {
+	v, err := secure.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+	store, err := persistence.Open(filepath.Join(t.TempDir(), "gate.db"), v)
+	require.NoError(t, err)
+	t.Cleanup(func() { store.DB.Close() })
+	ctx := context.Background()
+
+	release, err := lockSyncConfirm(ctx, store, 7)
+	require.NoError(t, err)
+	waiting, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		_, e := lockSyncConfirm(waiting, store, 7)
+		done <- e
+	}()
+	select {
+	case e := <-done:
+		t.Fatalf("two syncs of the same account ran concurrently (err=%v)", e)
+	case <-time.After(100 * time.Millisecond):
+	}
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled, "a cancelled waiter did not give up")
+	release()
+	syncConfirmGates.mu.Lock()
+	remaining := len(syncConfirmGates.gates)
+	syncConfirmGates.mu.Unlock()
+	require.EqualValues(t, 0, remaining, "the released gate was not removed from the map")
 }
 
 // A key the operator pinned by hand must keep its settings, and a locally disabled

@@ -112,6 +112,22 @@ func TestRelay402IsAccountBillingRequired(t *testing.T) {
 	require.EqualValues(t, http.StatusPaymentRequired, result.HTTPStatus, "status=%s code=%s", result.Status, result.Code)
 }
 
+// A 402 from the upstream is this site's account credit state, not the client's
+// payment problem. Forwarding it verbatim invited the client to top up an
+// account it does not own, so it is reported as a gateway failure.
+func TestUpstreamBillingRequiredMapsToBadGateway(t *testing.T) {
+	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = io.WriteString(w, `{"error":"no credit"}`)
+	}, 1)
+	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`)
+	require.EqualValues(t, http.StatusBadGateway, w.Code, "%d %s", w.Code, w.Body.String())
+	// The internal record still keeps the real upstream status: only the client
+	// facing mapping changes.
+	d := lastDetail(t, e)
+	require.EqualValues(t, http.StatusPaymentRequired, d.Attempts[0].HTTPStatus, "%+v", d.Attempts)
+}
+
 // P2: a Messages cache_creation_input_tokens count must be folded into the
 // target protocol usage at the terminal frame. It must never surface as an
 // error after the converted body was already delivered.

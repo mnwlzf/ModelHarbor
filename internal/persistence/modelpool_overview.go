@@ -420,6 +420,14 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 				}
 				attachPoolCapabilities(&source.Protocols[k], view, now)
 				p := source.Protocols[k]
+				// Only a key that carries the model, and only a protocol the operator
+				// actually checked, may speak for the model. Counting an unchecked
+				// protocol row (protocol_disabled) or a non-holder's history marked
+				// healthy unverified models "blocked" for every key that selects one
+				// or two protocols; those rows stay in the source detail instead.
+				if !source.Holds || !slices.Contains(cfg.Protocols, p.Protocol) {
+					continue
+				}
 				// The model-level state must agree with what the detail modal shows for
 				// each protocol. Only genuinely missing evidence counts as "pending";
 				// a decision (pool switched off, source disabled, ...) is "blocked", and

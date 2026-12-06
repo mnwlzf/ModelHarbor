@@ -340,14 +340,31 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 				if !ok {
 					return bad()
 				}
-				if val, exists := b["text"]; exists {
+				// The whole key set is checked before any shape. Matching one
+				// payload and then `continue`ing let a sibling key ride along
+				// unvalidated: one empty `"text":""` was enough to skip both this
+				// whitelist and the functionResponse `parts` ban.
+				for key := range b {
+					switch key {
+					case "text", "thought", "thoughtSignature", "functionCall", "functionResponse":
+					default:
+						return bad()
+					}
+				}
+				val, hasText := b["text"]
+				call, hasCall := b["functionCall"]
+				response, hasResponse := b["functionResponse"]
+				sig, hasSignature := b["thoughtSignature"]
+				if !hasText && !hasCall && !hasResponse && !hasSignature {
+					return bad()
+				}
+				if hasText {
 					if _, ok := val.(string); !ok {
 						return bad()
 					}
-					continue
 				}
-				if val, exists := b["functionCall"]; exists {
-					f, ok := obj(val)
+				if hasCall {
+					f, ok := obj(call)
 					if !ok || role != "model" || !nonblank(f["name"]) {
 						return bad()
 					}
@@ -362,10 +379,9 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 						}
 						callNames[str(id)] = name
 					}
-					continue
 				}
-				if val, exists := b["functionResponse"]; exists {
-					f, ok := obj(val)
+				if hasResponse {
+					f, ok := obj(response)
 					name := str(f["name"])
 					if !ok || role == "model" || !nonblank(name) || names[name] < 1 {
 						return bad()
@@ -387,32 +403,48 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 						}
 					}
 					names[name]--
-					continue
 				}
 				// A replayable reasoning part may carry only the opaque signature;
 				// Gemini restores the thought from it and rejects nothing. The
 				// signature is opaque, so any sibling field would be forwarded
 				// without being validated here — an inline payload beside it would
 				// bypass the media gate. Only the fields of the documented part
-				// shapes are allowed next to it, and everything else stays refused.
-				if sig, exists := b["thoughtSignature"]; exists {
+				// shapes reach this point, and everything else stays refused.
+				if hasSignature {
 					if _, ok := sig.(string); !ok {
 						return bad()
 					}
-					for key := range b {
-						switch key {
-						case "thoughtSignature", "thought":
-						default:
-							// `text`, `functionCall` and `functionResponse` are
-							// matched above and never reach this branch; any other
-							// sibling is an opaque payload this gateway cannot
-							// validate, so it is refused instead of forwarded.
-							return bad()
-						}
-					}
-					continue
 				}
+			}
+		}
+		// systemInstruction is forwarded verbatim on native passthrough, so an
+		// unchecked part there was a second way to smuggle an inline payload past
+		// the part whitelist. Only the documented text-part shape is accepted.
+		if sys, exists := o["systemInstruction"]; exists && sys != nil {
+			s, ok := obj(sys)
+			if !ok {
 				return bad()
+			}
+			for key := range s {
+				if key != "parts" && key != "role" {
+					return bad()
+				}
+			}
+			if role := s["role"]; role != nil && role != "user" && role != "system" && role != "model" {
+				return bad()
+			}
+			sysParts, ok := items(s["parts"])
+			if !ok {
+				return bad()
+			}
+			for _, v := range sysParts {
+				p, ok := obj(v)
+				if !ok || len(p) != 1 {
+					return bad()
+				}
+				if _, ok := p["text"].(string); !ok {
+					return bad()
+				}
 			}
 		}
 	default:

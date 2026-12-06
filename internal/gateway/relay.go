@@ -271,7 +271,8 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		var candidates []map[string]json.RawMessage
 		// A JSON `null` candidate decoded into a nil map and the response then
 		// passed validation with no content at all.
-		validEnvelope = json.Unmarshal(object["candidates"], &candidates) == nil && len(candidates) > 0 && candidates[0] != nil && candidates[0]["content"] != nil
+		validEnvelope = json.Unmarshal(object["candidates"], &candidates) == nil && len(candidates) > 0 && candidates[0] != nil &&
+			(candidates[0]["content"] != nil || geminiSafetyBlock(candidates[0]))
 	}
 	if !validEnvelope {
 		// Truncated tool arguments (usually a too-small max_tokens) are a
@@ -341,6 +342,20 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	return result
 }
 
+// geminiSafetyBlock reports a candidate the upstream refused to generate for
+// safety reasons. Such a candidate carries no `content` at all, which is a
+// normal response: treating it as an invalid envelope answered 502 and cooled
+// the channel down for a safety block the provider had handled correctly.
+func geminiSafetyBlock(candidate map[string]json.RawMessage) bool {
+	var reason string
+	_ = json.Unmarshal(candidate["finishReason"], &reason)
+	switch reason {
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII":
+		return true
+	}
+	return false
+}
+
 func conversionErrorCode(err error) string {
 	if err == nil {
 		return "upstream_response_conversion_failed"
@@ -383,8 +398,10 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	controller := http.NewResponseController(w)
 	// A LimitedReader exposes the exact budget consumption. Counting line bytes
 	// with len(line)+1 undercounted every CRLF line, so a stream cut off at the
-	// budget could still look complete (and was reported as succeeded).
-	limitedReader := &io.LimitedReader{R: response.Body, N: streamByteBudget}
+	// budget could still look complete (and was reported as succeeded). The reader
+	// is given one spare byte: a stream whose length is exactly the budget is
+	// legal, and `N == 0` must mean "went past it", not "ended on it".
+	limitedReader := &io.LimitedReader{R: response.Body, N: streamByteBudget + 1}
 	scanner := newSSEScanner(limitedReader)
 	terminal, streamError, recognized := false, false, false
 	frames := 0
@@ -608,11 +625,11 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	// flushed at its blank line (its buffer was consumed by sendEvent, so nothing
 	// is left to send twice).
 	scanErr := scanner.Err()
-	received = streamByteBudget - limitedReader.N
+	received = streamByteBudget + 1 - limitedReader.N
 	if limitedReader.N == 0 {
-		// The budget was consumed to the last byte, so the reader stopped
-		// without proving the upstream finished. Treat it as truncation even
-		// when a terminal frame happened to arrive before the cut.
+		// The spare byte was consumed too, so the reader stopped without proving
+		// the upstream finished. Treat it as truncation even when a terminal frame
+		// happened to arrive before the cut.
 		failure = "stream_size_limit"
 		limited = true
 	}

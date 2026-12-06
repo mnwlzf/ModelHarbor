@@ -10,12 +10,14 @@ import {
   probeFlowLink,
   probeFlowText,
   probeFlowTimelineQuery,
+  probeMatrixStateText,
   probeStateLabel,
   probeStateText,
   probeStatusText,
   probeTierText,
 } from '../src/probeFlowText.ts';
 import {poolState} from '../src/pool-status.ts';
+import {reasonText} from '../src/api.ts';
 
 const source = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
 const page = (name) => readFileSync(new URL(`../src/pages/${name}`, import.meta.url), 'utf8');
@@ -131,6 +133,10 @@ test('矩阵格子颜色类名符合四种状态，并额外覆盖人工触发',
   }
   assert.equal(matrixTone('blocked', 'transport').className, 'probe-cell-transport');
   assert.equal(matrixTone('blocked', '').className, 'probe-cell-blocked');
+  // 退避重试必须和「待验证」分开：429/402/5xx/超时不是"没有证据"。
+  assert.equal(matrixTone('probe_retry', 'transport').className, 'probe-cell-retry');
+  assert.equal(matrixTone('probe_retry', 'transport').label, '待重试');
+  assert.equal(probeMatrixStateText.probe_retry, '待重试');
   assert.equal(matrixTone(undefined, undefined).className, 'probe-cell-pending', '未知状态必须回落到待验证');
 });
 
@@ -185,6 +191,8 @@ test('三个反向入口都指向探测流程的深链接', () => {
   const pool = page('ModelPool.tsx');
   assert.match(pool, /probeFlowLink\(\{tab:'overview',tokenId\}\)/);
   assert.match(pool, /查看探测流程/);
+  // 关闭真实探测时重置只会清空证据，按钮必须禁用。
+  assert.match(pool, /!cfg\.autoProbe\?'真实探测未开启'/);
 
   const card = page('ModelPoolCard.tsx');
   assert.match(card, /探测记录/);
@@ -192,7 +200,9 @@ test('三个反向入口都指向探测流程的深链接', () => {
   // 「为什么不可用」不再写死 holders[0]+status=failed：入口必须由真正受阻的
   // 来源与协议生成，只有 probe_failed 才附带 status=failed。
   assert.match(card, /firstBlockedProbe\(holders\)/);
-  assert.match(card, /probeFlowLink\(\{tab:'timeline',tokenId:blocked\.tokenId,model:model\.name,status:blocked\.status\}\)/);
+  // 只有 probe_failed 才带 model：其它阻塞没有模型事件，带上会把 decisions 过滤掉。
+  assert.match(card, /model:blocked\.status==='failed'\?model\.name:undefined/);
+  assert.match(card, /state\.tone==='blocked'&&blockedLink/);
   assert.doesNotMatch(card, /holders\[0\]\?\.tokenId;[\s\S]{0,160}status:'failed'/);
   assert.match(card, /probeFlowLink\(\{tab:'timeline',tokenId:source\.tokenId,model:model\.name\}\)/);
 
@@ -227,6 +237,13 @@ test('错误码直接显示中文，未知码也有中文兜底', () => {
   assert.match(unknown, /[\u4e00-\u9fa5]/, unknown);
   assert.ok(unknown.includes('brand_new_code'));
   assert.equal(probeErrorLabel(''), '—');
+  // 后端新增的运行时阻塞码必须有中文，否则模型卡与时间线会露出英文标识符。
+  assert.equal(reasonText('billing_required'), '计费证据失效，请核验计费');
+  assert.equal(probeErrorLabel('billing_required'), '计费证据失效，请核验计费');
+  for (const code of ['upstream_request_rejected', 'upstream_error_envelope', 'upstream_invalid_envelope', 'upstream_body_incomplete']) {
+    assert.match(probeErrorLabel(code), /[\u4e00-\u9fa5]/, code);
+    assert.notEqual(probeErrorLabel(code), `未知错误（${code}）`, `${code} 必须已补全`);
+  }
 });
 
 test('「为什么不可用」按真实受阻项生成', () => {

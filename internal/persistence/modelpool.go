@@ -639,7 +639,10 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 		if err = rows.Scan(&p.Model, &p.Protocol, &p.Status, &tested, &valid, &due, &next, &p.ErrorCode, &raw, &endpoint, &p.RouteState); err != nil {
 			return v, err
 		}
-		if p.RouteState == "ready" && endpoint != "" && !allowedEndpoints[endpoint] {
+		// A verdict earned against an endpoint the site no longer exposes describes a
+		// target that no longer exists, so it reads as "probe again" and never as
+		// "probe failed": the old endpoint's rejection says nothing about the new one.
+		if (p.RouteState == "ready" || p.RouteState == "probe_failed") && endpoint != "" && !allowedEndpoints[endpoint] {
 			p.RouteState = "probe_required"
 			if p.ErrorCode == "" {
 				p.ErrorCode = "endpoint_changed"
@@ -978,7 +981,10 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	// default, so a key that shares a site cannot consume its sibling's turn.
 	pacing := time.Minute / time.Duration(rate)
 	jitter := time.Duration(w.VisitID%5) * time.Second
-	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=excluded.next_at`, origin, now.Add(pacing+jitter).Unix()); err != nil {
+	// MAX, not assignment: a manual/recovery reservation must never shorten a
+	// 15-60 minute site backoff back to the ~30 second probe cadence, because that
+	// reopened the origin for every account on it.
+	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=MAX(next_at,excluded.next_at)`, origin, now.Add(pacing+jitter).Unix()); err != nil {
 		return w, false, err
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM model_pool_visits WHERE at<?`, now.Add(-48*time.Hour).Unix())
@@ -1450,13 +1456,18 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	// A transient "retry" (rate limit / 5xx) keeps the base delay so a busy but
 	// healthy combination is not parked.
 	failures := 0
-	stateBefore := ""
-	err = tx.QueryRowContext(ctx, `SELECT fail_count,COALESCE(status,'') FROM model_pool_probes WHERE token_id=? AND model=? AND protocol=?`, w.TokenID, w.Model, w.Protocol).Scan(&failures, &stateBefore)
+	stateBefore, evidenceCredential := "", ""
+	err = tx.QueryRowContext(ctx, `SELECT fail_count,COALESCE(status,''),COALESCE(credential,'') FROM model_pool_probes WHERE token_id=? AND model=? AND protocol=?`, w.TokenID, w.Model, w.Protocol).Scan(&failures, &stateBefore, &evidenceCredential)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
 	if stateBefore == "" {
 		stateBefore = "pending"
+	}
+	// A rotated credential starts its own failure history: inheriting the previous
+	// key's fail_count parked a brand-new credential at the 7-day cadence.
+	if evidenceCredential != "" && evidenceCredential != w.SealedKey {
+		failures = 0
 	}
 	// A pass keeps the evidence authoritative until it expires and plans the
 	// next re-check ahead of that deadline: two thirds of the validity by
@@ -1508,7 +1519,7 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	// endpoints) left a fresh model with an empty credential and a still-valid
 	// window on a stale one, and reserveDueProbe treats "credential differs" as
 	// "probe now": one 503 then re-probed the model every 15 seconds.
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN valid_until ELSE ? END,due_at=CASE WHEN ? THEN due_at ELSE ? END,next_at=?,error_code=?,usage=?,credential=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN credential ELSE ? END,endpoint=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, status, status, w.SealedKey, now.Unix(), valid, keepDue, due, next, code, string(raw), status, w.SealedKey, now.Unix(), w.SealedKey, status, w.SealedKey, now.Unix(), probeEndpoint, w.TokenID, w.Model, w.Protocol); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN credential<>? THEN CASE WHEN ?='failed' THEN 1 ELSE 0 END WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN valid_until ELSE ? END,due_at=CASE WHEN ? THEN due_at ELSE ? END,next_at=?,error_code=?,usage=?,credential=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN credential ELSE ? END,endpoint=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, w.SealedKey, status, status, status, w.SealedKey, now.Unix(), valid, keepDue, due, next, code, string(raw), status, w.SealedKey, now.Unix(), w.SealedKey, status, w.SealedKey, now.Unix(), probeEndpoint, w.TokenID, w.Model, w.Protocol); err != nil {
 		return err
 	}
 	// The attempt history is committed with the evidence it explains: a rolled
@@ -1643,8 +1654,12 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 		return tx.Commit()
 	}
 	// A single model/protocol rejection must not freeze the whole origin: the
-	// per-combination backoff already records it.
-	if modelLevelFailure(code) {
+	// per-combination backoff already records it. The HTTP status is part of the
+	// verdict: a 403 is "this key may not use this model", and classifying it only by
+	// code (upstream_auth_rejected is not in modelLevelFailure) dropped it through to
+	// the site-level branch below, which closed the origin gate for every sibling
+	// account and cleared the manual window.
+	if modelLevelFailure(code) || ClassifyProbeFailure(httpStatus, code) == FailureModel {
 		if stale {
 			return tx.Commit()
 		}

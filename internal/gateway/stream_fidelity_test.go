@@ -133,6 +133,22 @@ func TestStreamByteBudgetCountsCRLFAndFailsWhenExhausted(t *testing.T) {
 	require.NotEmpty(t, result.Code, "budget-exhausted stream reported as %s/%s wire=%s", result.Status, result.Code, wire)
 }
 
+// A stream whose length is exactly the budget is legal. The reader is given one
+// spare byte, so an exhausted `N` means "went past the budget" instead of
+// "ended on it"; without it a stream of exactly the budget was reported as
+// truncated.
+func TestStreamAtExactByteBudgetSucceeds(t *testing.T) {
+	previous := streamByteBudget
+	t.Cleanup(func() { streamByteBudget = previous })
+
+	body := `data: {"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]}` + "\n\n"
+	streamByteBudget = int64(len(body))
+
+	result, wire := streamRelayForTest(t, "gemini", body)
+	require.EqualValues(t, "succeeded", result.Status, "exact-budget stream reported as %s/%s wire=%s", result.Status, result.Code, wire)
+	require.Contains(t, wire, "OK")
+}
+
 // P1-9: the converted stream had the same CRLF undercount and no truncation
 // marker at all, so it could call End() on a stream cut off at the budget.
 func TestConvertedStreamByteBudgetCountsCRLFAndFailsWhenExhausted(t *testing.T) {

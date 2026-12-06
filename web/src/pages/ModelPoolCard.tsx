@@ -30,7 +30,10 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
   // 多 Key 时可能选中一把完全正常的 Key，而计费/冷却类阻塞没有 failed 事件，点进去
   // 只会落到空时间线。没有受阻项时 blockedLink 为空，入口整个不渲染。
   const blocked=firstBlockedProbe(holders);
-  const blockedLink=blocked&&probeFlowLink({tab:'timeline',tokenId:blocked.tokenId,model:model.name,status:blocked.status});
+  // 只有 probe_failed 才有该模型的事件；计费/冷却/停用类阻塞没有 model 维度的
+  // 事件，带 model 会让后端把 decisions 全部过滤掉，时间线显示空白。所以 model
+  // 只在真正探测失败时携带，其余阻塞按 Key 维度展示。
+  const blockedLink=blocked&&probeFlowLink({tab:'timeline',tokenId:blocked.tokenId,model:blocked.status==='failed'?model.name:undefined,status:blocked.status});
  // 没有 ready 协议时的空位文案跟 model.state 走：受阻模型（如来源站点全部停用）
  // 必须写受阻原因，否则会退化成"未验证（尚无有效探测证据）"掩盖真实原因。
  return <article className={`model-pool-tile state-${model.state}`} style={{display:'block'}}>
@@ -43,7 +46,7 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
   </button>
   <div className="model-pool-tile-actions" style={{display:'flex',gap:12,alignItems:'center',padding:'0 18px 14px'}}>
    <Link to={recordLink} className="model-pool-source-link">探测记录<RightOutlined/></Link>
-   {blockedLink&&<Link to={blockedLink} className="model-pool-source-link" style={{color:'#cf1322'}}>为什么不可用<RightOutlined/></Link>}
+   {state.tone==='blocked'&&blockedLink&&<Link to={blockedLink} className="model-pool-source-link" style={{color:'#cf1322'}}>为什么不可用<RightOutlined/></Link>}
   </div>
   <Modal className="model-pool-modal" title={<span className="model-pool-modal-title"><BranchesOutlined/><span>{model.name}</span><Tag color={state.color} title={state.detail}>{state.toneLabel}</Tag>{state.tone==='blocked'&&blockedLink&&<Link to={blockedLink} style={{marginLeft:8,color:'#cf1322',fontSize:13}}>为什么不可用</Link>}</span>} open={expanded} onCancel={onToggle} width={1000} style={{top:64}} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} destroyOnHidden footer={<><Button onClick={onToggle}>关闭</Button><Button type="primary" disabled={!model.routeId} onClick={()=>{onToggle();onSchedule()}}>调度与分发</Button></>}>
   <section className="model-pool-tile-detail" id={id+'-detail'}>

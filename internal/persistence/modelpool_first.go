@@ -45,10 +45,10 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	}
 	defer tx.Rollback()
 	var raw, credential, status string
-	var next, expires, lease int64
+	var next, expires, lease, backoff int64
 	var catalogDone, attempts, requests int
 	var active bool
-	err = tx.QueryRowContext(ctx, `SELECT p.version,p.catalog_version,p.config,p.lease_until,t.credential,s.enabled AND a.enabled AND t.enabled,q.credential,q.status,q.next_at,q.expires_at,q.catalog_done,q.catalog_attempts,q.probe_requests FROM model_pool_first_queue q JOIN model_pool_config p ON p.token_id=q.token_id JOIN account_tokens t ON t.id=q.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE q.token_id=?`, token).Scan(&w.Version, &w.CatalogVersion, &raw, &lease, &w.SealedKey, &active, &credential, &status, &next, &expires, &catalogDone, &attempts, &requests)
+	err = tx.QueryRowContext(ctx, `SELECT p.version,p.catalog_version,p.config,p.lease_until,p.backoff_until,t.credential,s.enabled AND a.enabled AND t.enabled,q.credential,q.status,q.next_at,q.expires_at,q.catalog_done,q.catalog_attempts,q.probe_requests FROM model_pool_first_queue q JOIN model_pool_config p ON p.token_id=q.token_id JOIN account_tokens t ON t.id=q.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE q.token_id=?`, token).Scan(&w.Version, &w.CatalogVersion, &raw, &lease, &backoff, &w.SealedKey, &active, &credential, &status, &next, &expires, &catalogDone, &attempts, &requests)
 	if errors.Is(err, sql.ErrNoRows) {
 		return w, false, nil
 	}
@@ -63,6 +63,12 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	// or treated every key as out of budget.
 	normalizePoolConfig(&w.Config)
 	if status != "pending" || expires <= now.Unix() || credential != w.SealedKey || w.SealedKey == "" || !active || !w.Config.Enabled || lease > now.Unix() || next > now.Unix() {
+		return w, false, nil
+	}
+	// The key's own catalog-failure pause applies to this lane too. Ignoring it
+	// re-read a catalog the site had just refused, which is exactly the call the
+	// maintenance lane paused to avoid.
+	if backoff > now.Unix() {
 		return w, false, nil
 	}
 	if reason, e := upstreamStatusReason(ctx, tx, token, now); e != nil {
@@ -82,9 +88,18 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	// maintenance; without this a single key could fire thousands of paid probes.
 	// Every paid visit kind counts, not just the ones this lane writes: a key that
 	// spent its hour in the maintenance lane must not get a second budget here.
-	var hourly int
+	var hourly, retained int
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>=? AND kind IN ('catalog','probe','recovery','revalidation','manual','first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&hourly); err != nil {
 		return w, false, err
+	}
+	// The maintenance lane counts the retained per-origin read table as well and
+	// takes the larger of the two; without the same max() this lane can spend an
+	// hour's budget the site already consumed.
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_origin_reads WHERE origin=? AND at>=?`, origin, now.Add(-time.Hour).Unix()).Scan(&retained); err != nil {
+		return w, false, err
+	}
+	if retained > hourly {
+		hourly = retained
 	}
 	if hourly >= 30 {
 		return w, false, nil
@@ -163,12 +178,20 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 			return finish()
 		}
 		// Paid first-discovery probes share the normal per-key daily budget;
-		// otherwise the first lane could double the configured spend cap.
-		var usedToday int
-		if e = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN ('probe','first_probe','recovery') AND at>=?`, token, now.UTC().Truncate(24*time.Hour).Unix()).Scan(&usedToday); e != nil {
+		// otherwise the first lane could double the configured spend cap. Every
+		// paid visit kind counts, exactly as in the maintenance lane: a key that
+		// already spent its day on re-checks must not get a second budget here.
+		var usedToday, models int
+		if e = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN ('probe','first_probe','recovery','revalidation','manual') AND at>=?`, token, now.UTC().Truncate(24*time.Hour).Unix()).Scan(&usedToday); e != nil {
 			return w, false, e
 		}
-		if usedToday+1 > w.Config.ProbeDailyLimit {
+		if e = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM token_models WHERE token_id=? AND available=1 AND enabled=1 AND manual_disabled=0`, token).Scan(&models); e != nil {
+			return w, false, e
+		}
+		// probeSafetyLimit, not the raw cap: the maintenance lane lifts the daily
+		// valve to three probes per enabled model, and a lower ceiling here starved
+		// the one-time check of a catalog the other lane may still verify.
+		if usedToday+1 > probeSafetyLimit(w.Config, models) {
 			return finish()
 		}
 		rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND p.tested_at=0 AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND NOT EXISTS(SELECT 1 FROM model_pool_first_attempts f WHERE f.token_id=p.token_id AND f.model=p.model AND f.protocol=p.protocol) ORDER BY p.model,p.protocol`, token)
@@ -322,11 +345,17 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 		delay = time.Hour
 	}
 	if w.Model == "" {
-		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_first_queue SET next_at=?,status=CASE WHEN catalog_attempts>=3 THEN 'done' ELSE status END WHERE token_id=?`, now.Add(delay).Unix(), w.TokenID); err != nil {
-			return err
+		// A stale visit must not rewrite the shared queue row: next_at and the
+		// attempt count now belong to the worker that took the lease over.
+		if !stale {
+			if _, err = tx.ExecContext(ctx, `UPDATE model_pool_first_queue SET next_at=?,status=CASE WHEN catalog_attempts>=3 THEN 'done' ELSE status END WHERE token_id=?`, now.Add(delay).Unix(), w.TokenID); err != nil {
+				return err
+			}
 		}
-	} else {
-		// Transport/endpoint failure still consumes this pair's single attempt.
+	} else if !stale {
+		// Transport/endpoint failure still consumes this pair's single attempt. A
+		// stale visit must not rewrite the row: the lease moved on, so `tested_at=0`
+		// now belongs to a fresh reset, and this old key/endpoint would poison it.
 		snapshot, snapErr := protocolSnapshot(ctx, tx, w.TokenID)
 		if snapErr != nil {
 			return snapErr
@@ -339,8 +368,10 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID); err != nil {
-		return err
+	if !stale {
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=? AND version=?`, code, w.TokenID, w.Version); err != nil {
+			return err
+		}
 	}
 	// A rejected credential, an exhausted balance or a rate limit belongs to this
 	// account. Writing the site-wide first gate for it blocked every other account
@@ -355,6 +386,23 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 				return err
 			}
 		}
+		// A rejected credential never read a model, so the site's hourly read is
+		// given back here exactly as the maintenance lane does; otherwise this key
+		// keeps spending an origin budget it did not use.
+		if !stale {
+			if err = refundOriginRead(ctx, tx, w); err != nil {
+				return err
+			}
+		}
+		if err = releaseFirstOrigin(ctx, tx, w); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	// A model-level rejection (a 403 for this model, a 400/404/422) says nothing
+	// about the site: closing the first gate for it queued every other key's first
+	// check behind one unusable model.
+	if ClassifyProbeFailure(httpStatus, code) == FailureModel || modelLevelFailure(code) {
 		if err = releaseFirstOrigin(ctx, tx, w); err != nil {
 			return err
 		}

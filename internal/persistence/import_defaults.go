@@ -66,7 +66,8 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_config(token_id,version,config) VALUES(?,?,?) ON CONFLICT(token_id) DO NOTHING`, tokenID, cfg.Version, string(raw)); err != nil {
 		return err
 	}
-	billing := importedKeyBilling(key, snapshot, now, managementIntervalMinutes(ctx, tx, tokenID), accountAutoSync(ctx, tx, tokenID))
+	intervalMinutes, autoSync := billingPolicy(ctx, tx, tokenID)
+	billing := importedKeyBilling(key, snapshot, now, intervalMinutes, autoSync)
 	raw, err = json.Marshal(billing)
 	if err != nil {
 		return err
@@ -118,7 +119,8 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 			return nil
 		}
 	}
-	next := importedKeyBilling(key, snapshot, now, managementIntervalMinutes(ctx, tx, tokenID), accountAutoSync(ctx, tx, tokenID))
+	intervalMinutes, autoSync := billingPolicy(ctx, tx, tokenID)
+	next := importedKeyBilling(key, snapshot, now, intervalMinutes, autoSync)
 	if exists {
 		// Preserve operator concurrency limits, including an explicit 0 (unlimited).
 		next.MaxAccountInflight, next.MaxKeyInflight = current.MaxAccountInflight, current.MaxKeyInflight
@@ -290,20 +292,43 @@ func enforceProbeExclusion(ctx context.Context, tx *sql.Tx, tokenID int64, key d
 	return err
 }
 
-// managementIntervalMinutes reads the account's configured background sync
-// interval. A sync-derived billing confirmation must live long enough to cover
-// the cadence that renews it: reading the catalog refresh interval here let the
-// confirmation lapse between two management syncs.
-func managementIntervalMinutes(ctx context.Context, tx *sql.Tx, tokenID int64) int {
+// maxAutoBillingWindow caps a background-refreshed confirmation at one day. Without
+// the cap a seven-day sync interval trusted the evidence for fourteen days, so a
+// stalled sync stayed "confirmed" long after its snapshot was stale.
+const maxAutoBillingWindow = 24 * time.Hour
+
+// accountBillingPolicy reads the account's background sync policy for one token.
+// ok is false when the policy exists but cannot be read. Callers must then use the
+// conservative hour: an unreadable policy used to look exactly like "the operator
+// turned background sync off" and granted the month-long manual window, keeping a
+// key confirmed long after its evidence was gone.
+func accountBillingPolicy(ctx context.Context, tx *sql.Tx, tokenID int64) (intervalMinutes int, autoSync bool, ok bool) {
 	var settings string
-	if err := tx.QueryRowContext(ctx, `SELECT m.settings FROM account_tokens t JOIN account_management m ON m.account_id=t.account_id WHERE t.id=?`, tokenID).Scan(&settings); err != nil {
-		return 0
+	err := tx.QueryRowContext(ctx, `SELECT m.settings FROM account_tokens t JOIN account_management m ON m.account_id=t.account_id WHERE t.id=?`, tokenID).Scan(&settings)
+	if errors.Is(err, sql.ErrNoRows) {
+		// No row means the account was never configured; ManagementState reports
+		// that same state as "manual, 30 minutes", so it is a policy, not a fault.
+		return 0, false, true
+	}
+	if err != nil {
+		return 0, false, false
 	}
 	var cfg domain.ManagementSettings
 	if json.Unmarshal([]byte(settings), &cfg) != nil || cfg.IntervalMinutes < 0 || cfg.IntervalMinutes > 24*60 {
-		return 0
+		return 0, false, false
 	}
-	return cfg.IntervalMinutes
+	return cfg.IntervalMinutes, cfg.AutoSync, true
+}
+
+// billingPolicy is accountBillingPolicy for the import path: an unreadable policy
+// becomes "background sync on, no interval", i.e. the one-hour window, instead of
+// the manual month.
+func billingPolicy(ctx context.Context, tx *sql.Tx, tokenID int64) (intervalMinutes int, autoSync bool) {
+	intervalMinutes, autoSync, ok := accountBillingPolicy(ctx, tx, tokenID)
+	if !ok {
+		return 0, true
+	}
+	return intervalMinutes, autoSync
 }
 
 // billingWindow decides how long a sync- or inspection-derived confirmation may
@@ -320,6 +345,9 @@ func billingWindow(intervalMinutes int, autoSync bool) time.Duration {
 			window = doubled
 		}
 	}
+	if window > maxAutoBillingWindow {
+		window = maxAutoBillingWindow
+	}
 	return window
 }
 
@@ -333,21 +361,6 @@ func BillingWindowFor(intervalMinutes int, autoSync bool) time.Duration {
 		return time.Hour
 	}
 	return window
-}
-
-// accountAutoSync reports whether a token's account is refreshed in the
-// background. The answer decides how long a sync-derived confirmation may live:
-// a background-refreshed account needs a short window (a stalled sync must show
-// up as stale), while a manually synced account must not go dark between two
-// operator syncs.
-func accountAutoSync(ctx context.Context, tx *sql.Tx, tokenID int64) bool {
-	var settings string
-	err := tx.QueryRowContext(ctx, `SELECT m.settings FROM account_tokens t JOIN account_management m ON m.account_id=t.account_id WHERE t.id=?`, tokenID).Scan(&settings)
-	if err != nil {
-		return false
-	}
-	var cfg domain.ManagementSettings
-	return json.Unmarshal([]byte(settings), &cfg) == nil && cfg.AutoSync
 }
 
 func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time, intervalMinutes int, autoSync bool) domain.TokenGatewaySettings {
@@ -411,7 +424,17 @@ func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnap
 // window would outlive a stalled background sync. Operator-owned ("manual")
 // settings and keys that never had a window are left untouched, because neither
 // carries a sync-derived confirmation to reschedule.
+//
+// The window is anchored on the moment the evidence was collected (the snapshot's
+// syncedAt), never on the moment the switch was flipped. Anchoring it on "now"
+// renewed a key whose snapshot was weeks old — including keys whose snapshot had
+// been cleared by a management credential change — for another month, i.e. it
+// authorized traffic on evidence nobody had verified.
 func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID int64, intervalMinutes int, autoSync bool, now time.Time) error {
+	anchor, expires, ok, err := accountSyncEvidence(ctx, tx, accountID, now)
+	if err != nil || !ok {
+		return err
+	}
 	rows, err := tx.QueryContext(ctx, `SELECT t.id,s.settings FROM account_tokens t LEFT JOIN token_gateway_settings s ON s.token_id=t.id WHERE t.account_id=?`, accountID)
 	if err != nil {
 		return err
@@ -438,7 +461,15 @@ func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID 
 		if settings.BillingSource == "manual" || settings.ValidUntil == "" {
 			continue
 		}
-		settings.ValidUntil = now.Add(billingWindow(intervalMinutes, autoSync)).UTC().Format(time.RFC3339)
+		until := anchor.Add(billingWindow(intervalMinutes, autoSync))
+		// The upstream key stops working at its own expiry whatever the sync
+		// policy says, so a rescheduled window must never outlive it either.
+		if rawExpiry, found := expires[tokenID]; found {
+			if parsed, parseErr := time.Parse(time.RFC3339, rawExpiry); parseErr == nil && parsed.Before(until) {
+				until = parsed
+			}
+		}
+		settings.ValidUntil = until.UTC().Format(time.RFC3339)
 		encoded, encodeErr := json.Marshal(settings)
 		if encodeErr != nil {
 			return encodeErr
@@ -458,4 +489,40 @@ func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID 
 		}
 	}
 	return nil
+}
+
+// accountSyncEvidence returns the timestamp a rescheduled window must start from
+// and the upstream expiry of every key the snapshot knows about.
+//
+// ok is false when there is nothing to anchor on: no snapshot row, an empty
+// snapshot (a credential change clears it), an unparsable one, or a syncedAt in the
+// future (clock skew is not evidence). Callers must then leave every window alone
+// instead of restarting it from now.
+func accountSyncEvidence(ctx context.Context, tx *sql.Tx, accountID int64, now time.Time) (time.Time, map[int64]string, bool, error) {
+	expires := map[int64]string{}
+	var raw string
+	err := tx.QueryRowContext(ctx, `SELECT COALESCE(snapshot,'') FROM account_management WHERE account_id=?`, accountID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, expires, false, nil
+	}
+	if err != nil {
+		return time.Time{}, expires, false, err
+	}
+	if raw == "" {
+		return time.Time{}, expires, false, nil
+	}
+	var snapshot domain.ManagementSnapshot
+	if json.Unmarshal([]byte(raw), &snapshot) != nil {
+		return time.Time{}, expires, false, nil
+	}
+	anchor, parseErr := time.Parse(time.RFC3339Nano, snapshot.SyncedAt)
+	if parseErr != nil || anchor.IsZero() || anchor.After(now.Add(time.Minute)) {
+		return time.Time{}, expires, false, nil
+	}
+	for _, key := range snapshot.Keys {
+		if key.LocalTokenID > 0 && key.ExpiresAt != "" {
+			expires[key.LocalTokenID] = key.ExpiresAt
+		}
+	}
+	return anchor, expires, true, nil
 }

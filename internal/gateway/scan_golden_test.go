@@ -58,6 +58,13 @@ func scanGoldenCases() []scanGoldenCase {
 		{name: "messages/encrypted-content", body: `{"model":"m","max_tokens":16,"messages":[{"role":"assistant","content":[{"type":"redacted_thinking","data":"xyz","encrypted_content":"abc"}]}]}`, tokenOnly: true},
 		// An explicit null must not be read as a present feature (nor panic).
 		{name: "gemini/generation-config-null", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":null}`, tokenOnly: true},
+		// Nor is an explicit null a hosted-search request, and a text-only output
+		// modality list is still priced per token: both used to be refused as a
+		// non-token feature.
+		{name: "chat/web-search-options-null", body: `{"model":"m","messages":[{"role":"user","content":"hi"}],"web_search_options":null}`, tokenOnly: true},
+		{name: "chat/modalities-text", body: `{"model":"m","messages":[{"role":"user","content":"hi"}],"modalities":["text"]}`, tokenOnly: true},
+		{name: "gemini/response-modalities-text", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"responseModalities":["TEXT"]}}`, tokenOnly: true},
+		{name: "gemini/response-modalities-text-snake-case", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generation_config":{"response_modalities":["TEXT"]}}`, tokenOnly: true},
 
 		// ---- media payloads are not token-priced --------------------------
 		{name: "chat/image-url-part", body: `{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image_url","image_url":{"url":"data:image/png;base64,AAA"}}]}]}`},
@@ -71,7 +78,7 @@ func scanGoldenCases() []scanGoldenCase {
 		{name: "responses/function-call-output-file-id", body: `{"model":"m","input":[{"type":"function_call_output","call_id":"c1","output":[{"type":"input_file","file_id":"file-1"}]}]}`, stateful: true},
 		{name: "gemini/inline-data", body: `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA"}}]}]}`},
 		{name: "gemini/file-data", body: `{"contents":[{"role":"user","parts":[{"fileData":{"mimeType":"application/pdf","fileUri":"gs://b/x"}}]}]}`},
-		{name: "gemini/cached-content", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"cachedContent":"cachedContents/abc"}`},
+		{name: "gemini/cached-content", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"cachedContent":"cachedContents/abc"}`, stateful: true},
 		// Fixed behaviour, no longer a recorded gap: generationConfig.
 		// responseModalities is a documented Gemini position, so asking for image
 		// output is not priced from tokens alone. The scanner reads the position
@@ -101,7 +108,7 @@ func scanGoldenCases() []scanGoldenCase {
 		{name: "responses/input-video", body: `{"model":"m","input":[{"type":"message","role":"user","content":[{"type":"input_video","video_url":"https://x.test/v.mp4"}]}]}`},
 		// Gemini is protobuf-backed: protojson accepts the proto field name
 		// (snake_case) beside the camelCase spelling, so both are read.
-		{name: "gemini/cached-content-snake-case", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"cached_content":"cachedContents/abc"}`},
+		{name: "gemini/cached-content-snake-case", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"cached_content":"cachedContents/abc"}`, stateful: true},
 		{name: "gemini/inline-data-snake-case", body: `{"contents":[{"role":"user","parts":[{"inline_data":{"mime_type":"image/png","data":"AAA"},"thoughtSignature":"c2ln"}]}]}`},
 		{name: "gemini/file-data-snake-case", body: `{"contents":[{"role":"user","parts":[{"file_data":{"mime_type":"application/pdf","file_uri":"gs://b/x"},"text":"hi"}]}]}`},
 		// A Gemini functionResponse may carry its own parts; the media scan follows
@@ -123,6 +130,9 @@ func scanGoldenCases() []scanGoldenCase {
 
 		// ---- server-side state handles ------------------------------------
 		{name: "chat/file-id-top", body: `{"model":"m","messages":[{"role":"user","content":"hi"}],"file_id":"file-1"}`, stateful: true},
+		// A Chat file part names its upstream object one level down, under `file`;
+		// reading only the block's own `file_id` let that handle through.
+		{name: "chat/file-part-file-id", body: `{"model":"m","messages":[{"role":"user","content":[{"type":"file","file":{"file_id":"file-1"}}]}]}`, stateful: true},
 		{name: "responses/input-file", body: `{"model":"m","input":[{"type":"message","role":"user","content":[{"type":"input_file","file_id":"file-1"}]}]}`, stateful: true},
 		{name: "responses/item-reference", body: `{"model":"m","input":[{"type":"item_reference","id":"msg_1"}]}`, tokenOnly: true, stateful: true},
 		{name: "responses/container", body: `{"model":"m","input":"hi","container":"cntr_1"}`, tokenOnly: true, stateful: true},

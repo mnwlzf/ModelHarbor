@@ -12,6 +12,18 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// A background-refreshed confirmation must not outlive a day. Without the cap a
+// seven-day interval (10080 minutes) trusted the evidence for fourteen days, so a
+// stalled sync stayed "confirmed" long after its snapshot was stale.
+func TestBillingWindowCapsBackgroundRefresh(t *testing.T) {
+	require.Equal(t, time.Hour, billingWindow(30, true))
+	require.Equal(t, 4*time.Hour, billingWindow(120, true))
+	require.Equal(t, maxAutoBillingWindow, billingWindow(10080, true))
+	require.Equal(t, maxAutoBillingWindow, billingWindow(1440, true))
+	require.Equal(t, manualBillingWindow, billingWindow(10080, false), "a manual account lost its long window")
+	require.Equal(t, maxAutoBillingWindow, BillingWindowFor(10080, true), "the exported policy helper disagrees with the import path")
+}
+
 func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	groupID := int64(4)

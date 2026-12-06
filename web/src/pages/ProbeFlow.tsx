@@ -100,7 +100,7 @@ function MatrixTab({query,update,active}:{query:ProbeFlowQuery;update:UpdateFilt
     const cells=cellsByModelAccount.get(row.model+'\u0000'+account.accountId)||[];
     if(!cells.length)return <span className="muted">—</span>;
     const sorted=[...cells].sort((left,right)=>matrixRank(right)-matrixRank(left));const cell=sorted[0];const tone=matrixTone(cell.state,cell.failureClass);
-    const details=sorted.map(item=>{const itemTone=matrixTone(item.state,item.failureClass);const notes=[item.errorText||probeFailureLabel(item.failureClass),item.verifiedAt?'验证于 '+probeTimestamp(item.verifiedAt):'',item.dueAt?'计划复审 '+probeTimestamp(item.dueAt):''].filter(Boolean);return `Key ${item.tokenId}：${itemTone.label}${notes.length?' · '+notes.join(' · '):''}`;});
+    const details=sorted.map(item=>{const itemTone=matrixTone(item.state,item.failureClass);const reason=item.errorText||(item.failureClass?probeFailureLabel(item.failureClass):'');const notes=[reason,item.verifiedAt?'验证于 '+probeTimestamp(item.verifiedAt):'',item.dueAt?'计划复审 '+probeTimestamp(item.dueAt):''].filter(Boolean);return `Key ${item.tokenId}：${itemTone.label}${notes.length?' · '+notes.join(' · '):''}`;});
     return <Tooltip title={<div>{details.map(line=><div key={line}>{line}</div>)}</div>}><button type="button" className={'probe-matrix-cell '+tone.className} style={{background:tone.background,borderColor:tone.border,color:tone.text}} aria-label={`${row.model} · ${account.name}：${tone.label}（${sorted.length} 个 Key）`} onClick={()=>navigate(probeFlowLink({tab:'timeline',tokenId:cell.tokenId,model:row.model,siteId:query.siteId}))}>{tone.label}</button></Tooltip>;
    },
   })),
@@ -112,7 +112,7 @@ function MatrixTab({query,update,active}:{query:ProbeFlowQuery;update:UpdateFilt
     <Select allowClear showSearch optionFilterProp="label" style={{width:260}} placeholder="全部站点" value={query.siteId} options={sites.data?.map(site=>({value:site.id,label:site.name}))} onChange={value=>update({siteId:value})}/>
     <span className="muted">点击格子查看该模型在该账号上的时间线。</span>
    </Space>
-   <Space wrap size={12}>{matrixToneList.filter(tone=>tone.key!=='blocked').map(tone=><span key={tone.key} style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:12}}><i style={{width:10,height:10,borderRadius:2,background:tone.background,border:'1px solid '+tone.border,display:'inline-block'}}/>{tone.label}</span>)}</Space>
+   <Space wrap size={12}>{matrixToneList.map(tone=><span key={tone.key} style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:12}}><i style={{width:10,height:10,borderRadius:2,background:tone.background,border:'1px solid '+tone.border,display:'inline-block'}}/>{tone.label}</span>)}</Space>
   </div>
   {matrix.error&&<Alert type="error" showIcon title={matrix.error.message}/>}
   {matrix.isPending?<Card loading/>:data?.models.length&&data.accounts.length?<Card size="small" styles={{body:{padding:0,overflow:'auto'}}}><Table<{model:string}> size="small" bordered rowKey="model" pagination={false} scroll={{x:'max-content'}} dataSource={rows} columns={columns}/></Card>:
@@ -124,7 +124,7 @@ function MatrixTab({query,update,active}:{query:ProbeFlowQuery;update:UpdateFilt
 }
 
 const matrixRank=(cell:ProbeFlowMatrixCell)=>{
- const rank:Record<string,number>={manual:7,blocked:6,model:5,account:4,transport:3,pending:2,ok:1};
+ const rank:Record<string,number>={manual:7,blocked:6,model:5,account:4,transport:3,retry:2,pending:2,ok:1};
  return rank[matrixTone(cell.state,cell.failureClass).key]||0;
 };
 
@@ -174,7 +174,7 @@ function TimelineTab({query,update,active}:{query:ProbeFlowQuery;update:UpdateFi
    {title:'档位',dataIndex:'tier',width:110,render:(value:string)=><Tag color={tierColor(value)}>{probeTierLabel(value)}</Tag>},
    {title:'结果',key:'result',width:150,render:(_,item)=>item.kind==='decision'?<Tag color={item.decision==='skipped'?'gold':'green'}>{probeDecisionLabel(item.decision)}</Tag>:<Tag color={statusColor(item.status)}>{probeStatusLabel(item.status)}</Tag>},
    {title:'失败分类',dataIndex:'failureClass',width:110,render:(value:string)=>probeFailureLabel(value)},
-   {title:'原因',key:'reason',width:230,render:(_,item)=>item.kind==='decision'?<span>{probeReasonLabel(item.reason,item.reasonText)}</span>:<span className="muted">{item.errorCode?'异常，展开查看详情':'—'}</span>},
+   {title:'原因',key:'reason',width:230,render:(_,item)=>item.kind==='decision'?<span>{probeReasonLabel(item.reason,item.reasonText)}</span>:<span className="muted">{probeErrorLabel(item.errorCode,reasonText)}</span>},
    {title:'HTTP / 耗时',key:'http',width:130,render:(_,item)=>item.kind==='event'?`${item.httpStatus||'—'} · ${item.durationMs||0} ms`:'—'},
    {title:'队列',dataIndex:'queueLen',width:70,render:(value:number,item)=>item.kind==='decision'?value:'—'},
   ]}/>
@@ -248,7 +248,7 @@ function StateMachineDrawer({open,onClose}:{open:boolean;onClose:()=>void}){
    </section>
    <section>
     <Typography.Title level={5}>颜色</Typography.Title>
-    <Space wrap size={12}>{matrixToneList.filter(tone=>tone.key!=='blocked').map(tone=><span key={tone.key} style={{display:'inline-flex',alignItems:'center',gap:6}}><i style={{width:10,height:10,borderRadius:2,background:tone.background,border:'1px solid '+tone.border,display:'inline-block'}}/>{tone.label}</span>)}</Space>
+    <Space wrap size={12}>{matrixToneList.map(tone=><span key={tone.key} style={{display:'inline-flex',alignItems:'center',gap:6}}><i style={{width:10,height:10,borderRadius:2,background:tone.background,border:'1px solid '+tone.border,display:'inline-block'}}/>{tone.label}</span>)}</Space>
    </section>
   </Space>
  </Drawer>;

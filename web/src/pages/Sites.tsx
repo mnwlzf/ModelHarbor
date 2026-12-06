@@ -79,13 +79,17 @@ export default function Sites() {
   // keys whose evidence expired; without it the operator had to visit each account
   // and each key separately.
   const syncSite = useMutation({
-    mutationFn: (id: number) => api<{ accounts: number; synced: number; failed: number; results: { name: string; ok: boolean; error?: string; billingConfirmed: number }[] }>(`/sites/${id}/sync`, { method: 'POST' }),
+    mutationFn: (id: number) => api<{ accounts: number; synced: number; failed: number; results: { name: string; ok: boolean; error?: string; billingConfirmed: number; billingFailed?: number }[] }>(`/sites/${id}/sync`, { method: 'POST' }),
     onSuccess: data => {
       invalidate();
       const keys = data.results.reduce((sum, item) => sum + (item.billingConfirmed || 0), 0);
+      // "Confirmed" and "not confirmed" are different outcomes: a subscription or
+      // unverified key cannot be priced, so the sync must not report it as done.
+      const skipped = data.results.reduce((sum, item) => sum + (item.billingFailed || 0), 0);
+      const billing = `核验计费 ${keys} 个 Key${skipped ? `，${skipped} 个无法核验（订阅/未核验/无上游 ID）` : ''}`;
       const failed = data.results.filter(item => !item.ok);
-      if (failed.length) message.warning(`同步完成：成功 ${data.synced} / 失败 ${failed.length}；核验计费 ${keys} 个 Key。失败账号：${failed.map(item => item.name + '(' + syncErrorText(item.error) + ')').join('、')}`);
-      else message.success(`同步完成：${data.synced} 个账号，核验计费 ${keys} 个 Key`);
+      if (failed.length) message.warning(`同步完成：成功 ${data.synced} / 失败 ${failed.length}；${billing}。失败账号：${failed.map(item => item.name + '(' + syncErrorText(item.error) + ')').join('、')}`);
+      else message.success(`同步完成：${data.synced} 个账号，${billing}`);
     },
     onError: e => message.error(e.message),
   });

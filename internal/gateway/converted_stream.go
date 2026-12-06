@@ -35,7 +35,11 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	result.Committed = true
 	controller := http.NewResponseController(w)
 	translator := protocolpkg.NewStream(from, to, model)
-	limitedReader := &io.LimitedReader{R: response.Body, N: convertedStreamByteBudget}
+	// One extra byte is what makes "budget exhausted" distinguishable from "the
+	// stream ended exactly at the budget": N only reaches 0 when the upstream tried
+	// to send more than allowed. Without it a legal stream of exactly the budget was
+	// reported as truncated.
+	limitedReader := &io.LimitedReader{R: response.Body, N: convertedStreamByteBudget + 1}
 	scanner := newSSEScanner(limitedReader)
 	eventType := ""
 	data := []string{}
@@ -121,7 +125,7 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 			result.Code = streamFailureCode(streamErr, result.Code)
 		}
 	}
-	received = convertedStreamByteBudget - limitedReader.N
+	received = convertedStreamByteBudget + 1 - limitedReader.N
 	if streamErr == nil && limitedReader.N == 0 {
 		// The reader consumed the whole budget without proving the upstream
 		// ended. CRLF lines used to undercount here, so a truncated stream was

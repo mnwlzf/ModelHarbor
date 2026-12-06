@@ -47,6 +47,8 @@ export const probeReasonText: Record<string, string> = {
   first_pending: '首检队列有未完成项',
   upstream_status: '上游状态过期，请同步账号',
   billing: '计费证据失效，请核验计费',
+  // 冷却到期但恢复探测尚未通过：矩阵与模型卡都不能把它当成可用。
+  upstream_recovery_pending: '冷却已结束，等待受限恢复探测',
   account_unavailable: '账号额度不足或被限流',
   disabled: '站点/账号/Key 已停用',
   // 总览现在会区分「池子关了」与「只是没开真实探测」，文案必须与后端一致，
@@ -70,6 +72,8 @@ export const probeErrorText: Record<string, string> = {
   request_cancelled: '探测被取消',
   upstream_transport_unknown: '网络中断，结果未知',
   probe_feature_not_observed: '未观察到该能力',
+  // 矩阵新增的运行时阻塞码也可能出现在事件/详情的 errorCode 里，必须给中文。
+  billing_required: '计费证据失效，请核验计费',
 };
 
 // 调度决策不是契约 §6 的枚举，但同样会出现在时间线上，必须给中文。
@@ -220,7 +224,17 @@ export const probeFlowLink = (input: {
   return '/probe-flow?' + params.toString();
 };
 
-export type MatrixToneKey = 'ok' | 'account' | 'model' | 'transport' | 'pending' | 'manual' | 'blocked';
+export type MatrixToneKey = 'ok' | 'account' | 'model' | 'transport' | 'retry' | 'pending' | 'manual' | 'blocked';
+
+// 矩阵单元格状态的中文口径。probe_retry 与 probe_required 必须分开：前者是
+// 429/402/5xx/超时后的退避重试，后者是压根没有当前证据。
+export const probeMatrixStateText: Record<string, string> = {
+  ready: '可用',
+  probe_required: '待验证',
+  probe_retry: '待重试',
+  blocked: '受阻',
+  manual: '人工触发中',
+};
 
 export type MatrixTone = {
   key: MatrixToneKey;
@@ -237,16 +251,19 @@ const matrixTones: Record<MatrixToneKey, MatrixTone> = {
   account: { key: 'account', label: '账号受限', color: 'gold', className: 'probe-cell-account', background: '#fffbe6', border: '#ffe58f', text: '#874d00' },
   model: { key: 'model', label: '模型不可用', color: 'red', className: 'probe-cell-model', background: '#fff2f0', border: '#ffccc7', text: '#a8071a' },
   transport: { key: 'transport', label: '网络异常', color: 'orange', className: 'probe-cell-transport', background: '#fff7e6', border: '#ffd591', text: '#ad4e00' },
+  retry: { key: 'retry', label: '待重试', color: 'purple', className: 'probe-cell-retry', background: '#f9f0ff', border: '#d3adf7', text: '#531dab' },
   pending: { key: 'pending', label: '待验证', color: 'default', className: 'probe-cell-pending', background: '#fafafa', border: '#d9d9d9', text: '#595959' },
   manual: { key: 'manual', label: '人工触发中', color: 'blue', className: 'probe-cell-manual', background: '#e6f4ff', border: '#91caff', text: '#003eb3' },
   blocked: { key: 'blocked', label: '受阻', color: 'red', className: 'probe-cell-blocked', background: '#fff2f0', border: '#ffccc7', text: '#a8071a' },
 };
 
-// 颜色优先级：人工触发（蓝）> 通过（绿）> 账号受限（黄）> 模型不可用（红）
-// > 网络异常（橙）> 明确受阻（红）> 其余待验证（灰）。
+// 颜色优先级：人工触发（蓝）> 通过（绿）> 退避重试（紫）> 账号受限（黄）> 模型不可用（红）
+// > 网络异常（橙）> 明确受阻（红）> 其余待验证（灰）。retry 排在 failureClass 之前，
+// 否则 429/超时产生的待重试格子会按分类被涂成黄/橙，和「待重试」对不上。
 export const matrixTone = (state?: string | null, failureClass?: string | null): MatrixTone => {
   if (state === 'manual') return matrixTones.manual;
   if (state === 'ready' || state === 'passed') return matrixTones.ok;
+  if (state === 'probe_retry') return matrixTones.retry;
   if (failureClass === 'account') return matrixTones.account;
   if (failureClass === 'model') return matrixTones.model;
   if (failureClass === 'transport') return matrixTones.transport;

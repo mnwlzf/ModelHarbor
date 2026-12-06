@@ -2,6 +2,16 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-06 · 第六轮复审 P0 / P1 / P2 收口
+
+- **P0-1 403 冻结整站（上一轮引入的回归）**：`PoolWorkFailedStatus` 与 `firstPoolWorkFailed` 的模型级分支改为 `modelLevelFailure(code) || ClassifyProbeFailure(httpStatus, code) == FailureModel`。此前 403 只按错误码判定（`upstream_auth_rejected` 不在模型级名单里），会穿透到站点传输分支：关掉整站 15–60 分钟的 `model_pool_gates` 并清空 `manual_until`。
+- **A 组 探测调度**：`ReservePoolWork` 的 gate 改为 `MAX(next_at, excluded.next_at)`（manual/恢复档不再把站点退避拉回 30 秒）；stale 旧 worker 在首检侧也不再推进共享队列行；`ReserveFirstPoolWork` 补齐 `backoff_until`、`probeSafetyLimit`、`revision/manual` 计数、`refundOriginRead` 与小时计数 `max(visits, origin_reads)`；`ModelPoolOverview` 只有"持有该模型且协议已勾选"的来源参与模型级状态聚合（未勾选协议不再把待探测模型标成受阻）；凭证轮换后 `fail_count` 与重试间隔重新起算；`PoolStatus` 对已移除端点报 `probe_required` 而不是 `probe_failed`。
+- **B 组 ProbeFlow**：矩阵从逐格 `PoolProtocolReady`（每格 3 条 SQL）改为批量装载 + 内存判定，事件查询补 `site_id`；单元格先判上游状态再判计费，过期冷却不再标绿，`retry` 单独成 `probe_retry`，凭证轮换/端点失效/协议未选的旧 `failed` 归 `probe_required`；总览 `queueLen`/`overdue` 按协议勾选与模型排除过滤，停放的 `failed`/退避中 `retry` 只在 `next_at<=now` 时计入；前端补 `!cfg.autoProbe` 禁用、`billing_required` 等中文、时间线原因列、受阻入口按真实受阻项生成。
+- **C 组 网关与协议**：软能力判断移入写入事务（`SaveRequestCapabilityObservation` 增 `refutesPassed`），live `passed` 下无关 400/422 被抑制、415 仍落 failed，消除 TOCTOU；`validate.go` 改为"先收集 part 全部键再按允许集合校验"，`{"text":"","inlineData":…}` 不再绕过，`systemInstruction` 纳入校验；`textCostOnly` 的 `web_search_options: null` 与 `["TEXT"]` 模态放行；非流式 Gemini `SAFETY` 无 `content` 不再判 502；`PassbackRequired` 补 `gpt-4o`/`gpt-4.1`/`chatgpt-`/`codex-`/`openai/`/`publishers/anthropic/`，占位符改用每条消息的 `msgChanged`；流式字节预算改 `budget+1`（含转换流）；`billing_required` 对客户端映射 502；`hasStateReference` 补 `file.file_id` 与 `cachedContent` 两种拼写。
+- **D 组 账单与脚本**：`rescheduleAccountBillingWindows` 以 `snapshot.SyncedAt` 为锚并 `min(until, key.ExpiresAt)`，无快照/空快照/未来时间不动任何窗口；`autoSync` 或 `intervalMinutes` 变化都重算，`billingWindow(…, true)` 加 24h 上限；`BillingConfirmWindow` 读不到策略回退 1 小时；`ApplyBillingInspection` 增 `BillingInspectionGuard`（凭证+快照指纹）做写前 CAS，冲突返 409 `billing_inspection_stale`；`syncConfirmGates` 改为带 refs 的引用计数并在归零时释放；`BillingSyncAccounts` 恢复"暂停原因优先、未暂停取仍在生效的冷却错误"；`syncSite` 对停用站点 409、非 sub2api 400；停用站点/账号下允许只改本地 Key 名称；隔离验收实例改为每次生成一次性随机 `admin.token`，不再复制线上令牌，`/healthz` 超时清理孤儿进程。
+- 验证：`go build ./...` 通过；`go test ./internal/... -count=1` 16/16 包 ok；`web` 的 `tsc --noEmit` 与 `npm test` 49/49 通过。全程未触达真实上游。
+- 说明：本轮审计里有两处断言经核验不成立并已说明——`checkAttemptEligible` 并不存在 `AutomaticRecovery` 分支（恢复探测走 pool worker，规划期已把"过期冷却+recovery pending"判为不可选），以及"`retry` 未校验 endpoint 过期"无法由公开路径产生（站点配置变更会把探针行整体重置并 bump `catalog_version`）。隔离脚本改用一次性令牌后，`run.ps1` 的 `${env:MODELHARBOR_ADMIN_TOKEN}` 自动拿到隔离实例的令牌。
+
 ## 2026-12-06 · 第五轮复审 P0 / P1 收口
 
 - **P0-1 探测风暴（新回归）**：`CommitPoolProbe` 的 `retry` 只在行内**仍持有当前凭证未过期证据**时才保留旧 `credential`/`endpoint`/`valid_until`；`reserveDueProbe` 的"凭证不符即重探"改为仅在 `valid_until` 仍有效时跳过 `next_at`。此前一次 503 会让新模型带着空凭证留在 15 秒重探队列里，烧穿每日探测上限并打光源站 30/hr 配额。

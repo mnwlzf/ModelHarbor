@@ -345,6 +345,18 @@ func TestManagementSettingsAndImportNameCollisions(t *testing.T) {
 
 func ptrFloat(v float64) *float64 { return &v }
 
+// setSyncEvidence stores a management snapshot whose syncedAt is the anchor a
+// rescheduled billing window has to start from. It writes the row directly because
+// SaveManagementSnapshot would also rewrite the billing settings under test.
+func setSyncEvidence(t *testing.T, s *Store, account int64, syncedAt time.Time, keys ...domain.ManagementKey) {
+	t.Helper()
+	snap := domain.ManagementSnapshot{Source: "sub2api-management", Profile: domain.ManagementProfile{ID: 77, Status: "active"}, Keys: keys, SyncedAt: syncedAt.UTC().Format(time.RFC3339Nano)}
+	raw, err := json.Marshal(snap)
+	require.NoError(t, err)
+	_, err = s.DB.Exec(`INSERT INTO account_management(account_id,snapshot) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, account, string(raw))
+	require.NoError(t, err)
+}
+
 // Switching background sync changes how long a sync-derived confirmation may live.
 // Turning it off used to keep the one-hour window, so the whole pool dropped to
 // "billing_required" an hour after the switch; turning it back on must not leave
@@ -367,6 +379,10 @@ func TestSetManagementSettingsReschedulesBillingWindow(t *testing.T) {
 	unverified, err := s.CreateAccountToken(ctx, account, "unverified", "unverified-key", false)
 	require.NoError(t, err)
 	require.NoError(t, s.SetTokenGatewaySettings(ctx, unverified, domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "unverified"}))
+	// A reschedule is anchored on the snapshot that backs the confirmation, so the
+	// account needs a fresh one; without it nothing may be extended at all (see
+	// TestRescheduleAccountBillingWindowsKeepsStaleEvidenceExpired).
+	setSyncEvidence(t, s, account, now, domain.ManagementKey{ID: 1, LocalTokenID: token, Status: "active"})
 
 	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 30, Notes: "no background refresh"}))
 	got, err := s.TokenGatewaySettings(ctx, token)
@@ -392,9 +408,61 @@ func TestSetManagementSettingsReschedulesBillingWindow(t *testing.T) {
 	require.NoError(t, err)
 	require.WithinDuration(t, time.Now().Add(4*time.Hour), until, time.Minute, "autoSync on kept the long manual window: %s", got.ValidUntil)
 
+	// Changing only the interval is the same policy edit: a two-hour cadence with a
+	// four-hour window (or a one-day interval with a two-day one) is a mismatch that
+	// used to survive until somebody toggled autoSync.
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 1440}))
+	got, err = s.TokenGatewaySettings(ctx, token)
+	require.NoError(t, err)
+	until, err = time.Parse(time.RFC3339, got.ValidUntil)
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now().Add(maxAutoBillingWindow), until, time.Minute, "an interval change kept the old window, or the daily cap is missing: %s", got.ValidUntil)
+
 	// Saving the same policy (a note edit) must not extend anything.
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 120, Notes: "note"}))
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 1440, Notes: "note"}))
 	again, err := s.TokenGatewaySettings(ctx, token)
 	require.NoError(t, err)
 	require.Equal(t, got.ValidUntil, again.ValidUntil, "a notes-only save extended the confirmation")
+}
+
+// A policy switch may only move a window, never revive evidence that is gone.
+// Rescheduling from "now" renewed a key whose snapshot was weeks old — or whose
+// snapshot had been cleared by a management credential change — for another 30 days,
+// so a pool that should read as stale kept admitting traffic.
+func TestRescheduleAccountBillingWindowsKeepsStaleEvidenceExpired(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	rate := 0.5
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 30}))
+	expired := now.Add(-time.Minute).UTC().Format(time.RFC3339)
+	require.NoError(t, s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_management_import", EffectiveRate: &rate, GroupRate: &rate, GroupID: "80", ValidUntil: expired, MaxAccountInflight: 2, MaxKeyInflight: 2}))
+
+	// No snapshot at all (a credential change clears it): switching the policy off
+	// must not invent a month of trust.
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: false, IntervalMinutes: 30}))
+	got, err := s.TokenGatewaySettings(ctx, token)
+	require.NoError(t, err)
+	require.Equal(t, expired, got.ValidUntil, "a key without a snapshot was renewed for a month")
+
+	// A snapshot from 40 days ago is not evidence for a window starting now: the
+	// recomputed window has already passed, so the key stays expired instead of
+	// being revived by the switch.
+	setSyncEvidence(t, s, account, now.Add(-40*24*time.Hour), domain.ManagementKey{ID: 1, LocalTokenID: token, Status: "active"})
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 30}))
+	got, err = s.TokenGatewaySettings(ctx, token)
+	require.NoError(t, err)
+	until, err := time.Parse(time.RFC3339, got.ValidUntil)
+	require.NoError(t, err)
+	require.False(t, until.After(now), "a 40-day-old snapshot was treated as fresh evidence: %s", got.ValidUntil)
+
+	// The upstream key's own expiry caps the rescheduled window too.
+	expiry := now.Add(2 * time.Hour).UTC().Truncate(time.Second)
+	setSyncEvidence(t, s, account, now, domain.ManagementKey{ID: 1, LocalTokenID: token, Status: "active", ExpiresAt: expiry.Format(time.RFC3339)})
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: false, IntervalMinutes: 30}))
+	got, err = s.TokenGatewaySettings(ctx, token)
+	require.NoError(t, err)
+	until, err = time.Parse(time.RFC3339, got.ValidUntil)
+	require.NoError(t, err)
+	require.True(t, until.Equal(expiry), "the rescheduled window outlived the upstream key: %s != %s", got.ValidUntil, expiry.Format(time.RFC3339))
 }

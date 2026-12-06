@@ -283,17 +283,17 @@ func saveProtocolEvidence(ctx context.Context, tx *sql.Tx, token int64, model, c
 	}
 	// The cooldown after a failed attempt grows with the number of consecutive
 	// failures, so a capability the upstream keeps rejecting stops consuming the
-	// paid probe budget at the base cadence. A pass resets the counter.
-	var previousFailures int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT fail_count FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=?),0)`, token, model, client, upstream, feature).Scan(&previousFailures); err != nil {
-		return err
-	}
-	failures := 0
-	if status != "passed" {
-		failures = previousFailures + 1
+	// paid probe budget at the base cadence. A pass resets the counter. The count is
+	// grown in SQL from the stored row, and only while that row still describes the
+	// same credential, configuration and revision: reading it up front let a rotated
+	// credential (same configuration) inherit the old key's cooldown, which parked a
+	// brand-new key at the multi-day cadence.
+	failures := 1
+	if status == "passed" {
+		failures = 0
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO protocol_evidence(token_id,model,client_protocol,upstream_protocol,feature,status,tested_at,valid_until,error_code,source,credential,endpoint,config,version,fail_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
- ON CONFLICT(token_id,model,client_protocol,upstream_protocol,feature) DO UPDATE SET status=excluded.status,tested_at=excluded.tested_at,valid_until=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.config=excluded.config AND protocol_evidence.version=excluded.version THEN protocol_evidence.valid_until ELSE excluded.valid_until END,error_code=excluded.error_code,source=excluded.source,observation=CASE WHEN excluded.status='passed' THEN protocol_evidence.observation ELSE '{}' END,credential=CASE WHEN excluded.status='retry' AND protocol_evidence.config=excluded.config THEN protocol_evidence.credential ELSE excluded.credential END,endpoint=CASE WHEN excluded.status='retry' AND protocol_evidence.config=excluded.config THEN protocol_evidence.endpoint ELSE excluded.endpoint END,config=excluded.config,version=excluded.version,fail_count=excluded.fail_count
+ ON CONFLICT(token_id,model,client_protocol,upstream_protocol,feature) DO UPDATE SET status=excluded.status,tested_at=excluded.tested_at,valid_until=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.config=excluded.config AND protocol_evidence.version=excluded.version THEN protocol_evidence.valid_until ELSE excluded.valid_until END,error_code=excluded.error_code,source=excluded.source,observation=CASE WHEN excluded.status='passed' THEN protocol_evidence.observation ELSE '{}' END,credential=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.config=excluded.config THEN protocol_evidence.credential ELSE excluded.credential END,endpoint=CASE WHEN excluded.status='retry' AND protocol_evidence.credential=excluded.credential AND protocol_evidence.config=excluded.config THEN protocol_evidence.endpoint ELSE excluded.endpoint END,config=excluded.config,version=excluded.version,fail_count=CASE WHEN excluded.status='passed' THEN 0 WHEN protocol_evidence.credential=excluded.credential AND protocol_evidence.config=excluded.config AND protocol_evidence.version=excluded.version THEN protocol_evidence.fail_count+1 ELSE 1 END
  WHERE protocol_evidence.tested_at<=excluded.tested_at`, token, model, client, upstream, feature, status, now.Unix(), valid, code, source, current.Credential, evidenceEndpoint, evidenceConfig, ProtocolEvidenceVersion, failures)
 	if err != nil {
 		return err

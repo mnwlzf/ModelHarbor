@@ -429,6 +429,11 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 // settings, inspecting upstream and writing them back as separate statements let a
 // concurrent confirmation drop a concurrency limit and let an inspection overwrite
 // a manual billing mode.
+//
+// The write is additionally guarded by the account state the window was derived
+// from. Taking LockAccount only after Auth.Do returned left a gap in which a
+// management sync could commit a newer snapshot; without the guard this write then
+// overwrote that snapshot's evidence with a window derived from the older one.
 func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID int64) (domain.TokenGatewaySettings, error) {
 	site, account, _, key, err := s.Store.TokenCredential(ctx, tokenID)
 	if err != nil {
@@ -436,6 +441,12 @@ func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID in
 	}
 	if site.Platform != "sub2api" {
 		return domain.TokenGatewaySettings{}, errBillingUnsupported
+	}
+	// Read the guard before the upstream call: a guard taken afterwards would
+	// accept a snapshot that changed while the call was in flight.
+	guard, err := s.Store.BillingInspectionGuard(ctx, account.ID)
+	if err != nil {
+		return domain.TokenGatewaySettings{}, err
 	}
 	window, expiresAt := s.billingWindowFor(ctx, account.ID, tokenID, upstreamID)
 	var v domain.TokenGatewaySettings
@@ -466,18 +477,19 @@ func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID in
 		return domain.TokenGatewaySettings{}, lockErr
 	}
 	defer unlock()
-	return s.Store.ApplyBillingInspection(ctx, tokenID, v)
+	return s.Store.ApplyBillingInspection(ctx, tokenID, v, guard)
 }
 
 // billingWindowFor reports how long a fresh inspection of one key may be trusted
 // and, when the management snapshot knows it, when the upstream key itself
 // expires.
 //
-// persistence.BillingConfirmWindow reports the 30-day manual window when it cannot
-// read the account policy, which would keep a key "confirmed" for a month after a
-// transient database error. The policy is therefore read here, and a window that
-// cannot be derived (or that is implausible for any policy) is downgraded to the
-// conservative one hour instead of being trusted.
+// persistence.BillingConfirmWindow now falls back to the conservative hour when it
+// cannot read the account policy, but it reads the policy inside a separate
+// transaction; reading it here keeps the window and the key expiry from the same
+// ManagementState read, and a window that cannot be derived (or that is implausible
+// for any policy) is downgraded to the conservative one hour instead of being
+// trusted.
 func (s *Server) billingWindowFor(ctx context.Context, accountID, tokenID, upstreamID int64) (time.Duration, time.Time) {
 	window, expires := time.Hour, time.Time{}
 	state, err := s.Store.ManagementState(ctx, accountID)
@@ -523,6 +535,12 @@ func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {
 		// The operator pinned this key's billing mode and price. Reporting a failure
 		// would suggest the upstream is broken; the answer is that nothing was changed.
 		problem(w, 409, "billing_manual_locked", "此 Key 的计费配置由人工设定，自动核验不会覆盖；如需自动核验请先改回自动来源")
+		return
+	case errors.Is(err, persistence.ErrBillingInspectionStale):
+		// The evidence was gathered before a sync (or a credential change) moved the
+		// account. Nothing was written; the operator only has to retry, and the
+		// newer snapshot already carries fresher evidence.
+		problem(w, 409, "billing_inspection_stale", "核验期间账号快照或管理凭证已更新，本次结果未写入，请重试")
 		return
 	case err != nil:
 		problem(w, 502, "billing_inspection_failed", err.Error())

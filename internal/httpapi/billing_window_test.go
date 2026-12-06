@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -91,6 +93,64 @@ func TestBillingWindowForUsesPolicyAndKeyExpiry(t *testing.T) {
 	require.Equal(t, 4*time.Hour, persistence.BillingWindowFor(120, true))
 	require.Equal(t, 30*24*time.Hour, persistence.BillingWindowFor(30, false))
 	require.Equal(t, time.Hour, persistence.BillingWindowFor(-1, true))
+}
+
+// A management sync that commits while an inspection is in flight must win. The
+// inspection used to take LockAccount only after its upstream call returned and then
+// write whatever window it had computed, overwriting evidence the newer snapshot had
+// just produced. The write is now refused with a retryable 409 instead.
+func TestBillingInspectionRefusesEvidenceFromAnOlderSnapshot(t *testing.T) {
+	var inspected int64
+	h, store := handler(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 7, "username": "user", "status": "active", "balance": 5}})
+		case "/api/v1/groups/available":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []any{map[string]any{"id": 2, "name": "standard", "platform": "openai", "status": "active", "rate_multiplier": 1.0, "subscription_type": "standard"}}})
+		case "/api/v1/groups/rates":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"2": 1.0}})
+		case "/api/v1/usage/dashboard/stats":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"today_actual_cost": 0, "total_actual_cost": 0, "today_cost": 0, "total_cost": 0, "today_requests": 0, "total_requests": 0, "today_tokens": 0, "total_tokens": 0}})
+		case "/api/v1/keys":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{
+				map[string]any{"id": 11, "user_id": 7, "name": "balance", "key": "sk-balance", "status": "active", "group_id": 2, "quota": 0, "quota_used": 0},
+			}, "total": 1, "page": 1, "page_size": 100, "pages": 1}})
+		case "/api/v1/keys/11":
+			// Stand-in for a concurrent management sync: the snapshot the inspection
+			// derived its window from is replaced while the upstream call is in flight.
+			// The value is unique per call so a repeated call cannot look unchanged.
+			n := atomic.AddInt64(&inspected, 1)
+			if _, e := store.DB.Exec(`UPDATE account_management SET snapshot=? WHERE account_id=1`, fmt.Sprintf(`{"syncedAt":"2026-01-01T00:00:%02dZ","profile":{"id":7}}`, n)); e != nil {
+				t.Logf("snapshot update failed: %v", e)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 11, "key": "sk-balance", "group_id": 2, "group": map[string]any{"id": 2, "subscription_type": "standard", "rate_multiplier": 1.0}}})
+		case "/v1/sub2api/billing":
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "group_rate_multiplier": 1.0, "effective_rate_multiplier": 1.0})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	createSyncedSite(t, h, upstream.URL)
+	require.EqualValues(t, http.StatusCreated, post(h, "/api/v1/admin/accounts/1/tokens", `{"name":"balance","apiKey":"sk-balance"}`).Code)
+	// The sync itself must not confirm billing: this test counts the one inspection
+	// it issues below.
+	require.EqualValues(t, http.StatusOK, post(h, "/api/v1/admin/sites/1/sync?billing=false", "").Code)
+
+	w := post(h, "/api/v1/admin/tokens/1/inspect-billing", `{"upstreamId":11}`)
+	require.EqualValues(t, http.StatusConflict, w.Code, "stale inspection=%d %s", w.Code, w.Body.String())
+	require.True(t, containsCode(w.Body.Bytes(), "billing_inspection_stale"), "body=%s", w.Body.String())
+
+	// Nothing was written: the import-derived settings are untouched.
+	gateway := request(h, http.MethodGet, "/api/v1/admin/tokens/1/gateway", "", true)
+	require.EqualValues(t, http.StatusOK, gateway.Code, "%s", gateway.Body.String())
+	var stored domain.TokenGatewaySettings
+	require.NoError(t, json.Unmarshal(gateway.Body.Bytes(), &stored))
+	require.Equal(t, "sub2api_management_import", stored.BillingSource, "the refused write still changed the settings: %+v", stored)
+	require.Nil(t, stored.EffectiveRate, "the refused write still stored a price: %+v", stored)
+	require.EqualValues(t, 1, atomic.LoadInt64(&inspected))
 }
 
 // The site-wide sync must not inspect a key that has no upstream identity: there is

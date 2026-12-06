@@ -187,10 +187,21 @@ func (s *Server) editAccountToken(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// A rename is a local column; quota and expiry exist only upstream. Keeping that
+	// distinction explicit is what lets a name-only edit survive a disabled site or
+	// an upstream session that needs renewal, which the key editor already promises.
+	nameOnly := patch.Quota == nil && patch.ExpiresAt == nil
 	synced, err := s.pushTokenChange(r.Context(), id, patch)
 	if err != nil {
-		s.tokenWriteError(w, err)
-		return
+		// A disabled site/account (or a lapsed management session) must not refuse a
+		// rename: the local label is authoritative and the upstream mirror simply
+		// stays stale, which the response reports as upstreamSynced=false. A write
+		// that has to reach the upstream is still refused below.
+		if !nameOnly || !localRenameAllowed(err) {
+			s.tokenWriteError(w, err)
+			return
+		}
+		synced = false
 	}
 	// Quota and expiry live only upstream. Returning 200 while silently dropping
 	// them claimed a change that never happened; only the name has a local copy.
@@ -206,6 +217,21 @@ func (s *Server) editAccountToken(w http.ResponseWriter, r *http.Request) {
 	}
 	s.refreshSnapshotAsync(r.Context(), id)
 	write(w, 200, tokenWriteResult(synced))
+}
+
+// localRenameAllowed reports whether a name-only edit may still be applied locally
+// when the upstream mirror failed. Only states in which no upstream write could even
+// start qualify: the credential or session is unusable, or the account is disabled.
+// A rejected or forbidden upstream answer stays an error, because the operator then
+// has something to fix before the mirror can ever catch up.
+func localRenameAllowed(err error) bool {
+	switch {
+	case errors.Is(err, managementauth.ErrDisabled),
+		errors.Is(err, managementauth.ErrReauthRequired),
+		errors.Is(err, managementauth.ErrRefreshBackoff):
+		return true
+	}
+	return false
 }
 
 func (s *Server) deleteAccountToken(w http.ResponseWriter, r *http.Request) {

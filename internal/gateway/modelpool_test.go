@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -14,6 +15,50 @@ import (
 	"modelharbor/internal/persistence"
 	protocolpkg "modelharbor/internal/protocol"
 )
+
+// An expired cooldown is the scheduling signal for the pool worker's limited
+// recovery probe, not a free pass for business traffic. Plan keeps the candidate
+// ineligible while that recovery is pending, so the tolerance in the durable
+// attempt re-check (an expired row does not block) cannot skip the recovery.
+func TestExpiredCooldownWithPendingRecoveryKeepsBusinessTrafficOut(t *testing.T) {
+	e, _, route, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("planning contacted upstream") }, 1)
+	ctx := context.Background()
+	token, now := tokens[0], time.Now()
+	cfg, err := e.Store.PoolConfig(ctx, token)
+	require.NoError(t, err)
+	cfg.Enabled, cfg.AutoProbe, cfg.Protocols = true, true, []string{"chat"}
+	require.NoError(t, e.Store.SetPoolConfig(ctx, token, cfg))
+	// Only a model that ever worked can be re-probed; that row is what makes the
+	// recovery "pending" for this key.
+	_, err = e.Store.DB.ExecContext(ctx, `INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at) VALUES(?,?,?,?,?,?,?)`,
+		token, "actual", "chat", "passed", now.Unix(), now.Add(time.Hour).Unix(), now.Unix())
+	require.NoError(t, err)
+	require.NoError(t, e.Store.SetCooldown(ctx, fmt.Sprintf("channel:%d", route.Channels[0].ID), "upstream_temporary_failure", now.Add(-time.Minute)))
+	pending, err := e.Store.AutomaticRecovery(ctx, token, "actual", "chat")
+	require.NoError(t, err)
+	require.True(t, pending, "test did not enter the recovery path")
+
+	var payload map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(`{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`), &payload))
+	request, err := protocolpkg.PrepareRequest("chat", payload)
+	require.NoError(t, err)
+	cfgRoute := *route.Gateway
+	c := candidateByToken(t, planWith(t, e, route, cfgRoute, request), token)
+	require.False(t, c.Eligible, "business traffic bypassed the pending recovery: %+v", c)
+	require.EqualValues(t, "upstream_recovery_pending", c.Reason, "business traffic bypassed the pending recovery: %+v", c)
+
+	// Without an opted-in recovery the expired row is only a scheduling hint, and
+	// ordinary traffic is admitted again (it is the row's expiry that admits it).
+	cfg, err = e.Store.PoolConfig(ctx, token)
+	require.NoError(t, err)
+	cfg.AutoProbe = false
+	require.NoError(t, e.Store.SetPoolConfig(ctx, token, cfg))
+	pending, err = e.Store.AutomaticRecovery(ctx, token, "actual", "chat")
+	require.NoError(t, err)
+	require.False(t, pending)
+	c = candidateByToken(t, planWith(t, e, route, cfgRoute, request), token)
+	require.True(t, c.Eligible, "expired cooldown still blocked traffic without a recovery: %+v", c)
+}
 
 func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *testing.T) {
 	e, _, manual, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 2)

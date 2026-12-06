@@ -84,10 +84,19 @@ func PassbackRequired(model string) bool {
 	if strings.HasPrefix(model, "claude") || strings.HasPrefix(model, "anthropic/") || strings.HasPrefix(model, "anthropic.") || strings.Contains(model, "anthropic.claude") {
 		return false
 	}
+	// Vertex publishes the same Anthropic models under a publisher path
+	// (`publishers/anthropic/models/claude-*`); stripping their signed blocks
+	// broke the replay of a conversation the model itself produced.
+	if strings.HasPrefix(model, "publishers/anthropic/") {
+		return false
+	}
 	// OpenAI Responses-native models execute hosted web search themselves and
 	// accept their own `web_search_call` items in replayed input. The prefix list
-	// mirrors the repository's reasoning-model detection in modelpool.
-	for _, prefix := range []string{"o1", "o3", "o4", "gpt-5"} {
+	// mirrors the repository's reasoning-model detection in modelpool, plus the
+	// gpt-4o/gpt-4.1 families, the chatgpt-* aliases, the codex-* endpoints and
+	// namespaced openai/* ids, which are all the same Responses-capable models:
+	// missing them stripped items the model had just emitted.
+	for _, prefix := range []string{"o1", "o3", "o4", "gpt-5", "gpt-4o", "gpt-4.1", "chatgpt-", "codex-", "openai/"} {
 		if strings.HasPrefix(model, prefix) {
 			return false
 		}
@@ -132,18 +141,23 @@ func stripMessageBlocks(payload map[string]json.RawMessage) (bool, error) {
 			continue // plain string content
 		}
 		kept := make([]map[string]json.RawMessage, 0, len(blocks))
+		// The placeholder is decided per message. Reusing the outer flag injected
+		// "[provider search results omitted]" into every later message that merely
+		// had an empty `content: []`, once an earlier message had been stripped.
+		msgChanged := false
 		for _, block := range blocks {
 			var kind string
 			_ = json.Unmarshal(block["type"], &kind)
 			if serverToolBlockTypes[strings.ToLower(kind)] {
-				changed = true
+				msgChanged = true
 				continue
 			}
 			kept = append(kept, block)
 		}
-		if !changed {
+		if !msgChanged {
 			continue
 		}
+		changed = true
 		if len(kept) == 0 {
 			kept = append(kept, map[string]json.RawMessage{
 				"type": json.RawMessage(`"text"`),

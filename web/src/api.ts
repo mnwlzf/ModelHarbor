@@ -92,3 +92,5 @@ export type PoolModelSummary={name:string;routeId:number;routeVersion:number;str
 export type PoolOverview={sources:PoolSourceSummary[];models:PoolModelSummary[];total:number;managedModels:number;page:number;pageSize:number};
 
 Object.assign(reasonLabels,{upstream_status_unverified:'上游状态待核实',upstream_status_expired:'上游状态快照已过期，请同步账号',upstream_account_unavailable:'上游账号不可用',upstream_balance_exhausted:'上游余额不足',upstream_key_identity_unverified:'上游 Key 身份待核验',upstream_key_unavailable:'上游 Key 已停用',upstream_key_expired:'上游 Key 已到期',upstream_quota_exhausted:'上游 Key 配额已耗尽',upstream_group_unavailable:'上游分组不可用',upstream_key_missing:'上游 Key 已不存在',upstream_cooldown:'上游正在冷却',upstream_recovery_pending:'冷却已结束，等待受限恢复探测',management_identity_changed:'管理身份已变化，旧补账已隔离',account_deleted:'账号已删除，保留历史账目'});
+// 矩阵/模型卡新增的运行时阻塞与探测错误码；缺了这些，页面只能回落到「异常，展开查看详情」。
+Object.assign(reasonLabels,{billing_required:'计费证据失效，请核验计费',upstream_request_rejected:'上游拒绝该模型请求',upstream_error_envelope:'上游返回错误报文',upstream_invalid_envelope:'上游响应结构无法解析',upstream_body_incomplete:'上游响应体不完整'});

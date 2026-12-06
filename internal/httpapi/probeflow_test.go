@@ -1,12 +1,20 @@
 package httpapi
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +22,7 @@ import (
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
+	"modelharbor/internal/secure"
 )
 
 // The probe history tables are owned by the scheduling group and may not exist
@@ -104,6 +113,16 @@ func readyProbeFlowCell(t *testing.T, store *persistence.Store, seed probeFlowSe
 		ON CONFLICT(token_id,model,protocol) DO UPDATE SET status='passed',tested_at=excluded.tested_at,valid_until=excluded.valid_until,
 			next_at=excluded.next_at,error_code='',credential=excluded.credential,endpoint=excluded.endpoint`,
 		seed.token, model, now.Add(-time.Hour).Unix(), now.Add(time.Hour).Unix(), now.Add(40*time.Minute).Unix(), credential, snapshot.Endpoint)
+	require.NoError(t, err)
+}
+
+// expireBilling leaves a passing probe with a stale billing snapshot, so the
+// upstream-vs-billing precedence can be tested in isolation.
+func expireBilling(t *testing.T, store *persistence.Store, seed probeFlowSeed, now time.Time) {
+	t.Helper()
+	settings, err := json.Marshal(domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "manual", ValidUntil: now.Add(-time.Hour).UTC().Format(time.RFC3339)})
+	require.NoError(t, err)
+	_, err = store.DB.Exec(`UPDATE token_gateway_settings SET settings=? WHERE token_id=?`, string(settings), seed.token)
 	require.NoError(t, err)
 }
 
@@ -336,6 +355,38 @@ func TestProbeFlowOverviewQueueCountsOnlyActionableProbes(t *testing.T) {
 	require.True(t, ok)
 	require.EqualValues(t, 2, key.QueueLen, "only the due row and the never-tested row are work: %+v", key)
 	require.EqualValues(t, 1, key.OverdueCount)
+}
+
+// TestProbeFlowOverviewQueueIgnoresUnselectedProtocolsAndParkedRows: a row the
+// scheduler skips (protocol not selected, non-text model) or that is parked in
+// backoff (failed/retry with a future next_at) must not inflate the queue forever.
+func TestProbeFlowOverviewQueueIgnoresUnselectedProtocolsAndParkedRows(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "queue-filters")
+	now := time.Now()
+	enableProbeFlowPool(t, store, seed, nil)
+	insert := func(model, protocol, status string, tested, valid, next int64) {
+		_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,?,1,1,0)`, seed.token, model)
+		require.NoError(t, err)
+		_, err = store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
+			VALUES(?,?,?,?,?,?,?,'','','')`, seed.token, model, protocol, status, tested, valid, next)
+		require.NoError(t, err)
+	}
+	// Not work: unselected protocol, non-text model, parked failure/retry.
+	insert("unselected", "messages", "pending", 0, 0, 0)
+	insert("gpt-image-1", "chat", "pending", 0, 0, 0)
+	insert("parked-failed", "chat", "failed", now.Add(-time.Hour).Unix(), 0, now.Add(time.Hour).Unix())
+	insert("backoff-retry", "chat", "retry", now.Add(-time.Hour).Unix(), 0, now.Add(time.Hour).Unix())
+	insert("healthy", "chat", "passed", now.Add(-time.Hour).Unix(), now.Add(time.Hour).Unix(), now.Add(40*time.Minute).Unix())
+	// Work: a first probe, a due failure, a due retry and an expired pass.
+	insert("fresh", "chat", "pending", 0, 0, 0)
+	insert("due-failed", "chat", "failed", now.Add(-time.Hour).Unix(), 0, now.Add(-time.Minute).Unix())
+	insert("due-retry", "chat", "retry", now.Add(-time.Hour).Unix(), 0, now.Add(-time.Minute).Unix())
+	insert("expired-passed", "chat", "passed", now.Add(-2*time.Hour).Unix(), now.Add(-time.Minute).Unix(), now.Add(time.Hour).Unix())
+	key := fetchProbeFlowOverview(t, h)[seed.token]
+	require.EqualValues(t, 4, key.QueueLen, "only fresh, due-failed, due-retry and expired-passed are actionable: %+v", key)
+	require.EqualValues(t, 2, key.OverdueCount, "only rows whose schedule already passed are overdue: %+v", key)
 }
 
 // TestProbeFlowOverviewRateCountsTheWholeOrigin: the probe rate is shared by every
@@ -607,8 +658,15 @@ func TestProbeFlowMatrixAggregatesCellState(t *testing.T) {
 		_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,1,1)`, seed.token, name)
 		require.NoError(t, err)
 	}
-	_, err := store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
-		VALUES(?,'deepseek-v4-pro','chat','failed',?,0,?, 'upstream_request_rejected','','')`, seed.token, now.Add(-time.Minute).Unix(), now.Add(30*time.Minute).Unix())
+	// The failure must belong to the key's current credential and endpoint: a row
+	// earned before a rotation is stale and now reads as probe_required instead of
+	// a current red failure.
+	var credential string
+	require.NoError(t, store.DB.QueryRow(`SELECT credential FROM account_tokens WHERE id=?`, seed.token).Scan(&credential))
+	snapshot, err := store.ProtocolSnapshot(t.Context(), seed.token)
+	require.NoError(t, err)
+	_, err = store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
+		VALUES(?,'deepseek-v4-pro','chat','failed',?,0,?, 'upstream_request_rejected',?,?)`, seed.token, now.Add(-time.Minute).Unix(), now.Add(30*time.Minute).Unix(), credential, snapshot.Endpoint)
 	require.NoError(t, err)
 	insertProbeFlowEvent(t, store, seed, now.Add(-time.Minute).Unix(), "deepseek-v4-pro", "failed", "model", "upstream_request_rejected", 400, "{}")
 	view := fetchProbeFlowMatrix(t, h, seed.site)
@@ -738,10 +796,36 @@ func TestProbeFlowMatrixNeverMarksUnusableCombinationsReady(t *testing.T) {
 				require.NoError(t, err)
 				_, err = store.DB.Exec(`UPDATE account_tokens SET upstream_id=? WHERE id=?`, upstream, seed.token)
 				require.NoError(t, err)
+				// Expired billing must not mask the more specific subscription verdict:
+				// the upstream snapshot is judged first.
+				expireBilling(t, store, seed, now)
 			},
 			state:     "blocked",
 			errorCode: "subscription_not_supported",
 			errorText: "订阅 Key 暂不参与",
+		},
+		{
+			name: "expired upstream key outranks expired billing",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				group, upstream := int64(7), int64(4242)
+				snapshot, err := json.Marshal(domain.ManagementSnapshot{
+					Profile: domain.ManagementProfile{Status: "active"},
+					Groups:  []domain.ManagementGroup{{ID: group, Status: "active", SubscriptionType: "standard"}},
+					Keys: []domain.ManagementKey{{ID: upstream, LocalTokenID: seed.token, Status: "active", GroupID: &group,
+						ExpiresAt: now.Add(-time.Hour).UTC().Format(time.RFC3339)}},
+					SyncedAt: now.UTC().Format(time.RFC3339Nano),
+				})
+				require.NoError(t, err)
+				_, err = store.DB.Exec(`INSERT INTO account_management(account_id,settings,snapshot) VALUES(?,?,?)
+					ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, seed.account, `{"autoSync":false,"intervalMinutes":30,"notes":""}`, string(snapshot))
+				require.NoError(t, err)
+				_, err = store.DB.Exec(`UPDATE account_tokens SET upstream_id=? WHERE id=?`, upstream, seed.token)
+				require.NoError(t, err)
+				expireBilling(t, store, seed, now)
+			},
+			state:     "blocked",
+			errorCode: "upstream_key_expired",
+			errorText: "上游 Key 已到期",
 		},
 		{
 			name: "token cooldown",
@@ -753,6 +837,32 @@ func TestProbeFlowMatrixNeverMarksUnusableCombinationsReady(t *testing.T) {
 			state:     "blocked",
 			errorCode: "upstream_cooldown",
 			errorText: "上游冷却中",
+		},
+		{
+			name: "expired cooldown waits for recovery",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				// The cooldown is over but the paid recovery probe has not passed yet;
+				// the gateway still refuses the key, so the cell must not be green.
+				_, err := store.DB.Exec(`INSERT INTO gateway_cooldowns(scope,until_at,reason) VALUES(?,?,?)
+					ON CONFLICT(scope) DO UPDATE SET until_at=excluded.until_at`, fmt.Sprintf("token:%d", seed.token), now.Add(-time.Hour).UTC().Format(time.RFC3339Nano), "upstream_rate_limited")
+				require.NoError(t, err)
+			},
+			state:     "blocked",
+			errorCode: "upstream_recovery_pending",
+			errorText: "冷却已结束，等待受限恢复探测",
+		},
+		{
+			name: "backoff retry is distinguishable",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				// A transient failure parks the row as retry with valid_until=0; it is
+				// scheduled work, not "never probed".
+				_, err := store.DB.Exec(`UPDATE model_pool_probes SET status='retry',valid_until=0,next_at=?,error_code='upstream_rate_limited'
+					WHERE token_id=? AND model='gpt-5.6'`, now.Add(10*time.Minute).Unix(), seed.token)
+				require.NoError(t, err)
+			},
+			state:     "probe_retry",
+			errorCode: "upstream_rate_limited",
+			errorText: "上游限流",
 		},
 		{
 			name: "pool switched off",
@@ -805,6 +915,166 @@ func TestProbeFlowMatrixDropsDisabledKeysAndNonTextModels(t *testing.T) {
 	require.Empty(t, view.Cells, "a disabled key must not produce cells")
 }
 
+// TestProbeFlowMatrixTreatsStaleFailuresAsProbeRequired: a failed row earned on
+// an old credential, a removed endpoint or a protocol the operator no longer
+// selected describes a target that no longer exists. PoolStatus reports that as
+// probe_required; painting it red made a rotated key look permanently broken.
+func TestProbeFlowMatrixTreatsStaleFailuresAsProbeRequired(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name   string
+		mutate func(t *testing.T, store *persistence.Store, seed probeFlowSeed, credential string, snapshot persistence.ProtocolSnapshot)
+		state  string
+	}{
+		{
+			name: "rotated credential",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed, credential string, snapshot persistence.ProtocolSnapshot) {
+				_, err := store.DB.Exec(`UPDATE model_pool_probes SET status='failed',valid_until=0,next_at=?,error_code='upstream_request_rejected',credential='old-credential'
+					WHERE token_id=? AND model='gpt-5.6'`, now.Add(30*time.Minute).Unix(), seed.token)
+				require.NoError(t, err)
+			},
+			state: "probe_required",
+		},
+		{
+			name: "changed endpoint",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed, credential string, snapshot persistence.ProtocolSnapshot) {
+				_, err := store.DB.Exec(`UPDATE model_pool_probes SET status='failed',valid_until=0,next_at=?,error_code='upstream_request_rejected',credential=?,endpoint='removed-endpoint'
+					WHERE token_id=? AND model='gpt-5.6'`, now.Add(30*time.Minute).Unix(), credential, seed.token)
+				require.NoError(t, err)
+			},
+			state: "probe_required",
+		},
+		{
+			name: "protocol no longer selected",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed, credential string, snapshot persistence.ProtocolSnapshot) {
+				_, err := store.DB.Exec(`UPDATE model_pool_probes SET status='failed',valid_until=0,next_at=?,error_code='upstream_request_rejected',credential=?,endpoint=?
+					WHERE token_id=? AND model='gpt-5.6'`, now.Add(30*time.Minute).Unix(), credential, snapshot.Endpoint, seed.token)
+				require.NoError(t, err)
+				enableProbeFlowPool(t, store, seed, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{"messages"} })
+			},
+			state: "probe_required",
+		},
+		{
+			name: "current failure stays red",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed, credential string, snapshot persistence.ProtocolSnapshot) {
+				_, err := store.DB.Exec(`UPDATE model_pool_probes SET status='failed',valid_until=0,next_at=?,error_code='upstream_request_rejected',credential=?,endpoint=?
+					WHERE token_id=? AND model='gpt-5.6'`, now.Add(30*time.Minute).Unix(), credential, snapshot.Endpoint, seed.token)
+				require.NoError(t, err)
+			},
+			state: "blocked",
+		},
+	}
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			h, store := handler(t)
+			ensureProbeFlowSchema(t, store)
+			seed := seedProbeFlowKey(t, store, "stale")
+			readyProbeFlowCell(t, store, seed, "gpt-5.6", now)
+			var credential string
+			require.NoError(t, store.DB.QueryRow(`SELECT credential FROM account_tokens WHERE id=?`, seed.token).Scan(&credential))
+			snapshot, err := store.ProtocolSnapshot(t.Context(), seed.token)
+			require.NoError(t, err)
+			item.mutate(t, store, seed, credential, snapshot)
+			view := fetchProbeFlowMatrix(t, h, seed.site)
+			require.Len(t, view.Cells, 1, "%v", view.Cells)
+			require.EqualValues(t, item.state, view.Cells[0].State, "%v", view.Cells[0])
+		})
+	}
+}
+
+var queryCountingDriverSeq int64
+
+// queryCountingDriver wraps the sqlite driver so the test can count statements.
+// sqlmock is not in the offline module cache, and the single-connection store is
+// exactly what made the per-cell queries pathological.
+type queryCountingDriver struct {
+	inner driver.Driver
+	count *int64
+}
+
+func (d *queryCountingDriver) Open(name string) (driver.Conn, error) {
+	conn, err := d.inner.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &queryCountingConn{Conn: conn, count: d.count}, nil
+}
+
+type queryCountingConn struct {
+	driver.Conn
+	count *int64
+}
+
+func (c *queryCountingConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	atomic.AddInt64(c.count, 1)
+	if q, ok := c.Conn.(driver.QueryerContext); ok {
+		return q.QueryContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+func (c *queryCountingConn) ExecContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	atomic.AddInt64(c.count, 1)
+	if e, ok := c.Conn.(driver.ExecerContext); ok {
+		return e.ExecContext(ctx, query, args)
+	}
+	return nil, driver.ErrSkip
+}
+
+// countingHandler is handler() with a statement-counting database attached.
+func countingHandler(t *testing.T) (http.Handler, *persistence.Store, *int64) {
+	t.Helper()
+	vault, _ := secure.New(bytes.Repeat([]byte{9}, 32))
+	path := filepath.Join(t.TempDir(), "counted.db")
+	store, err := persistence.Open(path, vault)
+	require.NoError(t, err)
+	base, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	var count int64
+	name := fmt.Sprintf("counting-sqlite-%d", atomic.AddInt64(&queryCountingDriverSeq, 1))
+	sql.Register(name, &queryCountingDriver{inner: base.Driver(), count: &count})
+	counted, err := sql.Open(name, path)
+	require.NoError(t, err)
+	counted.SetMaxOpenConns(1)
+	old := store.DB
+	store.DB = counted
+	require.NoError(t, old.Close())
+	t.Cleanup(func() {
+		counted.Close()
+		base.Close()
+	})
+	return (&Server{Store: store, TokenHash: secure.Hash("test-admin-token"), Logger: slog.New(slog.NewTextHandler(io.Discard, nil))}).Handler(), store, &count
+}
+
+// TestProbeFlowMatrixQueriesDoNotScaleWithCells is the regression guard for the
+// N+1 storm: every cell used to call PoolProtocolReady (three statements) inside
+// the model × token × protocol loop, on a MaxOpenConns(1) database.
+func TestProbeFlowMatrixQueriesDoNotScaleWithCells(t *testing.T) {
+	h, store, count := countingHandler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "batch")
+	now := time.Now()
+	readyProbeFlowCell(t, store, seed, "model-00", now)
+	// Warm any lazily-initialised auth state before measuring.
+	_ = fetchProbeFlowMatrix(t, h, seed.site)
+	atomic.StoreInt64(count, 0)
+	one := fetchProbeFlowMatrix(t, h, seed.site)
+	small := atomic.LoadInt64(count)
+	require.Len(t, one.Cells, 1)
+	require.Greater(t, small, int64(3), "the counting driver must observe the matrix statements")
+	for i := 1; i < 12; i++ {
+		readyProbeFlowCell(t, store, seed, fmt.Sprintf("model-%02d", i), now)
+	}
+	atomic.StoreInt64(count, 0)
+	many := fetchProbeFlowMatrix(t, h, seed.site)
+	large := atomic.LoadInt64(count)
+	require.Len(t, many.Cells, 12, "%v", many.Cells)
+	for _, cell := range many.Cells {
+		require.EqualValues(t, "ready", cell.State, "%v", cell)
+	}
+	require.EqualValues(t, small, large, "matrix statements must follow keys, not cells: 1 model=%d, 12 models=%d", small, large)
+}
+
 func TestProbeFlowExportIsCSVWithBOMAndChineseLabels(t *testing.T) {
 	h, store := handler(t)
 	ensureProbeFlowSchema(t, store)
@@ -852,8 +1122,13 @@ func TestProbeFlowToleratesMissingHistoryTables(t *testing.T) {
 	h, store := handler(t)
 	seed := seedProbeFlowKey(t, store, "missing")
 	now := time.Now()
+	// A failed row only paints the cell red while it is bound to the current
+	// credential and a selected protocol; otherwise it is a stale row.
+	enableProbeFlowPool(t, store, seed, nil)
+	var credential string
+	require.NoError(t, store.DB.QueryRow(`SELECT credential FROM account_tokens WHERE id=?`, seed.token).Scan(&credential))
 	_, err := store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
-		VALUES(?,'gpt-5.6','chat','failed',?,0,?, 'upstream_auth_rejected','','')`, seed.token, now.Unix(), now.Add(30*time.Minute).Unix())
+		VALUES(?,'gpt-5.6','chat','failed',?,0,?, 'upstream_auth_rejected',?,'')`, seed.token, now.Unix(), now.Add(30*time.Minute).Unix(), credential)
 	require.NoError(t, err)
 	_, err = store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,'gpt-5.6',1,1)`, seed.token)
 	require.NoError(t, err)

@@ -188,37 +188,58 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 // web_search can never be established by a probe: a successful request proves
 // them, while an explicit body rejection (400/415/422) refutes them for this
 // token/model/client/upstream chain until a later request succeeds again.
-func (s *Store) SaveRequestCapabilityObservation(ctx context.Context, v BusinessObservation, features []string, status, code string, now time.Time) error {
+//
+// A body rejection only refutes what the request asked for when this chain has no
+// live pass; refutesPassed (a 415, which names the representation itself) skips
+// that check. The verdict is read inside the same transaction as the write: read
+// outside it, a 400 that observed "unverified" before a concurrent success
+// committed still overwrote the fresh pass and locked every tenant out for a day.
+// It returns the features that were actually recorded.
+func (s *Store) SaveRequestCapabilityObservation(ctx context.Context, v BusinessObservation, features []string, status, code string, refutesPassed bool, now time.Time) ([]string, error) {
 	if len(features) == 0 {
-		return nil
+		return nil, nil
 	}
 	if status != "passed" && status != "failed" {
-		return ErrInvalidModels
+		return nil, ErrInvalidModels
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	validity, err := protocolValidity(ctx, tx, v.TokenID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	observation, err := json.Marshal(v.Observation)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	applied := make([]string, 0, len(features))
 	for _, feature := range features {
+		if status == "failed" && !refutesPassed {
+			evidence, readErr := protocolEvidence(ctx, tx, v.TokenID, v.Model, v.Client, v.Upstream, feature, v.Snapshot, now)
+			if readErr != nil {
+				return nil, readErr
+			}
+			if evidence.Status == "passed" {
+				continue
+			}
+		}
 		if err = saveProtocolEvidence(ctx, tx, v.TokenID, v.Model, v.Client, v.Upstream, feature, status, code, "business_request", v.Snapshot, now, validity); err != nil {
-			return err
+			return nil, err
 		}
 		// Keep the usage, HTTP status and latency of the request that produced
 		// this verdict, exactly like the other business-request evidence.
 		if _, err = tx.ExecContext(ctx, `UPDATE protocol_evidence SET observation=? WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=? AND source='business_request' AND tested_at=?`, string(observation), v.TokenID, v.Model, v.Client, v.Upstream, feature, now.Unix()); err != nil {
-			return err
+			return nil, err
 		}
+		applied = append(applied, feature)
 	}
-	return tx.Commit()
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return applied, nil
 }
 
 func (s *Store) PruneProtocolContexts(ctx context.Context, now time.Time) error {

@@ -20,12 +20,19 @@ type syncOutcome struct {
 	Name      string `json:"name"`
 	OK        bool   `json:"ok"`
 	Error     string `json:"error,omitempty"`
-	Billing   int    `json:"billingConfirmed"`
+	// BillingConfirmed counts the keys this run proved are token-billed (balance
+	// mode, a real effective rate, a live window). It is not implied by ok: a sync
+	// can succeed while confirming nothing.
+	BillingConfirmed int `json:"billingConfirmed"`
 	// BillingFailed counts the keys this run could not confirm as token-billed:
 	// subscription groups (no per-token price), unknown modes, inspections that
 	// produced no usable evidence, and keys without an upstream id that cannot be
 	// verified at all. It is additive: clients that only read billingConfirmed keep
-	// working, and billingConfirmed + billingFailed is the number of keys examined.
+	// working, and once the run reached confirmation billingConfirmed + billingFailed
+	// is the number of keys examined (a failed sync, or ?billing=false, reports 0/0
+	// with ok=false). Both fields are always present (no omitempty), so a client can
+	// tell "0" from "not reported" and must show billingFailed, not only
+	// billingConfirmed.
 	BillingFailed int `json:"billingFailed"`
 }
 
@@ -37,14 +44,31 @@ type syncOutcome struct {
 // gives the pair the exclusivity the sync itself already has, without nesting that
 // lock. It is keyed by store so independent servers (tests, several databases)
 // never wait on each other.
+//
+// The paths that do not take this gate are guarded by s.syncing instead:
+// SyncManagement, deleteAccount and deleteSite all LoadOrStore the account there,
+// and syncAccounts cannot take that same guard because it calls SyncManagement
+// (the nested LoadOrStore would return errSyncBusy immediately). A single or
+// background sync can therefore still commit between this pair's sync and its
+// confirmation; that narrower window is closed by the credential+snapshot guard
+// inside ApplyBillingInspection, which refuses to store evidence derived from the
+// older snapshot instead of overwriting the newer one.
 var syncConfirmGates = struct {
 	mu    sync.Mutex
-	gates map[syncConfirmGateKey]chan struct{}
-}{gates: map[syncConfirmGateKey]chan struct{}{}}
+	gates map[syncConfirmGateKey]*syncConfirmGate
+}{gates: map[syncConfirmGateKey]*syncConfirmGate{}}
 
 type syncConfirmGateKey struct {
 	store   *persistence.Store
 	account int64
+}
+
+// syncConfirmGate is a one-slot semaphore plus the number of goroutines that hold
+// or wait for it. The count is what makes deleting the map entry safe: an entry is
+// only removed when nobody can still reach it.
+type syncConfirmGate struct {
+	slot chan struct{}
+	refs int
 }
 
 func lockSyncConfirm(ctx context.Context, store *persistence.Store, accountID int64) (func(), error) {
@@ -52,14 +76,30 @@ func lockSyncConfirm(ctx context.Context, store *persistence.Store, accountID in
 	syncConfirmGates.mu.Lock()
 	gate := syncConfirmGates.gates[key]
 	if gate == nil {
-		gate = make(chan struct{}, 1)
+		gate = &syncConfirmGate{slot: make(chan struct{}, 1)}
 		syncConfirmGates.gates[key] = gate
 	}
+	gate.refs++
 	syncConfirmGates.mu.Unlock()
+	release := func() {
+		syncConfirmGates.mu.Lock()
+		gate.refs--
+		// Deleting the entry once nobody holds or waits for it is what keeps the
+		// process-wide map from growing one entry per account (and from keeping
+		// every closed test store alive) forever.
+		if gate.refs == 0 && syncConfirmGates.gates[key] == gate {
+			delete(syncConfirmGates.gates, key)
+		}
+		syncConfirmGates.mu.Unlock()
+	}
 	select {
-	case gate <- struct{}{}:
-		return func() { <-gate }, nil
+	case gate.slot <- struct{}{}:
+		return func() {
+			<-gate.slot
+			release()
+		}, nil
 	case <-ctx.Done():
+		release()
 		return nil, ctx.Err()
 	}
 }
@@ -94,7 +134,7 @@ func (s *Server) syncAccounts(ctx context.Context, accounts []accountRef, confir
 			}
 			item.OK = true
 			if confirmBilling {
-				item.Billing, item.BillingFailed = s.confirmAccountBilling(ctx, account.ID)
+				item.BillingConfirmed, item.BillingFailed = s.confirmAccountBilling(ctx, account.ID)
 			}
 		}()
 		out = append(out, item)
@@ -166,6 +206,12 @@ func (s *Server) confirmAccountBilling(ctx context.Context, accountID int64) (co
 		case errors.Is(inspectErr, persistence.ErrBillingManual):
 			// The operator pinned the settings between the read and the merge;
 			// nothing was confirmed or failed by this run.
+		case errors.Is(inspectErr, persistence.ErrBillingInspectionStale):
+			// A sync (or a credential change) moved the account between this
+			// inspection's read and its write, so its evidence was dropped instead of
+			// overwriting the newer one. Count it as unconfirmed so that
+			// billingConfirmed + billingFailed still adds up to the keys examined.
+			failed++
 		default:
 			failed++
 			if s.Logger != nil {
@@ -201,15 +247,26 @@ func (s *Server) syncSite(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
-	found := false
-	for _, site := range sites {
-		if site.ID == siteID {
-			found = true
+	var target *domain.Site
+	for i := range sites {
+		if sites[i].ID == siteID {
+			target = &sites[i]
 			break
 		}
 	}
-	if !found {
+	if target == nil {
 		problem(w, 404, "site_not_found", "站点不存在")
+		return
+	}
+	// The web button is disabled for these states, but the endpoint stayed callable:
+	// a disabled site or a platform without a management API was "synced" into a
+	// failed attempt (and a last_error) instead of being refused up front.
+	if !target.Enabled {
+		s.managementError(w, errSyncDisabled)
+		return
+	}
+	if target.Platform != "sub2api" {
+		s.managementError(w, errSyncUnsupported)
 		return
 	}
 	accounts, err := s.Store.Accounts(r.Context(), siteID)

@@ -43,6 +43,61 @@ func TestPassbackRequiredByVendor(t *testing.T) {
 			t.Fatalf("%s must keep native Responses search items", model)
 		}
 	}
+	// The gpt-4o/gpt-4.1 families, the chatgpt-* aliases, the codex-* endpoints,
+	// namespaced openai/* ids and the Vertex publisher path for Claude are all
+	// Responses/Anthropic-native: they accept their own hosted-tool items.
+	for _, model := range []string{
+		"gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-nano",
+		"chatgpt-4o-latest", "codex-mini-latest", "openai/gpt-4o",
+		"publishers/anthropic/models/claude-sonnet-4@20250514",
+		"publishers/anthropic/models/claude-3-5-sonnet-v2@20241022",
+	} {
+		if PassbackRequired(model) {
+			t.Fatalf("%s must keep its own provider blocks", model)
+		}
+	}
+}
+
+// A stripped message decides its own placeholder. Once one message was stripped,
+// the shared flag made every later message with an empty `content: []` gain a
+// "[provider search results omitted]" text block it never had.
+func TestStripServerToolHistoryPlaceholderIsPerMessage(t *testing.T) {
+	payload := map[string]json.RawMessage{
+		"messages": json.RawMessage(`[
+			{"role":"assistant","content":[{"type":"server_tool_use","id":"x","name":"web_search","input":{}}]},
+			{"role":"user","content":[]},
+			{"role":"assistant","content":[]},
+			{"role":"assistant","content":[{"type":"web_fetch_tool_result","tool_use_id":"t","content":{}}]}
+		]`),
+	}
+	changed, err := StripServerToolHistory(payload, "messages", "glm-5")
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	var messages []map[string]json.RawMessage
+	if err := json.Unmarshal(payload["messages"], &messages); err != nil {
+		t.Fatal(err)
+	}
+	// Messages 0 and 3 lost their only block, so each needs its own placeholder.
+	for _, i := range []int{0, 3} {
+		var blocks []map[string]any
+		if err := json.Unmarshal(messages[i]["content"], &blocks); err != nil {
+			t.Fatal(err)
+		}
+		if len(blocks) != 1 || blocks[0]["type"] != "text" {
+			t.Fatalf("message %d lost its placeholder: %+v", i, blocks)
+		}
+	}
+	// Messages 1 and 2 were empty to begin with and must stay empty.
+	for _, i := range []int{1, 2} {
+		var blocks []map[string]any
+		if err := json.Unmarshal(messages[i]["content"], &blocks); err != nil {
+			t.Fatal(err)
+		}
+		if len(blocks) != 0 {
+			t.Fatalf("message %d gained a placeholder it never had: %+v", i, blocks)
+		}
+	}
 }
 
 // P1-9: a native Responses model's web_search_call item must not be stripped

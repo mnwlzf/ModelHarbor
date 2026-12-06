@@ -17,6 +17,86 @@ func validateGeminiBody(t *testing.T, body string) error {
 	return ValidateRequest("gemini", payload)
 }
 
+// A part is validated by its whole key set, not by whichever payload is matched
+// first. Matching `text` and returning early let one empty string carry any
+// sibling key past the whitelist, the media gate and the `parts` ban.
+func TestGeminiPartSiblingKeysAreWhitelisted(t *testing.T) {
+	cases := []struct {
+		name string
+		part string
+		// model puts the part in a model turn instead of a user turn; only a
+		// functionCall is a model-side payload.
+		model bool
+		bad   bool
+	}{
+		// The documented shapes keep working, including an empty text part.
+		{name: "text-only", part: `{"text":"hi"}`},
+		{name: "empty-text", part: `{"text":""}`},
+		{name: "text-thought", part: `{"text":"hi","thought":true}`},
+		{name: "text-signature", part: `{"text":"hi","thoughtSignature":"c2ln"}`},
+		{name: "function-call", part: `{"functionCall":{"name":"f","args":{}}}`, model: true},
+		{name: "function-response", part: `{"functionResponse":{"name":"f","response":{"ok":true}}}`},
+		// Every media payload smuggled next to a text payload is refused, in both
+		// protojson spellings.
+		{name: "empty-text-inline-data", part: `{"text":"","inlineData":{"mimeType":"image/png","data":"AAA"}}`, bad: true},
+		{name: "empty-text-inline-data-snake-case", part: `{"text":"","inline_data":{"mime_type":"image/png","data":"AAA"}}`, bad: true},
+		{name: "text-file-data", part: `{"text":"hi","fileData":{"mimeType":"application/pdf","fileUri":"gs://b/x"}}`, bad: true},
+		{name: "text-video-metadata", part: `{"text":"hi","videoMetadata":{"fps":24}}`, bad: true},
+		{name: "call-inline-data", part: `{"functionCall":{"name":"f","args":{}},"inlineData":{"mimeType":"image/png","data":"AAA"}}`, bad: true},
+		{name: "text-unknown-key", part: `{"text":"hi","executableCode":{"language":"PYTHON"}}`, bad: true},
+		// `parts` inside a functionResponse stays refused even when an empty text
+		// sibling used to short-circuit the check.
+		{name: "text-response-parts", part: `{"text":"","functionResponse":{"name":"f","response":{"ok":true},"parts":[{"text":"x"}]}}`, bad: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			body := `{"contents":[{"role":"model","parts":[{"functionCall":{"id":"c1","name":"f","args":{}}}]},{"role":"user","parts":[` + c.part + `]}]}`
+			if c.model {
+				body = `{"contents":[{"role":"model","parts":[` + c.part + `]},{"role":"user","parts":[{"text":"continue"}]}]}`
+			}
+			err := validateGeminiBody(t, body)
+			if c.bad && err == nil {
+				t.Fatalf("part with a foreign sibling accepted: %s", c.part)
+			}
+			if !c.bad && err != nil {
+				t.Fatalf("documented part rejected: %v\npart: %s", err, c.part)
+			}
+		})
+	}
+}
+
+// systemInstruction is forwarded verbatim on native passthrough, so it needs the
+// same whitelist as a contents part: a text-only shape is the only one accepted.
+func TestGeminiSystemInstructionIsValidated(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		bad  bool
+	}{
+		{name: "text-parts", body: `{"systemInstruction":{"parts":[{"text":"sys"}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`},
+		{name: "text-parts-with-role", body: `{"systemInstruction":{"role":"user","parts":[{"text":"sys"},{"text":"more"}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`},
+		{name: "null", body: `{"systemInstruction":null,"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`},
+		{name: "inline-data-part", body: `{"systemInstruction":{"parts":[{"text":"sys"},{"inlineData":{"mimeType":"image/png","data":"AAA"}}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "inline-data-only-part", body: `{"systemInstruction":{"parts":[{"inline_data":{"mime_type":"image/png","data":"AAA"}}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "text-and-signature-part", body: `{"systemInstruction":{"parts":[{"text":"sys","thoughtSignature":"c2ln"}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "function-call-part", body: `{"systemInstruction":{"parts":[{"functionCall":{"name":"f","args":{}}}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "foreign-key", body: `{"systemInstruction":{"parts":[{"text":"sys"}],"cachedContent":"cachedContents/x"},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "plain-string", body: `{"systemInstruction":"sys","contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "empty-parts", body: `{"systemInstruction":{"parts":[]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := validateGeminiBody(t, c.body)
+			if c.bad && err == nil {
+				t.Fatalf("unsupported systemInstruction accepted\nbody: %s", c.body)
+			}
+			if !c.bad && err != nil {
+				t.Fatalf("documented systemInstruction rejected: %v\nbody: %s", err, c.body)
+			}
+		})
+	}
+}
+
 // P1-8: a Gemini functionResponse must not carry `parts`. The gateway never
 // inspects or converts them, so a multi-part response is refused instead of
 // forwarded with an unchecked payload beside `response`.

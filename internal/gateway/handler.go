@@ -945,7 +945,11 @@ func downstreamStatus(code string, upstream int) int {
 	case "upstream_auth_rejected", "upstream_http_error", "upstream_invalid_json",
 		"upstream_invalid_envelope", "upstream_invalid_tool_arguments", "upstream_error_envelope",
 		"upstream_response_failed", "upstream_body_incomplete", "upstream_not_sse",
-		"upstream_stream_incomplete", "upstream_response_conversion_failed":
+		"upstream_stream_incomplete", "upstream_response_conversion_failed",
+		// billing_required means this site's upstream account is out of credit. It
+		// is internal billing state, so a 402 must not reach the client: that
+		// invites it to top up an account it does not own.
+		"billing_required":
 		return http.StatusBadGateway
 	case "no_eligible_upstream", "routing_unavailable", "storage_unavailable",
 		"invalid_route_configuration", "attempt_log_unavailable", "request_log_finalize_failed":
@@ -989,6 +993,25 @@ const maxContentDepth = 4
 // explicit null means "unset" in every dialect, so it is not a payload.
 func mediaPresent(value gjson.Result) bool {
 	return value.Exists() && value.Type != gjson.Null
+}
+
+// modalityMedia reports whether a declared output-modality list asks for a
+// non-text asset. An absent or explicit-null field requests nothing, and a list
+// naming only text is still priced per token: `["text"]`/`["TEXT"]` was refused
+// as multimodal while `["TEXT","IMAGE"]` is the media request to refuse.
+func modalityMedia(value gjson.Result) bool {
+	if !value.Exists() || value.Type == gjson.Null {
+		return false
+	}
+	if !value.IsArray() {
+		return !strings.EqualFold(value.String(), "text")
+	}
+	for _, item := range value.Array() {
+		if item.Type != gjson.String || !strings.EqualFold(item.String(), "text") {
+			return true
+		}
+	}
+	return false
 }
 
 // contentChildren returns the child envelopes of one content block. Each key is
@@ -1057,25 +1080,33 @@ func textCostOnly(raw []byte, policy domain.KeyPolicy) bool {
 	paidTools := paidServerToolsUsable(policy)
 	// Hosted search is billed per query upstream and is invisible to the local
 	// estimator, so it needs the same explicit operator opt-in as a
-	// provider-executed tool.
-	if body.Get("web_search_options").Exists() && !paidTools {
+	// provider-executed tool. An explicit null is "unset": `"web_search_options":
+	// null` is what a client serializes for "no hosted search", and rejecting it
+	// refused an otherwise plain text request.
+	if mediaPresent(body.Get("web_search_options")) && !paidTools {
 		return false
 	}
 	// Request-level media and cache handles. Each key is the documented request
-	// field of one dialect (Chat `audio`/`modalities`, Responses `file_id`,
-	// Gemini `inlineData`/`fileData`/`cachedContent`), not a keyword. Gemini's
-	// wire format is protobuf-backed and protojson accepts the proto field name
+	// field of one dialect (Chat `audio`, Responses `file_id`, Gemini
+	// `inlineData`/`fileData`/`cachedContent`), not a keyword. Gemini's wire
+	// format is protobuf-backed and protojson accepts the proto field name
 	// (`inline_data`, `cached_content`) beside the camelCase spelling, so both
 	// spellings of the same documented field are read. An explicit null is
 	// "unset", so it carries no payload.
 	for _, key := range []string{
-		"file_id", "image_url", "audio", "video", "modalities",
+		"file_id", "image_url", "audio", "video",
 		"inlineData", "inline_data", "fileData", "file_data",
 		"cachedContent", "cached_content",
 	} {
 		if mediaPresent(body.Get(key)) {
 			return false
 		}
+	}
+	// An output-modality list is media only when it asks for a non-text asset:
+	// `["text"]`/`["TEXT"]` is ordinary text output and was refused as
+	// multimodal, while `["TEXT","IMAGE"]` must still be refused.
+	if modalityMedia(body.Get("modalities")) {
+		return false
 	}
 	// mediaPart is the only place a content block is judged: by its declared
 	// type or by a media payload attached to it. Every entry below is a block
@@ -1137,10 +1168,11 @@ func textCostOnly(raw []byte, policy domain.KeyPolicy) bool {
 		}
 	}
 	// generationConfig.responseModalities asks the upstream for image or audio
-	// output, which it bills per asset instead of per token.
+	// output, which it bills per asset instead of per token. A text-only list is
+	// still priced from tokens.
 	for _, key := range []string{"generationConfig", "generation_config"} {
 		for _, modalities := range []string{"responseModalities", "response_modalities"} {
-			if mediaPresent(body.Get(key).Get(modalities)) {
+			if modalityMedia(body.Get(key).Get(modalities)) {
 				return false
 			}
 		}
@@ -1394,7 +1426,10 @@ func hasStateReference(raw []byte) bool {
 	}
 	// Server-side resource handles: the upstream would resolve them against its
 	// own tenant. An explicit null means "unspecified", so it is not a handle.
-	for _, key := range []string{"file_id", "item_reference", "previous_response_id", "conversation_id", "container", "mcp_servers", "prompt"} {
+	// Gemini's cache handle is read in both protojson spellings, like the media
+	// scanner does; a native passthrough would otherwise reuse a cached context
+	// that belongs to the site's account.
+	for _, key := range []string{"file_id", "item_reference", "previous_response_id", "conversation_id", "container", "mcp_servers", "prompt", "cachedContent", "cached_content"} {
 		if present(body.Get(key)) {
 			return true
 		}
@@ -1403,12 +1438,13 @@ func hasStateReference(raw []byte) bool {
 		return true
 	}
 	// statePart judges one content block. `source.file_id` is where a Messages
-	// image/document block names an upstream file.
+	// image/document block names an upstream file, and `file.file_id` is the Chat
+	// file part's handle; missing the latter left that file unresolved locally.
 	statePart := func(part gjson.Result) bool {
 		if part.Get("type").String() == "item_reference" {
 			return true
 		}
-		return present(part.Get("file_id")) || present(part.Get("source").Get("file_id"))
+		return present(part.Get("file_id")) || present(part.Get("source").Get("file_id")) || present(part.Get("file").Get("file_id"))
 	}
 	// Chat returns a generated audio asset as messages[].audio; its id names an
 	// upstream, tenant-scoped object, exactly like a file handle.

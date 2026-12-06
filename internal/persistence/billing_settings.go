@@ -14,18 +14,54 @@ import (
 // operator and must not be replaced by an inspection result.
 var ErrBillingManual = errors.New("billing configuration is operator-owned")
 
+// ErrBillingInspectionStale reports that the account state an inspection result was
+// derived from changed before the result could be stored. The caller must treat it
+// as "not stored", never as a reason to overwrite the newer state.
+var ErrBillingInspectionStale = errors.New("billing inspection evidence is stale")
+
+// BillingInspectionGuard is the account state an inspection result was derived
+// from: the sealed management credential and the raw management snapshot. An
+// inspection reads them before its upstream call and ApplyBillingInspection
+// re-reads them inside the write transaction, so evidence gathered against an
+// older credential or snapshot can never overwrite newer evidence.
+type BillingInspectionGuard struct {
+	AccountID  int64
+	Credential string
+	Snapshot   string
+}
+
+// BillingInspectionGuard reads the state an inspection of this account is about to
+// be based on. Read it before the upstream call, not after: a guard taken after the
+// call would accept a snapshot that changed while the call was in flight.
+func (s *Store) BillingInspectionGuard(ctx context.Context, accountID int64) (BillingInspectionGuard, error) {
+	guard := BillingInspectionGuard{AccountID: accountID}
+	err := s.DB.QueryRowContext(ctx, `SELECT a.credential,COALESCE(m.snapshot,'') FROM accounts a LEFT JOIN account_management m ON m.account_id=a.id WHERE a.id=?`, accountID).Scan(&guard.Credential, &guard.Snapshot)
+	if err != nil {
+		return guard, err
+	}
+	return guard, nil
+}
+
 // BillingConfirmWindow reports how long a freshly inspected confirmation may be
 // trusted for one key. It follows the same rule as the import path, so a manual
 // sync and an automatic refresh never disagree about how long the evidence
 // lives; an inspection used to hard-code one hour, which lapsed a
 // subscription-only key between two syncs and then re-queried the upstream.
+//
+// A policy that cannot be read falls back to the conservative hour instead of the
+// month-long manual window: a transient database or JSON error used to pin a key as
+// "confirmed" for 30 days.
 func (s *Store) BillingConfirmWindow(ctx context.Context, tokenID int64) time.Duration {
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return manualBillingWindow
+		return time.Hour
 	}
 	defer tx.Rollback()
-	return billingWindow(managementIntervalMinutes(ctx, tx, tokenID), accountAutoSync(ctx, tx, tokenID))
+	intervalMinutes, autoSync, ok := accountBillingPolicy(ctx, tx, tokenID)
+	if !ok {
+		return time.Hour
+	}
+	return BillingWindowFor(intervalMinutes, autoSync)
 }
 
 // ApplyBillingInspection stores one inspection result without clobbering what the
@@ -35,12 +71,25 @@ func (s *Store) BillingConfirmWindow(ctx context.Context, tokenID int64) time.Du
 // fetching from the upstream and writing them back as separate statements let
 // two concurrent confirmations drop one of the two concurrency limits, and let an
 // inspection overwrite a manual billing mode with the Sub2API default.
-func (s *Store) ApplyBillingInspection(ctx context.Context, tokenID int64, next domain.TokenGatewaySettings) (domain.TokenGatewaySettings, error) {
+//
+// guard closes the remaining window between "evidence gathered" and "evidence
+// stored": a management sync that committed in between moved the credential or the
+// snapshot, and its evidence must win over a window derived from the older one.
+func (s *Store) ApplyBillingInspection(ctx context.Context, tokenID int64, next domain.TokenGatewaySettings, guard BillingInspectionGuard) (domain.TokenGatewaySettings, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return domain.TokenGatewaySettings{}, err
 	}
 	defer tx.Rollback()
+	if guard.AccountID > 0 {
+		var credential, snapshot string
+		if err = tx.QueryRowContext(ctx, `SELECT a.credential,COALESCE(m.snapshot,'') FROM accounts a LEFT JOIN account_management m ON m.account_id=a.id WHERE a.id=?`, guard.AccountID).Scan(&credential, &snapshot); err != nil {
+			return domain.TokenGatewaySettings{}, err
+		}
+		if credential != guard.Credential || snapshot != guard.Snapshot {
+			return domain.TokenGatewaySettings{}, ErrBillingInspectionStale
+		}
+	}
 	var raw string
 	err = tx.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, tokenID).Scan(&raw)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {

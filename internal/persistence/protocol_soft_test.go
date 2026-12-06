@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,21 +91,88 @@ func TestRequestCapabilityObservationRecordsSoftTraffic(t *testing.T) {
 		}
 		return e
 	}
-	err := s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "passed", "", now)
+	applied, err := s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "passed", "", false, now)
 	require.NoError(t, err)
+	require.EqualValues(t, []string{"multimodal"}, applied)
 	e := check("multimodal", "passed", "")
 	if e.Source != "business_request" || e.DurationMs != 12 || e.Usage.Input == nil || *e.Usage.Input != 7 {
 		t.Fatal("soft capability lost its usage observation", e)
 	}
 	check("web_search", "unverified", "") // only the requested dimension was observed
-	err = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "failed", "upstream_request_rejected", now.Add(2*time.Second))
+	// An unrelated 400 must not erase a live pass: the verdict is read inside the
+	// write transaction, so a rejection that saw "unverified" before a concurrent
+	// success committed can no longer overwrite the fresh pass.
+	applied, err = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "failed", "upstream_request_rejected", false, now.Add(2*time.Second))
 	require.NoError(t, err)
-	check("multimodal", "failed", "upstream_request_rejected")
-	err = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "passed", "", now.Add(4*time.Second))
+	require.Empty(t, applied, "unrelated 400 erased a live pass")
+	check("multimodal", "passed", "")
+	// A 415 names the requested representation itself, so it still refutes.
+	applied, err = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "failed", "upstream_http_error", true, now.Add(3*time.Second))
+	require.NoError(t, err)
+	require.EqualValues(t, []string{"multimodal"}, applied)
+	check("multimodal", "failed", "upstream_http_error")
+	_, err = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "passed", "", false, now.Add(4*time.Second))
 	require.NoError(t, err)
 	check("multimodal", "passed", "") // later traffic clears the failure
-	err = s.SaveRequestCapabilityObservation(ctx, v, nil, "passed", "", now.Add(5*time.Second))
+	_, err = s.SaveRequestCapabilityObservation(ctx, v, nil, "passed", "", false, now.Add(5*time.Second))
 	require.NoError(t, err)
-	err = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "retry", "", now)
+	_, err = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "retry", "", false, now)
 	require.True(t, errors.Is(err, ErrInvalidModels), "undecided soft status accepted", err)
+}
+
+// A chain without a live pass keeps recording the failure, so a genuine
+// capability rejection still blocks; only a proven chain suppresses the verdict.
+func TestBodyRejectionRecordsFailureWithoutLivePass(t *testing.T) {
+	s, token, snapshot := softCapabilityStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	v := BusinessObservation{TokenID: token, KeyID: 91, Model: "m", Client: "chat", Upstream: "chat", Snapshot: snapshot, Requested: []string{"basic", "multimodal"}}
+	applied, err := s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "failed", "upstream_request_rejected", false, now)
+	require.NoError(t, err)
+	require.EqualValues(t, []string{"multimodal"}, applied, "cold chain suppressed the first verdict")
+	ev, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "multimodal")
+	require.NoError(t, err)
+	require.EqualValues(t, "failed", ev.Status)
+	// An expired pass is not a live pass either: the chain must be able to learn
+	// that the capability is broken again.
+	_, err = s.DB.ExecContext(ctx, `UPDATE protocol_evidence SET status='passed',valid_until=? WHERE token_id=? AND model=? AND feature='multimodal'`, now.Add(-time.Hour).Unix(), token, "m")
+	require.NoError(t, err)
+	applied, err = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "failed", "upstream_request_rejected", false, now.Add(2*time.Second))
+	require.NoError(t, err)
+	require.EqualValues(t, []string{"multimodal"}, applied, "expired pass suppressed a new verdict")
+}
+
+// Two requests that arrive together, one succeeding and one rejected with 400,
+// must not leave the chain failed. Reading the pass and writing the verdict in
+// one transaction makes both interleavings end at "passed".
+func TestConcurrentSuccessAndBodyRejectionKeepPassed(t *testing.T) {
+	s, token, snapshot := softCapabilityStore(t)
+	ctx := context.Background()
+	v := BusinessObservation{TokenID: token, KeyID: 91, Model: "m", Client: "chat", Upstream: "chat", Snapshot: snapshot, Requested: []string{"basic", "multimodal"}}
+	now := time.Now()
+	for i := 0; i < 20; i++ {
+		// Start from the cold state the review described: no live pass yet, so the
+		// 400 is the request that could write failed.
+		_, err := s.DB.ExecContext(ctx, `DELETE FROM protocol_evidence WHERE token_id=? AND model=? AND feature='multimodal'`, token, "m")
+		require.NoError(t, err)
+		at := now.Add(time.Duration(i) * time.Second)
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "failed", "upstream_request_rejected", false, at)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "passed", "", false, at)
+		}()
+		close(start)
+		wg.Wait()
+		ev, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "multimodal")
+		require.NoError(t, err)
+		require.EqualValues(t, "passed", ev.Status, "round %d: a 400 overwrote a concurrent pass", i)
+	}
 }

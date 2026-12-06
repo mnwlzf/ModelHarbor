@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -118,6 +119,9 @@ var probeFlowMatrixReasonText = map[string]string{
 	"upstream_key_missing":             "上游 Key 已不存在",
 	"subscription_not_supported":       "订阅 Key 暂不参与",
 	"billing_mode_unverified":          "计费类型未核验",
+	// An expired cooldown is not usable yet: the key waits for the paid recovery
+	// probe. Showing it green was the "expired cooldown looks ready" bug.
+	"upstream_recovery_pending": "冷却已结束，等待受限恢复探测",
 }
 
 func probeFlowMatrixReason(code string) string {
@@ -442,14 +446,46 @@ func (s *Server) probeFlowKeys(ctx context.Context, env probeFlowEnv) ([]probeFl
 	// exactly like DueProbes (next_at<=now), so legacy rows are not hidden; an
 	// overdue row still needs a real past schedule, otherwise a never-tested row
 	// would read as "逾期" instead of "待首次探测".
+	//
+	// The scheduler also skips a protocol the operator did not select and every
+	// non-text model (scanProbeCandidate). Those rows were counted forever, so the
+	// queue never drained. ProbeModelExcluded is a Go helper, hence the resolved
+	// NOT IN list instead of a SQL predicate.
+	excluded, err := s.probeFlowExcludedModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	excludedClause := ""
+	excludedArgs := make([]any, 0, len(excluded))
+	if len(excluded) > 0 {
+		marks := make([]string, len(excluded))
+		for i, model := range excluded {
+			marks[i] = "?"
+			excludedArgs = append(excludedArgs, model)
+		}
+		excludedClause = " AND p.model NOT IN (" + strings.Join(marks, ",") + ")"
+	}
+	due := env.probeDue
+	// A failed row or a retry in backoff is parked until next_at and carries
+	// valid_until=0; the old "valid_until<=now" test therefore counted it forever.
+	// Only the scheduler's own due moment makes it actionable again.
+	actionable := `(CASE
+		WHEN p.status IN ('failed','retry') AND p.valid_until<=? THEN CASE WHEN p.next_at<=? THEN 1 ELSE 0 END
+		WHEN p.tested_at=0 THEN 1
+		WHEN ` + due + `>0 AND ` + due + `<=? THEN 1
+		WHEN p.status IN ('passed','retry') AND p.valid_until<=? THEN 1
+		ELSE 0 END)`
+	args := []any{now, now, now, now, now, now}
+	args = append(args, excludedArgs...)
 	probes, err := probeFlowRows(ctx, s.Store.DB, `SELECT p.token_id,
-		COALESCE(SUM(CASE WHEN p.tested_at=0 OR `+env.probeDue+`<=? OR p.valid_until<=? THEN 1 ELSE 0 END),0),
-		COALESCE(SUM(CASE WHEN `+env.probeDue+`>0 AND `+env.probeDue+`<=? THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(`+actionable+`),0),
+		COALESCE(SUM(CASE WHEN `+due+`>0 AND `+due+`<=? THEN 1 ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN p.tested_at=0 THEN 1 ELSE 0 END),0),
-		COALESCE(MIN(CASE WHEN `+env.probeDue+`>? THEN `+env.probeDue+` END),0),
+		COALESCE(MIN(CASE WHEN `+due+`>? THEN `+due+` END),0),
 		COALESCE(MAX(p.tested_at),0)
 		FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model
 		WHERE m.enabled=1 AND m.available=1 AND m.manual_disabled=0
+		AND EXISTS(SELECT 1 FROM json_each((SELECT c.config FROM model_pool_config c WHERE c.token_id=p.token_id),'$.protocols') WHERE value=p.protocol)`+excludedClause+`
 		GROUP BY p.token_id`, func(rows *sql.Rows) (struct {
 		token int64
 		stats probeFlowProbeStats
@@ -460,7 +496,7 @@ func (s *Server) probeFlowKeys(ctx context.Context, env probeFlowEnv) ([]probeFl
 		}
 		err := rows.Scan(&out.token, &out.stats.queue, &out.stats.overdue, &out.stats.pending, &out.stats.nextAction, &out.stats.lastTested)
 		return out, err
-	}, now, now, now, now)
+	}, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -680,6 +716,29 @@ func probeFlowNumber(document map[string]any, key string, fallback int) int {
 	return int(value)
 }
 
+// probeFlowExcludedModels resolves the non-text model names once per request.
+// The scheduler filters them in Go (ProbeModelExcluded), so the overview must
+// use the same function instead of guessing with a SQL fragment.
+func (s *Server) probeFlowExcludedModels(ctx context.Context) ([]string, error) {
+	rows, err := probeFlowRows(ctx, s.Store.DB, `SELECT DISTINCT p.model FROM model_pool_probes p
+		JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model
+		WHERE m.enabled=1 AND m.available=1 AND m.manual_disabled=0`, func(rows *sql.Rows) (string, error) {
+		var model string
+		err := rows.Scan(&model)
+		return model, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(rows))
+	for _, model := range rows {
+		if excluded, _ := persistence.ProbeModelExcluded(model); excluded {
+			out = append(out, model)
+		}
+	}
+	return out, nil
+}
+
 // ---------------------------------------------------------------------------
 // matrix
 // ---------------------------------------------------------------------------
@@ -708,6 +767,18 @@ type probeFlowMatrixView struct {
 	Cells    []probeFlowCellView    `json:"cells"`
 }
 
+// probeFlowCellEvidence is one model_pool_probes row reduced to the fields the
+// readiness verdict needs. Keeping the row's credential and endpoint is what
+// lets the matrix reproduce PoolProtocolReady without a query per cell.
+type probeFlowCellEvidence struct {
+	protocol   string
+	credential string
+	endpoint   string
+	status     string
+	valid      int64
+	errorCode  string
+}
+
 type probeFlowCellProbe struct {
 	status    string
 	tested    int64
@@ -715,10 +786,11 @@ type probeFlowCellProbe struct {
 	due       int64
 	errorCode string
 	failure   string
-	// protocols lists every protocol row of the cell. Readiness is re-checked per
-	// protocol against the current credential and endpoint, so a passed row that
-	// predates a key rotation or an endpoint change cannot keep the cell green.
-	protocols []string
+	// passed holds passed/retry rows (the only statuses PoolProtocolReady accepts).
+	// failed holds failed rows: only one bound to the current credential, selected
+	// protocol and allowed endpoint may still paint the cell red.
+	passed []probeFlowCellEvidence
+	failed []probeFlowCellEvidence
 }
 
 // probeFlowMatrixKey is the per-key state the matrix needs to judge whether
@@ -727,12 +799,25 @@ type probeFlowCellProbe struct {
 type probeFlowMatrixKey struct {
 	snapshot  persistence.ProtocolSnapshot
 	enabled   bool
+	autoProbe bool
 	billingOK bool
 	upstream  string
+	// protocols are the operator-selected protocols; evidence for anything else
+	// is not usable, exactly like PoolProtocolReady's json_each check.
+	protocols map[string]bool
+	// endpoints holds every currently allowed endpoint fingerprint (site config
+	// plus enabled apiEndpoints). A row bound to a removed endpoint is stale.
+	endpoints  map[string]bool
+	credential string
 	// accountBlocked covers account:<id> and token:<id> cooldowns, which stop
 	// every model of the key; channelCooldown is per model.
 	accountBlocked  bool
 	channelCooldown map[string]bool
+	// accountRecovery/channelRecovery record cooldowns that already expired. With
+	// autoProbe on they leave the key in upstream_recovery_pending until the paid
+	// recovery probe passes, so they must not be painted green.
+	accountRecovery bool
+	channelRecovery map[string]bool
 }
 
 // probeFlowCellState is the verdict for one matrix cell. Only `ready` is green;
@@ -743,9 +828,6 @@ type probeFlowCellState struct {
 	failureClass string
 	errorText    string
 }
-
-type probeFlowCooldown struct{ until string }
-type probeFlowModelCooldown struct{ model, until string }
 
 func (s *Server) probeFlowMatrix(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
@@ -862,7 +944,7 @@ func (s *Server) probeFlowMatrixView(ctx context.Context, env probeFlowEnv, site
 	if len(models) == 0 {
 		return view, nil
 	}
-	probes, err := probeFlowRows(ctx, s.Store.DB, `SELECT p.token_id,p.model,p.protocol,p.status,p.tested_at,p.valid_until,`+env.probeDue+`,p.error_code
+	probes, err := probeFlowRows(ctx, s.Store.DB, `SELECT p.token_id,p.model,p.protocol,p.status,p.tested_at,p.valid_until,`+env.probeDue+`,p.error_code,p.credential,p.endpoint
 		FROM model_pool_probes p JOIN account_tokens t ON t.id=p.token_id JOIN accounts a ON a.id=t.account_id WHERE 1=1`+siteClause, func(rows *sql.Rows) (struct {
 		token int64
 		model string
@@ -873,12 +955,18 @@ func (s *Server) probeFlowMatrixView(ctx context.Context, env probeFlowEnv, site
 			model string
 			probe probeFlowCellProbe
 		}
-		var protocol string
-		err := rows.Scan(&out.token, &out.model, &protocol, &out.probe.status, &out.probe.tested, &out.probe.valid, &out.probe.due, &out.probe.errorCode)
+		var evidence probeFlowCellEvidence
+		err := rows.Scan(&out.token, &out.model, &evidence.protocol, &out.probe.status, &out.probe.tested, &out.probe.valid, &out.probe.due, &evidence.errorCode, &evidence.credential, &evidence.endpoint)
+		out.probe.errorCode = evidence.errorCode
+		evidence.status = out.probe.status
+		evidence.valid = out.probe.valid
 		// Only a passed/retry row can carry usable evidence; a failed row keeps its
 		// own status and must never make the cell look current.
-		if out.probe.status == "passed" || out.probe.status == "retry" {
-			out.probe.protocols = []string{protocol}
+		switch out.probe.status {
+		case "passed", "retry":
+			out.probe.passed = []probeFlowCellEvidence{evidence}
+		case "failed":
+			out.probe.failed = []probeFlowCellEvidence{evidence}
 		}
 		return out, err
 	}, siteArgs...)
@@ -886,8 +974,16 @@ func (s *Server) probeFlowMatrixView(ctx context.Context, env probeFlowEnv, site
 		return view, err
 	}
 	if env.hasEvents {
+		// A site filter must reach the event table too: without it a single-site
+		// matrix scanned every event of every site on each poll.
+		eventFilter := ""
+		eventArgs := []any{}
+		if siteID > 0 {
+			eventFilter = " AND site_id=?"
+			eventArgs = []any{siteID}
+		}
 		latest, err := probeFlowRows(ctx, s.Store.DB, `SELECT token_id,model,failure_class,error_code FROM model_pool_probe_events
-			WHERE id IN (SELECT MAX(id) FROM model_pool_probe_events GROUP BY token_id,model)`, func(rows *sql.Rows) (struct {
+			WHERE 1=1`+eventFilter+` AND id IN (SELECT MAX(id) FROM model_pool_probe_events WHERE 1=1`+eventFilter+` GROUP BY token_id,model)`, func(rows *sql.Rows) (struct {
 			token int64
 			model string
 			class string
@@ -901,7 +997,7 @@ func (s *Server) probeFlowMatrixView(ctx context.Context, env probeFlowEnv, site
 			}
 			err := rows.Scan(&out.token, &out.model, &out.class, &out.code)
 			return out, err
-		})
+		}, append(eventArgs, eventArgs...)...)
 		if err != nil {
 			return view, err
 		}
@@ -930,7 +1026,8 @@ func (s *Server) probeFlowMatrixView(ctx context.Context, env probeFlowEnv, site
 			aggregated[key] = &copy
 			continue
 		}
-		current.protocols = append(current.protocols, item.probe.protocols...)
+		current.passed = append(current.passed, item.probe.passed...)
+		current.failed = append(current.failed, item.probe.failed...)
 		if item.probe.valid > current.valid {
 			current.valid, current.tested, current.status = item.probe.valid, item.probe.tested, item.probe.status
 		}
@@ -974,10 +1071,7 @@ func (s *Server) probeFlowMatrixView(ctx context.Context, env probeFlowEnv, site
 				}
 				cell.VerifiedAt = probeFlowStamp(probe.tested)
 				cell.DueAt = probeFlowStamp(probe.due)
-				state, err := s.probeFlowMatrixCell(ctx, token, keyStates[token], model, probe)
-				if err != nil {
-					return view, err
-				}
+				state := probeFlowMatrixCell(keyStates[token], model, probe, env.now.Unix())
 				cell.State = state.state
 				cell.LastError = state.lastError
 				cell.FailureClass = state.failureClass
@@ -1003,85 +1097,272 @@ func (s *Server) probeFlowMatrixView(ctx context.Context, env probeFlowEnv, site
 // cannot drift from what a request would really be allowed to do.
 func (s *Server) probeFlowMatrixKeys(ctx context.Context, env probeFlowEnv, tokens []int64) (map[int64]probeFlowMatrixKey, error) {
 	out := make(map[int64]probeFlowMatrixKey, len(tokens))
-	for _, token := range tokens {
-		key := probeFlowMatrixKey{channelCooldown: map[string]bool{}}
-		var err error
-		if key.snapshot, err = s.Store.ProtocolSnapshot(ctx, token); err != nil {
-			return nil, err
+	if len(tokens) == 0 {
+		return out, nil
+	}
+	// One query for every key-level gate: pool config, billing settings and the
+	// management snapshot UpstreamStatusReason reads. The old code issued four
+	// queries per key and then three more per matrix cell (PoolProtocolReady),
+	// which serialised thousands of statements on the single SQLite connection.
+	args := make([]any, len(tokens))
+	for i, token := range tokens {
+		args[i] = token
+	}
+	rows, err := probeFlowRows(ctx, s.Store.DB, `SELECT t.id,s.options,
+		COALESCE(c.config,''),COALESCE(g.settings,''),t.upstream_id,s.platform,
+		COALESCE(m.snapshot,''),COALESCE(m.settings,'{}')
+		FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id
+		LEFT JOIN model_pool_config c ON c.token_id=t.id
+		LEFT JOIN token_gateway_settings g ON g.token_id=t.id
+		LEFT JOIN account_management m ON m.account_id=a.id
+		WHERE t.id IN (`+probeFlowMarks(len(tokens))+`) ORDER BY t.id`, func(rows *sql.Rows) (struct {
+		token      int64
+		options    string
+		config     string
+		billing    string
+		upstreamID int64
+		platform   string
+		snapshot   string
+		settings   string
+	}, error) {
+		var item struct {
+			token      int64
+			options    string
+			config     string
+			billing    string
+			upstreamID int64
+			platform   string
+			snapshot   string
+			settings   string
 		}
-		// A key without a pool row is not scheduled at all, so it cannot be ready.
-		var config string
-		err = s.Store.DB.QueryRowContext(ctx, `SELECT config FROM model_pool_config WHERE token_id=?`, token).Scan(&config)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
+		err := rows.Scan(&item.token, &item.options, &item.config, &item.billing,
+			&item.upstreamID, &item.platform, &item.snapshot, &item.settings)
+		return item, err
+	}, args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range rows {
+		key := probeFlowMatrixKey{
+			protocols:       map[string]bool{},
+			endpoints:       map[string]bool{},
+			channelCooldown: map[string]bool{},
+			channelRecovery: map[string]bool{},
 		}
-		if config != "" {
+		if item.config != "" {
 			var cfg domain.ModelPoolConfig
-			if json.Unmarshal([]byte(config), &cfg) == nil {
+			if json.Unmarshal([]byte(item.config), &cfg) == nil {
 				key.enabled = cfg.Enabled
+				key.autoProbe = cfg.AutoProbe
+				for _, protocol := range cfg.Protocols {
+					key.protocols[protocol] = true
+				}
 			}
 		}
 		// A paid probe and a real request both require a verified balance mode;
 		// this is the same BillingReady verdict the model-pool overview shows.
-		var billing string
-		err = s.Store.DB.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, token).Scan(&billing)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if billing != "" {
+		if item.billing != "" {
 			var settings domain.TokenGatewaySettings
-			if json.Unmarshal([]byte(billing), &settings) == nil {
+			if json.Unmarshal([]byte(item.billing), &settings) == nil {
 				until, e := time.Parse(time.RFC3339, settings.ValidUntil)
 				key.billingOK = e == nil && env.now.Before(until) && settings.BillingMode == "balance"
 			}
 		}
-		// Bounded-age management facts: an expired snapshot, an exhausted balance
-		// or a subscription key makes the key unusable even with fresh local
-		// evidence. This is upstreamStatusReason, the same call the scheduler makes.
-		if key.upstream, err = s.Store.UpstreamStatusReason(ctx, token, env.now); err != nil {
-			return nil, err
+		// Bounded-age management facts, evaluated from the same row the scheduler's
+		// upstreamStatusReason reads (see probeFlowUpstreamReason).
+		key.upstream = probeFlowUpstreamReason(item.token, item.upstreamID, item.platform, item.snapshot, item.settings, env.now)
+		// The endpoint fingerprint is produced by an unexported hash helper, so one
+		// ProtocolSnapshot call per key remains. It is O(keys), never O(cells).
+		snapshot, e := s.Store.ProtocolSnapshot(ctx, item.token)
+		if e != nil {
+			return nil, e
 		}
-		if err = s.probeFlowMatrixCooldowns(ctx, env, token, &key); err != nil {
-			return nil, err
+		key.snapshot = snapshot
+		// The same snapshot carries the credential the probe rows must match.
+		key.credential = snapshot.Credential
+		key.endpoints[snapshot.Config] = true
+		var site domain.SiteOptions
+		if json.Unmarshal([]byte(item.options), &site) == nil {
+			for _, endpoint := range site.APIEndpoints {
+				if !endpoint.Enabled || strings.TrimSpace(endpoint.URL) == "" {
+					continue
+				}
+				// PoolProtocolReady also accepts evidence from any enabled sibling
+				// endpoint; reuse the persistence hash instead of recomputing it.
+				bound, e := s.Store.ProtocolSnapshotForBase(ctx, item.token, endpoint.URL)
+				if e != nil {
+					return nil, e
+				}
+				key.endpoints[bound.Endpoint] = true
+			}
 		}
-		out[token] = key
+		out[item.token] = key
+	}
+	if err = s.probeFlowMatrixCooldowns(ctx, env, tokens, out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-// probeFlowMatrixCooldowns collects the unexpired cooldowns that stop this key.
-// Account/token scopes stop every model; a channel scope only stops the model it
-// belongs to, exactly like recoveryScopes.
-func (s *Server) probeFlowMatrixCooldowns(ctx context.Context, env probeFlowEnv, token int64, key *probeFlowMatrixKey) error {
-	scopes, err := probeFlowRows(ctx, s.Store.DB, `SELECT until_at FROM gateway_cooldowns
-		WHERE scope='account:'||(SELECT account_id FROM account_tokens WHERE id=?) OR scope='token:'||?`, func(rows *sql.Rows) (probeFlowCooldown, error) {
-		var out probeFlowCooldown
-		err := rows.Scan(&out.until)
-		return out, err
-	}, token, token)
+// probeFlowMarks builds the "?,?,?" placeholder list for an IN clause.
+func probeFlowMarks(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", n), ",")
+}
+
+// probeFlowMatrixCooldowns collects cooldowns for the whole batch in two
+// queries. Account/token scopes stop every model; a channel scope only stops the
+// model it belongs to, exactly like recoveryScopes. Expired rows are kept too:
+// with autoProbe on they mean upstream_recovery_pending, not ready.
+func (s *Server) probeFlowMatrixCooldowns(ctx context.Context, env probeFlowEnv, tokens []int64, keys map[int64]probeFlowMatrixKey) error {
+	if len(tokens) == 0 {
+		return nil
+	}
+	args := make([]any, len(tokens))
+	for i, token := range tokens {
+		args[i] = token
+	}
+	marks := probeFlowMarks(len(tokens))
+	scopes, err := probeFlowRows(ctx, s.Store.DB, `SELECT t.id,g.until_at FROM account_tokens t
+		JOIN gateway_cooldowns g ON g.scope='account:'||t.account_id OR g.scope='token:'||t.id
+		WHERE t.id IN (`+marks+`)`, func(rows *sql.Rows) (struct {
+		token int64
+		until string
+	}, error) {
+		var item struct {
+			token int64
+			until string
+		}
+		err := rows.Scan(&item.token, &item.until)
+		return item, err
+	}, args...)
 	if err != nil {
 		return err
 	}
 	for _, item := range scopes {
+		key := keys[item.token]
 		if probeFlowCooldownActive(item.until, env.now) {
 			key.accountBlocked = true
+		} else {
+			key.accountRecovery = true
 		}
+		keys[item.token] = key
 	}
-	channels, err := probeFlowRows(ctx, s.Store.DB, `SELECT rc.upstream_model,g.until_at FROM gateway_cooldowns g
-		JOIN route_channels rc ON g.scope='channel:'||rc.id WHERE rc.token_id=?`, func(rows *sql.Rows) (probeFlowModelCooldown, error) {
-		var out probeFlowModelCooldown
-		err := rows.Scan(&out.model, &out.until)
-		return out, err
-	}, token)
+	channels, err := probeFlowRows(ctx, s.Store.DB, `SELECT rc.token_id,rc.upstream_model,g.until_at FROM gateway_cooldowns g
+		JOIN route_channels rc ON g.scope='channel:'||rc.id WHERE rc.token_id IN (`+marks+`)`, func(rows *sql.Rows) (struct {
+		token int64
+		model string
+		until string
+	}, error) {
+		var item struct {
+			token int64
+			model string
+			until string
+		}
+		err := rows.Scan(&item.token, &item.model, &item.until)
+		return item, err
+	}, args...)
 	if err != nil {
 		return err
 	}
 	for _, item := range channels {
+		key := keys[item.token]
 		if probeFlowCooldownActive(item.until, env.now) {
 			key.channelCooldown[item.model] = true
+		} else {
+			key.channelRecovery[item.model] = true
 		}
+		keys[item.token] = key
 	}
 	return nil
+}
+
+// probeFlowUpstreamReason mirrors persistence.UpstreamStatusReason. That helper
+// takes one key at a time, and calling it inside the cell loop was the N+1 the
+// matrix has to avoid; the batch loader already selected the same
+// account_management row, so the branches are evaluated here in the same order.
+// Keep them in sync: the scheduler must never see a different verdict.
+func probeFlowUpstreamReason(token, upstreamID int64, platform, raw, settings string, now time.Time) string {
+	if platform != "sub2api" {
+		return ""
+	}
+	if raw == "" {
+		if upstreamID > 0 {
+			return "upstream_status_unverified"
+		}
+		return ""
+	}
+	var snap domain.ManagementSnapshot
+	var cfg domain.ManagementSettings
+	if json.Unmarshal([]byte(raw), &snap) != nil || json.Unmarshal([]byte(settings), &cfg) != nil {
+		return "upstream_status_unverified"
+	}
+	// persistence.manualBillingWindow: a manually synced account has no refresh,
+	// so the snapshot stays authoritative for 30 days.
+	ttl := 30 * 24 * time.Hour
+	if cfg.AutoSync {
+		ttl = time.Duration(cfg.IntervalMinutes*2) * time.Minute
+		if ttl < 15*time.Minute {
+			ttl = 15 * time.Minute
+		}
+		if ttl > 24*time.Hour {
+			ttl = 24 * time.Hour
+		}
+	}
+	at, e := time.Parse(time.RFC3339Nano, snap.SyncedAt)
+	if e != nil || at.After(now.Add(time.Minute)) || !now.Before(at.Add(ttl)) {
+		return "upstream_status_expired"
+	}
+	if snap.Profile.Status != "active" {
+		return "upstream_account_unavailable"
+	}
+	if snap.Profile.Balance != nil && *snap.Profile.Balance <= 0 {
+		return "upstream_balance_exhausted"
+	}
+	for _, k := range snap.Keys {
+		if k.LocalTokenID != token {
+			continue
+		}
+		if upstreamID <= 0 || upstreamID != k.ID {
+			return "upstream_key_identity_unverified"
+		}
+		if k.Status != "active" {
+			return "upstream_key_unavailable"
+		}
+		if k.ExpiresAt != "" {
+			expiry, e := time.Parse(time.RFC3339, k.ExpiresAt)
+			if e != nil || !now.Before(expiry) {
+				return "upstream_key_expired"
+			}
+		}
+		if k.Quota != nil && *k.Quota > 0 && k.QuotaUsed != nil && *k.QuotaUsed >= *k.Quota {
+			return "upstream_quota_exhausted"
+		}
+		if k.GroupID != nil {
+			for _, g := range snap.Groups {
+				if g.ID == *k.GroupID {
+					if g.Status != "active" {
+						return "upstream_group_unavailable"
+					}
+					if g.SubscriptionType == "subscription" {
+						return "subscription_not_supported"
+					}
+					if g.SubscriptionType != "standard" {
+						return "billing_mode_unverified"
+					}
+					return ""
+				}
+			}
+			return "upstream_group_unavailable"
+		}
+		return "billing_mode_unverified"
+	}
+	if upstreamID > 0 {
+		return "upstream_key_missing"
+	}
+	return ""
 }
 
 // probeFlowCooldownActive fails closed: an unparsable timestamp blocks, so a
@@ -1091,63 +1372,102 @@ func probeFlowCooldownActive(until string, now time.Time) bool {
 	return err != nil || at.After(now)
 }
 
-// probeFlowMatrixCell decides one cell. `ready` is the only green state and it
-// requires current evidence on this credential/endpoint *and* every runtime gate
-// the gateway would apply; a cell that is disabled, rotated, unbilled, upstream
-// unavailable or cooling down is blocked instead of green.
-func (s *Server) probeFlowMatrixCell(ctx context.Context, token int64, key probeFlowMatrixKey, model string, probe *probeFlowCellProbe) (probeFlowCellState, error) {
-	// The pool switch is checked first: with the pool off nothing runs, and
-	// PoolProtocolReady would report the same row as "no evidence", which reads
-	// like a missing probe instead of a switch the operator turned off.
-	// A recorded failure is the most specific fact about the last attempt, so it
-	// is reported even when a switch would also explain the idle key.
-	failure := func() probeFlowCellState {
+// probeFlowMatrixCell decides one cell in memory. `ready` is the only green state
+// and it requires current evidence on this credential/endpoint *and* every
+// runtime gate the gateway would apply; a cell that is disabled, rotated,
+// unbilled, upstream unavailable, cooling down or waiting for a recovery probe
+// is blocked instead of green.
+func probeFlowMatrixCell(key probeFlowMatrixKey, model string, probe *probeFlowCellProbe, now int64) probeFlowCellState {
+	// PoolProtocolReady accepts only a row bound to the current credential, the
+	// currently allowed endpoints and a selected protocol. Re-checking those
+	// three facts here is what lets one batch query replace a query per cell.
+	current := func(evidence probeFlowCellEvidence) bool {
+		if evidence.credential != key.credential {
+			return false
+		}
+		if !key.protocols[evidence.protocol] {
+			return false
+		}
+		return evidence.endpoint == "" || key.endpoints[evidence.endpoint]
+	}
+	ready := func() bool {
+		for _, evidence := range probe.passed {
+			if evidence.valid > now && current(evidence) {
+				return true
+			}
+		}
+		return false
+	}
+	// A failure (or a retry) earned on an old credential, a removed endpoint or a
+	// protocol the operator no longer selected describes a target that no longer
+	// exists: it must read as "probe again", never as a current red failure.
+	currentFailure := func() (probeFlowCellEvidence, bool) {
+		for _, evidence := range probe.failed {
+			if current(evidence) {
+				return evidence, true
+			}
+		}
+		return probeFlowCellEvidence{}, false
+	}
+	currentRetry := func() (probeFlowCellEvidence, bool) {
+		for _, evidence := range probe.passed {
+			if evidence.status == "retry" && evidence.valid <= now && current(evidence) {
+				return evidence, true
+			}
+		}
+		return probeFlowCellEvidence{}, false
+	}
+	failure := func(state, code string) probeFlowCellState {
+		if code == "" {
+			code = probe.errorCode
+		}
 		class := probe.failure
 		if class == "" {
-			class = probeFlowClassOf(probe.errorCode)
+			class = probeFlowClassOf(code)
 		}
-		return probeFlowCellState{state: "blocked", lastError: probe.errorCode, failureClass: class, errorText: probeFlowErrorLabel(class, probe.errorCode)}
+		return probeFlowCellState{state: state, lastError: code, failureClass: class, errorText: probeFlowErrorLabel(class, code)}
 	}
 	// The pool switch is checked before the evidence: with the pool off nothing
 	// runs, and PoolProtocolReady would report the same row as "no evidence",
 	// which reads like a missing probe instead of a switch the operator turned off.
+	// A recorded current failure is the most specific fact about the last attempt,
+	// so it is reported even when a switch would also explain the idle key.
 	if !key.enabled {
-		if probe.status == "failed" {
-			return failure(), nil
+		if evidence, ok := currentFailure(); ok {
+			return failure("blocked", evidence.errorCode)
 		}
-		return probeFlowCellState{state: "blocked", lastError: "pool_disabled", errorText: probeFlowMatrixReason("pool_disabled")}, nil
+		return probeFlowCellState{state: "blocked", lastError: "pool_disabled", errorText: probeFlowMatrixReason("pool_disabled")}
 	}
-	evidence := false
-	// protocols only holds passed/retry rows, so a stale passed row is re-checked
-	// here instead of trusting the aggregated status: a later failed row could
-	// otherwise make the cell look failed while another protocol is still valid.
-	for _, protocol := range probe.protocols {
-		ready, err := s.Store.PoolProtocolReady(ctx, token, model, protocol, key.snapshot.Endpoint)
-		if err != nil {
-			return probeFlowCellState{}, err
+	if ready() {
+		switch {
+		// The upstream snapshot is judged before billing: a subscription key or an
+		// expired upstream key is the real reason, and checking billing first used
+		// to flatten both into billing_required.
+		case key.upstream != "":
+			return probeFlowCellState{state: "blocked", lastError: key.upstream, errorText: probeFlowMatrixReason(key.upstream)}
+		case !key.billingOK:
+			return probeFlowCellState{state: "blocked", lastError: "billing_required", errorText: probeFlowMatrixReason("billing_required")}
+		case key.accountBlocked || key.channelCooldown[model]:
+			return probeFlowCellState{state: "blocked", lastError: "upstream_cooldown", errorText: probeFlowMatrixReason("upstream_cooldown")}
+		case key.autoProbe && (key.accountRecovery || key.channelRecovery[model]):
+			// The cooldown expired but the paid recovery probe has not passed yet,
+			// so the gateway still refuses the key (upstream_recovery_pending).
+			return probeFlowCellState{state: "blocked", lastError: "upstream_recovery_pending", errorText: probeFlowMatrixReason("upstream_recovery_pending")}
 		}
-		if ready {
-			evidence = true
-			break
-		}
+		return probeFlowCellState{state: "ready"}
 	}
-	if !evidence {
-		if probe.status == "failed" {
-			return failure(), nil
-		}
-		// Expired, never probed, or earned on a credential/endpoint that no longer
-		// exists: not a failure, but it must be probed again.
-		return probeFlowCellState{state: "probe_required"}, nil
+	if evidence, ok := currentFailure(); ok {
+		return failure("blocked", evidence.errorCode)
 	}
-	switch {
-	case !key.billingOK:
-		return probeFlowCellState{state: "blocked", lastError: "billing_required", errorText: probeFlowMatrixReason("billing_required")}, nil
-	case key.upstream != "":
-		return probeFlowCellState{state: "blocked", lastError: key.upstream, errorText: probeFlowMatrixReason(key.upstream)}, nil
-	case key.accountBlocked || key.channelCooldown[model]:
-		return probeFlowCellState{state: "blocked", lastError: "upstream_cooldown", errorText: probeFlowMatrixReason("upstream_cooldown")}, nil
+	// A retry row is a transient failure (429/402/5xx/timeout) waiting for its
+	// backoff. It is not "never probed", so the page must be able to tell the two
+	// apart instead of painting both gray.
+	if evidence, ok := currentRetry(); ok {
+		return failure("probe_retry", evidence.errorCode)
 	}
-	return probeFlowCellState{state: "ready"}, nil
+	// Expired, never probed, or earned on a credential/endpoint that no longer
+	// exists: not a failure, but it must be probed again.
+	return probeFlowCellState{state: "probe_required"}
 }
 
 // probeFlowClassOf classifies an error code when the event table is absent and

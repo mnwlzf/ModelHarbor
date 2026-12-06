@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
 	"time"
 
@@ -260,3 +261,355 @@ func TestFirstLaneHonoursPerMinuteRate(t *testing.T) {
 	require.True(t, ok, "the first lane never resumed after the rate window")
 }
 
+// A reservation must never shorten the shared origin gate: writing its own ~30
+// second pacing slot over a 15-60 minute backoff reopened the site for every
+// account on it, including the ones the backoff was protecting.
+func TestReservePoolWorkNeverShortensSiteGate(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now))
+	origin := PoolOrigin("http://example.com")
+	require.NotEmpty(t, origin)
+	gateUntil := now.Add(time.Hour).Unix()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=excluded.next_at`, origin, gateUntil)
+	require.NoError(t, err)
+	// A manual window is the one band allowed to run while the gate is closed, so
+	// the reservation really does reach the gate upsert.
+	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET manual_until=? WHERE token_id=?`, now.Add(30*time.Minute).Unix(), token)
+	require.NoError(t, err)
+	firstBilling(t, s, token, now)
+
+	_, ok, err := s.ReservePoolWork(ctx, token, origin, now)
+	require.NoError(t, err)
+	require.True(t, ok, "fixture granted no reservation, so the gate was never written")
+
+	var gate int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT next_at FROM model_pool_gates WHERE origin=?`, origin).Scan(&gate))
+	require.EqualValues(t, gateUntil, gate, "a reservation shortened the site gate back to the probe cadence")
+}
+
+// A worker whose lease was taken over may still park its account and raise the
+// origin gate (both are MAX/scoped and safe), but it must never rewrite the key's
+// config: that is the live visit's state, and the old visit's delay would pause a
+// key that has already moved on.
+func TestStaleWorkerDoesNotRewritePoolConfig(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now))
+	w := poolJob(t, s, token)
+	w.Origin = PoolOrigin("http://example.com")
+	manual := now.Add(30 * time.Minute).Unix()
+	_, err := s.DB.ExecContext(ctx, `UPDATE model_pool_config SET manual_until=?,last_error='live',backoff_until=? WHERE token_id=?`, manual, now.Add(20*time.Minute).Unix(), token)
+	require.NoError(t, err)
+	var refreshBefore int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT next_refresh FROM model_pool_config WHERE token_id=?`, token).Scan(&refreshBefore))
+	// A newer visit took the lease: poolCurrent now reports a conflict.
+	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET lease_visit=lease_visit+1 WHERE token_id=?`, token)
+	require.NoError(t, err)
+
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, w, "upstream_timeout", 504, now))
+
+	var lastError string
+	var backoff, manualAfter, nextRefresh int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT last_error,backoff_until,manual_until,next_refresh FROM model_pool_config WHERE token_id=?`, token).Scan(&lastError, &backoff, &manualAfter, &nextRefresh))
+	require.Equal(t, "live", lastError, "a stale worker rewrote the live visit's last_error")
+	require.EqualValues(t, now.Add(20*time.Minute).Unix(), backoff, "a stale worker pushed the key's pause")
+	require.EqualValues(t, manual, manualAfter, "a stale worker cleared the manual window")
+	require.EqualValues(t, refreshBefore, nextRefresh, "a stale worker pushed the catalog refresh")
+
+	// The account-scoped safety response is keyed by account, not by the visit.
+	var account int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, token).Scan(&account))
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, w, "upstream_auth_rejected", 401, now))
+	require.True(t, accountBackedOff(t, s, account, now), "a stale 401 was dropped instead of parking the account")
+}
+
+// A 403 is "this key may not use this model", not a site outage: it must not close
+// the shared origin gate and must not clear the operator's manual window.
+func TestForbiddenModelDoesNotCloseSiteGateOrManualWindow(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now))
+	origin := PoolOrigin("http://example.com")
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,0) ON CONFLICT(origin) DO UPDATE SET next_at=0`, origin)
+	require.NoError(t, err)
+	manual := now.Add(30 * time.Minute).Unix()
+	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET manual_until=? WHERE token_id=?`, manual, token)
+	require.NoError(t, err)
+
+	w := poolJob(t, s, token)
+	w.Origin, w.Model, w.Protocol = origin, "m", "chat"
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, w, "upstream_auth_rejected", 403, now))
+
+	var gate, manualAfter int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT next_at FROM model_pool_gates WHERE origin=?`, origin).Scan(&gate))
+	require.EqualValues(t, 0, gate, "a 403 closed the site gate for every sibling account")
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT manual_until FROM model_pool_config WHERE token_id=?`, token).Scan(&manualAfter))
+	require.EqualValues(t, manual, manualAfter, "a 403 cleared the manual priority window")
+	var account int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, token).Scan(&account))
+	require.False(t, accountBackedOff(t, s, account, now), "a 403 parked the whole account")
+}
+
+// The same model-level verdict on the first-check lane must not close the shared
+// first gate: one unusable model queued every other key's first check behind it.
+func TestFirstLaneModelRejectionDoesNotCloseFirstGate(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	catalog := firstReserve(t, s, token, now)
+	require.NoError(t, s.CommitPoolCatalog(ctx, catalog, []string{"m"}, now))
+	probe := firstReserve(t, s, token, now.Add(time.Second))
+	require.Equal(t, "m", probe.Model)
+	_, err := s.DB.ExecContext(ctx, `UPDATE model_pool_first_gates SET next_at=0 WHERE origin=?`, probe.Origin)
+	require.NoError(t, err)
+
+	for _, status := range []int{400, 404, 422} {
+		require.NoError(t, s.PoolWorkFailedStatus(ctx, probe, "upstream_request_rejected", status, now.Add(2*time.Second)))
+		var gate int64
+		require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT next_at FROM model_pool_first_gates WHERE origin=?`, probe.Origin).Scan(&gate))
+		require.EqualValues(t, 0, gate, "a %d first-check rejection closed the shared first gate", status)
+	}
+}
+
+// The first lane must honour the key's own catalog-failure pause; ignoring it
+// re-read a catalog the site had just refused.
+func TestFirstLaneHonoursKeyBackoff(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	_, err := s.DB.ExecContext(ctx, `UPDATE model_pool_config SET backoff_until=? WHERE token_id=?`, now.Add(30*time.Minute).Unix(), token)
+	require.NoError(t, err)
+
+	_, ok, err := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now)
+	require.NoError(t, err)
+	require.False(t, ok, "the first lane ignored the key's catalog-failure pause")
+}
+
+// The first lane shares the key's daily probe budget with the maintenance lane: it
+// must count every paid visit kind, not only its own.
+func TestFirstLaneCountsEveryPaidVisitKind(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	cfg := poolSetup(t, s, token, "chat")
+	cfg.ProbeDailyLimit = domain.MinProbeDailySafetyLimit // one model: valve == cap
+	require.NoError(t, s.SetPoolConfig(ctx, token, cfg))
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	catalog := firstReserve(t, s, token, now)
+	require.NoError(t, s.CommitPoolCatalog(ctx, catalog, []string{"m"}, now))
+	// A day's worth of paid probes the maintenance lane already spent, all in kinds
+	// the first lane used to ignore. Another origin keeps the hourly cap out of it.
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'https://elsewhere.example',?,'manual',?)`, token, now.Unix(), cfg.ProbeDailyLimit)
+	require.NoError(t, err)
+
+	_, ok, err := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now.Add(time.Second))
+	require.NoError(t, err)
+	require.False(t, ok, "the first lane spent a daily budget the maintenance lane already used")
+}
+
+// The daily valve, not the raw cap: the maintenance lane lifts it to three probes
+// per enabled model, and the one-time check must not be the only lane held to the
+// raw number. The visit kind here is one both lanes always counted, so this case
+// isolates the limit from the kind coverage above.
+func TestFirstLaneUsesProbeSafetyLimit(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	names := make([]string, 17)
+	for i := range names {
+		names[i] = fmt.Sprintf("m%d", i)
+	}
+	cfg := poolSetup(t, s, token, "chat")
+	cfg.ProbeDailyLimit = domain.MinProbeDailySafetyLimit // 17 models: valve == 51
+	require.NoError(t, s.SetPoolConfig(ctx, token, cfg))
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	catalog := firstReserve(t, s, token, now)
+	require.NoError(t, s.CommitPoolCatalog(ctx, catalog, names, now))
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'https://elsewhere.example',?,'probe',49)`, token, now.Unix())
+	require.NoError(t, err)
+
+	_, ok, err := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now.Add(time.Second))
+	require.NoError(t, err)
+	require.True(t, ok, "the first lane was held to the raw cap instead of the safety valve")
+}
+
+// The origin's hourly budget counts the retained read table too; a lane that only
+// reads its own visit rows can spend an hour the site already used.
+func TestFirstLaneCountsRetainedOriginReads(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO model_pool_origin_reads(origin,at,request_count) VALUES('https://first.example',?,30)`, now.Unix())
+	require.NoError(t, err)
+
+	_, ok, err := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now)
+	require.NoError(t, err)
+	require.False(t, ok, "the first lane ignored the origin's retained read count")
+}
+
+// A rejected credential never read a model, so the first lane must give the site's
+// hourly read back exactly as the maintenance lane does.
+func TestFirstLaneRefundsOriginReadOnAccountFailure(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	catalog := firstReserve(t, s, token, now)
+	var reads int
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_origin_reads WHERE origin='https://first.example'`).Scan(&reads))
+	require.EqualValues(t, 1, reads)
+
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, catalog, "upstream_auth_rejected", 401, now))
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_origin_reads WHERE origin='https://first.example'`).Scan(&reads))
+	require.EqualValues(t, 0, reads, "the rejected first check kept spending the site's hourly read budget")
+}
+
+// A stale first-check worker must not rewrite the shared queue row: its next_at and
+// attempt count belong to the worker that took the lease over. The account-scoped
+// safety response still applies, because it is keyed by account, not by the visit.
+func TestStaleFirstWorkerDoesNotRewriteQueue(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	catalog := firstReserve(t, s, token, now)
+	_, err := s.DB.ExecContext(ctx, `UPDATE model_pool_config SET lease_visit=lease_visit+1 WHERE token_id=?`, token)
+	require.NoError(t, err)
+	var nextBefore int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT next_at FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&nextBefore))
+
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, catalog, "catalog_unavailable", 503, now))
+
+	var next int64
+	var status string
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT next_at,status FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&next, &status))
+	require.EqualValues(t, nextBefore, next, "a stale first check pushed the queue's next attempt")
+	require.Equal(t, "pending", status)
+
+	var account int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, token).Scan(&account))
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, catalog, "upstream_auth_rejected", 401, now))
+	require.True(t, accountBackedOff(t, s, account, now), "a stale 401 was dropped instead of parking the account")
+}
+
+// A key that selects one protocol must not make its models "blocked": the leftover
+// probe row of an unchecked protocol used to outrank "pending" for every key.
+func TestOverviewUncheckedProtocolDoesNotBlockModel(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	cfg := poolSetup(t, s, token, "chat", "messages")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now))
+	cfg.Protocols = []string{"chat"}
+	require.NoError(t, s.SetPoolConfig(ctx, token, cfg))
+
+	overview, err := s.ModelPoolOverview(ctx, 1, 20, "m")
+	require.NoError(t, err)
+	require.Len(t, overview.Models, 1)
+	require.Equal(t, "pending", overview.Models[0].State, "an unchecked protocol marked the model blocked")
+	states := map[string]string{}
+	for _, src := range overview.Models[0].Sources {
+		for _, p := range src.Protocols {
+			states[p.Protocol] = p.RouteState
+		}
+	}
+	require.Equal(t, "protocol_disabled", states["messages"], "the unchecked protocol vanished from the detail")
+	require.Equal(t, "probe_required", states["chat"])
+}
+
+// A probe that failed against an endpoint the site no longer exposes describes a
+// target that no longer exists: the key page must say "needs a probe", not "failed".
+func TestPoolStatusReportsRemovedEndpointAsProbeRequired(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now))
+	var sealed string
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT credential FROM account_tokens WHERE id=?`, token).Scan(&sealed))
+	_, err := s.DB.ExecContext(ctx, `UPDATE model_pool_probes SET status='failed',tested_at=?,error_code='upstream_request_rejected',credential=?,endpoint='stale-endpoint-hash' WHERE token_id=? AND model='m' AND protocol='chat'`, now.Unix(), sealed, token)
+	require.NoError(t, err)
+
+	status, err := s.PoolStatus(ctx, token)
+	require.NoError(t, err)
+	require.NotEmpty(t, status.Probes)
+	require.Equal(t, "probe_required", status.Probes[0].RouteState, "a failed probe on a removed endpoint still read as probe_failed")
+}
+
+// A rotated credential must start its own capability cooldown: inheriting the
+// replaced key's fail_count parked a brand-new key at the multi-day cadence.
+func TestRotatedCredentialStartsNewEvidenceCooldown(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now))
+	snap := mustSnapshot(t, s, token)
+	for i := 0; i < 3; i++ {
+		require.NoError(t, s.SaveProtocolEvidence(ctx, token, "m", "chat", "chat", "tools", "failed", "upstream_request_rejected", "probe", snap, now.Add(time.Duration(i)*time.Second), time.Hour))
+	}
+	var fails int
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT fail_count FROM protocol_evidence WHERE token_id=? AND model='m' AND feature='tools'`, token).Scan(&fails))
+	require.EqualValues(t, 3, fails, "consecutive failures were not counted")
+
+	// The credential rotates, the configuration does not.
+	_, err := s.DB.ExecContext(ctx, `UPDATE account_tokens SET credential='rotated-sealed' WHERE id=?`, token)
+	require.NoError(t, err)
+	rotated := mustSnapshot(t, s, token)
+	require.NotEqual(t, snap.Credential, rotated.Credential)
+	require.Equal(t, snap.Config, rotated.Config)
+
+	require.NoError(t, s.SaveProtocolEvidence(ctx, token, "m", "chat", "chat", "tools", "failed", "upstream_request_rejected", "probe", rotated, now.Add(10*time.Second), time.Hour))
+	var credential string
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT credential,fail_count FROM protocol_evidence WHERE token_id=? AND model='m' AND feature='tools'`, token).Scan(&credential, &fails))
+	require.Equal(t, rotated.Credential, credential, "the new credential's failure stayed attributed to the old one")
+	require.EqualValues(t, 1, fails, "the new credential inherited the old key's failure count")
+}
+
+// The probe row's own failure counter is per credential too: a rotated key must not
+// inherit the parked retry cadence of the key it replaced.
+func TestRotatedCredentialStartsNewProbeCooldown(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, token, "chat")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, token), []string{"m"}, now))
+	var sealed string
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT credential FROM account_tokens WHERE id=?`, token).Scan(&sealed))
+	_, err := s.DB.ExecContext(ctx, `UPDATE model_pool_probes SET credential=?,fail_count=?,tested_at=?,next_at=0 WHERE token_id=? AND model='m' AND protocol='chat'`, sealed, probeFailureLimit, now.Unix(), token)
+	require.NoError(t, err)
+	_, err = s.DB.ExecContext(ctx, `UPDATE account_tokens SET credential='rotated-sealed' WHERE id=?`, token)
+	require.NoError(t, err)
+
+	w := poolJob(t, s, token)
+	w.Model, w.Protocol = "m", "chat"
+	require.NoError(t, s.CommitPoolProbe(ctx, w, "failed", "upstream_request_rejected", domain.Usage{}, now))
+
+	var fails int
+	var next int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT fail_count,next_at FROM model_pool_probes WHERE token_id=? AND model='m' AND protocol='chat'`, token).Scan(&fails, &next))
+	require.EqualValues(t, 1, fails, "the new credential inherited the old key's failure count")
+	require.EqualValues(t, now.Add(probeRetryBase).Unix(), next, "the new credential inherited the parked retry cadence")
+}

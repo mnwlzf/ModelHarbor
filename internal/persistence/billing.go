@@ -629,6 +629,13 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 		if err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(MIN(next_at),0) FROM billing_tasks t WHERE account_id=? AND (active_until>? OR head_id>0 OR EXISTS(SELECT 1 FROM billing_pending p WHERE p.account_id=t.account_id AND p.model=t.model AND p.day=t.day AND p.status='pending'))`, v.AccountID, time.Now().Unix()).Scan(&next); err != nil {
 			return nil, err
 		}
+		now := time.Now().Unix()
+		// A paused gate is the current cause and always wins. A gate that is not
+		// paused only explains a stop while its cooldown is still running: errors
+		// such as upstream_rate_limited and upstream_response_too_large only cool
+		// down, so dropping every unpaused error here made them invisible, while a
+		// finished cooldown's residue must not win over a paused reason either.
+		pausedReason, cooldownReason := "", ""
 		for _, scope := range []string{"origin:" + origins[i], fmt.Sprintf("account:%d", v.AccountID)} {
 			var n, c int64
 			var p int
@@ -639,16 +646,21 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 			}
 			next = max(next, n, c)
 			cooldown = max(cooldown, c)
+			if code == "" {
+				continue
+			}
 			if p > 0 {
 				v.Paused = 1
-				// Only a paused gate explains why synchronization stopped. An
-				// unpaused gate still carrying last_error is the residue of an
-				// earlier failure; letting it win hid the site-level pause reason
-				// behind a stale account-level one.
-				if code != "" {
-					v.LastError = code
-				}
+				// The account scope is read last and is the more specific cause.
+				pausedReason = code
+			} else if c > now || n > now {
+				cooldownReason = code
 			}
+		}
+		if pausedReason != "" {
+			v.LastError = pausedReason
+		} else {
+			v.LastError = cooldownReason
 		}
 		if next > 0 {
 			v.NextAllowedAt = time.Unix(next, 0).UTC().Format(time.RFC3339)

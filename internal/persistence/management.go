@@ -132,9 +132,9 @@ func (s *Store) SetManagementSettings(ctx context.Context, id int64, settings do
 		return err
 	}
 	defer tx.Rollback()
-	// The previous value decides whether the sync policy actually changed. Only a
-	// toggle needs the billing windows rewritten; saving notes or the interval
-	// alone must not extend a confirmation the operator never re-verified.
+	// The previous value decides whether the sync policy actually changed. A policy
+	// edit needs the billing windows rewritten; saving notes alone must not extend a
+	// confirmation the operator never re-verified.
 	previous := domain.ManagementSettings{IntervalMinutes: 30}
 	var previousRaw string
 	switch err = tx.QueryRowContext(ctx, `SELECT settings FROM account_management WHERE account_id=?`, id).Scan(&previousRaw); {
@@ -149,10 +149,13 @@ func (s *Store) SetManagementSettings(ctx context.Context, id int64, settings do
 	if _, err = tx.ExecContext(ctx, `INSERT INTO account_management(account_id,settings) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`, id, string(raw)); err != nil {
 		return err
 	}
-	if previous.AutoSync != settings.AutoSync {
-		// The window a sync-derived confirmation may live follows the sync policy.
-		// Rewriting it in the same transaction keeps "auto sync off" from expiring
-		// every key an hour after the switch.
+	// The window a sync-derived confirmation may live follows the sync policy, and
+	// the cadence is part of that policy: a two-hour interval with a one-hour window
+	// (or a seven-day interval with a fourteen-day one) is the same regression as a
+	// stale autoSync toggle. Rewriting both in the same transaction keeps "auto sync
+	// off" from expiring every key an hour after the switch and keeps a changed
+	// interval from leaving the old window behind.
+	if previous.AutoSync != settings.AutoSync || previous.IntervalMinutes != settings.IntervalMinutes {
 		if err = rescheduleAccountBillingWindows(ctx, tx, id, settings.IntervalMinutes, settings.AutoSync, time.Now()); err != nil {
 			return err
 		}
