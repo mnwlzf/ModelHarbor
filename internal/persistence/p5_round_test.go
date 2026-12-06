@@ -290,10 +290,11 @@ func TestReservePoolWorkNeverShortensSiteGate(t *testing.T) {
 	require.EqualValues(t, gateUntil, gate, "a reservation shortened the site gate back to the probe cadence")
 }
 
-// A worker whose lease was taken over may still park its account and raise the
-// origin gate (both are MAX/scoped and safe), but it must never rewrite the key's
-// config: that is the live visit's state, and the old visit's delay would pause a
-// key that has already moved on.
+// A worker whose lease was taken over may not rewrite the key's config: that is
+// the live visit's state, and the old visit's delay would pause a key that has
+// already moved on. The account backoff is fenced the same way: the lease only
+// moves on when the key was reset or the site repaired, and both paths clear that
+// table on purpose, so a late 401 must not re-park the fresh credential.
 func TestStaleWorkerDoesNotRewritePoolConfig(t *testing.T) {
 	s, _, _, token, _ := modelStore(t)
 	ctx := context.Background()
@@ -321,11 +322,17 @@ func TestStaleWorkerDoesNotRewritePoolConfig(t *testing.T) {
 	require.EqualValues(t, manual, manualAfter, "a stale worker cleared the manual window")
 	require.EqualValues(t, refreshBefore, nextRefresh, "a stale worker pushed the catalog refresh")
 
-	// The account-scoped safety response is keyed by account, not by the visit.
+	// The account-scoped response is fenced by the same lease: a late 401 belongs
+	// to a credential the reset already replaced.
 	var account int64
 	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, token).Scan(&account))
 	require.NoError(t, s.PoolWorkFailedStatus(ctx, w, "upstream_auth_rejected", 401, now))
-	require.True(t, accountBackedOff(t, s, account, now), "a stale 401 was dropped instead of parking the account")
+	require.False(t, accountBackedOff(t, s, account, now), "a stale 401 re-parked the account the reset had just cleared")
+	// The shared origin gate is fenced too: UpdateSiteConfiguration cleared it when
+	// it repaired the address, and a late worker must not close it again.
+	var gates int
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_gates WHERE next_at>?`, now.Add(time.Minute).Unix()).Scan(&gates))
+	require.EqualValues(t, 0, gates, "a stale worker re-closed the shared origin gate")
 }
 
 // A 403 is "this key may not use this model", not a site outage: it must not close
@@ -486,7 +493,9 @@ func TestFirstLaneRefundsOriginReadOnAccountFailure(t *testing.T) {
 
 // A stale first-check worker must not rewrite the shared queue row: its next_at and
 // attempt count belong to the worker that took the lease over. The account-scoped
-// safety response still applies, because it is keyed by account, not by the visit.
+// response is fenced the same way: the lease only moves on when the key was reset or
+// rotated, and re-parking the account would freeze the fresh credential on the old
+// one's rejection.
 func TestStaleFirstWorkerDoesNotRewriteQueue(t *testing.T) {
 	s, _, _, token, _ := modelStore(t)
 	ctx := context.Background()
@@ -511,7 +520,12 @@ func TestStaleFirstWorkerDoesNotRewriteQueue(t *testing.T) {
 	var account int64
 	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, token).Scan(&account))
 	require.NoError(t, s.PoolWorkFailedStatus(ctx, catalog, "upstream_auth_rejected", 401, now))
-	require.True(t, accountBackedOff(t, s, account, now), "a stale 401 was dropped instead of parking the account")
+	require.False(t, accountBackedOff(t, s, account, now), "a stale 401 re-parked an account that had already been reset")
+	// The lease must be released even though the visit is stale, otherwise every
+	// other new key on the same origin waits out the five-minute lease.
+	var lease int64
+	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT lease_until FROM model_pool_first_gates WHERE origin='https://first.example'`).Scan(&lease))
+	require.EqualValues(t, 0, lease, "a stale first check left the origin lease in place")
 }
 
 // A key that selects one protocol must not make its models "blocked": the leftover

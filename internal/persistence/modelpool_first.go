@@ -317,8 +317,10 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	defer tx.Rollback()
 	stale := false
 	if err = poolCurrent(ctx, tx, w); errors.Is(err, ErrRouteConflict) || errors.Is(err, sql.ErrNoRows) {
-		// The lease moved on. The account-level safety response is keyed by account,
-		// not by this visit, so it is still safe (and necessary) to apply.
+		// The lease moved on. Every shared write below is fenced on this flag: the
+		// queue row, the config row, the account backoff and the origin gate all
+		// belong to the visit that owns the lease now, and only that visit may
+		// describe the current credential/endpoint.
 		stale = true
 	} else if err != nil {
 		return err
@@ -396,20 +398,25 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	// A rejected credential, an exhausted balance or a rate limit belongs to this
 	// account. Writing the site-wide first gate for it blocked every other account
 	// on the origin, so the account is parked alone instead.
+	//
+	// A stale visit must not park it at all: the lease only moves on when the key
+	// was reset or rotated or the site was repaired, and those paths clear the
+	// account backoff on purpose. Replaying the old verdict froze the new
+	// credential on the previous key's rejection for the whole floor delay.
 	if class == FailureAccount {
-		var account int64
-		if err = tx.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, w.TokenID).Scan(&account); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if account != 0 {
-			if err = backOffAccount(ctx, tx, account, code, now.Add(delay)); err != nil {
+		if !stale {
+			var account int64
+			if err = tx.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, w.TokenID).Scan(&account); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-		}
-		// A rejected credential never read a model, so the site's hourly read is
-		// given back here exactly as the maintenance lane does; otherwise this key
-		// keeps spending an origin budget it did not use.
-		if !stale {
+			if account != 0 {
+				if err = backOffAccount(ctx, tx, account, code, now.Add(delay)); err != nil {
+					return err
+				}
+			}
+			// A rejected credential never read a model, so the site's hourly read is
+			// given back here exactly as the maintenance lane does; otherwise this key
+			// keeps spending an origin budget it did not use.
 			if err = refundOriginRead(ctx, tx, w); err != nil {
 				return err
 			}

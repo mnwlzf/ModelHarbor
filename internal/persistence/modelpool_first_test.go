@@ -355,3 +355,25 @@ func TestFirstLaneMissingQueueRowStillReleasesOriginLease(t *testing.T) {
 	require.NoError(t, s.DB.QueryRow(`SELECT lease_until FROM model_pool_first_gates WHERE origin='https://first.example'`).Scan(&lease))
 	require.EqualValues(t, 0, lease, "the origin lease stayed in place after the queue row vanished")
 }
+
+// A late first-check worker must not re-freeze a key an operator just repaired:
+// ResetTokenProbes deletes the queue row and clears the account backoff, so the
+// old 401 may neither park the account nor keep the origin lease.
+func TestLateFirstWorkerDoesNotRepolluteResetKey(t *testing.T) {
+	s, _, account, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	firstLaneSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	job := firstReserve(t, s, token, now)
+
+	_, err := s.ResetTokenProbes(ctx, token, now.Add(time.Second))
+	require.NoError(t, err)
+
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, job, "upstream_auth_rejected", 401, now.Add(2*time.Second)))
+	require.False(t, accountBackedOff(t, s, account, now.Add(2*time.Second)), "a late 401 re-parked the account the reset had just cleared")
+	var lease int64
+	require.NoError(t, s.DB.QueryRow(`SELECT lease_until FROM model_pool_first_gates WHERE origin='https://first.example'`).Scan(&lease))
+	require.EqualValues(t, 0, lease, "a late first check left the origin lease in place")
+}

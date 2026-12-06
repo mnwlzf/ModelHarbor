@@ -1635,11 +1635,12 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 	stale := false
 	if err = poolCurrent(ctx, tx, w); errors.Is(err, ErrRouteConflict) || errors.Is(err, sql.ErrNoRows) {
 		// A concurrent visit took the lease while this one was failing (the caller
-		// releases it before recording the failure). Dropping the whole response
-		// here silently lost the backoff, and the next tick retried the provider at
-		// full speed. The safety response is keyed by account and origin, not by the
-		// visit, so it still applies; the version-guarded config writes below are
-		// skipped because they belong to the visit that is gone.
+		// releases it before recording the failure). The version-guarded config
+		// writes below belong to the visit that is gone, and so does the shared
+		// account/origin response: a lease only moves on when this key was reset,
+		// rotated or the site was repaired, and replaying the old verdict would
+		// re-park the freshly fixed source for another 15-60 minutes. The stale
+		// visit therefore only commits an empty transaction.
 		stale = true
 	} else if err != nil {
 		return err
@@ -1678,7 +1679,16 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 	// account's problem, not the site's: park the account alone, give the shared
 	// read budget back (the request never read a model), and leave every sibling
 	// account on the same origin schedulable.
+	//
+	// A stale visit must not do any of it. The lease moved on, which in practice
+	// means ResetTokenProbes, UpdateSiteConfiguration or a credential rotation
+	// just cleared this account's backoff and the origin gate; replaying the old
+	// verdict froze the repaired source for another 15-60 minutes and parked the
+	// brand-new credential on the previous key's rejection.
 	if ClassifyProbeFailure(httpStatus, code) == FailureAccount && !catalogFailure(code) {
+		if stale {
+			return tx.Commit()
+		}
 		var account int64
 		if err = tx.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, w.TokenID).Scan(&account); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -1687,9 +1697,6 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 			if err = backOffAccount(ctx, tx, account, code, now.Add(delay)); err != nil {
 				return err
 			}
-		}
-		if stale {
-			return tx.Commit()
 		}
 		if err = refundOriginRead(ctx, tx, w); err != nil {
 			return err
@@ -1709,9 +1716,12 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?),manual_until=0 WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
 			return err
 		}
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=MAX(next_at,excluded.next_at)`, w.Origin, now.Add(delay).Unix()); err != nil {
-		return err
+		// The origin gate is shared with every sibling account, so a late worker
+		// whose lease was taken over (a repaired site, a rotated key) must not
+		// close it again after UpdateSiteConfiguration cleared it.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=MAX(next_at,excluded.next_at)`, w.Origin, now.Add(delay).Unix()); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
