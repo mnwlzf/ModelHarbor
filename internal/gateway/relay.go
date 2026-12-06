@@ -35,6 +35,13 @@ type RelayResult struct {
 	UpstreamID       string
 	UpstreamClientID string
 	Usage            domain.Usage
+	// NoCost is the relay's own proof that the upstream explicitly produced
+	// nothing billable: it rejected the request before generating, or it blocked
+	// the prompt at content level. It is deliberately a separate fact from
+	// Committed (which only says the downstream response was already written):
+	// a streaming block is discovered after the 200 + SSE headers went out, so
+	// "not committed" can no longer stand in for "nothing was generated".
+	NoCost bool
 }
 
 // idleBody aborts a stalled read at the request deadline instead of a fixed 60s
@@ -268,6 +275,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		// keeps the cost at zero and leaves the channel in rotation.
 		result.Status = "rejected"
 		result.Code = "content_blocked"
+		result.NoCost = true
 		result.DiagnosticCode = geminiPromptBlockDiagnostic(object)
 		return result
 	}
@@ -456,6 +464,24 @@ func conversionErrorCode(err error) string {
 // uses the framing ceiling declared in sse.go.
 var streamByteBudget = int64(streamMaxBytes)
 
+// streamErrorEvent renders the in-band error event each protocol already uses
+// once a stream can no longer be completed. Every terminal condition shares this
+// renderer: a second, ad-hoc shape would be unparseable by clients that only
+// understand the documented one.
+func streamErrorEvent(protocol, code, message string) string {
+	raw, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": message}})
+	wire := "data: " + string(raw) + "\n\n"
+	if protocol == "messages" {
+		body, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": message}})
+		return "event: error\ndata: " + string(body) + "\n\n"
+	}
+	if protocol == "responses" {
+		body, _ := json.Marshal(map[string]any{"type": "error", "code": code, "message": message})
+		return "event: error\ndata: " + string(body) + "\n\n"
+	}
+	return wire
+}
+
 func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Response, result RelayResult, protocol, publicModel string, start time.Time) RelayResult {
 	result.Status = "stream_interrupted"
 	result.Code = "upstream_stream_incomplete"
@@ -478,6 +504,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	limitedReader := &io.LimitedReader{R: response.Body, N: streamByteBudget + 1}
 	scanner := newSSEScanner(limitedReader)
 	terminal, streamError, recognized := false, false, false
+	contentBlocked := false
 	frames := 0
 	postTerminal := 0
 	limited := false
@@ -547,6 +574,22 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			_ = json.Unmarshal(obj["type"], &typ)
 			if eventType != "" && typ == "" {
 				typ = eventType
+			}
+			// A prompt-level block is the provider's content decision, not a broken
+			// channel: the frame carries promptFeedback.blockReason and no candidate
+			// at all. It used to be an "unrecognized" frame, so the stream ended as
+			// upstream_stream_incomplete and the caller got 502 + a 15s channel
+			// cooldown + an unreleased reservation for a request the provider had
+			// answered correctly. `recognized` guards the odd case of a block frame
+			// after real content: that is not a zero-output block, so it keeps the
+			// existing incomplete-stream handling.
+			if protocol == "gemini" && !recognized && geminiPromptBlocked(obj) {
+				contentBlocked = true
+				terminal = true
+				// Zero cost is proven here, before the wire write, because it is a
+				// fact about the upstream and not about the downstream write.
+				result.NoCost = true
+				result.DiagnosticCode = geminiPromptBlockDiagnostic(obj)
 			}
 			if protocol == "chat" && obj["choices"] != nil {
 				recognized = true
@@ -674,6 +717,12 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 				streamError = true
 				break
 			}
+			if contentBlocked {
+				// A prompt-level block ends the stream: nothing but (at most) usage
+				// can follow it, and continuing would delay the in-band error while
+				// appending frames after it.
+				break
+			}
 			if terminal {
 				if protocol != "gemini" {
 					break
@@ -712,6 +761,22 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			streamError = true
 		}
 	}
+	if contentBlocked && !streamError && scanErr == nil && !limited && ctx.Err() == nil {
+		// The HTTP status line (200) and the provider's own frame are already on
+		// the wire, so a 400 is impossible: the block can only be reported in-band,
+		// with the readable Chinese message the non-streaming path already uses.
+		// Status "rejected" keeps the attempt out of the failure/cooldown
+		// classification (it is a content decision on a healthy channel) and
+		// NoCost releases the reservation without charging for output that never
+		// existed.
+		result.Status = "rejected"
+		result.Code = "content_blocked"
+		failure = "content_blocked"
+		_, message := clientFacingError(result.Code)
+		_, _ = io.WriteString(w, streamErrorEvent(protocol, result.Code, message))
+		_ = controller.Flush()
+		return result
+	}
 	if terminal && recognized && !streamError && scanErr == nil && !limited && ctx.Err() == nil {
 		result.Status = "succeeded"
 		result.Code = ""
@@ -742,17 +807,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 		if code == "" {
 			code = "upstream_stream_incomplete"
 		}
-		raw, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": "Upstream stream ended unexpectedly"}})
-		wire := "data: " + string(raw) + "\n\n"
-		if protocol == "messages" {
-			body, _ := json.Marshal(map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": "Upstream stream ended unexpectedly"}})
-			wire = "event: error\ndata: " + string(body) + "\n\n"
-		}
-		if protocol == "responses" {
-			body, _ := json.Marshal(map[string]any{"type": "error", "code": code, "message": "Upstream stream ended unexpectedly"})
-			wire = "event: error\ndata: " + string(body) + "\n\n"
-		}
-		_, _ = io.WriteString(w, wire)
+		_, _ = io.WriteString(w, streamErrorEvent(protocol, code, "Upstream stream ended unexpectedly"))
 		_ = controller.Flush()
 	}
 	return result
