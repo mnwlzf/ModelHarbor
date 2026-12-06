@@ -183,6 +183,22 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 	return tx.Commit()
 }
 
+// softCapabilityCorroboration is how many consecutive attributable body
+// rejections one chain needs before an ambiguous 400/422 becomes a blocking
+// verdict. A soft capability has no probe: it is only ever proven or refuted by
+// real traffic, and the evidence row is shared by every downstream tenant routed
+// through the same key/model/protocol chain. One tenant's malformed body (an
+// oversized image, a bad tool argument, a parameter the upstream happens to
+// dislike) therefore must not write a 24h failure for all of them. The count is
+// the existing protocol_evidence.fail_count column: it grows on every non-passed
+// verdict for the same credential/configuration/revision and resets to zero on a
+// pass, so a success, a rotated credential or a changed configuration all start
+// the corroboration over.
+//
+// A 415 is not ambiguous — it names the requested representation itself — so it
+// keeps refuting a live pass immediately (see refutesPassed) and skips the count.
+const softCapabilityCorroboration = 2
+
 // SaveRequestCapabilityObservation records the soft request capabilities that
 // real traffic proved or refuted. The prober sends text only, so multimodal and
 // web_search can never be established by a probe: a successful request proves
@@ -194,6 +210,13 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 // that check. The verdict is read inside the same transaction as the write: read
 // outside it, a 400 that observed "unverified" before a concurrent success
 // committed still overwrote the fresh pass and locked every tenant out for a day.
+//
+// An ambiguous rejection (400/422, i.e. !refutesPassed) is also only recorded as
+// a non-blocking `retry` until softCapabilityCorroboration consecutive ones agree,
+// because the shared row would otherwise let a single tenant take the whole chain
+// out of rotation. `retry` is the state machine's existing "undecided, re-check"
+// verdict: the routing gate blocks only on `failed`, and saveProtocolEvidence
+// keeps a still-valid pass untouched for it.
 // It returns the features that were actually recorded.
 func (s *Store) SaveRequestCapabilityObservation(ctx context.Context, v BusinessObservation, features []string, status, code string, refutesPassed bool, now time.Time) ([]string, error) {
 	if len(features) == 0 {
@@ -217,16 +240,26 @@ func (s *Store) SaveRequestCapabilityObservation(ctx context.Context, v Business
 	}
 	applied := make([]string, 0, len(features))
 	for _, feature := range features {
-		if status == "failed" && !refutesPassed {
+		verdict := status
+		if status == "failed" {
 			evidence, readErr := protocolEvidence(ctx, tx, v.TokenID, v.Model, v.Client, v.Upstream, feature, v.Snapshot, now)
 			if readErr != nil {
 				return nil, readErr
 			}
-			if evidence.Status == "passed" {
-				continue
+			if !refutesPassed {
+				if evidence.Status == "passed" {
+					continue
+				}
+				// An ambiguous rejection needs corroboration before it may block
+				// every tenant of this chain. fail_count+1 is the count this write
+				// would store (saveProtocolEvidence grows it from the same row), so
+				// the first rejection stays non-blocking.
+				if evidence.FailCount+1 < softCapabilityCorroboration {
+					verdict = "retry"
+				}
 			}
 		}
-		if err = saveProtocolEvidence(ctx, tx, v.TokenID, v.Model, v.Client, v.Upstream, feature, status, code, "business_request", v.Snapshot, now, validity); err != nil {
+		if err = saveProtocolEvidence(ctx, tx, v.TokenID, v.Model, v.Client, v.Upstream, feature, verdict, code, "business_request", v.Snapshot, now, validity); err != nil {
 			return nil, err
 		}
 		// Keep the usage, HTTP status and latency of the request that produced

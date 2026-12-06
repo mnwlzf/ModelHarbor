@@ -233,7 +233,10 @@ func (e *Engine) observeBusiness(ctx context.Context, v persistence.BusinessObse
 			// verdict had no self-healing path and blocked every tenant for a day.
 			// 415 names the requested representation itself and always refutes.
 			// The pass is re-read inside the store's write transaction, because
-			// reading it here raced with a concurrent success.
+			// reading it here raced with a concurrent success. The store also keeps
+			// an ambiguous rejection non-blocking (`retry`) until a second one
+			// corroborates it, so `status` below is the request's verdict while the
+			// persisted one may still be undecided.
 			refutesPassed = result.Code == "upstream_http_error" && result.HTTPStatus == 415
 		}
 		if status != "" {
