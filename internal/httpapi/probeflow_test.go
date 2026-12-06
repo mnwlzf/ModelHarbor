@@ -166,10 +166,19 @@ func insertProbeFlowDecision(t *testing.T, store *persistence.Store, seed probeF
 
 func insertProbeFlowEvent(t *testing.T, store *persistence.Store, seed probeFlowSeed, at int64, model, status, failureClass, errorCode string, httpStatus int, detail string) int64 {
 	t.Helper()
+	return insertProbeFlowAttempt(t, store, seed, at, model, "chat", "chat", "basic", status, failureClass, errorCode, httpStatus, detail)
+}
+
+// insertProbeFlowAttempt records one event for an explicit protocol and
+// capability. The matrix must never let one protocol's or one capability's
+// verdict describe another cell, so the regression tests need to place events
+// on a specific (upstream protocol, feature) pair.
+func insertProbeFlowAttempt(t *testing.T, store *persistence.Store, seed probeFlowSeed, at int64, model, upstream, client, feature, status, failureClass, errorCode string, httpStatus int, detail string) int64 {
+	t.Helper()
 	res, err := store.DB.Exec(`INSERT INTO model_pool_probe_events(site_id,account_id,token_id,model,upstream_protocol,client_protocol,feature,tier,
 		started_at,finished_at,status,http_status,error_code,failure_class,duration_ms,request_bytes,response_bytes,state_before,state_after,detail,visit_id)
-		VALUES(?,?,?,?,'chat','chat','basic','revalidation',?,?,?,?,?,?,820,10,20,'pending','passed',?,0)`,
-		seed.site, seed.account, seed.token, model, at, at+1, status, httpStatus, errorCode, failureClass, detail)
+		VALUES(?,?,?,?,?,?,?,'revalidation',?,?,?,?,?,?,820,10,20,'pending','passed',?,0)`,
+		seed.site, seed.account, seed.token, model, upstream, client, feature, at, at+1, status, httpStatus, errorCode, failureClass, detail)
 	require.NoError(t, err)
 	id, err := res.LastInsertId()
 	require.NoError(t, err)
@@ -1197,4 +1206,186 @@ func TestProbeFlowTimelineWindowFiltersBothKinds(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &page))
 	require.Len(t, page.Items, 1, w.Body.String())
 	require.EqualValues(t, "event", page.Items[0].Kind)
+}
+
+// TestProbeFlowMatrixFailureClassStaysWithItsOwnAttempt is the E1 regression
+// guard: the matrix used to take the latest event of a (key, model) pair and
+// apply its failure_class to every protocol row of that pair. A sibling protocol
+// or capability succeeding afterwards therefore reported failureClass:"none" on
+// a cell that was really red, and the code fallback never ran because "none" is
+// not empty.
+func TestProbeFlowMatrixFailureClassStaysWithItsOwnAttempt(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "class-scope")
+	now := time.Now()
+	enableProbeFlowPool(t, store, seed, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{"chat", "messages"} })
+	var credential string
+	require.NoError(t, store.DB.QueryRow(`SELECT credential FROM account_tokens WHERE id=?`, seed.token).Scan(&credential))
+	snapshot, err := store.ProtocolSnapshot(t.Context(), seed.token)
+	require.NoError(t, err)
+	// failedRow leaves a current (credential + endpoint + selected protocol)
+	// failure with a backoff, so the cell reports that attempt.
+	failedRow := func(model, protocol, code string) {
+		t.Helper()
+		_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,?,1,1,0)`, seed.token, model)
+		require.NoError(t, err)
+		_, err = store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
+			VALUES(?,?,?,'failed',?,0,?,?,?,?)`, seed.token, model, protocol, now.Add(-time.Hour).Unix(), now.Add(30*time.Minute).Unix(), code, credential, snapshot.Endpoint)
+		require.NoError(t, err)
+	}
+	// (1) Same model, different protocol: the chat row failed, then the messages
+	// probe passed. The success must not repaint the chat failure as "none".
+	failedRow("gpt-5.6", "chat", "upstream_request_rejected")
+	insertProbeFlowAttempt(t, store, seed, now.Add(-2*time.Hour).Unix(), "gpt-5.6", "chat", "chat", "basic", "failed", "model", "upstream_request_rejected", 400, "{}")
+	insertProbeFlowAttempt(t, store, seed, now.Add(-time.Minute).Unix(), "gpt-5.6", "messages", "messages", "basic", "passed", "none", "", 200, "{}")
+	// (2) Same protocol, different capability: the tools probe failed, then a plain
+	// basic probe passed on the same protocol.
+	failedRow("qwen-max", "chat", "upstream_request_rejected")
+	insertProbeFlowAttempt(t, store, seed, now.Add(-2*time.Hour).Unix(), "qwen-max", "chat", "chat", "tools", "failed", "model", "upstream_request_rejected", 400, "{}")
+	insertProbeFlowAttempt(t, store, seed, now.Add(-time.Minute).Unix(), "qwen-max", "chat", "chat", "basic", "passed", "none", "", 200, "{}")
+	// (3) The only recorded event is a success: the class has to come from the code
+	// table, never from the "none" of that success.
+	failedRow("deepseek-v4-pro", "chat", "upstream_rate_limited")
+	insertProbeFlowAttempt(t, store, seed, now.Add(-time.Minute).Unix(), "deepseek-v4-pro", "chat", "chat", "basic", "passed", "none", "", 200, "{}")
+
+	view := fetchProbeFlowMatrix(t, h, seed.site)
+	require.Len(t, view.Cells, 3, "%v", view.Cells)
+	cells := map[string]probeFlowMatrixCellView{}
+	for _, cell := range view.Cells {
+		cells[cell.Model] = cell
+	}
+	for model, want := range map[string]struct {
+		code  string
+		class string
+		text  string
+	}{
+		"gpt-5.6":         {"upstream_request_rejected", "model", "上游拒绝该模型请求"},
+		"qwen-max":        {"upstream_request_rejected", "model", "上游拒绝该模型请求"},
+		"deepseek-v4-pro": {"upstream_rate_limited", "account", "上游限流"},
+	} {
+		cell, ok := cells[model]
+		require.True(t, ok, "missing cell for %s: %v", model, view.Cells)
+		require.EqualValues(t, "blocked", cell.State, "%s %v", model, cell)
+		require.EqualValues(t, want.code, cell.LastError, "%s %v", model, cell)
+		require.EqualValues(t, want.class, cell.FailureClass, "%s must not report the sibling attempt's class: %v", model, cell)
+		require.EqualValues(t, want.text, cell.ErrorText, "%s %v", model, cell)
+		require.NotEqualValues(t, "none", cell.FailureClass, "%s reported the success class on a failing cell: %v", model, cell)
+	}
+}
+
+// TestProbeFlowOverviewOverdueIsNeverMoreThanTheQueue is the E2 regression guard:
+// the queue parks a failed/retry row until its backoff (next_at) while the
+// schedule (due_at) may already be behind us. Counting those rows as overdue
+// produced the impossible "0 待办 · 1 逾期" card.
+func TestProbeFlowOverviewOverdueIsNeverMoreThanTheQueue(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "overdue")
+	now := time.Now()
+	enableProbeFlowPool(t, store, seed, nil)
+	insert := func(model, status string, tested, valid, next, due int64) {
+		t.Helper()
+		_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,?,1,1,0)`, seed.token, model)
+		require.NoError(t, err)
+		_, err = store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,due_at,error_code,credential,endpoint)
+			VALUES(?,?,'chat',?,?,?,?,?,'','','')`, seed.token, model, status, tested, valid, next, due)
+		require.NoError(t, err)
+	}
+	// Parked in backoff: not queued, so it must not be overdue either, even though
+	// its schedule is already behind us.
+	insert("parked-failed", "failed", now.Add(-2*time.Hour).Unix(), 0, now.Add(time.Hour).Unix(), now.Add(-time.Hour).Unix())
+	insert("parked-retry", "retry", now.Add(-2*time.Hour).Unix(), 0, now.Add(time.Hour).Unix(), now.Add(-time.Hour).Unix())
+	// Really due: queued and past its planned moment.
+	insert("due-passed", "passed", now.Add(-2*time.Hour).Unix(), now.Add(time.Hour).Unix(), now.Add(time.Hour).Unix(), now.Add(-time.Minute).Unix())
+	key := fetchProbeFlowOverview(t, h)[seed.token]
+	require.EqualValues(t, 1, key.QueueLen, "%+v", key)
+	require.EqualValues(t, 1, key.OverdueCount, "a parked row is not overdue: %+v", key)
+	require.LessOrEqual(t, key.OverdueCount, key.QueueLen, "overdue must never exceed the queue: %+v", key)
+}
+
+// TestProbeFlowMatrixBlocksUnprobedModelOfDisabledPool is the E4 regression guard:
+// a catalog model without any probe row used to render as gray "待验证" even when
+// the pool was switched off, which hid the switch that stops it.
+func TestProbeFlowMatrixBlocksUnprobedModelOfDisabledPool(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "unprobed")
+	enableProbeFlowPool(t, store, seed, func(cfg *domain.ModelPoolConfig) { cfg.Enabled = false })
+	_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,'gpt-5.6',1,1,0)`, seed.token)
+	require.NoError(t, err)
+	view := fetchProbeFlowMatrix(t, h, seed.site)
+	require.Len(t, view.Cells, 1, "%v", view.Cells)
+	require.EqualValues(t, "blocked", view.Cells[0].State, "%v", view.Cells[0])
+	require.EqualValues(t, "pool_disabled", view.Cells[0].LastError, "%v", view.Cells[0])
+	require.EqualValues(t, "自动维护已关闭", view.Cells[0].ErrorText)
+	require.EqualValues(t, "", view.Cells[0].VerifiedAt, "an unprobed cell carries no evidence timestamp")
+	require.EqualValues(t, "", view.Cells[0].DueAt)
+}
+
+// TestProbeFlowMatrixStatementsFollowSitesNotKeys is the E4 performance guard: the
+// endpoint fingerprints belong to the site, so a second key on the same site must
+// not add statements. The old loader issued one snapshot query per key plus one
+// per enabled endpoint, all reading the same site row.
+func TestProbeFlowMatrixStatementsFollowSitesNotKeys(t *testing.T) {
+	h, store, count := countingHandler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "site-cache")
+	now := time.Now()
+	readyProbeFlowCell(t, store, seed, "gpt-5.6", now)
+	_ = fetchProbeFlowMatrix(t, h, seed.site) // warm lazily-initialised auth state
+	atomic.StoreInt64(count, 0)
+	one := fetchProbeFlowMatrix(t, h, seed.site)
+	single := atomic.LoadInt64(count)
+	require.Len(t, one.Cells, 1)
+	require.Greater(t, single, int64(3), "the counting driver must observe the matrix statements")
+	for i := 2; i <= 3; i++ {
+		token, err := store.CreateAccountToken(t.Context(), seed.account, fmt.Sprintf("site-cache-key-%d", i), "never-contact", false)
+		require.NoError(t, err)
+		readyProbeFlowCell(t, store, probeFlowSeed{site: seed.site, account: seed.account, token: token}, "gpt-5.6", now)
+	}
+	atomic.StoreInt64(count, 0)
+	three := fetchProbeFlowMatrix(t, h, seed.site)
+	require.Len(t, three.Cells, 3, "%v", three.Cells)
+	require.EqualValues(t, single, atomic.LoadInt64(count), "the matrix must read one snapshot per site, not per key: 1 key=%d, 3 keys=%d", single, atomic.LoadInt64(count))
+	// A different site really is a different endpoint set, so the counter is live.
+	other := seedProbeFlowKey(t, store, "site-cache-other")
+	readyProbeFlowCell(t, store, other, "gpt-5.6", now)
+	atomic.StoreInt64(count, 0)
+	four := fetchProbeFlowMatrix(t, h, 0)
+	require.Len(t, four.Cells, 4, "%v", four.Cells)
+	require.Greater(t, atomic.LoadInt64(count), single, "a second site must add its own snapshot statement")
+}
+
+// TestProbeFlowMatrixClassifiesCodesWithoutEvents covers the E3 backend half: the
+// event table is absent here, so the code table decides both the Chinese label and
+// the failure class. A 402 is recorded as billing_required (account-scoped), and
+// the relay codes the page used to echo in English must be classified too.
+func TestProbeFlowMatrixClassifiesCodesWithoutEvents(t *testing.T) {
+	h, store := handler(t)
+	seed := seedProbeFlowKey(t, store, "code-class")
+	now := time.Now()
+	enableProbeFlowPool(t, store, seed, nil)
+	var credential string
+	require.NoError(t, store.DB.QueryRow(`SELECT credential FROM account_tokens WHERE id=?`, seed.token).Scan(&credential))
+	insert := func(model, code string) {
+		t.Helper()
+		_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,?,1,1,0)`, seed.token, model)
+		require.NoError(t, err)
+		_, err = store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
+			VALUES(?,?,'chat','failed',?,0,?,?,?,'')`, seed.token, model, now.Add(-time.Hour).Unix(), now.Add(30*time.Minute).Unix(), code, credential)
+		require.NoError(t, err)
+	}
+	insert("billing-model", "billing_required")
+	insert("json-model", "upstream_invalid_json")
+	view := fetchProbeFlowMatrix(t, h, seed.site)
+	require.Len(t, view.Cells, 2, "%v", view.Cells)
+	cells := map[string]probeFlowMatrixCellView{}
+	for _, cell := range view.Cells {
+		cells[cell.Model] = cell
+	}
+	require.EqualValues(t, "account", cells["billing-model"].FailureClass, "%v", cells["billing-model"])
+	require.EqualValues(t, "计费证据失效，请核验计费", cells["billing-model"].ErrorText)
+	require.EqualValues(t, "transport", cells["json-model"].FailureClass, "%v", cells["json-model"])
+	require.EqualValues(t, "上游响应不是合法 JSON", cells["json-model"].ErrorText)
 }
