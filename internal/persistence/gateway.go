@@ -487,6 +487,20 @@ func (s *Store) AdjustRequestReserve(ctx context.Context, requestID string, delt
 	return err
 }
 
+// automaticRecoveryTx is Store.AutomaticRecovery evaluated inside an open
+// transaction. The planner asks the same question outside the attempt
+// transaction, so the durable record has to answer it from its own snapshot:
+// reading it through s.DB would see a different (already committed) state and
+// could re-admit the attempt the planner had just excluded.
+func automaticRecoveryTx(ctx context.Context, tx *sql.Tx, token int64, model, protocol string) (bool, error) {
+	if token <= 0 || model == "" || protocol == "" {
+		return false, nil
+	}
+	var enabled bool
+	err := tx.QueryRowContext(ctx, `SELECT COUNT(*)>0 FROM model_pool_config c JOIN model_pool_probes p ON p.token_id=c.token_id JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE c.token_id=? AND p.model=? AND p.protocol=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND json_extract(c.config,'$.enabled')=1 AND json_extract(c.config,'$.autoProbe')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=p.protocol)`, token, model, protocol).Scan(&enabled)
+	return enabled, err
+}
+
 // checkAttemptEligible re-validates the candidate inside the attempt transaction.
 // Everything the planner checked outside a transaction can change in between.
 func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt, now time.Time) error {
@@ -519,20 +533,22 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 	// with variable-arity fractions, so a string comparison both accepted live
 	// cooldowns with fractional seconds and rejected expired whole-second ones.
 	//
-	// Only a cooldown that is still running blocks the attempt. An expired row is
-	// the scheduling signal the pool worker turns into a limited recovery probe
-	// (upstream_recovery_pending); that probe runs on its own path and never calls
-	// RecordAttemptStart, so rejecting expired rows here would refuse ordinary
-	// traffic without ever authorizing a recovery. This tolerance cannot be used
-	// to skip the recovery: Plan reads the same row and marks a candidate with an
-	// expired cooldown and a pending recovery ineligible, and only a passing probe
-	// deletes the row. Every other gate below still applies to whatever attempt
-	// reaches this point.
+	// A cooldown that is still running blocks the attempt outright. An expired
+	// one is not a free pass either: while the paid recovery probe is enabled the
+	// planner keeps the candidate out of rotation as upstream_recovery_pending
+	// until a probe proves the cooldown cleared. That decision is taken outside
+	// this transaction, so a cooldown that expired - or an autoProbe that was
+	// switched on - between planning and this record used to admit a business
+	// request without the probe ever running. The probe has its own path and never
+	// calls RecordAttemptStart, so re-asking the question inside this transaction
+	// cannot block recovery; with autoProbe disabled the expired cooldown keeps its
+	// old meaning (ordinary scheduling) and the attempt is admitted.
 	rows, err := tx.QueryContext(ctx, `SELECT scope,until_at FROM gateway_cooldowns WHERE scope IN (?,?,?)`,
 		fmt.Sprintf("account:%d", a.AccountID), fmt.Sprintf("token:%d", a.TokenID), fmt.Sprintf("channel:%d", a.ChannelID))
 	if err != nil {
 		return err
 	}
+	expiredCooldown := false
 	for rows.Next() {
 		var scope, until string
 		if err = rows.Scan(&scope, &until); err != nil {
@@ -544,12 +560,22 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 			rows.Close()
 			return ErrAttemptStale
 		}
+		expiredCooldown = true
 	}
 	if err = rows.Err(); err != nil {
 		rows.Close()
 		return err
 	}
 	rows.Close()
+	if expiredCooldown {
+		pending, err := automaticRecoveryTx(ctx, tx, a.TokenID, a.UpstreamModel, a.UpstreamProtocol)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return ErrAttemptStale
+		}
+	}
 	// Capability evidence can change between planning and the durable attempt
 	// (a probe revokes it, the credential or endpoint rotates). Re-check it in
 	// the same transaction that records the attempt.

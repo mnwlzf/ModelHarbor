@@ -190,10 +190,16 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 			result.Retry = true
 		case 402:
 			// 402 means this account is out of credit, not that the whole site is
-			// broken. billing_required is classified as account-level, so it does
-			// not write a site-wide model_pool_gates entry that blocks healthy
-			// accounts on the same origin.
+			// broken. The rejection is retryable so the same request can fail over
+			// to a sibling account on the same route; without that the request
+			// stopped at the first empty wallet and the caller saw a 502 while
+			// healthy accounts on the route were never tried. The cooldown written
+			// by the caller is account-scoped (billing state belongs to the
+			// credential, not to one key of it), and billing_required stays
+			// classified as account-level, so no site-wide model_pool_gates entry
+			// blocks healthy accounts on the same origin.
 			result.Code = "billing_required"
+			result.Retry = true
 		case 400, 404, 422:
 			result.Code = "upstream_request_rejected"
 		}
@@ -253,8 +259,21 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		result.Code = "upstream_error_envelope"
 		return result
 	}
+	if target == "gemini" && geminiPromptBlocked(object) {
+		// The provider refused the whole prompt and therefore produced no
+		// candidate at all. That is a content decision on a healthy channel, not a
+		// malformed upstream response: treating it as an invalid envelope answered
+		// 502, cooled the channel for 15s and kept the reservation as an unknown
+		// charge. It is reported as a client-visible content block instead, which
+		// keeps the cost at zero and leaves the channel in rotation.
+		result.Status = "rejected"
+		result.Code = "content_blocked"
+		result.DiagnosticCode = geminiPromptBlockDiagnostic(object)
+		return result
+	}
 	validEnvelope := false
 	var chatObj protocolpkg.Obj
+	geminiNoAnswer := false
 	switch target {
 	case "chat":
 		validEnvelope = jsonsafe.Unmarshal(body, &chatObj) == nil && protocolpkg.ValidChatResponse(chatObj)
@@ -270,9 +289,11 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	case "gemini":
 		var candidates []map[string]json.RawMessage
 		// A JSON `null` candidate decoded into a nil map and the response then
-		// passed validation with no content at all.
+		// passed validation with no content at all. An explicit `"content": null`
+		// is the same non-answer: it must not be released as a complete reply.
 		validEnvelope = json.Unmarshal(object["candidates"], &candidates) == nil && len(candidates) > 0 && candidates[0] != nil &&
-			(candidates[0]["content"] != nil || geminiSafetyBlock(candidates[0]))
+			(geminiContentPresent(candidates[0]) || geminiSafetyBlock(candidates[0]))
+		geminiNoAnswer = validEnvelope && !geminiContentPresent(candidates[0])
 	}
 	if !validEnvelope {
 		// Truncated tool arguments (usually a too-small max_tokens) are a
@@ -294,6 +315,16 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	}
 	// Usage from an invalid envelope is not evidence that a request cost zero.
 	result.Usage = ParseUsage(body, target, result.Usage)
+	if target == "gemini" && geminiNoAnswer && result.Usage.Output == nil && result.Usage.Input != nil {
+		// A safety-blocked candidate carries no content, so the provider omits
+		// candidatesTokenCount. Output then stayed nil, ActualCost needs both
+		// counts, and the reservation of a request that generated nothing was
+		// kept as an unknown charge for good. Zero candidate tokens is exactly
+		// what the provider reported by omission; the input count it did report
+		// still prices the prompt.
+		zero := int64(0)
+		result.Usage.Output = &zero
+	}
 	if target == "responses" && protocol == "responses" {
 		if err := observeResponse(ctx, object, true); err != nil {
 			result.Code = "continuation_state_unavailable"
@@ -354,6 +385,49 @@ func geminiSafetyBlock(candidate map[string]json.RawMessage) bool {
 		return true
 	}
 	return false
+}
+
+// geminiContentPresent reports whether a candidate actually carries a content
+// object. A JSON `null` decodes into a non-nil RawMessage, so the previous
+// `content != nil` test released `"content": null` as a finished answer.
+func geminiContentPresent(candidate map[string]json.RawMessage) bool {
+	raw := candidate["content"]
+	return raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// geminiPromptBlocked reports a response the provider refused at prompt level:
+// it carries a promptFeedback.blockReason and no candidate at all (absent or an
+// empty list). A response that does carry candidates is validated as usual.
+func geminiPromptBlocked(object map[string]json.RawMessage) bool {
+	var feedback map[string]json.RawMessage
+	if json.Unmarshal(object["promptFeedback"], &feedback) != nil || feedback == nil {
+		return false
+	}
+	var reason string
+	if json.Unmarshal(feedback["blockReason"], &reason) != nil || reason == "" {
+		return false
+	}
+	if raw := object["candidates"]; raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		var candidates []json.RawMessage
+		if json.Unmarshal(raw, &candidates) != nil || len(candidates) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// geminiPromptBlockDiagnostic keeps the provider's own verdict in the logs
+// without forwarding it to the client.
+func geminiPromptBlockDiagnostic(object map[string]json.RawMessage) string {
+	var feedback map[string]json.RawMessage
+	_ = json.Unmarshal(object["promptFeedback"], &feedback)
+	var reason string
+	_ = json.Unmarshal(feedback["blockReason"], &reason)
+	reason = strings.ToLower(strings.TrimSpace(reason))
+	if reason == "" {
+		return "gemini_prompt_blocked"
+	}
+	return "gemini_prompt_blocked_" + reason
 }
 
 func conversionErrorCode(err error) string {

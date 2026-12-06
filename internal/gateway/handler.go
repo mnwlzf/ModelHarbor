@@ -29,10 +29,35 @@ import (
 // It is never injected into the upstream payload.
 const defaultOutputEstimate = 4096
 
+// billingCooldown bounds how long an account that answered 402 is skipped. The
+// credit belongs to the account, so every key of it is skipped for the same
+// window; it stays short because a top-up (or the management snapshot sync) can
+// restore the balance at any time.
+const billingCooldown = 15 * time.Minute
+
+// clientFacingError translates an internal attempt/request code into the stable
+// code and readable message the downstream client receives. Internal codes stay
+// unchanged in logs, request records and the admin UI; only the wire contract is
+// translated, and only for codes whose literal value describes gateway-internal
+// state the caller cannot act on.
+func clientFacingError(code string) (string, string) {
+	switch code {
+	case "billing_required":
+		// The upstream account this route borrowed is out of credit. Sending the
+		// literal invited the caller to top up an account it does not own, so the
+		// client gets a neutral gateway outcome instead.
+		return "upstream_billing_unavailable", "上游账号余额不足，暂时无法完成请求，请稍后重试"
+	case "content_blocked":
+		return "content_blocked", "内容被上游安全策略拦截，未生成任何输出"
+	}
+	return code, code
+}
+
 func proxyError(w http.ResponseWriter, protocol string, status int, code string) {
 	if marked, ok := w.(interface{ SetDiagnosticCode(string) }); ok {
 		marked.SetDiagnosticCode(code)
 	}
+	code, message := clientFacingError(code)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if protocol == "gemini" {
@@ -51,14 +76,14 @@ func proxyError(w http.ResponseWriter, protocol string, status int, code string)
 		case 503:
 			name = "UNAVAILABLE"
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": status, "status": name, "message": code}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": status, "status": name, "message": message}})
 		return
 	}
 	if protocol == "messages" {
-		_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": code}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"type": "error", "error": map[string]string{"type": "api_error", "message": message}})
 		return
 	}
-	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "gateway_error", "code": code, "message": code}})
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "gateway_error", "code": code, "message": message}})
 }
 func downstreamCredential(r *http.Request) (string, bool) {
 	return requestauth.Credential(r, true, strings.HasPrefix(r.URL.Path, "/v1beta/"))
@@ -204,9 +229,24 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	output := int64(0)
 	found := false
 	if isGemini {
+		// Gemini's REST API accepts both spellings of every field. Reading only
+		// generationConfig.maxOutputTokens let a `generation_config`
+		// (`max_output_tokens`) body bypass the output-limit gate entirely while
+		// still reaching the upstream, so the reservation was priced from the
+		// injected default while the real answer could be a million tokens.
+		configKey, limitKey := "generationConfig", "maxOutputTokens"
+		if payload["generation_config"] != nil {
+			if payload["generationConfig"] != nil {
+				// Two output configurations in one body: the upstream would pick
+				// one of them, so neither can be priced.
+				reject(400, "invalid_generation_config")
+				return
+			}
+			configKey, limitKey = "generation_config", "max_output_tokens"
+		}
 		var cfg map[string]json.RawMessage
-		if payload["generationConfig"] != nil {
-			if json.Unmarshal(payload["generationConfig"], &cfg) != nil {
+		if raw := payload[configKey]; raw != nil && string(raw) != "null" {
+			if json.Unmarshal(raw, &cfg) != nil {
 				reject(400, "invalid_generation_config")
 				return
 			}
@@ -214,16 +254,16 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if cfg == nil {
 			cfg = map[string]json.RawMessage{}
 		}
-		if n, ok := cfg["maxOutputTokens"]; ok && string(n) != "null" {
+		if n, ok := cfg[limitKey]; ok && string(n) != "null" {
 			if json.Unmarshal(n, &output) != nil || output < 1 || output > 1000000 {
 				reject(400, "invalid_output_limit")
 				return
 			}
 			found = true
 		} else {
-			output = 4096
-			cfg["maxOutputTokens"] = json.RawMessage("4096")
-			payload["generationConfig"], _ = json.Marshal(cfg)
+			output = defaultOutputEstimate
+			cfg[limitKey] = json.RawMessage(strconv.FormatInt(defaultOutputEstimate, 10))
+			payload[configKey], _ = json.Marshal(cfg)
 			found = true
 		}
 	}
@@ -838,13 +878,26 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if result.Retry {
 			scope := fmt.Sprintf("token:%d", token.ID)
 			until := time.Now().Add(time.Minute)
-			if result.HTTPStatus == 429 {
+			switch {
+			case result.HTTPStatus == 429:
 				scope = fmt.Sprintf("account:%d", account.ID)
 				delay := result.RetryAfter
 				if delay < time.Second {
 					delay = 30 * time.Second
 				}
 				until = time.Now().Add(delay)
+			case result.Code == "billing_required":
+				// An empty wallet belongs to the account, not to one of its keys:
+				// a token-scoped cooldown would keep the next request on a sibling
+				// key of the same account and get the same 402. The window is short
+				// because the balance can be topped up at any time (and the
+				// management snapshot remains the authority on it), while an
+				// explicit Retry-After wins when the upstream sends one.
+				scope = fmt.Sprintf("account:%d", account.ID)
+				until = time.Now().Add(billingCooldown)
+				if result.RetryAfter > 0 {
+					until = time.Now().Add(result.RetryAfter)
+				}
 			}
 			if err := e.Store.SetCooldown(logctx, scope, result.Code, until); err != nil {
 				saveErr = err
@@ -918,7 +971,10 @@ func explicitNoCost(r RelayResult) bool {
 		return false
 	}
 	switch r.Code {
-	case "upstream_auth_rejected", "upstream_rate_limited", "upstream_request_rejected", "invalid_request":
+	// A content block answers 200 with no candidate at all: the provider
+	// generated nothing, so the reservation must be released like any other
+	// explicit rejection instead of staying as an unknown charge.
+	case "upstream_auth_rejected", "upstream_rate_limited", "upstream_request_rejected", "invalid_request", "content_blocked":
 		return true
 	}
 	return r.HTTPStatus >= 400 && r.HTTPStatus < 500 && r.HTTPStatus != 408 && r.HTTPStatus != 499
@@ -933,7 +989,10 @@ func downstreamStatus(code string, upstream int) int {
 		"max_tokens_required", "invalid_conversation", "invalid_store",
 		"stateful_feature_not_supported", "non_token_feature_not_supported",
 		"protocol_conversion_unsupported", "continuation_state_unavailable",
-		"continuation_not_enabled", "continuation_context_limit", "request_capability_unverified":
+		"continuation_not_enabled", "continuation_context_limit", "request_capability_unverified",
+		// A content block is the provider's decision about the prompt, so the
+		// caller (not the channel) has to change the request.
+		"content_blocked":
 		return http.StatusBadRequest
 	case "upstream_rate_limited", "key_rpm_limit", "key_concurrency_limit",
 		"upstream_concurrency_full", "key_limit_or_budget_exceeded",
