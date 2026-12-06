@@ -188,7 +188,7 @@ func (s *Stream) takeUsage(p string, o Obj) {
 		set(&r.Input, count(u, "input_tokens"))
 		set(&r.Output, count(u, "output_tokens"))
 		set(&r.Read, count(u, "cache_read_input_tokens"))
-		set(&r.Write, count(u, "cache_creation_input_tokens"))
+		set(&r.Write, cacheCreation(u))
 	case "gemini":
 		u = object(o["usageMetadata"])
 		n := count(u, "promptTokenCount")
@@ -463,20 +463,23 @@ func (s *Stream) Push(data, event string) ([]string, error) {
 				}
 			}
 			if finish := str(c["finishReason"]); finish != "" {
-				s.finishSeen = true
 				switch finish {
-				case "STOP", "FINISH_REASON_UNSPECIFIED":
-					// UNSPECIFIED is the proto default: Gemini sends it on ordinary
-					// completions, and the native path already tolerates it, so a
-					// converted stream must not turn it into a hard failure.
+				case "FINISH_REASON_UNSPECIFIED":
+					// UNSPECIFIED is the proto default: Gemini sends it before the
+					// real finish reason, and the native relay tolerates it. Setting
+					// Terminal here ended a converted stream early.
+				case "STOP":
+					s.finishSeen = true
 				case "MAX_TOKENS":
-					s.Response.Finish = "length"
+					s.Response.Finish, s.finishSeen = "length", true
 				case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII":
-					s.Response.Finish = "content_filter"
+					s.Response.Finish, s.finishSeen = "content_filter", true
 				default:
 					return nil, fmt.Errorf("blocked Gemini stream")
 				}
-				s.Terminal = true
+				if finish != "FINISH_REASON_UNSPECIFIED" {
+					s.Terminal = true
+				}
 			}
 		}
 	default:
@@ -495,8 +498,11 @@ func (s *Stream) End() ([]string, error) {
 	}
 	// A terminal frame without any content, tool call, reasoning or usage means
 	// the upstream produced nothing usable; reporting success would hide an
-	// empty answer behind a valid-looking finish.
-	if !s.sawContent {
+	// empty answer behind a valid-looking finish. A provider-side content filter
+	// is the exception: it legitimately ends the stream before any text, and the
+	// finish reason must reach the client instead of becoming a transport error
+	// (which also cooled the channel down for 15 seconds).
+	if !s.sawContent && !(s.finishSeen && s.Response.Finish == "content_filter") {
 		return nil, fmt.Errorf("upstream stream produced no content")
 	}
 	if s.closed {

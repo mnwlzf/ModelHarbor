@@ -32,11 +32,25 @@ func firstReserve(t *testing.T, s *Store, token int64, now time.Time) PoolWork {
 	return w
 }
 
+// firstLaneSetup raises the per-minute probe rate for tests that need several
+// first-lane reservations inside one minute. The lane now honours
+// ProbeRatePerMinute (2/min by default), which is far below what a queue test
+// needs; the rate limiter itself is covered by its own case.
+func firstLaneSetup(t *testing.T, s *Store, token int64, protocols ...string) domain.ModelPoolConfig {
+	t.Helper()
+	cfg := poolSetup(t, s, token, protocols...)
+	cfg.ProbeRatePerMinute = 60
+	require.NoError(t, s.SetPoolConfig(context.Background(), token, cfg))
+	cfg, err := s.PoolConfig(context.Background(), token)
+	require.NoError(t, err)
+	return cfg
+}
+
 func TestFirstPoolIndependentBudgetOnceAndRegularCollision(t *testing.T) {
 	s, _, _, id, _ := modelStore(t)
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
-	poolSetup(t, s, id, "chat", "messages")
+	firstLaneSetup(t, s, id, "chat", "messages")
 	firstBilling(t, s, id, now)
 	firstQueueSetup(t, s, id, now)
 	_, err := s.DB.Exec(`INSERT INTO model_pool_gates(origin,next_at) VALUES('https://first.example',?)`, now.Add(time.Hour).Unix())
@@ -97,7 +111,7 @@ func TestFirstPoolSharedLeaseCrashAndOriginConcurrency(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
 	for _, id := range []int64{one, two} {
-		poolSetup(t, s, id, "chat")
+		firstLaneSetup(t, s, id, "chat")
 		firstBilling(t, s, id, now)
 	}
 	// A regular reservation that wins before enqueue blocks first work.
@@ -174,7 +188,7 @@ func TestFirstPoolFailureBoundsBillingAndNoHistoricalActivation(t *testing.T) {
 	s, _, _, id, old := modelStore(t)
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
-	poolSetup(t, s, id, "chat")
+	firstLaneSetup(t, s, id, "chat")
 	poolSetup(t, s, old, "chat")
 	ids, err := s.FirstPoolTokens(ctx, now)
 	if err != nil || len(ids) != 0 {
@@ -215,7 +229,7 @@ func TestFirstPoolRetryAfterOriginAndFairness(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
 	for _, id := range []int64{one, two} {
-		poolSetup(t, s, id, "chat")
+		firstLaneSetup(t, s, id, "chat")
 		firstBilling(t, s, id, now)
 		firstQueueSetup(t, s, id, now)
 	}

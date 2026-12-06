@@ -254,7 +254,7 @@ func (w *Worker) codingProbe(ctx context.Context, job persistence.PoolWork, base
 	}
 	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.capability_probe_completed", "status", status, "http_status", result.HTTPStatus, "error_code", code, "diagnostic_code", result.DiagnosticCode, "persisted", err == nil, "duration_ms", observation.DurationMs, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output)
 	if err == nil && status != "passed" {
-		return w.Store.PoolWorkFailed(ctx, job, code, now, result.RetryAfter)
+		return w.Store.PoolWorkFailedStatus(ctx, job, code, result.HTTPStatus, now, result.RetryAfter)
 	}
 	return err
 }

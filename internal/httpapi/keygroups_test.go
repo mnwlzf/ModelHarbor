@@ -153,6 +153,88 @@ func TestBulkCreateDoesNotRetryGroupsThatAlreadyFailed(t *testing.T) {
 	require.EqualValues(t, 2, attempts[2], "the 401 did not trigger a retry: %d", attempts[2])
 }
 
+// A 401 makes the callback run a second time. A group whose keys were already
+// created in the first round must be reported once, under created: it used to be
+// appended to skipped on the retry as well, so a single successful group looked
+// like it had also been left alone.
+func TestBulkCreateDoesNotReportCreatedGroupsAsSkipped(t *testing.T) {
+	var mu sync.Mutex
+	attempts := map[int64]int{}
+	keys := []map[string]any{}
+	unauthorized := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/api/v1/auth/me":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"id": 5, "username": "u", "status": "active", "balance": 1}})
+		case r.URL.Path == "/api/v1/auth/refresh":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"access_token": "refreshed-access", "refresh_token": "refreshed-refresh", "expires_in": 3600, "token_type": "Bearer"}})
+		case r.URL.Path == "/api/v1/groups/available":
+			writeJSON(w, map[string]any{"code": 0, "data": []any{
+				map[string]any{"id": 1, "name": "first", "platform": "anthropic", "status": "active", "rate_multiplier": 0.2, "subscription_type": "standard"},
+				map[string]any{"id": 2, "name": "retry", "platform": "deepseek", "status": "active", "rate_multiplier": 0.05, "subscription_type": "standard"},
+			}})
+		case r.URL.Path == "/api/v1/groups/rates":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{}})
+		case r.URL.Path == "/api/v1/usage/dashboard/stats":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{
+				"today_actual_cost": 0, "total_actual_cost": 0, "today_cost": 0, "total_cost": 0,
+				"today_requests": 0, "total_requests": 0, "today_tokens": 0, "total_tokens": 0,
+			}})
+		case r.URL.Path == "/api/v1/keys" && r.Method == http.MethodGet:
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"items": keys, "total": len(keys), "page": 1, "page_size": 100, "pages": 1}})
+		case r.URL.Path == "/api/v1/keys" && r.Method == http.MethodPost:
+			var in struct {
+				Name    string `json:"name"`
+				GroupID int64  `json:"group_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&in)
+			attempts[in.GroupID]++
+			if in.GroupID == 2 && !unauthorized {
+				unauthorized = true
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			id := int64(600) + in.GroupID
+			secret := "sk-created-" + strconv.FormatInt(id, 10) + "-secret"
+			keys = append(keys, map[string]any{"id": id, "user_id": 5, "name": in.Name, "key": secret, "status": "active", "group_id": in.GroupID, "quota": 0, "quota_used": 0})
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"id": id, "key": secret, "name": in.Name, "group_id": in.GroupID}})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+	h, store := handler(t)
+	ctx := context.Background()
+	site, err := store.CreateSite(ctx, domain.Site{Name: "site", Platform: "sub2api", BaseURL: upstream.URL, Enabled: true})
+	require.NoError(t, err)
+	account, err := store.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "management-secret")
+	require.NoError(t, err)
+	if w := post(h, "/api/v1/admin/accounts/"+itoa(account)+"/sync", ""); w.Code != 200 {
+		require.EqualValues(t, 200, w.Code, "initial sync=%d %s", w.Code, w.Body.String())
+	}
+	refresh, err := store.Vault.Seal("refresh-secret", "account-refresh:"+itoa(account))
+	require.NoError(t, err)
+	_, err = store.DB.Exec(`INSERT OR REPLACE INTO account_sessions(account_id,site_id,refresh,expires_at,upstream_user_id) VALUES(?,?,?,?,?)`,
+		account, site, refresh, time.Now().Add(time.Hour).UnixMilli(), 5)
+	require.NoError(t, err)
+
+	w := post(h, "/api/v1/admin/accounts/"+itoa(account)+"/keys/bulk", `{"createMissing":true}`)
+	require.EqualValues(t, 200, w.Code, "bulk=%d %s", w.Code, w.Body.String())
+	var result struct {
+		Created []map[string]any `json:"created"`
+		Failed  []map[string]any `json:"failed"`
+		Skipped []string         `json:"skipped"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+	require.EqualValues(t, 2, len(result.Created), "bulk=%s", w.Body.String())
+	require.EqualValues(t, 0, len(result.Failed), "bulk=%s", w.Body.String())
+	require.Empty(t, result.Skipped, "a group created in the first round was also reported as skipped: %s", w.Body.String())
+	require.EqualValues(t, 1, attempts[1], "group created once: %d", attempts[1])
+	require.EqualValues(t, 2, attempts[2], "the 401 did not trigger a retry: %d", attempts[2])
+}
+
 func TestKeyGroupCatalogAndBulkCreate(t *testing.T) {
 	gs := &groupServer{keys: []map[string]any{{
 		"id": 50, "user_id": 5, "name": "existing", "key": "sk-existing-secret",

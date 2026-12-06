@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"modelharbor/internal/domain"
@@ -343,3 +344,57 @@ func TestManagementSettingsAndImportNameCollisions(t *testing.T) {
 }
 
 func ptrFloat(v float64) *float64 { return &v }
+
+// Switching background sync changes how long a sync-derived confirmation may live.
+// Turning it off used to keep the one-hour window, so the whole pool dropped to
+// "billing_required" an hour after the switch; turning it back on must not leave
+// the long manual window behind. The rewrite happens in the same transaction, and
+// operator-owned or evidence-free keys are never touched.
+func TestSetManagementSettingsReschedulesBillingWindow(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	rate := 0.5
+	// The account starts with background sync, so the short window is the baseline.
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 30}))
+	require.NoError(t, s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_key_group", EffectiveRate: &rate, GroupRate: &rate, GroupID: "80", ValidUntil: now.Add(time.Hour).UTC().Format(time.RFC3339), MaxAccountInflight: 2, MaxKeyInflight: 2}))
+
+	manual, err := s.CreateAccountToken(ctx, account, "manual", "manual-key", false)
+	require.NoError(t, err)
+	manualUntil := now.Add(2 * time.Hour).UTC().Format(time.RFC3339)
+	require.NoError(t, s.SetTokenGatewaySettings(ctx, manual, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "manual", EffectiveRate: &rate, ValidUntil: manualUntil, MaxKeyInflight: 7}))
+	// A key that never had a window must not gain one.
+	unverified, err := s.CreateAccountToken(ctx, account, "unverified", "unverified-key", false)
+	require.NoError(t, err)
+	require.NoError(t, s.SetTokenGatewaySettings(ctx, unverified, domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "unverified"}))
+
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 30, Notes: "no background refresh"}))
+	got, err := s.TokenGatewaySettings(ctx, token)
+	require.NoError(t, err)
+	until, err := time.Parse(time.RFC3339, got.ValidUntil)
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now().Add(manualBillingWindow), until, time.Minute, "autoSync off kept the short window: %s", got.ValidUntil)
+	require.Equal(t, "sub2api_key_group", got.BillingSource, "rescheduling changed the source: %+v", got)
+	require.NotNil(t, got.EffectiveRate, "rescheduling dropped the verified rate: %+v", got)
+
+	manualGot, err := s.TokenGatewaySettings(ctx, manual)
+	require.NoError(t, err)
+	require.Equal(t, manualUntil, manualGot.ValidUntil, "operator-owned window was rewritten")
+	unverifiedGot, err := s.TokenGatewaySettings(ctx, unverified)
+	require.NoError(t, err)
+	require.EqualValues(t, "", unverifiedGot.ValidUntil, "a key without evidence gained a window")
+
+	// Turning background sync back on must shorten the window to the cadence.
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 120}))
+	got, err = s.TokenGatewaySettings(ctx, token)
+	require.NoError(t, err)
+	until, err = time.Parse(time.RFC3339, got.ValidUntil)
+	require.NoError(t, err)
+	require.WithinDuration(t, time.Now().Add(4*time.Hour), until, time.Minute, "autoSync on kept the long manual window: %s", got.ValidUntil)
+
+	// Saving the same policy (a note edit) must not extend anything.
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 120, Notes: "note"}))
+	again, err := s.TokenGatewaySettings(ctx, token)
+	require.NoError(t, err)
+	require.Equal(t, got.ValidUntil, again.ValidUntil, "a notes-only save extended the confirmation")
+}

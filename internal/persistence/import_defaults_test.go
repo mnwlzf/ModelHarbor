@@ -100,7 +100,7 @@ func TestImportedKeyBillingKeepsManualConfirmationUsable(t *testing.T) {
 	require.Equal(t, now.Add(time.Hour).Format(time.RFC3339), auto.ValidUntil)
 }
 
-// A verified key-group rate must stop being renewed as soon as the group's price
+// A verified key-group price must stop being renewed as soon as the group's price
 // can no longer be the number that was verified: a per-user override moves the
 // effective price without touching the base rate, and a peak multiplier means the
 // flat rate only covers off-peak hours.
@@ -120,6 +120,108 @@ func TestBillingStillMatchesRejectsPeakAndUserRateChanges(t *testing.T) {
 	repriced := 1.5
 	require.False(t, billingStillMatches(verified, key, snapshot(func(g *domain.ManagementGroup) { g.Rate = &repriced })), "repriced group renewed the old rate")
 	require.True(t, billingStillMatches(verified, key, snapshot(func(g *domain.ManagementGroup) { g.Rate = nil })), "group without a rate contradicted nothing")
+}
+
+// A per-user discount changes the price of a key without touching the base rate.
+// Renewing must compare the same value that prices the key, otherwise a discount
+// that appears, moves or disappears keeps billing the old number, and a discount
+// that stays in place is thrown away on every sync.
+func TestBillingStillMatchesTracksDiscountLifecycle(t *testing.T) {
+	groupID := int64(4)
+	base, discount, moved := 1.0, 0.5, 0.3
+	key := domain.ManagementKey{ID: 2, GroupID: &groupID, Status: "active"}
+	snapshot := func(mutate func(*domain.ManagementGroup)) domain.ManagementSnapshot {
+		group := domain.ManagementGroup{ID: groupID, Status: "active", SubscriptionType: "standard", Rate: &base}
+		mutate(&group)
+		return domain.ManagementSnapshot{Source: "sub2api-management", Profile: domain.ManagementProfile{ID: 77, Status: "active"}, Groups: []domain.ManagementGroup{group}}
+	}
+	// Verified without an override: the key is priced at the group's base rate.
+	undiscounted := domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_key_group", GroupID: "4", GroupRate: &base, EffectiveRate: &base}
+	require.True(t, billingStillMatches(undiscounted, key, snapshot(func(*domain.ManagementGroup) {})), "unchanged base price rejected")
+	require.False(t, billingStillMatches(undiscounted, key, snapshot(func(g *domain.ManagementGroup) { g.UserRate = &discount })), "a new discount renewed the old base price")
+
+	// Verified with the discount: the same discount keeps renewing, a change or a
+	// cancellation must invalidate it.
+	discounted := undiscounted
+	discounted.EffectiveRate = &discount
+	require.True(t, billingStillMatches(discounted, key, snapshot(func(g *domain.ManagementGroup) { g.UserRate = &discount })), "an unchanged discount was discarded")
+	require.False(t, billingStillMatches(discounted, key, snapshot(func(*domain.ManagementGroup) {})), "a cancelled discount renewed the discounted price")
+	require.False(t, billingStillMatches(discounted, key, snapshot(func(g *domain.ManagementGroup) { g.UserRate = &moved })), "a moved discount renewed the old price")
+	require.False(t, billingStillMatches(discounted, key, snapshot(func(g *domain.ManagementGroup) { g.UserRate = nil; g.Rate = &moved })), "a repriced group renewed the old price")
+}
+
+// A verified price can only be renewed when the evidence it was derived from is
+// still stored. A missing group id or a missing group rate is not proof that
+// nothing changed, so it must not pass silently.
+func TestBillingStillMatchesRequiresStoredEvidence(t *testing.T) {
+	groupID := int64(4)
+	base := 1.2
+	key := domain.ManagementKey{ID: 2, GroupID: &groupID, Status: "active"}
+	verified := domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_key_group", GroupID: "4", GroupRate: &base, EffectiveRate: &base}
+	snapshot := func(mutate func(*domain.ManagementGroup)) domain.ManagementSnapshot {
+		group := domain.ManagementGroup{ID: groupID, Status: "active", SubscriptionType: "standard", Rate: &base}
+		mutate(&group)
+		return domain.ManagementSnapshot{Source: "sub2api-management", Profile: domain.ManagementProfile{ID: 77, Status: "active"}, Groups: []domain.ManagementGroup{group}}
+	}
+	withoutGroup := verified
+	withoutGroup.GroupID = ""
+	require.False(t, billingStillMatches(withoutGroup, key, snapshot(func(*domain.ManagementGroup) {})), "an empty stored group id passed")
+	withoutRate := verified
+	withoutRate.GroupRate = nil
+	require.False(t, billingStillMatches(withoutRate, key, snapshot(func(*domain.ManagementGroup) {})), "a missing stored group rate passed")
+	withoutPrice := verified
+	withoutPrice.EffectiveRate = nil
+	require.False(t, billingStillMatches(withoutPrice, key, snapshot(func(*domain.ManagementGroup) {})), "a missing stored effective rate passed")
+	require.False(t, billingStillMatches(verified, domain.ManagementKey{ID: 2, Status: "active"}, snapshot(func(*domain.ManagementGroup) {})), "a key without a group passed")
+	require.False(t, billingStillMatches(verified, key, snapshot(func(g *domain.ManagementGroup) { g.ID++ })), "a snapshot without the group passed")
+	// The only allowed "nothing to compare" case: the snapshot reports no rate at
+	// all, so the verified number cannot be contradicted by it. Every other
+	// invariant (same active, standard, peak-free group) still holds.
+	require.True(t, billingStillMatches(verified, key, snapshot(func(g *domain.ManagementGroup) { g.Rate = nil; g.UserRate = nil })), "a rate-less snapshot was treated as a contradiction")
+	// An unusable number is missing evidence, not a match.
+	broken := math.NaN()
+	require.False(t, billingStillMatches(verified, key, snapshot(func(g *domain.ManagementGroup) { g.Rate = &broken })), "a NaN rate renewed the verified price")
+}
+
+// The regression behind the comparison rewrite: a key with an unchanged per-user
+// discount must keep its verified effective rate across syncs. The old code
+// compared the override with the base rate, so every sync cleared the price and the
+// account fell back to "billing_required".
+func TestRefreshImportedKeyBillingRenewsDiscountedRate(t *testing.T) {
+	s, _, _, token := managementStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	base, discount := 1.0, 0.5
+	err := s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_key_group", EffectiveRate: &discount, GroupRate: &base, GroupID: "80", ValidUntil: now.Add(time.Hour).Format(time.RFC3339), MaxAccountInflight: 2, MaxKeyInflight: 2})
+	require.NoError(t, err)
+	groupID := int64(80)
+	key := domain.ManagementKey{ID: 1, GroupID: &groupID, Status: "active"}
+	refresh := func(snapshot domain.ManagementSnapshot) domain.TokenGatewaySettings {
+		t.Helper()
+		tx, err := s.DB.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer tx.Rollback()
+		require.NoError(t, refreshImportedKeyBilling(ctx, tx, token, key, snapshot, now))
+		require.NoError(t, tx.Commit())
+		got, err := s.TokenGatewaySettings(ctx, token)
+		require.NoError(t, err)
+		return got
+	}
+	discounted := domain.ManagementSnapshot{Source: "sub2api-management", Profile: domain.ManagementProfile{ID: 77, Status: "active"}, Groups: []domain.ManagementGroup{{ID: groupID, Status: "active", SubscriptionType: "standard", Rate: &base, UserRate: &discount}}}
+	got := refresh(discounted)
+	require.NotNil(t, got.EffectiveRate, "an unchanged discount lost its verified price: %+v", got)
+	require.Equal(t, discount, *got.EffectiveRate)
+	require.Equal(t, "sub2api_key_group", got.BillingSource)
+	until, err := time.Parse(time.RFC3339, got.ValidUntil)
+	require.NoError(t, err)
+	require.False(t, until.Before(now.Add(time.Hour)), "discounted confirmation was not renewed: %s", got.ValidUntil)
+
+	// The discount disappeared: the key now pays the base rate, so the discounted
+	// number must not be renewed.
+	cancelled := domain.ManagementSnapshot{Source: "sub2api-management", Profile: domain.ManagementProfile{ID: 77, Status: "active"}, Groups: []domain.ManagementGroup{{ID: groupID, Status: "active", SubscriptionType: "standard", Rate: &base}}}
+	got = refresh(cancelled)
+	require.Nil(t, got.EffectiveRate, "a cancelled discount kept a stale price: %+v", got)
+	require.Equal(t, "sub2api_management_import", got.BillingSource)
 }
 
 // Only a balance (token-billed) group has a per-token rate. Renewing a verified

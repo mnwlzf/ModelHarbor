@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"modelharbor/internal/diagnostics"
+	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 )
 
@@ -19,6 +21,47 @@ type syncOutcome struct {
 	OK        bool   `json:"ok"`
 	Error     string `json:"error,omitempty"`
 	Billing   int    `json:"billingConfirmed"`
+	// BillingFailed counts the keys this run could not confirm as token-billed:
+	// subscription groups (no per-token price), unknown modes, inspections that
+	// produced no usable evidence, and keys without an upstream id that cannot be
+	// verified at all. It is additive: clients that only read billingConfirmed keep
+	// working, and billingConfirmed + billingFailed is the number of keys examined.
+	BillingFailed int `json:"billingFailed"`
+}
+
+// syncConfirmGates serializes the "sync then confirm billing" pair of one account.
+//
+// persistence.Store.LockAccount cannot be reused for the pair: managementauth.Do
+// already takes it for the whole upstream sync and for the inspection call, so
+// holding it around the pair would deadlock the same goroutine. A dedicated gate
+// gives the pair the exclusivity the sync itself already has, without nesting that
+// lock. It is keyed by store so independent servers (tests, several databases)
+// never wait on each other.
+var syncConfirmGates = struct {
+	mu    sync.Mutex
+	gates map[syncConfirmGateKey]chan struct{}
+}{gates: map[syncConfirmGateKey]chan struct{}{}}
+
+type syncConfirmGateKey struct {
+	store   *persistence.Store
+	account int64
+}
+
+func lockSyncConfirm(ctx context.Context, store *persistence.Store, accountID int64) (func(), error) {
+	key := syncConfirmGateKey{store: store, account: accountID}
+	syncConfirmGates.mu.Lock()
+	gate := syncConfirmGates.gates[key]
+	if gate == nil {
+		gate = make(chan struct{}, 1)
+		syncConfirmGates.gates[key] = gate
+	}
+	syncConfirmGates.mu.Unlock()
+	select {
+	case gate <- struct{}{}:
+		return func() { <-gate }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 }
 
 // syncAccounts performs the manual "sync now" action for a list of accounts: it
@@ -33,15 +76,27 @@ func (s *Server) syncAccounts(ctx context.Context, accounts []accountRef, confir
 			continue
 		}
 		item := syncOutcome{AccountID: account.ID, Name: account.Name}
-		if err := s.SyncManagement(ctx, account.ID); err != nil {
-			item.Error = syncErrorLabel(err)
-			out = append(out, item)
-			continue
-		}
-		item.OK = true
-		if confirmBilling {
-			item.Billing = s.confirmAccountBilling(ctx, account.ID)
-		}
+		// Sync and confirmation form one exclusive unit per account. Without the
+		// gate a second request could commit a fresh snapshot between the first
+		// request's sync and its confirmation, so the confirmation would rewrite
+		// billing evidence derived from the older snapshot. The closure keeps the
+		// release in a defer: a panic in one account must not lock it forever.
+		func() {
+			unlock, lockErr := lockSyncConfirm(ctx, s.Store, account.ID)
+			if lockErr != nil {
+				item.Error = "cancelled"
+				return
+			}
+			defer unlock()
+			if err := s.SyncManagement(ctx, account.ID); err != nil {
+				item.Error = syncErrorLabel(err)
+				return
+			}
+			item.OK = true
+			if confirmBilling {
+				item.Billing, item.BillingFailed = s.confirmAccountBilling(ctx, account.ID)
+			}
+		}()
 		out = append(out, item)
 	}
 	return out
@@ -56,17 +111,23 @@ type accountRef struct {
 // is missing, unusable or expired. Failures are counted, not fatal: the sync itself
 // already succeeded.
 //
-// Three kinds of key are skipped: a locally disabled key (calling the upstream for
-// it spends management quota on something the gateway will never route), a key the
-// operator pinned by hand (manual settings are authority, not evidence), and a key
-// whose evidence is already usable. A balance key without an effective rate counts
-// as unusable: the mode alone does not price a request.
-func (s *Server) confirmAccountBilling(ctx context.Context, accountID int64) int {
+// Four kinds of key are skipped or classified without an upstream call: a locally
+// disabled key (calling the upstream for it spends management quota on something
+// the gateway will never route), a key the operator pinned by hand (manual settings
+// are authority, not evidence, so they are neither a confirmation nor a failure of
+// this run), and a key whose evidence is already usable. A balance key without an
+// effective rate counts as unusable: the mode alone does not price a request.
+//
+// Only a balance key with an effective rate and a live window is reported as
+// confirmed. A subscription group has no per-token price and an unknown mode has no
+// evidence at all, so both are reported as failed instead of being folded into the
+// confirmed count. A key without an upstream id cannot be inspected, so it is
+// skipped upstream and reported as failed rather than silently looking confirmed.
+func (s *Server) confirmAccountBilling(ctx context.Context, accountID int64) (confirmed, failed int) {
 	tokens, err := s.Store.AccountTokens(ctx, accountID)
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	confirmed := 0
 	now := time.Now()
 	for _, token := range tokens {
 		if ctx.Err() != nil {
@@ -76,21 +137,54 @@ func (s *Server) confirmAccountBilling(ctx context.Context, accountID int64) int
 			continue
 		}
 		settings, settingsErr := s.Store.TokenGatewaySettings(ctx, token.ID)
+		if settingsErr == nil && settings.BillingSource == "manual" {
+			continue
+		}
 		if settingsErr == nil && persistence.BillingConfirmed(settings, now) {
+			// Already usable: do not spend upstream quota again, but classify what
+			// the evidence actually says. A subscription key is usable yet still
+			// not a token-billed confirmation.
+			if tokenBillingConfirmed(settings, now) {
+				confirmed++
+			} else {
+				failed++
+			}
+			continue
+		}
+		if token.UpstreamID == 0 {
+			// No upstream identity means no endpoint to verify against. Reporting it
+			// as confirmed would be an assumption, so it stays unconfirmed.
+			failed++
 			continue
 		}
 		v, inspectErr := s.inspectTokenBilling(ctx, token.ID, token.UpstreamID)
-		if inspectErr == nil {
-			// Count what was actually stored, not that the call returned: an
-			// inspection that could not establish a mode or a rate confirms nothing.
-			if persistence.BillingConfirmed(v, now) {
-				confirmed++
+		switch {
+		case inspectErr == nil && tokenBillingConfirmed(v, now):
+			confirmed++
+		case inspectErr == nil:
+			failed++
+		case errors.Is(inspectErr, persistence.ErrBillingManual):
+			// The operator pinned the settings between the read and the merge;
+			// nothing was confirmed or failed by this run.
+		default:
+			failed++
+			if s.Logger != nil {
+				s.Logger.With("request_id", diagnostics.RequestID(ctx)).Warn("admin.billing_confirm_failed", "account_id", accountID, "token_id", token.ID, "error_class", diagnostics.ErrorClass(inspectErr))
 			}
-		} else if !errors.Is(inspectErr, persistence.ErrBillingManual) && s.Logger != nil {
-			s.Logger.With("request_id", diagnostics.RequestID(ctx)).Warn("admin.billing_confirm_failed", "account_id", accountID, "token_id", token.ID, "error_class", diagnostics.ErrorClass(inspectErr))
 		}
 	}
-	return confirmed
+	return confirmed, failed
+}
+
+// tokenBillingConfirmed reports whether settings price this key per token: a
+// balance mode with an effective rate and an unexpired window. A subscription
+// group is priced by the plan, not by tokens, so it is never a token confirmation.
+func tokenBillingConfirmed(settings domain.TokenGatewaySettings, now time.Time) bool {
+	if settings.BillingMode != "balance" || settings.EffectiveRate == nil {
+		return false
+	}
+	until, err := time.Parse(time.RFC3339, settings.ValidUntil)
+	return err == nil && now.Before(until)
 }
 
 // syncSite handles POST /sites/{id}/sync: one click refreshes every account of the

@@ -127,8 +127,37 @@ func (s *Store) SetManagementSettings(ctx context.Context, id int64, settings do
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,settings) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`, id, string(raw))
-	return err
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// The previous value decides whether the sync policy actually changed. Only a
+	// toggle needs the billing windows rewritten; saving notes or the interval
+	// alone must not extend a confirmation the operator never re-verified.
+	previous := domain.ManagementSettings{IntervalMinutes: 30}
+	var previousRaw string
+	switch err = tx.QueryRowContext(ctx, `SELECT settings FROM account_management WHERE account_id=?`, id).Scan(&previousRaw); {
+	case err == nil:
+		if json.Unmarshal([]byte(previousRaw), &previous) != nil {
+			previous = domain.ManagementSettings{IntervalMinutes: 30}
+		}
+	case errors.Is(err, sql.ErrNoRows):
+	default:
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO account_management(account_id,settings) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`, id, string(raw)); err != nil {
+		return err
+	}
+	if previous.AutoSync != settings.AutoSync {
+		// The window a sync-derived confirmation may live follows the sync policy.
+		// Rewriting it in the same transaction keeps "auto sync off" from expiring
+		// every key an hour after the switch.
+		if err = rescheduleAccountBillingWindows(ctx, tx, id, settings.IntervalMinutes, settings.AutoSync, time.Now()); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdateSiteDetails(ctx context.Context, id int64, name, base string) error {

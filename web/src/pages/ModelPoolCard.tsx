@@ -4,7 +4,7 @@ import {Link} from 'react-router-dom';
 import {num,protocolOptions,reasonText,strategies,type PoolModelSummary,type PoolSourceSummary} from '../api';
 import ProtocolCapabilities from '../components/ProtocolCapabilities';
 import {poolModelState,poolState} from '../pool-status';
-import {probeFlowLink} from '../probeFlowText';
+import {probeFlowLink,firstBlockedProbe} from '../probeFlowText';
 // A source whose site/account rows are gone must read as one natural phrase,
 // never with a dangling separator or placeholder.
 const sourceTitle=(info:PoolSourceSummary|undefined)=>{const names=[info?.siteName,info?.accountName].filter((name):name is string=>!!name);return names.length?names.join(' / '):'来源已删除';};
@@ -23,10 +23,14 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
  const sites=[...new Set(holders.map(s=>sources.get(s.tokenId)?.siteName).filter(Boolean))];
  const last=holders.flatMap(s=>s.protocols).map(p=>p.testedAt).filter(Boolean).sort().at(-1);
  const readyPercent=holderCount?Math.round(model.readySources/holderCount*100):0;
-  // 反向入口：/probe-flow?tab=timeline&tokenId={token.id}&model={model}；不可用时追加 &status=failed
+  // 反向入口：/probe-flow?tab=timeline&tokenId={token.id}&model={model}
   const firstHolder=holders[0]?.tokenId;
   const recordLink=probeFlowLink({tab:'timeline',tokenId:firstHolder,model:model.name});
-  const failedLink=probeFlowLink({tab:'timeline',tokenId:firstHolder,model:model.name,status:'failed'});
+  // 「为什么不可用」跟着真正受阻的来源与协议走。旧实现写死 holders[0]+status=failed：
+  // 多 Key 时可能选中一把完全正常的 Key，而计费/冷却类阻塞没有 failed 事件，点进去
+  // 只会落到空时间线。没有受阻项时 blockedLink 为空，入口整个不渲染。
+  const blocked=firstBlockedProbe(holders);
+  const blockedLink=blocked&&probeFlowLink({tab:'timeline',tokenId:blocked.tokenId,model:model.name,status:blocked.status});
  // 没有 ready 协议时的空位文案跟 model.state 走：受阻模型（如来源站点全部停用）
  // 必须写受阻原因，否则会退化成"未验证（尚无有效探测证据）"掩盖真实原因。
  return <article className={`model-pool-tile state-${model.state}`} style={{display:'block'}}>
@@ -39,9 +43,9 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
   </button>
   <div className="model-pool-tile-actions" style={{display:'flex',gap:12,alignItems:'center',padding:'0 18px 14px'}}>
    <Link to={recordLink} className="model-pool-source-link">探测记录<RightOutlined/></Link>
-   {state.tone==='blocked'&&<Link to={failedLink} className="model-pool-source-link" style={{color:'#cf1322'}}>为什么不可用<RightOutlined/></Link>}
+   {blockedLink&&<Link to={blockedLink} className="model-pool-source-link" style={{color:'#cf1322'}}>为什么不可用<RightOutlined/></Link>}
   </div>
-  <Modal className="model-pool-modal" title={<span className="model-pool-modal-title"><BranchesOutlined/><span>{model.name}</span><Tag color={state.color} title={state.detail}>{state.toneLabel}</Tag>{state.tone==='blocked'&&<Link to={failedLink} style={{marginLeft:8,color:'#cf1322',fontSize:13}}>为什么不可用</Link>}</span>} open={expanded} onCancel={onToggle} width={1000} style={{top:64}} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} destroyOnHidden footer={<><Button onClick={onToggle}>关闭</Button><Button type="primary" disabled={!model.routeId} onClick={()=>{onToggle();onSchedule()}}>调度与分发</Button></>}>
+  <Modal className="model-pool-modal" title={<span className="model-pool-modal-title"><BranchesOutlined/><span>{model.name}</span><Tag color={state.color} title={state.detail}>{state.toneLabel}</Tag>{state.tone==='blocked'&&blockedLink&&<Link to={blockedLink} style={{marginLeft:8,color:'#cf1322',fontSize:13}}>为什么不可用</Link>}</span>} open={expanded} onCancel={onToggle} width={1000} style={{top:64}} styles={{body:{maxHeight:'70vh',overflowY:'auto'}}} destroyOnHidden footer={<><Button onClick={onToggle}>关闭</Button><Button type="primary" disabled={!model.routeId} onClick={()=>{onToggle();onSchedule()}}>调度与分发</Button></>}>
   <section className="model-pool-tile-detail" id={id+'-detail'}>
    <div className="model-pool-detail-toolbar"><div><strong>来源与协议详情</strong><span>{holderCount} 把 Key 含此模型{others.length?` · 另有 ${others.length} 把不含，不计入可用统计`:''} · 探测配置在对应上游 Key 管理</span></div></div>
    {model.sources.length?<div className="model-pool-source-grid">{[...holders,...others].map(source=>{

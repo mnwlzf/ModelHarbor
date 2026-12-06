@@ -70,6 +70,48 @@ func TestSoftCapabilitiesGateOnlyOnFailedTraffic(t *testing.T) {
 	}
 }
 
+// P1-9: a single unrelated client parameter error (400) must not erase a
+// capability that real traffic already proved on this chain. A 415 still names
+// the requested representation, so it must keep blocking.
+func TestUnrelatedBodyRejectionDoesNotErasePassedSoftCapability(t *testing.T) {
+	e, _, route, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("observation contacted upstream") }, 1)
+	ctx := context.Background()
+	token := tokens[0]
+	snapshot, err := e.Store.ProtocolSnapshot(ctx, token)
+	require.NoError(t, err)
+	v := persistence.BusinessObservation{TokenID: token, KeyID: 91, Model: "actual", Client: "chat", Upstream: "chat", Snapshot: snapshot, Requested: []string{"basic", "web_search"}}
+	status := func() string {
+		t.Helper()
+		ev, err := e.Store.ProtocolEvidence(ctx, token, "actual", "chat", "chat", "web_search")
+		require.NoError(t, err)
+		return ev.Status
+	}
+	usable := func() domain.GatewayCandidate {
+		t.Helper()
+		var payload map[string]json.RawMessage
+		require.NoError(t, json.Unmarshal([]byte(`{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hi"}],"web_search_options":{}}`), &payload))
+		request, err := protocolpkg.PrepareRequest("chat", payload)
+		require.NoError(t, err)
+		cfg := *route.Gateway
+		return candidateByToken(t, planWith(t, e, route, cfg, request), token)
+	}
+
+	e.observeBusiness(ctx, v, RelayResult{Status: "succeeded", HTTPStatus: 200}, 10)
+	require.EqualValues(t, "passed", status())
+	// An unrelated 400 (bad temperature, oversized max_tokens, ...) says
+	// nothing about hosted search: the proof and the path stay usable.
+	e.observeBusiness(ctx, v, RelayResult{Status: "upstream_error", Code: "upstream_request_rejected", HTTPStatus: 400}, 10)
+	require.EqualValues(t, "passed", status(), "unrelated 400 erased a proven soft capability")
+	require.True(t, usable().Eligible, "unrelated 400 blocked a proven soft capability: %+v", usable())
+	// 415 explicitly rejects the requested representation, so a real capability
+	// rejection must still land as failed and block the chain.
+	e.observeBusiness(ctx, v, RelayResult{Status: "upstream_error", Code: "upstream_http_error", HTTPStatus: 415}, 10)
+	require.EqualValues(t, "failed", status(), "explicit capability rejection was suppressed")
+	c := usable()
+	require.False(t, c.Eligible, "explicit capability rejection left the path eligible: %+v", c)
+	require.EqualValues(t, "request_capability_failed", c.Reason, "explicit capability rejection left the path eligible: %+v", c)
+}
+
 func TestObserveBusinessRecordsSoftCapabilityTraffic(t *testing.T) {
 	e, _, _, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("observation contacted upstream") }, 1)
 	ctx := context.Background()

@@ -77,7 +77,17 @@ func PassbackRequired(model string) bool {
 	if model == "" {
 		return true
 	}
-	for _, prefix := range []string{"claude", "anthropic/", "anthropic."} {
+	// Anthropic first-party IDs, proxy aliases, and the Bedrock/Vertex regional
+	// forms (`us.anthropic.claude-*`, `eu.anthropic.claude-*`,
+	// `apac.anthropic.claude-*`). Those models keep the encrypted signature that
+	// restores fetched pages on later turns.
+	if strings.HasPrefix(model, "claude") || strings.HasPrefix(model, "anthropic/") || strings.HasPrefix(model, "anthropic.") || strings.Contains(model, "anthropic.claude") {
+		return false
+	}
+	// OpenAI Responses-native models execute hosted web search themselves and
+	// accept their own `web_search_call` items in replayed input. The prefix list
+	// mirrors the repository's reasoning-model detection in modelpool.
+	for _, prefix := range []string{"o1", "o3", "o4", "gpt-5"} {
 		if strings.HasPrefix(model, prefix) {
 			return false
 		}

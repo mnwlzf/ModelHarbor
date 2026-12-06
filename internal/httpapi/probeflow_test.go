@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -58,6 +60,82 @@ func seedProbeFlowKey(t *testing.T, store *persistence.Store, name string) probe
 	token, err := store.CreateAccountToken(ctx, account, name+"-key", "never-contact", true)
 	require.NoError(t, err)
 	return probeFlowSeed{site: site, account: account, token: token}
+}
+
+// enableProbeFlowPool gives a key the pool row the scheduler needs. The overview
+// now names the switch that stops a key, so a test that expects "no blocker" has
+// to create the configuration the scheduler would really read.
+func enableProbeFlowPool(t *testing.T, store *persistence.Store, seed probeFlowSeed, mutate func(*domain.ModelPoolConfig)) {
+	t.Helper()
+	cfg := domain.ModelPoolConfig{Version: 1, Enabled: true, AutoProbe: true, Protocols: []string{"chat"}, Strategy: "balanced"}
+	if mutate != nil {
+		mutate(&cfg)
+	}
+	raw, err := json.Marshal(cfg)
+	require.NoError(t, err)
+	_, err = store.DB.Exec(`INSERT INTO model_pool_config(token_id,version,config) VALUES(?,?,?)
+		ON CONFLICT(token_id) DO UPDATE SET version=excluded.version,config=excluded.config`, seed.token, cfg.Version, string(raw))
+	require.NoError(t, err)
+}
+
+// readyProbeFlowCell builds the only combination the matrix may paint green: an
+// active catalog row, a pool configuration that selects the protocol, verified
+// balance billing, and a passing probe bound to the key's current credential and
+// endpoint. Every regression test below starts from this state and breaks exactly
+// one of those facts.
+func readyProbeFlowCell(t *testing.T, store *persistence.Store, seed probeFlowSeed, model string, now time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	var credential string
+	require.NoError(t, store.DB.QueryRowContext(ctx, `SELECT credential FROM account_tokens WHERE id=?`, seed.token).Scan(&credential))
+	snapshot, err := store.ProtocolSnapshot(ctx, seed.token)
+	require.NoError(t, err)
+	_, err = store.DB.ExecContext(ctx, `INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,?,1,1,0)
+		ON CONFLICT(token_id,name) DO UPDATE SET enabled=1,available=1,manual_disabled=0`, seed.token, model)
+	require.NoError(t, err)
+	enableProbeFlowPool(t, store, seed, nil)
+	settings, err := json.Marshal(domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "manual", ValidUntil: now.Add(24 * time.Hour).UTC().Format(time.RFC3339)})
+	require.NoError(t, err)
+	_, err = store.DB.ExecContext(ctx, `INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?)
+		ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings`, seed.token, string(settings))
+	require.NoError(t, err)
+	_, err = store.DB.ExecContext(ctx, `INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
+		VALUES(?,?,'chat','passed',?,?,?,'',?,?)
+		ON CONFLICT(token_id,model,protocol) DO UPDATE SET status='passed',tested_at=excluded.tested_at,valid_until=excluded.valid_until,
+			next_at=excluded.next_at,error_code='',credential=excluded.credential,endpoint=excluded.endpoint`,
+		seed.token, model, now.Add(-time.Hour).Unix(), now.Add(time.Hour).Unix(), now.Add(40*time.Minute).Unix(), credential, snapshot.Endpoint)
+	require.NoError(t, err)
+}
+
+type probeFlowMatrixCellView struct {
+	Model        string `json:"model"`
+	AccountID    int64  `json:"accountId"`
+	TokenID      int64  `json:"tokenId"`
+	State        string `json:"state"`
+	FailureClass string `json:"failureClass"`
+	LastError    string `json:"lastError"`
+	ErrorText    string `json:"errorText"`
+	VerifiedAt   string `json:"verifiedAt"`
+	DueAt        string `json:"dueAt"`
+}
+
+type probeFlowMatrixResponse struct {
+	Models   []string                  `json:"models"`
+	Accounts []probeFlowAccountView    `json:"accounts"`
+	Cells    []probeFlowMatrixCellView `json:"cells"`
+}
+
+func fetchProbeFlowMatrix(t *testing.T, h http.Handler, siteID int64) probeFlowMatrixResponse {
+	t.Helper()
+	path := "/api/v1/admin/probe-flow/matrix"
+	if siteID > 0 {
+		path += "?siteId=" + strconv.FormatInt(siteID, 10)
+	}
+	w := request(h, "GET", path, "", true)
+	require.EqualValues(t, 200, w.Code, w.Body.String())
+	var view probeFlowMatrixResponse
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &view), w.Body.String())
+	return view
 }
 
 func insertProbeFlowDecision(t *testing.T, store *persistence.Store, seed probeFlowSeed, at int64, decision, reason, tier string, queue int) {
@@ -128,7 +206,12 @@ func TestProbeFlowOverviewCarriesContractFieldsAndChineseTier(t *testing.T) {
 	ensureProbeFlowSchema(t, store)
 	seed := seedProbeFlowKey(t, store, "overview")
 	now := time.Now()
-	_, err := store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
+	// The queue counts only probes the scheduler would pick, and the scheduler
+	// joins the catalog row: a probe row without one is not work.
+	enableProbeFlowPool(t, store, seed, nil)
+	_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,'gpt-5.6',1,1)`, seed.token)
+	require.NoError(t, err)
+	_, err = store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
 		VALUES(?,'gpt-5.6','chat','pending',0,0,0,'','','')`, seed.token)
 	require.NoError(t, err)
 	w := request(h, "GET", "/api/v1/admin/probe-flow/overview", "", true)
@@ -190,6 +273,169 @@ func TestProbeFlowOverviewCarriesContractFieldsAndChineseTier(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &blocked))
 	require.EqualValues(t, "", blocked.Keys[0].BlockedBy)
 	require.EqualValues(t, "", blocked.Keys[0].BlockedByText)
+}
+
+type probeFlowOverviewKey struct {
+	TokenID            int64  `json:"tokenId"`
+	SiteID             int64  `json:"siteId"`
+	QueueLen           int    `json:"queueLen"`
+	OverdueCount       int    `json:"overdueCount"`
+	DiscoveryUsed      int    `json:"discoveryUsed"`
+	RevalidationToday  int    `json:"revalidationToday"`
+	RateUsedLastMinute int    `json:"rateUsedLastMinute"`
+	BlockedBy          string `json:"blockedBy"`
+	BlockedByText      string `json:"blockedByText"`
+}
+
+func fetchProbeFlowOverview(t *testing.T, h http.Handler) map[int64]probeFlowOverviewKey {
+	t.Helper()
+	w := request(h, "GET", "/api/v1/admin/probe-flow/overview", "", true)
+	require.EqualValues(t, 200, w.Code, w.Body.String())
+	var view struct {
+		Keys []probeFlowOverviewKey `json:"keys"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &view), w.Body.String())
+	out := make(map[int64]probeFlowOverviewKey, len(view.Keys))
+	for _, key := range view.Keys {
+		out[key.TokenID] = key
+	}
+	return out
+}
+
+// TestProbeFlowOverviewQueueCountsOnlyActionableProbes: the card used to count
+// every probe row as "待办", so a key whose 20 models were all verified and not
+// yet due reported "待办队列: 20" while its own decision said "暂无待办". Only an
+// unverified row, a due row or an expired row is real work, and an excluded model
+// is never work.
+func TestProbeFlowOverviewQueueCountsOnlyActionableProbes(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "queue")
+	now := time.Now()
+	enableProbeFlowPool(t, store, seed, nil)
+	insert := func(model, status string, tested, valid, next int64) {
+		_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,?,1,1,0)`, seed.token, model)
+		require.NoError(t, err)
+		_, err = store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
+			VALUES(?,?,'chat',?,?,?,?,'','','')`, seed.token, model, status, tested, valid, next)
+		require.NoError(t, err)
+	}
+	for i := 0; i < 20; i++ {
+		insert(fmt.Sprintf("healthy-%02d", i), "passed", now.Add(-time.Hour).Unix(), now.Add(time.Hour).Unix(), now.Add(40*time.Minute).Unix())
+	}
+	insert("due-model", "passed", now.Add(-2*time.Hour).Unix(), now.Add(-time.Minute).Unix(), now.Add(-time.Minute).Unix())
+	insert("fresh-model", "pending", 0, 0, 0)
+	// An excluded model with a due probe must not inflate the queue.
+	_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available,manual_disabled) VALUES(?,'excluded-model',0,0,1)`, seed.token)
+	require.NoError(t, err)
+	_, err = store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
+		VALUES(?,'excluded-model','chat','pending',0,0,0,'','','')`, seed.token)
+	require.NoError(t, err)
+	keys := fetchProbeFlowOverview(t, h)
+	key, ok := keys[seed.token]
+	require.True(t, ok)
+	require.EqualValues(t, 2, key.QueueLen, "only the due row and the never-tested row are work: %+v", key)
+	require.EqualValues(t, 1, key.OverdueCount)
+}
+
+// TestProbeFlowOverviewRateCountsTheWholeOrigin: the probe rate is shared by every
+// key on one origin (scheme://host), so a per-key count showed "0/2" while the
+// origin was saturated and the scheduler queued the key behind its siblings.
+func TestProbeFlowOverviewRateCountsTheWholeOrigin(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	first := seedProbeFlowKey(t, store, "origin-a")
+	second, err := store.CreateAccountToken(t.Context(), first.account, "origin-a-key-2", "never-contact-2", false)
+	require.NoError(t, err)
+	otherSite, err := store.CreateSite(t.Context(), domain.Site{Name: "other-site", Platform: "sub2api", BaseURL: "http://localhost:2", Enabled: true})
+	require.NoError(t, err)
+	otherAccount, err := store.CreateAccount(t.Context(), domain.Account{SiteID: otherSite, Name: "other-account", Enabled: true}, "")
+	require.NoError(t, err)
+	otherToken, err := store.CreateAccountToken(t.Context(), otherAccount, "other-key", "never-contact-3", true)
+	require.NoError(t, err)
+	now := time.Now()
+	for _, item := range []struct {
+		token   int64
+		origin  string
+		count   int
+		seconds int64
+	}{
+		{first.token, "http://localhost:1", 3, 30},
+		{second, "http://localhost:1", 2, 20},
+		{otherToken, "http://localhost:2", 5, 10},
+	} {
+		_, err = store.DB.Exec(`INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,?,?,?,?)`,
+			item.token, item.origin, now.Unix()-item.seconds, "probe", item.count)
+		require.NoError(t, err)
+	}
+	keys := fetchProbeFlowOverview(t, h)
+	require.EqualValues(t, 5, keys[first.token].RateUsedLastMinute, "both keys of the origin share its budget")
+	require.EqualValues(t, 5, keys[second].RateUsedLastMinute)
+	require.EqualValues(t, 5, keys[otherToken].RateUsedLastMinute, "a different origin keeps its own budget")
+}
+
+// TestProbeFlowOverviewDiscoveryUsesUTCDayAndDiscoveryLane: the scheduler bounds
+// the discovery quota by the UTC day and counts only the 'probe' lane. The page
+// used the local day and mixed 'first_probe' in, so it reported a spend the
+// scheduler never made.
+func TestProbeFlowOverviewDiscoveryUsesUTCDayAndDiscoveryLane(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "quota")
+	now := time.Now()
+	enableProbeFlowPool(t, store, seed, nil)
+	utcStart := now.UTC().Truncate(24 * time.Hour).Unix()
+	visit := func(kind string, at int64, count int) {
+		_, err := store.DB.Exec(`INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,?,?,?,?)`,
+			seed.token, "http://localhost:1", at, kind, count)
+		require.NoError(t, err)
+	}
+	visit("probe", utcStart+1, 2)
+	visit("first_probe", utcStart+2, 5)
+	visit("revalidation", utcStart+3, 3)
+	visit("probe", utcStart-1, 7)
+	keys := fetchProbeFlowOverview(t, h)
+	key := keys[seed.token]
+	require.EqualValues(t, 2, key.DiscoveryUsed, "only the discovery lane of the current UTC day counts")
+	require.EqualValues(t, 3, key.RevalidationToday)
+	localStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
+	if localStart != utcStart {
+		// A local day that starts before the UTC day must not resurrect yesterday's
+		// probes: the row at utcStart-1 sits inside the local day.
+		require.EqualValues(t, 2, key.DiscoveryUsed)
+	}
+}
+
+// TestProbeFlowOverviewKeepsTheRealBlocker: a stale decision row used to overwrite
+// blockedBy="disabled" with "", so a switched-off key showed "当前阻塞: 无". The
+// static switch must win, and the pool's own enabled/autoProbe flags count too.
+func TestProbeFlowOverviewKeepsTheRealBlocker(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "blocker")
+	now := time.Now()
+	enableProbeFlowPool(t, store, seed, nil)
+	insertProbeFlowDecision(t, store, seed, now.Unix(), "reserved_probe", "", "revalidation", 2)
+	keys := fetchProbeFlowOverview(t, h)
+	require.EqualValues(t, "", keys[seed.token].BlockedBy, "an active key keeps the reservation verdict")
+
+	_, err := store.DB.Exec(`UPDATE account_tokens SET enabled=0 WHERE id=?`, seed.token)
+	require.NoError(t, err)
+	keys = fetchProbeFlowOverview(t, h)
+	require.EqualValues(t, "disabled", keys[seed.token].BlockedBy)
+	require.EqualValues(t, "站点/账号/Key 已停用", keys[seed.token].BlockedByText)
+
+	_, err = store.DB.Exec(`UPDATE account_tokens SET enabled=1 WHERE id=?`, seed.token)
+	require.NoError(t, err)
+	enableProbeFlowPool(t, store, seed, func(cfg *domain.ModelPoolConfig) { cfg.Enabled = false })
+	keys = fetchProbeFlowOverview(t, h)
+	require.EqualValues(t, "pool_disabled", keys[seed.token].BlockedBy, "a disabled pool is a blocker even with a fresh reservation")
+	require.EqualValues(t, "自动维护已关闭", keys[seed.token].BlockedByText)
+
+	enableProbeFlowPool(t, store, seed, func(cfg *domain.ModelPoolConfig) { cfg.AutoProbe = false })
+	keys = fetchProbeFlowOverview(t, h)
+	require.EqualValues(t, "probe_disabled", keys[seed.token].BlockedBy)
+	require.EqualValues(t, "真实探测未开启", keys[seed.token].BlockedByText)
 }
 
 func TestProbeFlowTimelineMergesEventsAndDecisions(t *testing.T) {
@@ -334,7 +580,14 @@ func TestProbeFlowEventDetailReturnsEveryField(t *testing.T) {
 		"responseBytes", "stateBefore", "stateAfter", "detail", "visitId"} {
 		require.Contains(t, view, name, "event detail lost %q: %v", name, view)
 	}
-	require.EqualValues(t, detail, rawString(t, view["detail"]))
+	// The error code must travel inside detail as well: the page shows the code
+	// next to the raw payload, and an operator copying one event would otherwise
+	// lose the only machine-readable half.
+	var stored map[string]any
+	require.NoError(t, json.Unmarshal([]byte(rawString(t, view["detail"])), &stored))
+	require.EqualValues(t, "upstream_request_rejected", stored["errorCode"])
+	require.EqualValues(t, true, stored["request"].(map[string]any)["stream"], "existing detail fields must not change")
+	require.EqualValues(t, "boom", stored["upstreamError"])
 	require.EqualValues(t, "失败", rawString(t, view["statusText"]))
 	require.EqualValues(t, "模型不可用", rawString(t, view["failureClassText"]))
 	w = request(h, "GET", "/api/v1/admin/probe-flow/events/9999", "", true)
@@ -349,44 +602,21 @@ func TestProbeFlowMatrixAggregatesCellState(t *testing.T) {
 	ensureProbeFlowSchema(t, store)
 	seed := seedProbeFlowKey(t, store, "matrix")
 	now := time.Now()
-	for _, name := range []string{"gpt-5.6", "deepseek-v4-pro", "qwen-max"} {
+	readyProbeFlowCell(t, store, seed, "gpt-5.6", now)
+	for _, name := range []string{"deepseek-v4-pro", "qwen-max"} {
 		_, err := store.DB.Exec(`INSERT INTO token_models(token_id,name,enabled,available) VALUES(?,?,1,1)`, seed.token, name)
 		require.NoError(t, err)
 	}
 	_, err := store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
-		VALUES(?,'gpt-5.6','chat','passed',?,?,?, '', '', '')`, seed.token, now.Add(-time.Hour).Unix(), now.Add(time.Hour).Unix(), now.Add(40*time.Minute).Unix())
-	require.NoError(t, err)
-	_, err = store.DB.Exec(`INSERT INTO model_pool_probes(token_id,model,protocol,status,tested_at,valid_until,next_at,error_code,credential,endpoint)
 		VALUES(?,'deepseek-v4-pro','chat','failed',?,0,?, 'upstream_request_rejected','','')`, seed.token, now.Add(-time.Minute).Unix(), now.Add(30*time.Minute).Unix())
 	require.NoError(t, err)
 	insertProbeFlowEvent(t, store, seed, now.Add(-time.Minute).Unix(), "deepseek-v4-pro", "failed", "model", "upstream_request_rejected", 400, "{}")
-	w := request(h, "GET", "/api/v1/admin/probe-flow/matrix?siteId="+strconv.FormatInt(seed.site, 10), "", true)
-	require.EqualValues(t, 200, w.Code, w.Body.String())
-	var view struct {
-		Models   []string `json:"models"`
-		Accounts []struct {
-			AccountID int64   `json:"accountId"`
-			Name      string  `json:"name"`
-			TokenIDs  []int64 `json:"tokenIds"`
-		} `json:"accounts"`
-		Cells []struct {
-			Model        string `json:"model"`
-			AccountID    int64  `json:"accountId"`
-			TokenID      int64  `json:"tokenId"`
-			State        string `json:"state"`
-			FailureClass string `json:"failureClass"`
-			LastError    string `json:"lastError"`
-			ErrorText    string `json:"errorText"`
-			VerifiedAt   string `json:"verifiedAt"`
-			DueAt        string `json:"dueAt"`
-		} `json:"cells"`
-	}
-	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &view))
+	view := fetchProbeFlowMatrix(t, h, seed.site)
 	require.EqualValues(t, []string{"deepseek-v4-pro", "gpt-5.6", "qwen-max"}, view.Models)
 	require.Len(t, view.Accounts, 1)
 	require.EqualValues(t, seed.account, view.Accounts[0].AccountID)
 	require.EqualValues(t, []int64{seed.token}, view.Accounts[0].TokenIDs)
-	require.Len(t, view.Cells, 3, w.Body.String())
+	require.Len(t, view.Cells, 3, "%v", view.Cells)
 	states := map[string]string{}
 	texts := map[string]string{}
 	for _, cell := range view.Cells {
@@ -402,9 +632,177 @@ func TestProbeFlowMatrixAggregatesCellState(t *testing.T) {
 	// "待验证", not a hole in the grid.
 	require.EqualValues(t, "probe_required", states["qwen-max"])
 	// A site filter that matches nothing yields empty arrays, not null.
-	w = request(h, "GET", "/api/v1/admin/probe-flow/matrix?siteId=9999", "", true)
+	w := request(h, "GET", "/api/v1/admin/probe-flow/matrix?siteId=9999", "", true)
 	require.EqualValues(t, 200, w.Code, w.Body.String())
 	require.Contains(t, w.Body.String(), `"models":[]`)
+}
+
+// TestProbeFlowMatrixKeepsEveryKeyOfOneAccount is the regression guard for the
+// `break` that stopped after the first key of an account: the second key never
+// appeared, so a working sibling was invisible and a broken first key made the
+// whole account look broken.
+func TestProbeFlowMatrixKeepsEveryKeyOfOneAccount(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "multikey")
+	second, err := store.CreateAccountToken(t.Context(), seed.account, "multikey-key-2", "never-contact-2", false)
+	require.NoError(t, err)
+	now := time.Now()
+	readyProbeFlowCell(t, store, seed, "gpt-5.6", now)
+	readyProbeFlowCell(t, store, probeFlowSeed{site: seed.site, account: seed.account, token: second}, "gpt-5.6", now)
+	view := fetchProbeFlowMatrix(t, h, seed.site)
+	require.Len(t, view.Accounts, 1)
+	require.EqualValues(t, []int64{seed.token, second}, view.Accounts[0].TokenIDs)
+	require.EqualValues(t, []string{"gpt-5.6"}, view.Models)
+	require.Len(t, view.Cells, 2, "%v", view.Cells)
+	seen := map[int64]string{}
+	for _, cell := range view.Cells {
+		seen[cell.TokenID] = cell.State
+	}
+	require.EqualValues(t, "ready", seen[seed.token], "%v", view.Cells)
+	require.EqualValues(t, "ready", seen[second], "%v", view.Cells)
+}
+
+// TestProbeFlowMatrixNeverMarksUnusableCombinationsReady covers the second half
+// of the matrix contract: green means "this key can serve this model right now".
+// A rotated credential, a changed endpoint, missing billing, an exhausted
+// upstream balance, a subscription key, a cooldown or a switched-off pool all
+// used to render as green because the cell only checked status+valid_until.
+func TestProbeFlowMatrixNeverMarksUnusableCombinationsReady(t *testing.T) {
+	now := time.Now()
+	cases := []struct {
+		name      string
+		mutate    func(t *testing.T, store *persistence.Store, seed probeFlowSeed)
+		state     string
+		errorCode string
+		errorText string
+	}{
+		{
+			name: "rotated credential",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				_, err := store.DB.Exec(`UPDATE account_tokens SET credential='rotated-key' WHERE id=?`, seed.token)
+				require.NoError(t, err)
+			},
+			state: "probe_required",
+		},
+		{
+			name: "changed endpoint",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				_, err := store.DB.Exec(`UPDATE sites SET base_url='http://moved.example:8443' WHERE id=?`, seed.site)
+				require.NoError(t, err)
+			},
+			state: "probe_required",
+		},
+		{
+			name: "expired billing",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				settings, err := json.Marshal(domain.TokenGatewaySettings{BillingMode: "balance", ValidUntil: now.Add(-time.Hour).UTC().Format(time.RFC3339)})
+				require.NoError(t, err)
+				_, err = store.DB.Exec(`UPDATE token_gateway_settings SET settings=? WHERE token_id=?`, string(settings), seed.token)
+				require.NoError(t, err)
+			},
+			state:     "blocked",
+			errorCode: "billing_required",
+			errorText: "计费证据失效，请核验计费",
+		},
+		{
+			name: "upstream balance exhausted",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				zero := 0.0
+				snapshot, err := json.Marshal(domain.ManagementSnapshot{
+					Profile:  domain.ManagementProfile{Status: "active", Balance: &zero},
+					SyncedAt: now.UTC().Format(time.RFC3339Nano),
+				})
+				require.NoError(t, err)
+				_, err = store.DB.Exec(`INSERT INTO account_management(account_id,settings,snapshot) VALUES(?,?,?)
+					ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, seed.account, `{"autoSync":false,"intervalMinutes":30,"notes":""}`, string(snapshot))
+				require.NoError(t, err)
+			},
+			state:     "blocked",
+			errorCode: "upstream_balance_exhausted",
+			errorText: "上游余额不足",
+		},
+		{
+			name: "subscription key",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				group, upstream := int64(7), int64(4242)
+				snapshot, err := json.Marshal(domain.ManagementSnapshot{
+					Profile:  domain.ManagementProfile{Status: "active"},
+					Groups:   []domain.ManagementGroup{{ID: group, Status: "active", SubscriptionType: "subscription"}},
+					Keys:     []domain.ManagementKey{{ID: upstream, LocalTokenID: seed.token, Status: "active", GroupID: &group}},
+					SyncedAt: now.UTC().Format(time.RFC3339Nano),
+				})
+				require.NoError(t, err)
+				_, err = store.DB.Exec(`INSERT INTO account_management(account_id,settings,snapshot) VALUES(?,?,?)
+					ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, seed.account, `{"autoSync":false,"intervalMinutes":30,"notes":""}`, string(snapshot))
+				require.NoError(t, err)
+				_, err = store.DB.Exec(`UPDATE account_tokens SET upstream_id=? WHERE id=?`, upstream, seed.token)
+				require.NoError(t, err)
+			},
+			state:     "blocked",
+			errorCode: "subscription_not_supported",
+			errorText: "订阅 Key 暂不参与",
+		},
+		{
+			name: "token cooldown",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				_, err := store.DB.Exec(`INSERT INTO gateway_cooldowns(scope,until_at,reason) VALUES(?,?,?)
+					ON CONFLICT(scope) DO UPDATE SET until_at=excluded.until_at`, fmt.Sprintf("token:%d", seed.token), now.Add(time.Hour).UTC().Format(time.RFC3339Nano), "upstream_rate_limited")
+				require.NoError(t, err)
+			},
+			state:     "blocked",
+			errorCode: "upstream_cooldown",
+			errorText: "上游冷却中",
+		},
+		{
+			name: "pool switched off",
+			mutate: func(t *testing.T, store *persistence.Store, seed probeFlowSeed) {
+				enableProbeFlowPool(t, store, seed, func(cfg *domain.ModelPoolConfig) { cfg.Enabled = false })
+			},
+			state:     "blocked",
+			errorCode: "pool_disabled",
+			errorText: "自动维护已关闭",
+		},
+	}
+	for _, item := range cases {
+		t.Run(item.name, func(t *testing.T) {
+			h, store := handler(t)
+			ensureProbeFlowSchema(t, store)
+			seed := seedProbeFlowKey(t, store, "unsafe")
+			readyProbeFlowCell(t, store, seed, "gpt-5.6", now)
+			item.mutate(t, store, seed)
+			view := fetchProbeFlowMatrix(t, h, seed.site)
+			require.Len(t, view.Cells, 1, "%v", view.Cells)
+			cell := view.Cells[0]
+			require.EqualValues(t, item.state, cell.State, "%v", cell)
+			if item.errorCode != "" {
+				require.EqualValues(t, item.errorCode, cell.LastError, "%v", cell)
+				require.EqualValues(t, item.errorText, cell.ErrorText, "%v", cell)
+			}
+		})
+	}
+}
+
+// TestProbeFlowMatrixDropsDisabledKeysAndNonTextModels: a disabled key can never
+// serve and a non-text model is never probed, so neither may occupy a cell that
+// looks like missing evidence.
+func TestProbeFlowMatrixDropsDisabledKeysAndNonTextModels(t *testing.T) {
+	h, store := handler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "excluded")
+	now := time.Now()
+	readyProbeFlowCell(t, store, seed, "gpt-5.6", now)
+	readyProbeFlowCell(t, store, seed, "gpt-image-1", now)
+	view := fetchProbeFlowMatrix(t, h, seed.site)
+	require.EqualValues(t, []string{"gpt-5.6"}, view.Models, "a non-text model must not be listed as probeable")
+	require.Len(t, view.Cells, 1, "%v", view.Cells)
+	require.EqualValues(t, "gpt-5.6", view.Cells[0].Model)
+
+	_, err := store.DB.Exec(`UPDATE account_tokens SET enabled=0 WHERE id=?`, seed.token)
+	require.NoError(t, err)
+	view = fetchProbeFlowMatrix(t, h, seed.site)
+	require.Empty(t, view.Models, "a disabled key holds nothing")
+	require.Empty(t, view.Cells, "a disabled key must not produce cells")
 }
 
 func TestProbeFlowExportIsCSVWithBOMAndChineseLabels(t *testing.T) {

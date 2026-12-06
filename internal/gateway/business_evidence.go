@@ -211,6 +211,33 @@ func isBodyRejection(result RelayResult) bool {
 	return false
 }
 
+// attributableSoftFailures narrows a body rejection to the soft features it can
+// actually refute. A 400/422 only says that the upstream refused the body, not
+// which field caused it: one unrelated client parameter (temperature range,
+// max_tokens, an unsupported optional field) used to overwrite a proven
+// web_search/image capability and block the chain for 24 hours. No probe can
+// restore a soft capability, so that verdict had no self-healing path.
+//
+// A live pass on this exact chain is therefore kept unless the failure names
+// the requested representation itself (415 Unsupported Media Type). A chain
+// without a pass, or with an expired/unverified one, still records the failure,
+// so a genuine capability rejection continues to block.
+func (e *Engine) attributableSoftFailures(ctx context.Context, v persistence.BusinessObservation, soft []string, result RelayResult) []string {
+	if result.Code == "upstream_http_error" && result.HTTPStatus == 415 {
+		return soft
+	}
+	failed := make([]string, 0, len(soft))
+	for _, feature := range soft {
+		evidence, err := e.Store.ProtocolEvidence(ctx, v.TokenID, v.Model, v.Client, v.Upstream, feature)
+		if err == nil && evidence.Status == "passed" {
+			diagnostics.Log(ctx, slog.LevelInfo, "gateway.request_capability_failure_suppressed", "feature", feature, "upstream_http_status", result.HTTPStatus, "error_code", result.Code)
+			continue
+		}
+		failed = append(failed, feature)
+	}
+	return failed
+}
+
 func (e *Engine) observeBusiness(ctx context.Context, v persistence.BusinessObservation, result RelayResult, durationMs int64) {
 	observation := domain.ProtocolProbeObservation{PoolObservation: domain.PoolObservation{HTTPStatus: result.HTTPStatus, DurationMs: durationMs, UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}, Usage: result.Usage}
 	obsctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -222,16 +249,21 @@ func (e *Engine) observeBusiness(ctx context.Context, v persistence.BusinessObse
 	// attributable to what the request asked for, unlike a timeout or a 5xx.
 	if soft := softRequestFeatures(v.Requested); len(soft) > 0 {
 		status, code := "", ""
+		features := soft
 		switch {
 		case result.Status == "succeeded":
 			status = "passed"
 		case isBodyRejection(result):
 			status, code = "failed", capabilityRejectionCode(result)
+			features = e.attributableSoftFailures(obsctx, v, soft, result)
+			if len(features) == 0 {
+				status, code = "", ""
+			}
 		}
 		if status != "" {
 			v.Observation = observation
-			err := e.Store.SaveRequestCapabilityObservation(obsctx, v, soft, status, code, now)
-			diagnostics.Log(ctx, slog.LevelDebug, "gateway.request_capability_observed", "status", status, "features", soft, "upstream_http_status", result.HTTPStatus, "persisted", err == nil, "error_class", diagnostics.ErrorClass(err))
+			err := e.Store.SaveRequestCapabilityObservation(obsctx, v, features, status, code, now)
+			diagnostics.Log(ctx, slog.LevelDebug, "gateway.request_capability_observed", "status", status, "features", features, "upstream_http_status", result.HTTPStatus, "persisted", err == nil, "error_class", diagnostics.ErrorClass(err))
 		}
 	}
 	if result.Status != "succeeded" || len(result.Observed.Features) == 0 {

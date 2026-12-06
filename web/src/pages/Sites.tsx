@@ -174,7 +174,7 @@ export default function Sites() {
       ]} />}
     </Modal>
     {groupCreatorFor && <KeyGroupCreator accountId={groupCreatorFor.id} accountName={groupCreatorFor.name} onClose={()=>setGroupCreatorFor(null)} onSaved={invalidate} />}
-    {keyEditing && <KeyEditor token={keyEditing} upstreamEditable={!!site && site.platform === 'sub2api' && site.enabled && !!accounts.data?.find(a => a.id === keyEditing.accountId)?.hasManagementToken} onClose={()=>setKeyEditing(null)} onSaved={()=>{invalidate();setKeyEditing(null);}} />}
+    {keyEditing && <KeyEditor token={keyEditing} upstreamEditable={!!site && site.platform === 'sub2api' && site.enabled && keyEditing.upstreamId > 0 && !!accounts.data?.find(a => a.id === keyEditing.accountId)?.enabled && !!accounts.data?.find(a => a.id === keyEditing.accountId)?.hasManagementToken} onClose={()=>setKeyEditing(null)} onSaved={()=>{invalidate();setKeyEditing(null);}} />}
     {createKind === 'account' && site?.platform === 'sub2api' && <Sub2APIAccountEditor site={site} onClose={()=>setCreateKind(null)} onSaved={()=>{invalidate();setCreateKind(null);}} />}
     <Modal title={createKind === 'site' ? '添加上游站点' : createKind === 'account' ? '添加账号' : '添加调用 Key'} open={!!createKind && createKind !== 'site' && !(createKind === 'account' && site?.platform === 'sub2api')} onCancel={() => { if (!create.isPending) setCreateKind(null); }} onOk={() => form.submit()} confirmLoading={create.isPending} okText="保存" destroyOnHidden>
       <Form form={form} preserve={false} layout="vertical" onFinish={values => { if (createKind) create.mutate({ kind: createKind, values }); }}>

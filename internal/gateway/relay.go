@@ -188,6 +188,12 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		case 429:
 			result.Code = "upstream_rate_limited"
 			result.Retry = true
+		case 402:
+			// 402 means this account is out of credit, not that the whole site is
+			// broken. billing_required is classified as account-level, so it does
+			// not write a site-wide model_pool_gates entry that blocks healthy
+			// accounts on the same origin.
+			result.Code = "billing_required"
 		case 400, 404, 422:
 			result.Code = "upstream_request_rejected"
 		}
@@ -375,7 +381,11 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	w.WriteHeader(response.StatusCode)
 	result.Committed = true
 	controller := http.NewResponseController(w)
-	scanner := newSSEScanner(io.LimitReader(response.Body, streamByteBudget+1))
+	// A LimitedReader exposes the exact budget consumption. Counting line bytes
+	// with len(line)+1 undercounted every CRLF line, so a stream cut off at the
+	// budget could still look complete (and was reported as succeeded).
+	limitedReader := &io.LimitedReader{R: response.Body, N: streamByteBudget}
+	scanner := newSSEScanner(limitedReader)
 	terminal, streamError, recognized := false, false, false
 	frames := 0
 	postTerminal := 0
@@ -568,12 +578,6 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	}
 	for scanner.Scan() {
 		line := scanner.Text()
-		received += int64(len(line) + 1)
-		if received > streamByteBudget {
-			failure = "stream_size_limit"
-			limited = true
-			break
-		}
 		if line == "" {
 			if err := sendEvent(); err != nil {
 				streamError = true
@@ -604,12 +608,20 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	// flushed at its blank line (its buffer was consumed by sendEvent, so nothing
 	// is left to send twice).
 	scanErr := scanner.Err()
+	received = streamByteBudget - limitedReader.N
+	if limitedReader.N == 0 {
+		// The budget was consumed to the last byte, so the reader stopped
+		// without proving the upstream finished. Treat it as truncation even
+		// when a terminal frame happened to arrive before the cut.
+		failure = "stream_size_limit"
+		limited = true
+	}
 	if scanErr == nil && !limited && len(event) > 0 && ctx.Err() == nil {
 		if err := sendEvent(); err != nil {
 			streamError = true
 		}
 	}
-	if terminal && recognized && !streamError && scanErr == nil && !limited && ctx.Err() == nil && received <= streamByteBudget {
+	if terminal && recognized && !streamError && scanErr == nil && !limited && ctx.Err() == nil {
 		result.Status = "succeeded"
 		result.Code = ""
 		if observationOK {
@@ -661,6 +673,44 @@ func ParseUsage(raw []byte, protocol string, previous domain.Usage) domain.Usage
 		return previous
 	}
 	return parseUsageObject(object, protocol, previous)
+}
+
+// usageCount reads one bounded non-negative token count.
+func usageCount(object map[string]json.RawMessage, name string) *int64 {
+	raw, ok := object[name]
+	if !ok {
+		return nil
+	}
+	var value int64
+	if string(raw) == "null" || json.Unmarshal(raw, &value) != nil || value < 0 || value > 1000000000 {
+		return nil
+	}
+	return &value
+}
+
+// cacheCreationTokens reads Anthropic cache-creation usage. The two TTL buckets
+// are authoritative when present (a missing bucket counts as zero), so a later
+// event carrying only the breakdown is not blocked by an earlier zero total.
+// The flat total remains the fallback.
+func cacheCreationTokens(usage map[string]json.RawMessage) *int64 {
+	var details map[string]json.RawMessage
+	if json.Unmarshal(usage["cache_creation"], &details) == nil && details != nil {
+		a, b := usageCount(details, "ephemeral_5m_input_tokens"), usageCount(details, "ephemeral_1h_input_tokens")
+		if a != nil || b != nil {
+			total := int64(0)
+			if a != nil {
+				total += *a
+			}
+			if b != nil {
+				total += *b
+			}
+			if total <= 1000000000 {
+				return &total
+			}
+			return nil
+		}
+	}
+	return usageCount(usage, "cache_creation_input_tokens")
 }
 
 // parseUsageObject reuses an already decoded event so the streaming path does
@@ -729,17 +779,7 @@ func parseUsageObject(object map[string]json.RawMessage, protocol string, previo
 	if json.Unmarshal(object["usage"], &usage) != nil || usage == nil {
 		return previous
 	}
-	read := func(name string) *int64 {
-		raw, ok := usage[name]
-		if !ok {
-			return nil
-		}
-		var value int64
-		if string(raw) == "null" || json.Unmarshal(raw, &value) != nil || value < 0 || value > 1000000000 {
-			return nil
-		}
-		return &value
-	}
+	read := func(name string) *int64 { return usageCount(usage, name) }
 	in, out := read("input_tokens"), read("output_tokens")
 	if protocol == "chat" {
 		in, out = read("prompt_tokens"), read("completion_tokens")
@@ -754,32 +794,10 @@ func parseUsageObject(object map[string]json.RawMessage, protocol string, previo
 		if v := read("cache_read_input_tokens"); v != nil {
 			previous.CacheRead = v
 		}
-		if v := read("cache_creation_input_tokens"); v != nil {
+		// Always parse the breakdown: an earlier event that reported only a
+		// zero flat total used to block the detail event via `CacheWrite == nil`.
+		if v := cacheCreationTokens(usage); v != nil {
 			previous.CacheWrite = v
-		}
-		if previous.CacheWrite == nil {
-			var details map[string]json.RawMessage
-			if json.Unmarshal(usage["cache_creation"], &details) == nil && details != nil {
-				// Anthropic may report only one of the two TTL buckets. Requiring
-				// both keys ignored the single-sided case and undercounted writes.
-				total, present, valid := int64(0), false, true
-				for _, name := range []string{"ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"} {
-					raw, ok := details[name]
-					if !ok || string(raw) == "null" {
-						continue
-					}
-					var n int64
-					if json.Unmarshal(raw, &n) != nil || n < 0 {
-						valid = false
-						break
-					}
-					total += n
-					present = true
-				}
-				if valid && present && total <= 1000000000 {
-					previous.CacheWrite = &total
-				}
-			}
 		}
 	} else {
 		detailsName := "input_tokens_details"

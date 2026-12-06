@@ -979,6 +979,54 @@ func eligibleCount(candidates []domain.GatewayCandidate) int {
 	return n
 }
 
+// maxContentDepth bounds the descent through nested content envelopes. The
+// deepest documented envelope is a Messages web_fetch_tool_result, whose media
+// block sits two levels down (`content.content`); the cap keeps a hostile body
+// from driving unbounded recursion.
+const maxContentDepth = 4
+
+// mediaPresent reports whether a documented field actually carries a value. An
+// explicit null means "unset" in every dialect, so it is not a payload.
+func mediaPresent(value gjson.Result) bool {
+	return value.Exists() && value.Type != gjson.Null
+}
+
+// contentChildren returns the child envelopes of one content block. Each key is
+// a documented protocol field, not a keyword: Messages and Responses wrap nested
+// blocks in `content` and `output`, Gemini wraps them in `parts`, and a Gemini
+// functionResponse carries its own `parts` one level below the block.
+func contentChildren(block gjson.Result) []gjson.Result {
+	children := make([]gjson.Result, 0, 4)
+	for _, key := range []string{"content", "output", "parts"} {
+		children = append(children, block.Get(key).Array()...)
+	}
+	for _, key := range []string{"functionResponse", "function_response"} {
+		if response := block.Get(key); response.IsObject() {
+			children = append(children, response.Get("parts").Array()...)
+		}
+	}
+	return children
+}
+
+// walkContent visits one content block and the envelopes documented inside it,
+// and reports whether any of them satisfies match. Like the callers it serves
+// this is a path walk over protocol-owned positions, not a keyword search, so a
+// tool schema that merely declares `document` or `audio` is never visited.
+func walkContent(block gjson.Result, depth int, match func(gjson.Result) bool) bool {
+	if match(block) {
+		return true
+	}
+	if depth >= maxContentDepth {
+		return false
+	}
+	for _, child := range contentChildren(block) {
+		if walkContent(child, depth+1, match) {
+			return true
+		}
+	}
+	return false
+}
+
 // textCostOnly reports whether a request can be priced from token counts alone.
 //
 // The scan is a path whitelist, not a whole-tree keyword search. Only the
@@ -988,6 +1036,11 @@ func eligibleCount(candidates []domain.GatewayCandidate) int {
 // Both scanners run before the request is attributed to a protocol, so the
 // whitelist covers all four dialects at once: chat/messages content blocks,
 // Responses input items, and Gemini contents/tools.
+//
+// Nested envelopes are followed instead of guessed: a tool result's own content
+// blocks, a Gemini functionResponse's parts, and the systemInstruction parts are
+// read at the depth the protocol documents them, and a Gemini field is read
+// under both its camelCase and its proto (snake_case) spelling.
 //
 // The policy is part of the verdict, not a detail of it: a key with a budget or a
 // per-request ceiling cannot be charged for a provider-executed tool, because the
@@ -1008,61 +1061,86 @@ func textCostOnly(raw []byte, policy domain.KeyPolicy) bool {
 	if body.Get("web_search_options").Exists() && !paidTools {
 		return false
 	}
-	// Request-level media and cache handles. `cachedContent` names an upstream
-	// cache entry, and the media keys address an upstream-hosted asset.
-	for _, key := range []string{"file_id", "image_url", "audio", "video", "modalities", "inlineData", "fileData", "cachedContent"} {
-		if body.Get(key).Exists() {
+	// Request-level media and cache handles. Each key is the documented request
+	// field of one dialect (Chat `audio`/`modalities`, Responses `file_id`,
+	// Gemini `inlineData`/`fileData`/`cachedContent`), not a keyword. Gemini's
+	// wire format is protobuf-backed and protojson accepts the proto field name
+	// (`inline_data`, `cached_content`) beside the camelCase spelling, so both
+	// spellings of the same documented field are read. An explicit null is
+	// "unset", so it carries no payload.
+	for _, key := range []string{
+		"file_id", "image_url", "audio", "video", "modalities",
+		"inlineData", "inline_data", "fileData", "file_data",
+		"cachedContent", "cached_content",
+	} {
+		if mediaPresent(body.Get(key)) {
 			return false
 		}
 	}
 	// mediaPart is the only place a content block is judged: by its declared
-	// type or by a media payload attached to it.
+	// type or by a media payload attached to it. Every entry below is a block
+	// type the protocols document (a declared position, not a keyword match):
+	// `document`, `video` and `input_video` are the block types for a fetched
+	// page and for video input, so they are priced per asset, not per token.
 	mediaPart := func(part gjson.Result) bool {
 		switch part.Get("type").String() {
 		case "image", "image_url", "input_image", "audio", "input_audio", "file", "input_file",
+			"document", "video", "input_video",
 			"computer", "file_search", "code_interpreter":
 			return true
 		}
-		return part.Get("image_url").Exists() || part.Get("file_id").Exists() || part.Get("audio").Exists()
-	}
-	// A tool result can carry media back to the model, and the upstream still
-	// prices it per image, so its own content blocks are read as well.
-	toolResultParts := func(part gjson.Result) bool {
-		for _, inner := range part.Get("content").Array() {
-			if mediaPart(inner) {
+		if mediaPresent(part.Get("image_url")) || mediaPresent(part.Get("file_id")) || mediaPresent(part.Get("audio")) {
+			return true
+		}
+		// Gemini puts an inline payload in the part itself, as a sibling of
+		// `text`/`thoughtSignature`; both protojson spellings name the same field.
+		for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
+			if mediaPresent(part.Get(key)) {
 				return true
 			}
 		}
 		return false
 	}
-	// Chat and Messages carry content blocks under messages[].content[].
+	// Chat and Messages carry content blocks under messages[].content[]; Chat
+	// additionally returns a generated audio asset as messages[].audio, whose id
+	// addresses an upstream-hosted (tenant-scoped) audio object.
 	for _, message := range body.Get("messages").Array() {
-		for _, part := range message.Get("content").Array() {
-			if mediaPart(part) || toolResultParts(part) {
-				return false
-			}
-		}
-	}
-	// Responses carries input items, each with its own content blocks.
-	for _, item := range body.Get("input").Array() {
-		if mediaPart(item) {
+		if mediaPresent(message.Get("audio")) {
 			return false
 		}
-		for _, part := range item.Get("content").Array() {
-			if mediaPart(part) || toolResultParts(part) {
-				return false
-			}
-		}
-		for _, part := range item.Get("output").Array() {
-			if mediaPart(part) || toolResultParts(part) {
+		for _, part := range message.Get("content").Array() {
+			if walkContent(part, 0, mediaPart) {
 				return false
 			}
 		}
 	}
-	// Gemini carries inline/file parts under contents[].parts[].
+	// Responses carries input items, each with its own content/output blocks.
+	for _, item := range body.Get("input").Array() {
+		if walkContent(item, 0, mediaPart) {
+			return false
+		}
+	}
+	// Gemini documents parts under contents[].parts[] and systemInstruction.parts[];
+	// both are declared positions, so both are read.
 	for _, content := range body.Get("contents").Array() {
 		for _, part := range content.Get("parts").Array() {
-			if part.Get("inlineData").Exists() || part.Get("fileData").Exists() {
+			if walkContent(part, 0, mediaPart) {
+				return false
+			}
+		}
+	}
+	for _, key := range []string{"systemInstruction", "system_instruction"} {
+		for _, part := range body.Get(key).Get("parts").Array() {
+			if walkContent(part, 0, mediaPart) {
+				return false
+			}
+		}
+	}
+	// generationConfig.responseModalities asks the upstream for image or audio
+	// output, which it bills per asset instead of per token.
+	for _, key := range []string{"generationConfig", "generation_config"} {
+		for _, modalities := range []string{"responseModalities", "response_modalities"} {
+			if mediaPresent(body.Get(key).Get(modalities)) {
 				return false
 			}
 		}
@@ -1332,36 +1410,25 @@ func hasStateReference(raw []byte) bool {
 		}
 		return present(part.Get("file_id")) || present(part.Get("source").Get("file_id"))
 	}
-	// Tool results and function outputs are read for handles only, never for
-	// the free-form payload they return to the model.
-	nestedState := func(part gjson.Result) bool {
-		for _, inner := range part.Get("content").Array() {
-			if statePart(inner) {
-				return true
-			}
-		}
-		return false
-	}
+	// Chat returns a generated audio asset as messages[].audio; its id names an
+	// upstream, tenant-scoped object, exactly like a file handle.
 	for _, message := range body.Get("messages").Array() {
-		for _, part := range message.Get("content").Array() {
-			if statePart(part) || nestedState(part) {
-				return true
-			}
-		}
-	}
-	for _, item := range body.Get("input").Array() {
-		if statePart(item) {
+		if present(message.Get("audio")) {
 			return true
 		}
-		for _, part := range item.Get("content").Array() {
-			if statePart(part) || nestedState(part) {
+		for _, part := range message.Get("content").Array() {
+			if walkContent(part, 0, statePart) {
 				return true
 			}
 		}
-		for _, part := range item.Get("output").Array() {
-			if statePart(part) || nestedState(part) {
-				return true
-			}
+	}
+	// Tool results and function outputs are read for handles only, never for the
+	// free-form payload they return to the model. The walk follows the same
+	// documented envelopes as the media scan, so a handle inside a nested
+	// web_fetch_tool_result is still a handle.
+	for _, item := range body.Get("input").Array() {
+		if walkContent(item, 0, statePart) {
+			return true
 		}
 	}
 	return false

@@ -72,10 +72,47 @@ func scanGoldenCases() []scanGoldenCase {
 		{name: "gemini/inline-data", body: `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA"}}]}]}`},
 		{name: "gemini/file-data", body: `{"contents":[{"role":"user","parts":[{"fileData":{"mimeType":"application/pdf","fileUri":"gs://b/x"}}]}]}`},
 		{name: "gemini/cached-content", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"cachedContent":"cachedContents/abc"}`},
-		// Recorded gap, not an endorsement: the legacy scanner only matched a key
-		// named `modalities`, so Gemini image generation slipped through. Pinned
-		// here so a future fix is a deliberate change with a visible test diff.
-		{name: "gemini/response-modalities-image", body: `{"contents":[{"role":"user","parts":[{"text":"draw"}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"]}}`, tokenOnly: true},
+		// Fixed behaviour, no longer a recorded gap: generationConfig.
+		// responseModalities is a documented Gemini position, so asking for image
+		// output is not priced from tokens alone. The scanner reads the position
+		// instead of the `modalities` keyword.
+		{name: "gemini/response-modalities-image", body: `{"contents":[{"role":"user","parts":[{"text":"draw"}]}],"generationConfig":{"responseModalities":["TEXT","IMAGE"]}}`},
+
+		// ---- P1-8: documented positions the first whitelist missed --------
+		// Chat returns a generated audio asset as messages[].audio. Its id names an
+		// upstream, tenant-scoped audio object, so it is both a media payload and a
+		// state handle. An explicit null is "unset", not a payload.
+		{name: "chat/message-audio", body: `{"model":"m","messages":[{"role":"assistant","content":null,"audio":{"id":"audio_victim_123"}}]}`, stateful: true},
+		{name: "chat/message-audio-null", body: `{"model":"m","messages":[{"role":"user","content":"hi","audio":null}]}`, tokenOnly: true},
+		{name: "chat/audio-null", body: `{"model":"m","messages":[{"role":"user","content":"hi"}],"audio":null}`, tokenOnly: true},
+		// A tool schema that merely declares a `document`/`audio`/`video` property is
+		// still a declaration: the scan reads content positions, not keywords.
+		{name: "chat/tools-function-document-audio-properties", body: `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object","properties":{"document":{"type":"string"},"audio":{"type":"string"},"video":{"type":"string"}}}}}]}`, tokenOnly: true},
+		{name: "gemini/tools-declarations-document-properties", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f","parameters":{"type":"object","properties":{"document":{"type":"string"},"audio":{"type":"string"}}}}]}]}`, tokenOnly: true},
+		// A Messages web_fetch_tool_result nests the fetched asset two levels down
+		// (`content.content`); `document`, `video` and `input_video` are the
+		// protocols' own block types for it.
+		{name: "messages/web-fetch-tool-result-document", body: `{"model":"m","max_tokens":32,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"web_fetch_result","url":"https://x.test/a","content":{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AAA"}}}}]}]}`},
+		{name: "messages/web-fetch-tool-result-file-id", body: `{"model":"m","max_tokens":32,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"web_fetch_result","url":"https://x.test/a","content":{"type":"document","source":{"type":"file","file_id":"file-victim-1"}}}}]}]}`, stateful: true},
+		{name: "messages/web-fetch-tool-result-video", body: `{"model":"m","max_tokens":32,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"web_fetch_result","url":"https://x.test/a","content":{"type":"video","source":{"type":"base64","media_type":"video/mp4","data":"AAA"}}}}]}]}`},
+		// A fetched page that comes back as text is still token-priced.
+		{name: "messages/web-fetch-tool-result-text", body: `{"model":"m","max_tokens":32,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"web_fetch_result","url":"https://x.test/a","content":{"type":"text","text":"page body"}}}]}]}`, tokenOnly: true},
+		{name: "messages/document-block", body: `{"model":"m","max_tokens":32,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AA"}}]}]}`},
+		{name: "responses/input-video", body: `{"model":"m","input":[{"type":"message","role":"user","content":[{"type":"input_video","video_url":"https://x.test/v.mp4"}]}]}`},
+		// Gemini is protobuf-backed: protojson accepts the proto field name
+		// (snake_case) beside the camelCase spelling, so both are read.
+		{name: "gemini/cached-content-snake-case", body: `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"cached_content":"cachedContents/abc"}`},
+		{name: "gemini/inline-data-snake-case", body: `{"contents":[{"role":"user","parts":[{"inline_data":{"mime_type":"image/png","data":"AAA"},"thoughtSignature":"c2ln"}]}]}`},
+		{name: "gemini/file-data-snake-case", body: `{"contents":[{"role":"user","parts":[{"file_data":{"mime_type":"application/pdf","file_uri":"gs://b/x"},"text":"hi"}]}]}`},
+		// A Gemini functionResponse may carry its own parts; the media scan follows
+		// them instead of stopping at the block.
+		{name: "gemini/function-response-parts", body: `{"contents":[{"role":"model","parts":[{"functionCall":{"id":"c1","name":"fetch","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"id":"c1","name":"fetch","response":{"ok":true},"parts":[{"inlineData":{"mimeType":"image/png","data":"AAA"}}]}}]}]}`},
+		{name: "gemini/system-instruction-inline-data", body: `{"systemInstruction":{"parts":[{"text":"sys"},{"inlineData":{"mimeType":"image/png","data":"AAA"}}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`},
+		{name: "gemini/system-instruction-snake-case", body: `{"system_instruction":{"parts":[{"inline_data":{"mime_type":"image/png","data":"AAA"}}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`},
+		{name: "gemini/response-modalities-snake-case", body: `{"contents":[{"role":"user","parts":[{"text":"draw"}]}],"generation_config":{"response_modalities":["IMAGE"]}}`},
+		// Thinking stays text: a thought part with an opaque signature carries no
+		// media and no upstream handle.
+		{name: "gemini/thought-signature-text", body: `{"contents":[{"role":"model","parts":[{"text":"hmm","thought":true,"thoughtSignature":"c2ln"}]}]}`, tokenOnly: true},
 
 		// ---- provider-executed tools are billed per use -------------------
 		{name: "chat/tools-web-search", body: `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search"}]}`},

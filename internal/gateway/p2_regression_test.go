@@ -97,6 +97,21 @@ func TestRelayRouteDeadlineBoundsStalledNonStreamBody(t *testing.T) {
 	require.False(t, result.Committed, "a stalled body must not be committed")
 }
 
+// P1-9: 402 is this account's billing state, not a site-wide outage. Keeping a
+// distinct code lets the probe classifier scope the failure to the account.
+func TestRelay402IsAccountBillingRequired(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = io.WriteString(w, `{"error":"no credit"}`)
+	}))
+	defer server.Close()
+	recorder := httptest.NewRecorder()
+	payload := map[string]json.RawMessage{"model": json.RawMessage(`"public"`)}
+	result := Relay(context.Background(), server.Client(), recorder, server.URL, "key", "chat", "public", payload, false, "chat")
+	require.EqualValues(t, "billing_required", result.Code, "status=%s code=%s", result.Status, result.Code)
+	require.EqualValues(t, http.StatusPaymentRequired, result.HTTPStatus, "status=%s code=%s", result.Status, result.Code)
+}
+
 // P2: a Messages cache_creation_input_tokens count must be folded into the
 // target protocol usage at the terminal frame. It must never surface as an
 // error after the converted body was already delivered.

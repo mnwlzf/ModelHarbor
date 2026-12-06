@@ -10,7 +10,13 @@
       4. da report to a static HTML file
       5. stop the isolated instance
 
-    The instance the operator is using on 18080 is never touched.
+    Unless -SkipIsolated is passed, the instance the operator is using on 18080 is
+    never touched.
+
+    The admin token is never placed on the command line: a real token in argv is
+    visible to every process and ends up in the recorded evidence bundle. da
+    expands ${env:MODELHARBOR_ADMIN_TOKEN} itself, so only the variable name
+    reaches the arguments.
 
     Exit code is the run's: 0 pass, 1 assertion failed, 2 usage, 3 invalid case,
     4 environment, 5 timeout. Only 0 means the acceptance run passed.
@@ -19,8 +25,8 @@
     Comma separated layers to run, e.g. 'api,db' or 'web'. Empty runs all of them.
 
 .PARAMETER SkipIsolated
-    Do not start the isolated instance. Only valid when no web case is selected;
-    api/db cases are then pointed at the running instance on 18080.
+    Do not start or stop the isolated instance. Every layer then runs against the
+    instance already listening on 18080. Only valid when no web case is selected.
 
 .PARAMETER Evidence
     Directory for --record. Defaults to acceptance\evidence\<yyyyMMdd-HHmmss>.
@@ -38,7 +44,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $da = Join-Path $repoRoot 'bin\da.exe'
-$token = (Get-Content (Join-Path $repoRoot 'data\admin.token') -Raw).Trim()
 
 if (-not (Test-Path $da)) {
     & (Join-Path $PSScriptRoot 'install-da.ps1') -Proxy $Proxy
@@ -55,6 +60,21 @@ if (-not $Evidence) {
     $Evidence = Join-Path $repoRoot ('acceptance\evidence\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }
 
+# The run needs a real admin token, but it must never become an argument. Reuse
+# MODELHARBOR_ADMIN_TOKEN when the caller exported it, otherwise read
+# data\admin.token into this process only, and restore the previous value when the
+# run ends (also when the script is dot-sourced).
+$hadToken = Test-Path 'Env:MODELHARBOR_ADMIN_TOKEN'
+$previousToken = $null
+if ($hadToken) { $previousToken = (Get-Item 'Env:MODELHARBOR_ADMIN_TOKEN').Value }
+if (-not $env:MODELHARBOR_ADMIN_TOKEN) {
+    $tokenFile = Join-Path $repoRoot 'data\admin.token'
+    if (-not (Test-Path $tokenFile)) {
+        throw 'MODELHARBOR_ADMIN_TOKEN is not set and data\admin.token does not exist'
+    }
+    $env:MODELHARBOR_ADMIN_TOKEN = (Get-Content $tokenFile -Raw).Trim()
+}
+
 Push-Location $repoRoot
 $started = $false
 try {
@@ -64,7 +84,7 @@ try {
 
     $base = 'http://127.0.0.1:18080'
     $dbPath = 'data/modelharbor.db'
-    if ($runWeb) {
+    if (-not $SkipIsolated) {
         Write-Host '== isolated instance'
         & (Join-Path $PSScriptRoot 'start-isolated.ps1')
         $started = $true
@@ -74,7 +94,7 @@ try {
 
     Write-Host "== run (base=$base)"
     $runArgs = @('run', (Join-Path $repoRoot 'acceptance\cases'),
-        '--var', "adminToken=$token",
+        '--var', 'adminToken=${env:MODELHARBOR_ADMIN_TOKEN}',
         '--var', "base=$base",
         '--var', "dbPath=$dbPath",
         '--record', $Evidence)
@@ -88,5 +108,7 @@ try {
     exit $code
 } finally {
     if ($started) { & (Join-Path $PSScriptRoot 'start-isolated.ps1') -Stop }
+    if ($hadToken) { Set-Item 'Env:MODELHARBOR_ADMIN_TOKEN' $previousToken }
+    else { Remove-Item 'Env:MODELHARBOR_ADMIN_TOKEN' -ErrorAction SilentlyContinue }
     Pop-Location
 }

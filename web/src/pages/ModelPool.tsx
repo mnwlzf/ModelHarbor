@@ -24,8 +24,12 @@ export default function ModelPool({tokenId,onDirtyChange}:{tokenId:number;onDirt
  const askReset=()=>modal.confirm({title:'重新探测此 Key 的全部模型？',content:'会立即消耗真实探测预算：常规复测、恢复与高级验证共用同源分钟间隔、每小时 30 次及每日次数上限。',okText:'开始重新探测',cancelText:'取消',onOk:()=>resetProbes.mutate()});
 const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/tokens/${tokenId}/model-pool`,{method:'PUT',body:JSON.stringify(v)}),onSuccess:data=>{client.setQueryData(key,data);setEdit(false);client.invalidateQueries({queryKey:['routes']});client.invalidateQueries({queryKey:['model-pools']});message.success('模型池配置已保存');},onError:e=>message.error(e.message)});
  const cfg=q.data?.config;
+ // A reset on a source the gateway will never route (site/account/key disabled, or
+ // no credential) only clears valid evidence and produces nothing. The backend
+ // reports that state so the button can be disabled instead of lying.
+ const resetBlocked=!cfg?'加载中':!cfg.enabled?'未开启自动维护':!q.data?.active?'站点、账号或 Key 已停用，无法探测':'';
 // 反向入口：/probe-flow?tab=overview&tokenId={token.id}
- return <Card title="此 Key 的自动维护与探测" size="small" extra={<Space><Link to={probeFlowLink({tab:'overview',tokenId})}><Button size="small" icon={<RadarChartOutlined/>}>查看探测流程</Button></Link><Button size="small" loading={resetProbes.isPending} disabled={editing||!cfg?.enabled} onClick={askReset}>重新探测</Button><Button size="small" onClick={()=>q.refetch()} disabled={editing} loading={q.isFetching}>刷新状态</Button></Space>}>
+ return <Card title="此 Key 的自动维护与探测" size="small" extra={<Space><Link to={probeFlowLink({tab:'overview',tokenId})}><Button size="small" icon={<RadarChartOutlined/>}>查看探测流程</Button></Link><Button size="small" loading={resetProbes.isPending} disabled={editing||!!resetBlocked} onClick={askReset} title={resetBlocked||undefined}>重新探测</Button><Button size="small" onClick={()=>q.refetch()} disabled={editing} loading={q.isFetching}>刷新状态</Button></Space>}>
   <Alert type="warning" showIcon title="基础对话通过不代表编程工具或完整客户端兼容；真实验证会消耗余额" description="开启真实探测后也会在冷却结束后执行受限恢复验证，成功后才重新参与路由。基础探测最多输出 32 Token；编程验证每项最多输出 256 Token，工具调用与回传分次执行。常规复测、恢复和高级验证共用同源分钟间隔、每小时30次及每日次数上限；新导入Key的首次探测使用独立一次性队列。"/>
   <Alert type="info" showIcon title="新发现模型默认启用" description="目录刷新保留手动禁用名单；新模型无需额外启用开关。只有开启自动维护与真实探测，才会按所选协议、间隔和次数上限执行付费探测；进入模型池仍需满足有效探测等条件。"/>
   {q.error&&<Alert type="error" title={q.error.message}/>}

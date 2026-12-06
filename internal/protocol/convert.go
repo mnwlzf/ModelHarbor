@@ -976,6 +976,28 @@ func count(o Obj, k string) *int64 {
 	v := int64(n)
 	return &v
 }
+
+// cacheCreation reads Anthropic cache-creation usage. The two TTL buckets are
+// authoritative when present (a missing bucket counts as zero); the flat total
+// is the fallback for providers that report only that.
+func cacheCreation(u Obj) *int64 {
+	details := object(u["cache_creation"])
+	a, b := count(details, "ephemeral_5m_input_tokens"), count(details, "ephemeral_1h_input_tokens")
+	if a != nil || b != nil {
+		total := int64(0)
+		if a != nil {
+			total += *a
+		}
+		if b != nil {
+			total += *b
+		}
+		if total <= 1e10 {
+			return &total
+		}
+		return nil
+	}
+	return count(u, "cache_creation_input_tokens")
+}
 func DecodeResponse(p string, o Obj) (Response, error) {
 	r := Response{ID: str(o["id"]), Model: str(o["model"]), Finish: "stop"}
 	switch p {
@@ -1063,7 +1085,7 @@ func DecodeResponse(p string, o Obj) (Response, error) {
 		r.Input = count(u, "input_tokens")
 		r.Output = count(u, "output_tokens")
 		r.Read = count(u, "cache_read_input_tokens")
-		r.Write = count(u, "cache_creation_input_tokens")
+		r.Write = cacheCreation(u)
 	case "responses":
 		status := str(o["status"])
 		if status != "completed" && status != "incomplete" {

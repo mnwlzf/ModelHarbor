@@ -58,6 +58,10 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	if err = json.Unmarshal([]byte(raw), &w.Config); err != nil {
 		return w, false, err
 	}
+	// Older databases store a configuration without the scheduling defaults; without
+	// this the first lane read a zero rate/discovery limit and either divided by zero
+	// or treated every key as out of budget.
+	normalizePoolConfig(&w.Config)
 	if status != "pending" || expires <= now.Unix() || credential != w.SealedKey || w.SealedKey == "" || !active || !w.Config.Enabled || lease > now.Unix() || next > now.Unix() {
 		return w, false, nil
 	}
@@ -76,11 +80,41 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	}
 	// The first-discovery lane shares the site's hourly visit budget with normal
 	// maintenance; without this a single key could fire thousands of paid probes.
+	// Every paid visit kind counts, not just the ones this lane writes: a key that
+	// spent its hour in the maintenance lane must not get a second budget here.
 	var hourly int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>=? AND kind IN ('catalog','probe','recovery','first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&hourly); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>=? AND kind IN ('catalog','probe','recovery','revalidation','manual','first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&hourly); err != nil {
 		return w, false, err
 	}
 	if hourly >= 30 {
+		return w, false, nil
+	}
+	// The per-minute rate is a budget, not a spacing rule: this lane may burst, but
+	// it may not exceed the configured probes-per-minute for its own visits. Counting
+	// only first-lane kinds keeps the lane's budget independent from a normal visit
+	// burst that already spent the origin's minute (that independence is what makes a
+	// fresh key's one-time check possible at all), while still bounding the
+	// one-per-second loop this lane used to run.
+	rate := w.Config.ProbeRatePerMinute
+	if rate <= 0 {
+		rate = domain.DefaultProbeRatePerMinute
+	}
+	var lastMinute int
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('first_catalog','first_probe')`, origin, now.Add(-time.Minute).Unix()).Scan(&lastMinute); err != nil {
+		return w, false, err
+	}
+	if lastMinute >= rate {
+		return w, false, nil
+	}
+	// An account the upstream just rate-limited or rejected must not be probed by
+	// this lane either: it used to bypass the account backoff entirely.
+	var accountID int64
+	if err = tx.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, token).Scan(&accountID); err != nil {
+		return w, false, err
+	}
+	if blocked, e := accountBackoffActive(ctx, tx, accountID, now); e != nil {
+		return w, false, e
+	} else if blocked {
 		return w, false, nil
 	}
 	finish := func() (PoolWork, bool, error) {
@@ -200,9 +234,21 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	if err != nil {
 		return w, false, err
 	}
+	// The shared read counter is what the origin gate and the per-minute rate read;
+	// this lane used to write only the visit row, so its reads were invisible to the
+	// gate that is supposed to bound them.
+	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_origin_reads(origin,at,request_count) VALUES(?,?,1)`, origin, now.Unix()); err != nil {
+		return w, false, err
+	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM model_pool_origin_reads WHERE at<?`, now.Add(-48*time.Hour).Unix()); err != nil {
+		return w, false, err
+	}
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=?,lease_visit=? WHERE token_id=?`, now.Add(5*time.Minute).Unix(), w.VisitID, token); err != nil {
 		return w, false, err
 	}
+	// Pacing is the same per-origin cadence the maintenance lane uses. A fixed one
+	// second let this lane fire the whole first-check queue at a rate the configured
+	// ProbeRatePerMinute never authorised.
 	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_first_gates(origin,next_at,lease_until,lease_visit) VALUES(?,?,?,?) ON CONFLICT(origin) DO UPDATE SET next_at=excluded.next_at,lease_until=excluded.lease_until,lease_visit=excluded.lease_visit`, origin, now.Add(time.Second).Unix(), now.Add(5*time.Minute).Unix(), w.VisitID); err != nil {
 		return w, false, err
 	}
@@ -240,14 +286,17 @@ func (s *Store) SkipFirstPoolWork(ctx context.Context, w PoolWork, now time.Time
 	return tx.Commit()
 }
 
-func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string, now time.Time, delays ...time.Duration) error {
+func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string, httpStatus int, now time.Time, delays ...time.Duration) error {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	stale := false
 	if err = poolCurrent(ctx, tx, w); errors.Is(err, ErrRouteConflict) || errors.Is(err, sql.ErrNoRows) {
-		return nil
+		// The lease moved on. The account-level safety response is keyed by account,
+		// not by this visit, so it is still safe (and necessary) to apply.
+		stale = true
 	} else if err != nil {
 		return err
 	}
@@ -293,10 +342,30 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=? WHERE token_id=?`, code, w.TokenID); err != nil {
 		return err
 	}
+	// A rejected credential, an exhausted balance or a rate limit belongs to this
+	// account. Writing the site-wide first gate for it blocked every other account
+	// on the origin, so the account is parked alone instead.
+	if ClassifyProbeFailure(httpStatus, code) == FailureAccount {
+		var account int64
+		if err = tx.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, w.TokenID).Scan(&account); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if account != 0 {
+			if err = backOffAccount(ctx, tx, account, code, now.Add(delay)); err != nil {
+				return err
+			}
+		}
+		if err = releaseFirstOrigin(ctx, tx, w); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
 	// Server cooldowns apply across all first-check keys on this origin, not
 	// just the failing token, while remaining separate from normal quotas.
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_first_gates SET next_at=MAX(next_at,?) WHERE origin=? AND lease_visit=?`, now.Add(delay).Unix(), w.Origin, w.VisitID); err != nil {
-		return err
+	if !stale {
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_first_gates SET next_at=MAX(next_at,?) WHERE origin=? AND lease_visit=?`, now.Add(delay).Unix(), w.Origin, w.VisitID); err != nil {
+			return err
+		}
 	}
 	if err = releaseFirstOrigin(ctx, tx, w); err != nil {
 		return err

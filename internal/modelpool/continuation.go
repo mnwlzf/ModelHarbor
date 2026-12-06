@@ -139,7 +139,7 @@ func (w *Worker) continuationProbe(ctx context.Context, site domain.Site, job pe
 	}
 	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.continuation_probe_completed", "status", status, "error_code", code, "persisted", err == nil, "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs)
 	if err == nil && status != "passed" {
-		return w.Store.PoolWorkFailed(ctx, job, code, now, result.RetryAfter)
+		return w.Store.PoolWorkFailedStatus(ctx, job, code, result.HTTPStatus, now, result.RetryAfter)
 	}
 	return err
 }

@@ -349,7 +349,9 @@ func TestModelPoolOverviewShowsExistingCatalogAndExplainsReadiness(t *testing.T)
 			shared = &v.Models[i]
 		}
 	}
-	if shared == nil || len(shared.Sources) != 2 || shared.State != "pending" || shared.RouteID != 0 {
+	// A key whose pool is switched off is blocked, not unverified: the card and the
+	// detail modal must not disagree about the same reason.
+	if shared == nil || len(shared.Sources) != 2 || shared.State != "blocked" || shared.RouteID != 0 {
 		t.Fatal("existing catalog hidden or incorrectly routed", shared)
 	}
 	for _, src := range shared.Sources {

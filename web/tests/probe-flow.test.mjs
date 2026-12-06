@@ -2,15 +2,20 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {
+  firstBlockedProbe,
   formatProbeCountdown,
   matrixTone,
   parseProbeFlowQuery,
+  probeErrorLabel,
   probeFlowLink,
   probeFlowText,
   probeFlowTimelineQuery,
+  probeStateLabel,
+  probeStateText,
   probeStatusText,
   probeTierText,
 } from '../src/probeFlowText.ts';
+import {poolState} from '../src/pool-status.ts';
 
 const source = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
 const page = (name) => readFileSync(new URL(`../src/pages/${name}`, import.meta.url), 'utf8');
@@ -159,6 +164,23 @@ test('菜单、路由、三 Tab 与导出按钮都已接上', () => {
   assert.match(flow, /该筛选条件下暂无记录/);
 });
 
+test('三个 Tab 只在激活时轮询，事件详情用探测状态与中文错误码', () => {
+  const flow = page('ProbeFlow.tsx');
+  // 缺 destroyOnHidden 时切过三个 Tab 会同时保留三条 15 秒轮询，一起打单连接
+  // SQLite；enabled 再由 activeKey 控制，保证只有当前 Tab 在请求。
+  assert.match(flow, /<Tabs[^>]*destroyOnHidden/);
+  assert.match(flow, /activeKey=\{query\.tab\}/);
+  const enabled = flow.match(/enabled:active/g) || [];
+  assert.ok(enabled.length >= 3, `三个 Tab 都要用 active 控制轮询，实际 ${enabled.length}`);
+  assert.match(flow, /probeStateLabel\(event\.stateBefore\)/);
+  assert.match(flow, /probeErrorLabel\(event\.errorCode,reasonText\)/);
+  assert.doesNotMatch(flow, /详见原始详情/);
+  // 后端把 errorCode 也放进 detail，前端才能同时显示中文码和原始 JSON。
+  const backend = readFileSync(new URL('../../internal/httpapi/probeflow.go', import.meta.url), 'utf8');
+  assert.match(backend, /probeFlowDetailWithCode/);
+  assert.match(backend, /document\["errorCode"\] = code/);
+});
+
 test('三个反向入口都指向探测流程的深链接', () => {
   const pool = page('ModelPool.tsx');
   assert.match(pool, /probeFlowLink\(\{tab:'overview',tokenId\}\)/);
@@ -167,10 +189,59 @@ test('三个反向入口都指向探测流程的深链接', () => {
   const card = page('ModelPoolCard.tsx');
   assert.match(card, /探测记录/);
   assert.match(card, /为什么不可用/);
-  assert.match(card, /status:'failed'/);
+  // 「为什么不可用」不再写死 holders[0]+status=failed：入口必须由真正受阻的
+  // 来源与协议生成，只有 probe_failed 才附带 status=failed。
+  assert.match(card, /firstBlockedProbe\(holders\)/);
+  assert.match(card, /probeFlowLink\(\{tab:'timeline',tokenId:blocked\.tokenId,model:model\.name,status:blocked\.status\}\)/);
+  assert.doesNotMatch(card, /holders\[0\]\?\.tokenId;[\s\S]{0,160}status:'failed'/);
   assert.match(card, /probeFlowLink\(\{tab:'timeline',tokenId:source\.tokenId,model:model\.name\}\)/);
 
   const routing = page('Routing.tsx');
   assert.match(routing, /查看探测/);
   assert.match(routing, /probeFlowLink\(\{tab:'timeline',model:route\.name\}\)/);
+});
+
+test('探测状态使用独立字典，不再回落成路由状态的「未验证」', () => {
+  // 事件里的 stateBefore/stateAfter 是探测状态（pending/passed/failed/retry），
+  // 用 poolState() 渲染会让每条事件都显示「未验证（状态待确认）」。
+  const expected = {pending: '待探测', passed: '通过', failed: '失败', retry: '待重试', aborted: '已中止'};
+  for (const [code, label] of Object.entries(expected)) {
+    assert.equal(probeStateText[code], label, code);
+    assert.equal(probeStateLabel(code), label, code);
+    assert.notEqual(probeStateLabel(code), poolState('probe_required').label, `${code} 不能退回路由状态文案`);
+  }
+  // 未知码必须是中文兜底，而不是英文标识符或 probe_required 的文案。
+  assert.equal(probeStateLabel('mystery_state'), '状态待确认');
+  assert.notEqual(probeStateLabel('mystery_state'), poolState('probe_required').label);
+  assert.equal(probeStateLabel(''), '—');
+});
+
+test('错误码直接显示中文，未知码也有中文兜底', () => {
+  assert.equal(probeErrorLabel('upstream_request_rejected'), '上游拒绝该模型请求');
+  assert.equal(probeErrorLabel('upstream_auth_rejected'), '上游拒绝该凭证');
+  // 本地字典优先；本地没有时用调用方传入的 reasonText。
+  assert.equal(probeErrorLabel('upstream_request_rejected', () => '外部翻译'), '上游拒绝该模型请求');
+  assert.equal(probeErrorLabel('gateway_only_code', code => `网关：${code}`), '网关：gateway_only_code');
+  // 两边都认不出的码也不能把英文标识符直接铺到界面上。
+  const unknown = probeErrorLabel('brand_new_code', code => code);
+  assert.match(unknown, /[\u4e00-\u9fa5]/, unknown);
+  assert.ok(unknown.includes('brand_new_code'));
+  assert.equal(probeErrorLabel(''), '—');
+});
+
+test('「为什么不可用」按真实受阻项生成', () => {
+  const ready = {protocol: 'chat', routeState: 'ready'};
+  const sources = [
+    {tokenId: 7, protocols: [ready]},
+    {tokenId: 9, protocols: [ready, {protocol: 'messages', routeState: 'upstream_cooldown'}]},
+  ];
+  // 第一把 Key 正常，入口必须落到第二把 Key 的受阻协议上。
+  assert.deepEqual(firstBlockedProbe(sources), {tokenId: 9, protocol: 'messages', state: 'upstream_cooldown', status: undefined});
+  // 计费/冷却类阻塞没有 failed 事件，不能强行带 status=failed。
+  assert.equal(firstBlockedProbe([{tokenId: 9, protocols: [{protocol: 'chat', routeState: 'upstream_balance_exhausted'}]}]).status, undefined);
+  // 探测失败才带 status=failed。
+  assert.equal(firstBlockedProbe([{tokenId: 11, protocols: [{protocol: 'chat', routeState: 'probe_failed'}]}]).status, 'failed');
+  // 没有受阻项时返回 undefined，页面据此不渲染入口。
+  assert.equal(firstBlockedProbe([{tokenId: 7, protocols: [ready]}]), undefined);
+  assert.equal(firstBlockedProbe([]), undefined);
 });

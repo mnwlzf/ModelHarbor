@@ -32,7 +32,10 @@ func syncUpstream(t *testing.T) (*httptest.Server, *int64) {
 		case r.URL.Path == "/api/v1/keys":
 			// No upstream keys: the sync then has exactly the two local keys under
 			// test, so the inspection counter isolates what the sync did with them.
-			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{}, "total": 0, "page": 1, "page_size": 100, "pages": 0}})
+			// pages must match max(1, ceil(total/page_size)) or the management
+			// client rejects the page; with pages=0 the whole sync failed and these
+			// tests were passing only because the handler still answers 200.
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{}, "total": 0, "page": 1, "page_size": 100, "pages": 1}})
 		case strings.HasPrefix(r.URL.Path, "/api/v1/keys/"):
 			atomic.AddInt64(&inspected, 1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 9, "key": "sk-upstream-secret", "group_id": 2, "group": map[string]any{"id": 2, "subscription_type": "standard", "rate_multiplier": 0.5}}})
@@ -94,4 +97,74 @@ func TestSiteSyncKeepsManualBillingAndSkipsDisabledKeys(t *testing.T) {
 
 	// The disabled key is the only reason the inspection counter would move twice.
 	require.EqualValues(t, 0, atomic.LoadInt64(inspected), "a disabled or manual key was inspected upstream")
+}
+
+// billingUpstream simulates a Sub2API site with one token-billed key that carries a
+// per-user discount and one subscription key. expiresAt, when set, becomes the
+// upstream expiry of the token-billed key. inspected counts per-key metadata reads.
+func billingUpstream(t *testing.T, inspected *int64, expiresAt string) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/v1/auth/me":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 7, "username": "user", "status": "active", "balance": 5}})
+		case r.URL.Path == "/api/v1/groups/available":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []any{
+				map[string]any{"id": 2, "name": "standard", "platform": "openai", "status": "active", "rate_multiplier": 1.0, "subscription_type": "standard"},
+				map[string]any{"id": 3, "name": "plan", "platform": "openai", "status": "active", "rate_multiplier": 1.0, "subscription_type": "subscription"},
+			}})
+		case r.URL.Path == "/api/v1/groups/rates":
+			// The token-billed key carries a per-user discount on its group.
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"2": 0.5}})
+		case r.URL.Path == "/api/v1/usage/dashboard/stats":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"today_actual_cost": 0, "total_actual_cost": 0, "today_cost": 0, "total_cost": 0, "today_requests": 0, "total_requests": 0, "today_tokens": 0, "total_tokens": 0}})
+		case r.URL.Path == "/api/v1/keys":
+			balance := map[string]any{"id": 11, "user_id": 7, "name": "balance", "key": "sk-balance", "status": "active", "group_id": 2, "quota": 0, "quota_used": 0}
+			if expiresAt != "" {
+				balance["expires_at"] = expiresAt
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"items": []any{
+				balance,
+				map[string]any{"id": 12, "user_id": 7, "name": "plan", "key": "sk-subscription", "status": "active", "group_id": 3, "quota": 0, "quota_used": 0},
+			}, "total": 2, "page": 1, "page_size": 100, "pages": 1}})
+		case r.URL.Path == "/api/v1/keys/11":
+			atomic.AddInt64(inspected, 1)
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"id": 11, "key": "sk-balance", "group_id": 2, "group": map[string]any{"id": 2, "subscription_type": "standard", "rate_multiplier": 1.0}}})
+		case r.URL.Path == "/v1/sub2api/billing":
+			_ = json.NewEncoder(w).Encode(map[string]any{"object": "sub2api.key_billing", "schema_version": 1, "billing_scope": "token", "group_rate_multiplier": 1.0, "effective_rate_multiplier": 0.5})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// Only a balance key with an effective rate is a token-billing confirmation. A
+// subscription key has no per-token price and a key without an upstream id cannot
+// be verified at all; both used to disappear from the report (or, for the
+// subscription key, be counted as confirmed).
+func TestSiteSyncCountsOnlyTokenBilledConfirmations(t *testing.T) {
+	var inspected int64
+	upstream := billingUpstream(t, &inspected, "")
+	h := testHandler(t)
+	createSyncedSite(t, h, upstream.URL)
+	for _, name := range []string{"balance", "subscription", "orphan"} {
+		require.EqualValues(t, http.StatusCreated, post(h, "/api/v1/admin/accounts/1/tokens", fmt.Sprintf(`{"name":%q,"apiKey":"sk-%s"}`, name, name)).Code)
+	}
+
+	w := post(h, "/api/v1/admin/sites/1/sync", "")
+	require.EqualValues(t, http.StatusOK, w.Code, "status=%d body=%s", w.Code, w.Body.String())
+	var body struct {
+		Results []struct {
+			BillingConfirmed int `json:"billingConfirmed"`
+			BillingFailed    int `json:"billingFailed"`
+		} `json:"results"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+	require.EqualValues(t, 1, len(body.Results), "%s", w.Body.String())
+	require.EqualValues(t, 1, body.Results[0].BillingConfirmed, "only the balance key is a token-billed confirmation: %s", w.Body.String())
+	require.EqualValues(t, 2, body.Results[0].BillingFailed, "the subscription and unverifiable keys were not reported: %s", w.Body.String())
+	require.EqualValues(t, 1, atomic.LoadInt64(&inspected), "only the key that can be token-billed was inspected upstream")
 }

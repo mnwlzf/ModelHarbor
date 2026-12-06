@@ -641,9 +641,13 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 			cooldown = max(cooldown, c)
 			if p > 0 {
 				v.Paused = 1
-			}
-			if code != "" {
-				v.LastError = code
+				// Only a paused gate explains why synchronization stopped. An
+				// unpaused gate still carrying last_error is the residue of an
+				// earlier failure; letting it win hid the site-level pause reason
+				// behind a stale account-level one.
+				if code != "" {
+					v.LastError = code
+				}
 			}
 		}
 		if next > 0 {

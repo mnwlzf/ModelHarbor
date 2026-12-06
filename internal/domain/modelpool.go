@@ -113,8 +113,12 @@ type PoolObservation struct {
 }
 
 type ModelPoolStatus struct {
-	Config ModelPoolConfig  `json:"config"`
+	Config ModelPoolConfig `json:"config"`
 	Probes []ModelPoolProbe `json:"probes"`
+	// Active reports whether the site, account and key behind this pool are all
+	// enabled and the key still has a credential. A manual re-probe is pointless
+	// otherwise, so the page can disable the action instead of failing silently.
+	Active bool `json:"active"`
 }
 
 // RouteAllowed no longer binds client credentials to route identities. Routes

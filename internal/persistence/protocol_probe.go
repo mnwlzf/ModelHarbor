@@ -577,15 +577,18 @@ func transientProbeFailure(code string) bool {
 }
 
 // retainedPassedEvidence reports whether the stored evidence for exactly this
-// capability is still an unexpired pass for the same credential and evidence
-// revision. The endpoint is deliberately not part of the identity: a site with
-// several apiEndpoints probes them in rotation, and a transient failure on one
-// endpoint says nothing about the pass another endpoint earned.
+// capability is still an unexpired pass for the same credential, configuration and
+// evidence revision. The endpoint is deliberately not part of the identity: a site
+// with several apiEndpoints probes them in rotation, and a transient failure on one
+// endpoint says nothing about the pass another endpoint earned. The configuration
+// fingerprint *is* part of it: after an endpoint or proxy change the old proof
+// describes a target that no longer exists, and inheriting it would promote a
+// transient failure on the new target to "passed".
 func retainedPassedEvidence(ctx context.Context, tx *sql.Tx, token int64, model, client, upstream, feature string, snapshot ProtocolSnapshot, now time.Time) (bool, error) {
-	var status, credential string
+	var status, credential, config string
 	var valid int64
 	var version int
-	err := tx.QueryRowContext(ctx, `SELECT status,valid_until,credential,version FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=?`, token, model, client, upstream, feature).Scan(&status, &valid, &credential, &version)
+	err := tx.QueryRowContext(ctx, `SELECT status,valid_until,credential,config,version FROM protocol_evidence WHERE token_id=? AND model=? AND client_protocol=? AND upstream_protocol=? AND feature=?`, token, model, client, upstream, feature).Scan(&status, &valid, &credential, &config, &version)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -593,6 +596,9 @@ func retainedPassedEvidence(ctx context.Context, tx *sql.Tx, token int64, model,
 		return false, err
 	}
 	if credential != snapshot.Credential || version != ProtocolEvidenceVersion {
+		return false, nil
+	}
+	if config != "" && snapshot.Config != "" && config != snapshot.Config {
 		return false, nil
 	}
 	return (status == "passed" || status == "retry") && valid > now.Unix(), nil

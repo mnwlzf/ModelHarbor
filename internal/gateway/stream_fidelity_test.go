@@ -8,8 +8,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"modelharbor/internal/domain"
 )
 
 // streamRelayForTest drives the native streaming path with a canned SSE body and
@@ -108,4 +111,71 @@ func TestTruncatedStreamDoesNotFlushPendingEvent(t *testing.T) {
 	require.EqualValues(t, "upstream_stream_incomplete", result.Code, "truncated stream reported as %s/%s", result.Status, result.Code)
 	require.False(t, strings.Contains(wire, "HALF"), "partial event leaked to the caller: %s", wire)
 	require.False(t, strings.Contains(wire, "AFTER"), "partial event leaked to the caller: %s", wire)
+}
+
+// P1-9: every CRLF line used to undercount by one byte, so a stream whose
+// budget was silently exhausted could still satisfy the success condition. A
+// terminal frame followed by post-terminal padding must be reported as a
+// failure once the reader consumed the whole budget.
+func TestStreamByteBudgetCountsCRLFAndFailsWhenExhausted(t *testing.T) {
+	previous := streamByteBudget
+	t.Cleanup(func() { streamByteBudget = previous })
+
+	terminal := `data: {"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]}` + "\r\n\r\n"
+	padding := strings.Repeat(`data: {"usageMetadata":{"promptTokenCount":1}}`+"\r\n\r\n", 3)
+	body := terminal + padding
+	// Leave the final CRLF outside the budget: the old len(line)+1 accounting
+	// saw one byte less per line and reported this truncated stream as complete.
+	streamByteBudget = int64(len(body) - 2)
+
+	result, wire := streamRelayForTest(t, "gemini", body)
+	require.NotEqualValues(t, "succeeded", result.Status, "budget-exhausted stream reported as %s/%s wire=%s", result.Status, result.Code, wire)
+	require.NotEmpty(t, result.Code, "budget-exhausted stream reported as %s/%s wire=%s", result.Status, result.Code, wire)
+}
+
+// P1-9: the converted stream had the same CRLF undercount and no truncation
+// marker at all, so it could call End() on a stream cut off at the budget.
+func TestConvertedStreamByteBudgetCountsCRLFAndFailsWhenExhausted(t *testing.T) {
+	previous := convertedStreamByteBudget
+	t.Cleanup(func() { convertedStreamByteBudget = previous })
+
+	terminal := `data: {"candidates":[{"content":{"parts":[{"text":"OK"}]},"finishReason":"STOP"}]}` + "\r\n\r\n"
+	padding := strings.Repeat(`data: {"usageMetadata":{"promptTokenCount":1}}`+"\r\n\r\n", 3)
+	body := terminal + padding
+	convertedStreamByteBudget = int64(len(body) - 2)
+	response := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}
+	result := relayConvertedStream(context.Background(), httptest.NewRecorder(), response, RelayResult{}, "gemini", "chat", "public", time.Now())
+	require.NotEqualValues(t, "succeeded", result.Status, "budget-exhausted converted stream reported as %s/%s", result.Status, result.Code)
+	require.NotEmpty(t, result.Code, "budget-exhausted converted stream reported as %s/%s", result.Status, result.Code)
+}
+
+// P1-9: a Gemini safety stop without any text is a normal terminal outcome. The
+// converted path must forward the content_filter finish, not emit an error that
+// also cools the channel down.
+func TestConvertedGeminiContentFilterWithoutTextSucceeds(t *testing.T) {
+	response := &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(strings.NewReader(`data: {"candidates":[{"finishReason":"SAFETY"}]}` + "\n\n")),
+	}
+	recorder := httptest.NewRecorder()
+	result := relayConvertedStream(context.Background(), recorder, response, RelayResult{}, "gemini", "chat", "public", time.Now())
+	require.EqualValues(t, "succeeded", result.Status, "status=%s code=%s wire=%s", result.Status, result.Code, recorder.Body.String())
+	require.EqualValues(t, "", result.Code, "status=%s code=%s wire=%s", result.Status, result.Code, recorder.Body.String())
+	require.True(t, strings.Contains(recorder.Body.String(), `"finish_reason":"content_filter"`), "filtered finish not forwarded: %s", recorder.Body.String())
+}
+
+// P1-9: an earlier event's flat zero must not block a later event that carries
+// only the Anthropic TTL breakdown. The buckets are summed, missing one is zero.
+func TestParseUsageSumsAnthropicCacheCreationBuckets(t *testing.T) {
+	usage := ParseUsage([]byte(`{"type":"message_start","message":{"usage":{"cache_creation_input_tokens":0}}}`), "messages", domain.Usage{})
+	require.NotNil(t, usage.CacheWrite)
+	require.EqualValues(t, 0, *usage.CacheWrite)
+	usage = ParseUsage([]byte(`{"type":"message_delta","usage":{"cache_creation":{"ephemeral_5m_input_tokens":3,"ephemeral_1h_input_tokens":5}}}`), "messages", usage)
+	require.NotNil(t, usage.CacheWrite, "detail-only cache creation was dropped: %+v", usage)
+	require.EqualValues(t, 8, *usage.CacheWrite, "cache creation buckets were not summed: %+v", usage)
 }

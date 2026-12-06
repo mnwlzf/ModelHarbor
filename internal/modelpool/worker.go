@@ -218,7 +218,7 @@ func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork
 	}
 	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.probe_completed", "status", status, "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs, "error_code", code, "persisted", err == nil, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output, "billing_ref", diagnostics.Ref(domain.Sub2APIBillingRequestID(result.UpstreamClientID)), "recovery", len(job.Recovery) > 0, "recovery_scope_count", len(job.Recovery))
 	if err == nil && status != "passed" {
-		return w.Store.PoolWorkFailed(ctx, job, code, now, result.RetryAfter)
+		return w.Store.PoolWorkFailedStatus(ctx, job, code, result.HTTPStatus, now, result.RetryAfter)
 	}
 	return err
 }

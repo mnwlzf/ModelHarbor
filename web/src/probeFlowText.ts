@@ -1,7 +1,21 @@
 // 「探测流程」页面共用的一份文案与状态映射。
 // 后端枚举（tier / status / failure_class / reason / decision）都是内部标识，
 // 任何一处都不允许把英文 key 直接渲染到界面上；这里既做正常映射，也做兜底。
+import {poolState} from './pool-status.ts';
+
 export const probeStatusText: Record<string, string> = {
+  passed: '通过',
+  failed: '失败',
+  retry: '待重试',
+  aborted: '已中止',
+};
+
+// 探测状态（model_pool_probes.status，以及事件的 stateBefore/stateAfter）与路由
+// 状态是两套枚举：poolState() 只认 ready / probe_required / blocked 这类路由状态。
+// 拿它渲染 "pending → passed" 会让每条事件都显示「未验证（状态待确认）」，所以这里
+// 单独给一份字典；未知码也必须落到中文兜底。
+export const probeStateText: Record<string, string> = {
+  pending: '待探测',
   passed: '通过',
   failed: '失败',
   retry: '待重试',
@@ -35,6 +49,27 @@ export const probeReasonText: Record<string, string> = {
   billing: '计费证据失效，请核验计费',
   account_unavailable: '账号额度不足或被限流',
   disabled: '站点/账号/Key 已停用',
+  // 总览现在会区分「池子关了」与「只是没开真实探测」，文案必须与后端一致，
+  // 否则同一个阻塞在两个页面上各说各话。
+  pool_disabled: '自动维护已关闭',
+  probe_disabled: '真实探测未开启',
+};
+
+// 探测错误码的中文，与后端 probeFlowErrorText 同一份口径。网关侧的通用错误码
+// 在 api.ts 的 reasonText 里，调用方传入它做二次兜底；两者都没有的码也要给出
+// 中文，绝不能把英文标识符直接铺到界面上。
+export const probeErrorText: Record<string, string> = {
+  upstream_auth_rejected: '上游拒绝该凭证',
+  upstream_rate_limited: '上游限流',
+  upstream_request_rejected: '上游拒绝该模型请求',
+  upstream_http_error: '上游返回错误状态',
+  upstream_error_envelope: '上游返回错误报文',
+  upstream_invalid_envelope: '上游响应结构无法解析',
+  upstream_body_incomplete: '上游响应体不完整',
+  request_deadline_exceeded: '探测超时',
+  request_cancelled: '探测被取消',
+  upstream_transport_unknown: '网络中断，结果未知',
+  probe_feature_not_observed: '未观察到该能力',
 };
 
 // 调度决策不是契约 §6 的枚举，但同样会出现在时间线上，必须给中文。
@@ -65,6 +100,18 @@ export const probeStatusLabel = (value?: string | null) => lookup(probeStatusTex
 export const probeFailureLabel = (value?: string | null) => lookup(probeFailureClassText, value);
 export const probeTierLabel = (value?: string | null) => lookup(probeTierText, value);
 export const probeDecisionLabel = (value?: string | null) => lookup(probeDecisionText, value);
+// 未知探测状态给中文兜底，而不是回落到路由状态的 "probe_required" 文案。
+export const probeStateLabel = (value?: string | null) => lookup(probeStateText, value, '—', '状态待确认');
+
+// translate 是调用方提供的第二兜底（页面传 api.ts 的 reasonText）。两者都没有的
+// 码也包一层中文，保证界面上永远不会出现裸英文标识符。
+export const probeErrorLabel = (code?: string | null, translate?: (value: string) => string) => {
+  if (!code) return '—';
+  if (hasOwn(probeErrorText, code)) return probeErrorText[code];
+  const external = translate?.(code)?.trim();
+  if (external && external !== code) return external;
+  return `未知错误（${code}）`;
+};
 
 // 后端已经给出 reasonText / blockedByText 时优先使用，否则用本地映射兜底。
 export const probeReasonLabel = (reason?: string | null, reasonText?: string | null) => {
@@ -211,6 +258,37 @@ export const matrixToneList = Object.values(matrixTones);
 
 // 0 表示该 Key 的站点/账号/Key 本身已停用，而不是探测失败。
 export const probeKeyDisabled = (blockedBy?: string | null) => blockedBy === 'disabled';
+
+export type BlockedProbeSource = {
+  tokenId: number;
+  protocols: { protocol: string; routeState: string }[];
+};
+
+export type BlockedProbe = {
+  tokenId: number;
+  protocol: string;
+  state: string;
+  // 只有探测失败才带 status=failed。计费/冷却/停用类阻塞没有 failed 事件，带上
+  // 它会让筛选后的时间线永远是空的——这正是「为什么不可用」点进去落空的原因。
+  status?: 'failed';
+};
+
+// 「为什么不可用」必须指向真正受阻的那把 Key 与协议。旧实现写死 holders[0] 和
+// status=failed：多 Key 时可能选中一把正常的 Key，计费/冷却类阻塞又根本没有
+// failed 事件。没有受阻项时返回 undefined，页面据此不渲染该入口。
+export const firstBlockedProbe = (sources: BlockedProbeSource[]): BlockedProbe | undefined => {
+  for (const source of sources) {
+    const blocked = source.protocols.find(protocol => poolState(protocol.routeState).tone === 'blocked');
+    if (!blocked) continue;
+    return {
+      tokenId: source.tokenId,
+      protocol: blocked.protocol,
+      state: blocked.routeState,
+      status: blocked.routeState === 'probe_failed' ? 'failed' : undefined,
+    };
+  }
+  return undefined;
+};
 
 const pad = (value: number) => String(value).padStart(2, '0');
 

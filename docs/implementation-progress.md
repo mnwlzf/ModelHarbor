@@ -2,6 +2,23 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-06 · 第五轮复审 P0 / P1 收口
+
+- **P0-1 探测风暴（新回归）**：`CommitPoolProbe` 的 `retry` 只在行内**仍持有当前凭证未过期证据**时才保留旧 `credential`/`endpoint`/`valid_until`；`reserveDueProbe` 的"凭证不符即重探"改为仅在 `valid_until` 仍有效时跳过 `next_at`。此前一次 503 会让新模型带着空凭证留在 15 秒重探队列里，烧穿每日探测上限并打光源站 30/hr 配额。
+- **P1-1 失败分级**：`relay` 补 `402 → billing_required`；`PoolWorkFailedStatus` 接收真实 `httpStatus` 调 `ClassifyProbeFailure`，403 归模型级、401/402 归账号级，402 不再写全站 `model_pool_gates`。
+- **P1-2 调度饥饿与限速**：目录读取被 `first_pending`/限流挡住时不再直接返回，恢复与复检档仍能轮到；`admitProbe` 对复检档同样施加源站门控与每分钟速率（恢复档仍豁免）；`reserveDueProbe` 把 `failed` 组合排到健康组合之后。
+- **P1-3 证据跨配置**：`saveProtocolEvidence` 的 `valid_until`/`credential`/`endpoint` 继承补 `config` 相等条件，`retainedPassedEvidence` 同样要求配置一致——改端点后新目标上的瞬态失败不再继承旧端点的 `passed`。
+- **P1-4 首检通道与重置**：`ReserveFirstPoolWork` 补 `normalizePoolConfig`、账号退避检查、`model_pool_origin_reads` 记账与按 `ProbeRatePerMinute` 的每分钟预算；失败按真实状态分级（账号级只停账号，不锁站点首检门）；`PoolWorkFailed` 在租约被并发抢占时仍落账号/源站安全响应；`ResetTokenProbes` 清 `protocol_evidence` 的 `fail_count`/`tested_at`/`status`、删 `protocol_probe_turns`/`states`、保留站点级 gate、并立即 `reconcileModelPools`。
+- **P1-5 写放大**：决策行新增 5 分钟心跳去重（未变化不写库、也不算三次计数查询）；`model_pool_probe_events` 补 `(started_at)` 与 `(token_id, model, id DESC)` 索引；`PruneProbeHistory` 改为 1000 行分批并 clamp 保留小时数防 int64 溢出。
+- **P1-6/P1-7 探测流程**：矩阵不再丢同账号第 2 把及之后的 Key，并按凭证/端点/计费/上游状态/冷却判定，禁用或失效组合不再显示绿色；总览修正待办队列、同源每分钟速率、UTC 发现计数与 `blockedBy` 覆写；前端补探测状态字典（不再把 `pending/passed` 交给路由状态字典）、显示 `errorCode` 中文、Tab 按需轮询、按真实受阻项生成"为什么不可用"。
+- **P1-8 扫描白名单**：`textCostOnly`/`hasStateReference` 补 `messages[].audio`、`web_fetch_tool_result` 二层嵌套、`document`/`video`/`input_video`、Gemini 的 `cached_content`/`inline_data`/`file_data`/`systemInstruction.parts`/`responseModalities`/`functionResponse.parts`，顶层媒体键改 null 感知；`validate.go` 禁 `functionResponse.parts` 并收紧 `thoughtSignature` 同级未知键。
+- **P1-9 网关与流式**：软能力投毒改为"该链已有 live passed 时抑制无关 400/422，415 仍落 failed"；流式字节预算改用 `io.LimitedReader`（CRLF 计真实字节，预算耗尽即失败）；`PassbackRequired` 覆盖 Bedrock/Vertex Claude 且不再误剥 OpenAI Responses 原生模型的 `web_search_call`；转换流 `FINISH_REASON_UNSPECIFIED` 不再置终止、零文本 `content_filter` 正常收尾；`cache_creation` 两个 TTL 桶在网关与转换层统一读取。
+- **P1-10 计费匹配**：`billingStillMatches` 改为 anchor(`Rate`) vs `GroupRate` + price(`UserRate`) vs `EffectiveRate` 两路同源比较，折扣新增/取消/变化与基准变化都判失效、折扣不变正常续期，缺证据不再空通过；`SetManagementSettings` 切换 `autoSync` 时重算该账号所有 Key 的 `ValidUntil`；`inspectTokenBilling` 按 Key 到期封顶且策略读取失败按 1 小时兜底。
+- **P1-11 同步/分组/账单/脚本**：`confirmAccountBilling` 只把 balance+有效倍率计为 confirmed，新增 `billingFailed`，跳过 `UpstreamID==0`，并按账号串行 sync+confirm；`keygroups` 不再把已建分组重复放进 `Skipped`；`BillingSyncAccounts` 只由暂停 gate 写入原因；`run.ps1` 改用 `${env:MODELHARBOR_ADMIN_TOKEN}` 且 `-SkipIsolated` 对任意层组合生效；`start-isolated.ps1` 的环境变量改为子进程范围并在 `finally` 恢复。
+- **P1-12 三态与前端**：`ModelPoolOverview` 区分 `blocked`（`pool_disabled` 等决策类）与 `pending`（真缺证据），`PoolStatus` 把 `failed` 报成 `probe_failed`；`ModelPoolStatus` 新增 `active` 供前端禁用"重新探测"；`Sites` 的 `upstreamEditable` 补 `upstreamId>0` 与账号启用判断。
+- 验证：`go build ./...` 通过；`go test ./internal/... -count=1` 全绿；`web` 的 `tsc --noEmit` 与 `npm test` 通过。全程未触达真实上游。
+- 已知残留：`da` 生成的证据包 `report.json` 仍会写入请求头里的管理员令牌（外部执行器侧脱敏缺口，本次只消除了命令行参数泄漏）；`acceptance/evidence/` 不入库。
+
 ## 2026-12-06 · 第四轮复审 P0 / P1 / P2 收口
 
 - **P0（4 项）**：`MODELHARBOR_DISABLE_WORKERS` 关闭全部后台协程，隔离实例改用 `modelharbor -snapshot`（`VACUUM INTO`）替代热 WAL 文件拷贝，避免验收副本轮换线上 Refresh Token 与真实探测；`SeedBillingPending` 对已删账号写 `detached/account_deleted` 终态（原来 `continue` 会让这些行永久占据 `ORDER BY rowid LIMIT 500` 窗口饿死全站对账），`COALESCE` 补 `, 0`；`CreateAccountWithIdentity` 把唯一性校验、建账号、写 `account_sessions` 收进同一账号锁+事务，`/auth/me` 401 直接 400；`textCostOnly(raw, policy)` 让有 `BudgetMicro`/`MaxRequestMicro` 的 Key 即便开了 `MODELHARBOR_ALLOW_PAID_SERVER_TOOLS` 也不能调用未计量的付费服务端工具。

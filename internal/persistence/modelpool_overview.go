@@ -340,7 +340,7 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 	for i := range out.Models {
 		m := &out.Models[i]
 		m.State = "blocked"
-		pending, failed, conflict := false, false, conflicts[m.Name]
+		pending, failed, blocked, conflict := false, false, false, conflicts[m.Name]
 		for j := range m.Sources {
 			source := &m.Sources[j]
 			src := out.Sources[sourceIndex[source.TokenID]]
@@ -420,15 +420,25 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 				}
 				attachPoolCapabilities(&source.Protocols[k], view, now)
 				p := source.Protocols[k]
+				// The model-level state must agree with what the detail modal shows for
+				// each protocol. Only genuinely missing evidence counts as "pending";
+				// a decision (pool switched off, source disabled, ...) is "blocked", and
+				// an unverified upstream snapshot is still missing evidence.
 				switch p.RouteState {
 				case "ready":
 					ready = true
-				case "probe_required", "awaiting_join", "pool_disabled", "billing_required":
+				case "probe_required", "awaiting_join", "billing_required", "upstream_recovery_pending",
+					"upstream_status_unverified", "upstream_status_expired", "upstream_key_identity_unverified",
+					"request_capability_unverified":
 					pending = true
 				case "probe_failed":
 					failed = true
 				case "name_conflict":
 					conflict = true
+				default:
+					// pool_disabled, source_disabled, protocol_disabled, model_disabled,
+					// model_missing, route_disabled, upstream_* blocked reasons.
+					blocked = true
 				}
 			}
 			// A source that no longer carries the model can never be ready, but
@@ -445,6 +455,8 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 			m.State = "conflict"
 		case failed:
 			m.State = "failed"
+		case blocked:
+			m.State = "blocked"
 		case pending:
 			m.State = "pending"
 		case len(m.Sources) == 0:

@@ -424,10 +424,11 @@ func (s *Server) gatewayPreview(w http.ResponseWriter, r *http.Request) {
 // the site-wide manual sync.
 //
 // The validity window follows the account's own sync cadence (see
-// persistence.BillingConfirmWindow) instead of a hard-coded hour, and the merge is
-// one transaction: reading the settings, inspecting upstream and writing them back
-// as separate statements let a concurrent confirmation drop a concurrency limit and
-// let an inspection overwrite a manual billing mode.
+// persistence.BillingWindowFor) instead of a hard-coded hour, is capped by the
+// upstream key's own expiry, and the merge is one transaction: reading the
+// settings, inspecting upstream and writing them back as separate statements let a
+// concurrent confirmation drop a concurrency limit and let an inspection overwrite
+// a manual billing mode.
 func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID int64) (domain.TokenGatewaySettings, error) {
 	site, account, _, key, err := s.Store.TokenCredential(ctx, tokenID)
 	if err != nil {
@@ -436,6 +437,7 @@ func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID in
 	if site.Platform != "sub2api" {
 		return domain.TokenGatewaySettings{}, errBillingUnsupported
 	}
+	window, expiresAt := s.billingWindowFor(ctx, account.ID, tokenID, upstreamID)
 	var v domain.TokenGatewaySettings
 	err = s.Auth.Do(ctx, account.ID, func(managementSite domain.Site, credential string) error {
 		var inspectErr error
@@ -445,8 +447,57 @@ func (s *Server) inspectTokenBilling(ctx context.Context, tokenID, upstreamID in
 	if err != nil {
 		return domain.TokenGatewaySettings{}, err
 	}
-	v.ValidUntil = time.Now().Add(s.Store.BillingConfirmWindow(ctx, tokenID)).UTC().Format(time.RFC3339)
+	now := time.Now()
+	until := now.Add(window)
+	// The upstream key stops working at its own expiry whatever the sync policy
+	// says, so the confirmation must never outlive it.
+	if !expiresAt.IsZero() && expiresAt.Before(until) {
+		until = expiresAt
+	}
+	v.ValidUntil = until.UTC().Format(time.RFC3339)
+	// The merge is one transaction, but a management sync rewrites the same row
+	// from its own snapshot while holding the account lock. Taking that lock here
+	// keeps an inspection from being overwritten by a sync that read the settings
+	// before this write. It is taken only after Auth.Do returned: Auth.Do already
+	// holds the same lock for the upstream call, so holding it across the
+	// inspection would deadlock.
+	unlock, lockErr := s.Store.LockAccount(ctx, account.ID)
+	if lockErr != nil {
+		return domain.TokenGatewaySettings{}, lockErr
+	}
+	defer unlock()
 	return s.Store.ApplyBillingInspection(ctx, tokenID, v)
+}
+
+// billingWindowFor reports how long a fresh inspection of one key may be trusted
+// and, when the management snapshot knows it, when the upstream key itself
+// expires.
+//
+// persistence.BillingConfirmWindow reports the 30-day manual window when it cannot
+// read the account policy, which would keep a key "confirmed" for a month after a
+// transient database error. The policy is therefore read here, and a window that
+// cannot be derived (or that is implausible for any policy) is downgraded to the
+// conservative one hour instead of being trusted.
+func (s *Server) billingWindowFor(ctx context.Context, accountID, tokenID, upstreamID int64) (time.Duration, time.Time) {
+	window, expires := time.Hour, time.Time{}
+	state, err := s.Store.ManagementState(ctx, accountID)
+	if err != nil {
+		return window, expires
+	}
+	window = persistence.BillingWindowFor(state.Settings.IntervalMinutes, state.Settings.AutoSync)
+	if state.Snapshot == nil {
+		return window, expires
+	}
+	for _, key := range state.Snapshot.Keys {
+		if key.LocalTokenID != tokenID && (upstreamID <= 0 || key.ID != upstreamID) {
+			continue
+		}
+		if parsed, parseErr := time.Parse(time.RFC3339, key.ExpiresAt); parseErr == nil {
+			expires = parsed
+		}
+		break
+	}
+	return window, expires
 }
 
 func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {

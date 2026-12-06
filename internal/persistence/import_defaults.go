@@ -147,11 +147,28 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 // billingStillMatches reports whether a previously verified key-group price is
 // still backed by the freshly synced snapshot: same group, still a standard
 // (token-billed) group, no peak multiplier and unchanged rates.
+//
+// Two rates are compared, each against the value the verification recorded:
+//
+//   - the anchor (the group's own rate, or the per-user override when the snapshot
+//     reports no base rate at all) against GroupRate, so a repriced group cannot
+//     renew the old number;
+//   - the price that actually bills this key (the per-user override when the
+//     snapshot reports one, otherwise the group rate) against EffectiveRate.
+//     Comparing the override with the base rate invalidated every discounted key
+//     on every sync, while comparing only the base rate let a discount appear,
+//     move or disappear without invalidating the verified price.
+//
+// Missing stored evidence never matches on its own: a verified price without a
+// group id, or without the rate it was derived from, cannot be re-proved by a
+// later snapshot. The one exception is a snapshot that reports no rate at all,
+// where there is nothing left to contradict; every other invariant is still
+// checked in that case.
 func billingStillMatches(current domain.TokenGatewaySettings, key domain.ManagementKey, snapshot domain.ManagementSnapshot) bool {
-	if key.GroupID == nil {
+	if key.GroupID == nil || current.GroupID == "" || current.GroupID != strconv.FormatInt(*key.GroupID, 10) {
 		return false
 	}
-	if current.GroupID != "" && current.GroupID != strconv.FormatInt(*key.GroupID, 10) {
+	if current.GroupRate == nil || current.EffectiveRate == nil {
 		return false
 	}
 	for _, group := range snapshot.Groups {
@@ -169,19 +186,59 @@ func billingStillMatches(current domain.TokenGatewaySettings, key domain.Managem
 		if group.PeakEnabled {
 			return false
 		}
-		// Compare every rate the snapshot reports. group.Rate is the base rate the
-		// verification recorded, while group.UserRate is the per-user override that
-		// actually prices this key, so a change to the override alone also makes the
-		// old number stale. An unknown stored rate never contradicts the snapshot.
-		if group.Rate != nil && !sameRate(*group.Rate, current.GroupRate) {
+		// A rate that is present but unusable is broken evidence, not a missing
+		// value: the verified number cannot be re-proved from it.
+		if group.Rate != nil && !usableRate(*group.Rate) {
 			return false
 		}
-		if group.UserRate != nil && !sameRate(*group.UserRate, current.GroupRate) {
+		if group.UserRate != nil && !usableRate(*group.UserRate) {
+			return false
+		}
+		if anchor := billingAnchorRate(group); anchor != nil && !sameRate(*anchor, current.GroupRate) {
+			return false
+		}
+		if price := billingPriceRate(group); price != nil && !sameRate(*price, current.EffectiveRate) {
 			return false
 		}
 		return true
 	}
 	return false
+}
+
+// billingAnchorRate is the base rate a verified price was derived from: the
+// group's own rate, or the per-user override when the snapshot reports no base
+// rate. An unusable number is reported as missing instead of being compared.
+func billingAnchorRate(group domain.ManagementGroup) *float64 {
+	if group.Rate != nil {
+		if !usableRate(*group.Rate) {
+			return nil
+		}
+		return group.Rate
+	}
+	if group.UserRate != nil && usableRate(*group.UserRate) {
+		return group.UserRate
+	}
+	return nil
+}
+
+// billingPriceRate is the rate that actually bills this key: the per-user override
+// when the snapshot reports one, otherwise the group's own rate.
+func billingPriceRate(group domain.ManagementGroup) *float64 {
+	if group.UserRate != nil {
+		if !usableRate(*group.UserRate) {
+			return nil
+		}
+		return group.UserRate
+	}
+	if group.Rate != nil && usableRate(*group.Rate) {
+		return group.Rate
+	}
+	return nil
+}
+
+// usableRate rejects numbers that cannot price a request.
+func usableRate(rate float64) bool {
+	return !math.IsNaN(rate) && !math.IsInf(rate, 0) && rate >= 0 && rate <= 100000
 }
 
 // sameRate compares an upstream rate with the verified one; a missing verified
@@ -266,6 +323,18 @@ func billingWindow(intervalMinutes int, autoSync bool) time.Duration {
 	return window
 }
 
+// BillingWindowFor exposes billingWindow to callers outside this package, with
+// the sanity clamp an inspection needs: a policy that cannot be read, or that
+// yields an implausible duration, falls back to the conservative one hour instead
+// of a month-long trust.
+func BillingWindowFor(intervalMinutes int, autoSync bool) time.Duration {
+	window := billingWindow(intervalMinutes, autoSync)
+	if window < time.Hour || window > manualBillingWindow {
+		return time.Hour
+	}
+	return window
+}
+
 // accountAutoSync reports whether a token's account is refreshed in the
 // background. The answer decides how long a sync-derived confirmation may live:
 // a background-refreshed account needs a short window (a stalled sync must show
@@ -322,12 +391,71 @@ func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnap
 	default:
 		return v
 	}
-	if group.Rate != nil && !math.IsNaN(*group.Rate) && !math.IsInf(*group.Rate, 0) && *group.Rate >= 0 && *group.Rate <= 100000 {
-		rate := *group.Rate
-		v.GroupRate = &rate
+	// Record the same anchor billingStillMatches compares against, so a snapshot
+	// that reports only a per-user rate is still recorded consistently.
+	if rate := billingAnchorRate(*group); rate != nil {
+		v.GroupRate = rate
 	}
 	// Account-specific and peak multipliers are not token billing evidence.
 	// Leave EffectiveRate unknown rather than manufacturing an effective price.
 	v.ValidUntil = until.UTC().Format(time.RFC3339)
 	return v
+}
+
+// rescheduleAccountBillingWindows recomputes the trust window of every
+// sync-derived key of one account after its background-sync policy changed.
+//
+// Without this, switching autoSync off kept the one-hour window: the whole pool
+// dropped to "billing_required" an hour later and stayed dark until somebody
+// pressed sync by hand. Switching it on has the mirror problem: the long manual
+// window would outlive a stalled background sync. Operator-owned ("manual")
+// settings and keys that never had a window are left untouched, because neither
+// carries a sync-derived confirmation to reschedule.
+func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID int64, intervalMinutes int, autoSync bool, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,s.settings FROM account_tokens t LEFT JOIN token_gateway_settings s ON s.token_id=t.id WHERE t.account_id=?`, accountID)
+	if err != nil {
+		return err
+	}
+	type billingUpdate struct {
+		tokenID  int64
+		settings string
+	}
+	updates := []billingUpdate{}
+	for rows.Next() {
+		var tokenID int64
+		var raw sql.NullString
+		if err = rows.Scan(&tokenID, &raw); err != nil {
+			rows.Close()
+			return err
+		}
+		if !raw.Valid || raw.String == "" {
+			continue
+		}
+		var settings domain.TokenGatewaySettings
+		if json.Unmarshal([]byte(raw.String), &settings) != nil {
+			continue
+		}
+		if settings.BillingSource == "manual" || settings.ValidUntil == "" {
+			continue
+		}
+		settings.ValidUntil = now.Add(billingWindow(intervalMinutes, autoSync)).UTC().Format(time.RFC3339)
+		encoded, encodeErr := json.Marshal(settings)
+		if encodeErr != nil {
+			return encodeErr
+		}
+		updates = append(updates, billingUpdate{tokenID: tokenID, settings: string(encoded)})
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return err
+	}
+	// Update after the read cursor is closed: the same transaction cannot keep
+	// iterating a SELECT while rewriting the rows it is reading.
+	for _, update := range updates {
+		if _, err = tx.ExecContext(ctx, `UPDATE token_gateway_settings SET settings=? WHERE token_id=?`, update.settings, update.tokenID); err != nil {
+			return err
+		}
+	}
+	return nil
 }

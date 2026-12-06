@@ -44,14 +44,14 @@ func TestProbeHistoryMigrationsAreRepeatable(t *testing.T) {
 	require.NoError(t, first.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_mpp%'`).Scan(&indexes))
 	require.Equal(t, 1, events)
 	require.Equal(t, 1, decisions)
-	require.Equal(t, 6, indexes, "four event indexes and two decision indexes")
+	require.Equal(t, 8, indexes, "six event indexes and two decision indexes")
 	require.NoError(t, first.DB.Close())
 
 	second := openProbeEventStore(t, path)
 	defer second.DB.Close()
 	require.Equal(t, int64(1), countProbeRows(t, second, `SELECT COUNT(*) FROM model_pool_probe_events`), "reopening must not drop history")
 	require.NoError(t, second.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_mpp%'`).Scan(&indexes))
-	require.Equal(t, 6, indexes, "indexes must not be created twice")
+	require.Equal(t, 8, indexes, "indexes must not be created twice")
 	// Contract §3.3: the probe rows carry the scheduler's plan and last event.
 	for _, column := range []string{"due_at", "last_event_id"} {
 		var n int

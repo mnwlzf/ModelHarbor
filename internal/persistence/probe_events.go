@@ -105,6 +105,10 @@ func (s *Store) migrateProbeEvents() error {
 		`CREATE INDEX IF NOT EXISTS idx_mppe_model_at ON model_pool_probe_events(model, started_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_mppe_site_at ON model_pool_probe_events(site_id, started_at DESC)`,
 		`CREATE INDEX IF NOT EXISTS idx_mppe_class_at ON model_pool_probe_events(failure_class, started_at DESC)`,
+		// Retention prunes by age alone, and the timeline reads one key's events for
+		// one model. Without these two prefixes both scans walked every event row.
+		`CREATE INDEX IF NOT EXISTS idx_mppe_started ON model_pool_probe_events(started_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_mppe_token_model ON model_pool_probe_events(token_id, model, id DESC)`,
 		`CREATE TABLE IF NOT EXISTS model_pool_probe_decisions(
   id INTEGER PRIMARY KEY,
   site_id INTEGER NOT NULL DEFAULT 0,
@@ -219,34 +223,57 @@ func (s *Store) RecordProbeDecision(ctx context.Context, d ProbeDecision) error 
 	return tx.Commit()
 }
 
+// pruneBatchSize bounds one DELETE statement. A single unbounded DELETE over a
+// large history held the only write connection for the whole scan while every other
+// writer waited; batches let the scheduler and the gateway interleave.
+const pruneBatchSize = 1000
+
+// maxPruneHours keeps `time.Duration(hours) * time.Hour` inside int64. A corrupt
+// retention setting must not overflow into a negative cutoff and delete everything.
+const maxPruneHours = 24 * 365
+
 // PruneProbeHistory deletes history older than the configured retention and
 // reports how many rows of each table it removed. A non-positive retention
 // disables pruning for that table instead of wiping it, so a mistyped setting
 // can never erase the whole trace.
 func (s *Store) PruneProbeHistory(ctx context.Context, now time.Time, eventHours, decisionHours int64) (events int64, decisions int64, err error) {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
+	prune := func(table, column string, hours int64) (int64, error) {
+		if hours <= 0 {
+			return 0, nil
+		}
+		if hours > maxPruneHours {
+			hours = maxPruneHours
+		}
+		cutoff := now.Add(-time.Duration(hours) * time.Hour).Unix()
+		var total int64
+		for {
+			if ctx.Err() != nil {
+				return total, ctx.Err()
+			}
+			tx, e := s.DB.BeginTx(ctx, nil)
+			if e != nil {
+				return total, e
+			}
+			res, e := tx.ExecContext(ctx, `DELETE FROM `+table+` WHERE rowid IN (SELECT rowid FROM `+table+` WHERE `+column+`<? LIMIT ?)`, cutoff, pruneBatchSize)
+			if e != nil {
+				_ = tx.Rollback()
+				return total, e
+			}
+			n, _ := res.RowsAffected()
+			if e = tx.Commit(); e != nil {
+				return total, e
+			}
+			total += n
+			if n < pruneBatchSize {
+				return total, nil
+			}
+		}
+	}
+	if events, err = prune("model_pool_probe_events", "started_at", eventHours); err != nil {
 		return 0, 0, err
 	}
-	defer tx.Rollback()
-	if eventHours > 0 {
-		cutoff := now.Add(-time.Duration(eventHours) * time.Hour).Unix()
-		var res sql.Result
-		if res, err = tx.ExecContext(ctx, `DELETE FROM model_pool_probe_events WHERE started_at<?`, cutoff); err != nil {
-			return 0, 0, err
-		}
-		events, _ = res.RowsAffected()
-	}
-	if decisionHours > 0 {
-		cutoff := now.Add(-time.Duration(decisionHours) * time.Hour).Unix()
-		var res sql.Result
-		if res, err = tx.ExecContext(ctx, `DELETE FROM model_pool_probe_decisions WHERE at<?`, cutoff); err != nil {
-			return 0, 0, err
-		}
-		decisions, _ = res.RowsAffected()
-	}
-	if err = tx.Commit(); err != nil {
-		return 0, 0, err
+	if decisions, err = prune("model_pool_probe_decisions", "at", decisionHours); err != nil {
+		return events, 0, err
 	}
 	return events, decisions, nil
 }

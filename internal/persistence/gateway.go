@@ -524,6 +524,9 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 	// recovery visit (upstream_recovery_pending). Turning that state into
 	// ErrAttemptStale here would reject the very attempt the recovery is meant to
 	// authorize, so only a cooldown that is still running blocks the attempt.
+	// There is no AutomaticRecovery exemption here: a recovery visit is recorded
+	// through RecordAttemptStart like any other attempt and must still satisfy
+	// every other gate below (credential, capability evidence, key validity).
 	rows, err := tx.QueryContext(ctx, `SELECT scope,until_at FROM gateway_cooldowns WHERE scope IN (?,?,?)`,
 		fmt.Sprintf("account:%d", a.AccountID), fmt.Sprintf("token:%d", a.TokenID), fmt.Sprintf("channel:%d", a.ChannelID))
 	if err != nil {

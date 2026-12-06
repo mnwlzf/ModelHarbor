@@ -5,11 +5,10 @@ import {Link,useNavigate,useSearchParams} from 'react-router-dom';
 import {Alert,App,Button,Card,Descriptions,Drawer,Empty,Input,Select,Space,Table,Tabs,Tag,Tooltip,Typography} from 'antd';
 import {DownloadOutlined,InfoCircleOutlined,ReloadOutlined} from '@ant-design/icons';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
-import {api,apiBlob,protocolOptions,type ProbeFlowEvent,type ProbeFlowKeySummary,type ProbeFlowMatrix,type ProbeFlowMatrixCell,type ProbeFlowOverview,type ProbeFlowTimeline,type ProbeFlowTimelineItem,type Site} from '../api';
-import {poolState} from '../pool-status';
+import {api,apiBlob,protocolOptions,reasonText,type ProbeFlowEvent,type ProbeFlowKeySummary,type ProbeFlowMatrix,type ProbeFlowMatrixCell,type ProbeFlowOverview,type ProbeFlowTimeline,type ProbeFlowTimelineItem,type Site} from '../api';
 import {
   formatProbeCountdown,localInputToRFC3339,matrixTone,matrixToneList,parseProbeFlowQuery,probeBlockedLabel,probeDecisionLabel,
-  probeFailureClassText,probeFailureLabel,probeFlowLink,probeFlowTabs,probeFlowTimelineQuery,probeReasonLabel,probeStatusLabel,
+  probeErrorLabel,probeFailureClassText,probeFailureLabel,probeFlowLink,probeFlowTabs,probeFlowTimelineQuery,probeReasonLabel,probeStateLabel,probeStatusLabel,
   probeStatusText,probeTierLabel,probeTimestamp,rfc3339ToLocalInput,type ProbeFlowQuery,type ProbeFlowTab,
 } from '../probeFlowText';
 
@@ -35,15 +34,15 @@ export default function ProbeFlow(){
  return <>
   <div className="page-heading"><div><div className="eyebrow">PROBE FLOW</div><h1>探测流程</h1><p>每个 Key 现在在做什么、为什么没在跑、某个模型在某个账号上经历过什么，都在这里。</p></div><Space wrap><Button icon={<InfoCircleOutlined/>} onClick={()=>setHelp(true)}>状态机说明</Button><Button icon={<ReloadOutlined/>} onClick={()=>client.invalidateQueries({queryKey:['probe-flow']})}>刷新</Button></Space></div>
   <Alert type="info" showIcon title="探测与调度都会留下记录" description="总览看每个 Key 的档位、队列、阻塞与倒计时；矩阵看模型在账号上的状态；时间线把真实探测事件与调度决策按时间合并。筛选条件全部写在地址栏，可分享、刷新不丢。" style={{marginBottom:16}}/>
-  <Tabs activeKey={query.tab} onChange={key=>update({},key as ProbeFlowTab)} items={probeFlowTabs.map(tab=>({key:tab.key,label:tab.label,children:
-   tab.key==='overview'?<OverviewTab query={query} update={update}/>:tab.key==='matrix'?<MatrixTab query={query} update={update}/>:<TimelineTab query={query} update={update}/>
+  <Tabs activeKey={query.tab} destroyOnHidden onChange={key=>update({},key as ProbeFlowTab)} items={probeFlowTabs.map(tab=>({key:tab.key,label:tab.label,children:
+   tab.key==='overview'?<OverviewTab query={query} update={update} active={query.tab==='overview'}/>:tab.key==='matrix'?<MatrixTab query={query} update={update} active={query.tab==='matrix'}/>:<TimelineTab query={query} update={update} active={query.tab==='timeline'}/>
   }))}/>
   <StateMachineDrawer open={help} onClose={()=>setHelp(false)}/>
  </>;
 }
 
-function OverviewTab({query,update}:{query:ProbeFlowQuery;update:UpdateFilter}){
- const overview=useQuery({queryKey:['probe-flow','overview'],queryFn:()=>api<ProbeFlowOverview>('/probe-flow/overview'),refetchInterval:15000});
+function OverviewTab({query,update,active}:{query:ProbeFlowQuery;update:UpdateFilter;active:boolean}){
+ const overview=useQuery({queryKey:['probe-flow','overview'],queryFn:()=>api<ProbeFlowOverview>('/probe-flow/overview'),refetchInterval:15000,enabled:active});
  const now=useNow();const keys=overview.data?.keys||[];const visible=query.tokenId?keys.filter(key=>key.tokenId===query.tokenId):keys;
  const totals=keys.reduce((sum,key)=>({queue:sum.queue+key.queueLen,overdue:sum.overdue+key.overdueCount,ok:sum.ok+key.okLastHour,account:sum.account+key.accountFailedLastHour,model:sum.model+key.modelFailedLastHour}),{queue:0,overdue:0,ok:0,account:0,model:0});
  return <>
@@ -82,10 +81,10 @@ function KeyCard({data,now,selected}:{data:ProbeFlowKeySummary;now:number;select
  </Card>;
 }
 
-function MatrixTab({query,update}:{query:ProbeFlowQuery;update:UpdateFilter}){
+function MatrixTab({query,update,active}:{query:ProbeFlowQuery;update:UpdateFilter;active:boolean}){
  const navigate=useNavigate();
- const sites=useQuery({queryKey:['sites'],queryFn:()=>api<Site[]>('/sites')});
- const matrix=useQuery({queryKey:['probe-flow','matrix',query.siteId],queryFn:()=>api<ProbeFlowMatrix>('/probe-flow/matrix'+(query.siteId?'?siteId='+query.siteId:'')),refetchInterval:15000});
+ const sites=useQuery({queryKey:['sites'],queryFn:()=>api<Site[]>('/sites'),enabled:active});
+ const matrix=useQuery({queryKey:['probe-flow','matrix',query.siteId],queryFn:()=>api<ProbeFlowMatrix>('/probe-flow/matrix'+(query.siteId?'?siteId='+query.siteId:'')),refetchInterval:15000,enabled:active});
  const data=matrix.data;const cellsByModelAccount=useMemo(()=>{
   const map=new Map<string,ProbeFlowMatrixCell[]>();
   for(const cell of data?.cells||[]){const key=cell.model+'\u0000'+cell.accountId;const list=map.get(key);if(list)list.push(cell);else map.set(key,[cell]);}
@@ -129,14 +128,14 @@ const matrixRank=(cell:ProbeFlowMatrixCell)=>{
  return rank[matrixTone(cell.state,cell.failureClass).key]||0;
 };
 
-function TimelineTab({query,update}:{query:ProbeFlowQuery;update:UpdateFilter}){
+function TimelineTab({query,update,active}:{query:ProbeFlowQuery;update:UpdateFilter;active:boolean}){
  const{message}=App.useApp();const navigate=useNavigate();
  const[modelDraft,setModelDraft]=useState(query.model);const[exporting,setExporting]=useState(false);
  useEffect(()=>{setModelDraft(query.model)},[query.model]);
  const timelineQuery=probeFlowTimelineQuery(query);
- const timeline=useQuery({queryKey:['probe-flow','timeline',timelineQuery],queryFn:()=>api<ProbeFlowTimeline>('/probe-flow/timeline?'+timelineQuery),refetchInterval:15000});
- const overview=useQuery({queryKey:['probe-flow','overview'],queryFn:()=>api<ProbeFlowOverview>('/probe-flow/overview')});
- const sites=useQuery({queryKey:['sites'],queryFn:()=>api<Site[]>('/sites')});
+ const timeline=useQuery({queryKey:['probe-flow','timeline',timelineQuery],queryFn:()=>api<ProbeFlowTimeline>('/probe-flow/timeline?'+timelineQuery),refetchInterval:15000,enabled:active});
+ const overview=useQuery({queryKey:['probe-flow','overview'],queryFn:()=>api<ProbeFlowOverview>('/probe-flow/overview'),enabled:active});
+ const sites=useQuery({queryKey:['sites'],queryFn:()=>api<Site[]>('/sites'),enabled:active});
  const keys=overview.data?.keys||[];
  const accounts=useMemo(()=>{const map=new Map<number,string>();for(const key of keys)map.set(key.accountId,key.accountName);return[...map.entries()].map(([value,label])=>({value,label}));},[keys]);
  const reset=()=>{const next=new URLSearchParams();next.set('tab','timeline');navigate('/probe-flow?'+next.toString(),{replace:true});};
@@ -198,10 +197,10 @@ function EventDetail({id}:{id:number}){
    {key:'failure',label:'失败分类',children:probeFailureLabel(event.failureClass)},
    {key:'http',label:'HTTP / 耗时',children:`${event.httpStatus||'—'} · ${event.durationMs||0} ms`},
    {key:'bytes',label:'请求 / 响应字节',children:`${event.requestBytes??'—'} / ${event.responseBytes??'—'}`},
-   {key:'state',label:'状态变化',children:`${event.stateBefore?poolState(event.stateBefore).label:'—'} → ${event.stateAfter?poolState(event.stateAfter).label:'—'}`},
+   {key:'state',label:'状态变化',children:`${probeStateLabel(event.stateBefore)} → ${probeStateLabel(event.stateAfter)}`},
    {key:'started',label:'开始时间',children:probeTimestamp(event.startedAt)},
    {key:'finished',label:'结束时间',children:probeTimestamp(event.finishedAt)},
-   {key:'error',label:'上游错误',children:event.errorCode?'详见原始详情':'—'},
+   {key:'error',label:'上游错误',children:probeErrorLabel(event.errorCode,reasonText)},
   ]}/>
   <div><div className="muted" style={{marginBottom:6}}>原始详情</div><pre style={{margin:0,padding:12,background:'#f8fafb',border:'1px solid #eef1f4',borderRadius:8,fontSize:12,lineHeight:1.7,whiteSpace:'pre-wrap',wordBreak:'break-all',maxHeight:320,overflow:'auto'}}>{raw||'无'}</pre></div>
  </Space>;

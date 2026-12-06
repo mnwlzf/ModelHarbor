@@ -370,6 +370,14 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 					if !ok || role == "model" || !nonblank(name) || names[name] < 1 {
 						return bad()
 					}
+					// A multi-part function response carries further content that
+					// this gateway never inspects or converts, so the key itself is
+					// refused: an inline payload riding beside `response` would
+					// otherwise reach the upstream unvalidated. Presence, even as
+					// null, is a request for the multi-part shape.
+					if _, exists := f["parts"]; exists {
+						return bad()
+					}
 					if _, ok := obj(f["response"]); !ok {
 						return bad()
 					}
@@ -382,11 +390,27 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 					continue
 				}
 				// A replayable reasoning part may carry only the opaque signature;
-				// Gemini restores the thought from it and rejects nothing.
+				// Gemini restores the thought from it and rejects nothing. The
+				// signature is opaque, so any sibling field would be forwarded
+				// without being validated here — an inline payload beside it would
+				// bypass the media gate. Only the fields of the documented part
+				// shapes are allowed next to it, and everything else stays refused.
 				if sig, exists := b["thoughtSignature"]; exists {
-					if _, ok := sig.(string); ok {
-						continue
+					if _, ok := sig.(string); !ok {
+						return bad()
 					}
+					for key := range b {
+						switch key {
+						case "thoughtSignature", "thought":
+						default:
+							// `text`, `functionCall` and `functionResponse` are
+							// matched above and never reach this branch; any other
+							// sibling is an opaque payload this gateway cannot
+							// validate, so it is refused instead of forwarded.
+							return bad()
+						}
+					}
+					continue
 				}
 				return bad()
 			}

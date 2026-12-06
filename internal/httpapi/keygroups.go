@@ -186,10 +186,16 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 	}
 	err = s.Auth.Do(r.Context(), id, func(managementSite domain.Site, access string) error {
 		for _, group := range targets {
-			if counts[group.ID] > 0 || createdGroups[group.ID] {
-				// createdGroups survives an Auth.Do retry, so a 401 refresh cannot
-				// re-create the keys that already exist upstream. Deduplicate the
-				// report too: retrying a 401 must not list the same group twice.
+			if createdGroups[group.ID] {
+				// Created earlier in this same request (a 401 refresh re-runs the
+				// callback). It is already reported under created; listing it as
+				// skipped as well described the same group twice and made a
+				// successful retry look like it had been left alone.
+				continue
+			}
+			if counts[group.ID] > 0 {
+				// The group already had keys before this request. Report it once,
+				// however many callback rounds run.
 				if !skippedSeen[group.ID] {
 					skippedSeen[group.ID] = true
 					result.Skipped = append(result.Skipped, group.Name)

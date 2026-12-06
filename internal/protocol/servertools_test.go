@@ -24,9 +24,52 @@ func TestPassbackRequiredByVendor(t *testing.T) {
 			t.Fatalf("%s should require stripping", model)
 		}
 	}
-	for _, model := range []string{"claude-sonnet-4-6", "Claude-Opus-5"} {
+	// Anthropic first-party, proxy aliases and Bedrock/Vertex regional IDs all
+	// carry signatures that must survive a replay.
+	for _, model := range []string{
+		"claude-sonnet-4-6", "Claude-Opus-5",
+		"anthropic/claude-sonnet-4-5", "anthropic.claude-sonnet-4-5",
+		"us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+		"eu.anthropic.claude-3-7-sonnet-20250219-v1:0",
+		"apac.anthropic.claude-3-5-haiku-20241022-v1:0",
+	} {
 		if PassbackRequired(model) {
 			t.Fatalf("%s must keep provider blocks", model)
+		}
+	}
+	// OpenAI Responses-native models keep their own web_search_call items.
+	for _, model := range []string{"gpt-5", "gpt-5.6", "o3", "o3-mini", "o4-mini"} {
+		if PassbackRequired(model) {
+			t.Fatalf("%s must keep native Responses search items", model)
+		}
+	}
+}
+
+// P1-9: a native Responses model's web_search_call item must not be stripped
+// from replayed input, while an Anthropic-compatible third party still needs it
+// removed. Bedrock/Vertex Claude keeps its signed search result block.
+func TestStripServerToolHistoryKeepsNativeSearchByModelFamily(t *testing.T) {
+	responses := func() map[string]json.RawMessage {
+		return map[string]json.RawMessage{"input": json.RawMessage(`[{"role":"user","content":"hi"},{"type":"web_search_call","id":"ws_1"}]`)}
+	}
+	for _, model := range []string{"gpt-5", "o3-mini"} {
+		payload := responses()
+		changed, err := StripServerToolHistory(payload, "responses", model)
+		if err != nil || changed {
+			t.Fatalf("%s: native search item stripped: changed=%v err=%v", model, changed, err)
+		}
+	}
+	payload := responses()
+	if changed, err := StripServerToolHistory(payload, "responses", "deepseek-v4-pro"); err != nil || !changed {
+		t.Fatalf("compatible upstream kept search item: changed=%v err=%v", changed, err)
+	}
+
+	bedrock := map[string]json.RawMessage{"messages": json.RawMessage(`[{"role":"assistant","content":[{"type":"web_search_tool_result","tool_use_id":"t","content":[],"signature":"sig"}]}]`)}
+	for _, model := range []string{"us.anthropic.claude-sonnet-4-5-20250929-v1:0", "eu.anthropic.claude-3-7-sonnet-20250219-v1:0"} {
+		payload := bedrock
+		changed, err := StripServerToolHistory(payload, "messages", model)
+		if err != nil || changed {
+			t.Fatalf("%s: signed search block stripped: changed=%v err=%v", model, changed, err)
 		}
 	}
 }

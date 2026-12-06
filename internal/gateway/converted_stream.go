@@ -15,6 +15,11 @@ import (
 	"time"
 )
 
+// convertedStreamByteBudget mirrors streamByteBudget for the converted path. It
+// stays a variable so the truncation path can be exercised without a 512 MiB
+// payload; production uses the same framing ceiling.
+var convertedStreamByteBudget = int64(streamMaxBytes)
+
 func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *http.Response, result RelayResult, from, to, model string, start time.Time) RelayResult {
 	result.Status = "stream_interrupted"
 	result.Code = "upstream_stream_conversion_failed"
@@ -30,7 +35,8 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	result.Committed = true
 	controller := http.NewResponseController(w)
 	translator := protocolpkg.NewStream(from, to, model)
-	scanner := newSSEScanner(io.LimitReader(response.Body, streamMaxBytes+1))
+	limitedReader := &io.LimitedReader{R: response.Body, N: convertedStreamByteBudget}
+	scanner := newSSEScanner(limitedReader)
 	eventType := ""
 	data := []string{}
 	received := int64(0)
@@ -92,11 +98,6 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	var streamErr error
 	for scanner.Scan() {
 		line := scanner.Text()
-		received += int64(len(line) + 1)
-		if received > streamMaxBytes {
-			streamErr = fmt.Errorf("stream too large")
-			break
-		}
 		if line == "" {
 			if streamErr = flush(); streamErr != nil {
 				break
@@ -119,6 +120,13 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 		if streamErr != nil {
 			result.Code = streamFailureCode(streamErr, result.Code)
 		}
+	}
+	received = convertedStreamByteBudget - limitedReader.N
+	if streamErr == nil && limitedReader.N == 0 {
+		// The reader consumed the whole budget without proving the upstream
+		// ended. CRLF lines used to undercount here, so a truncated stream was
+		// reported as succeeded.
+		streamErr = fmt.Errorf("stream too large")
 	}
 	if streamErr == nil && len(data) > 0 && ctx.Err() == nil {
 		streamErr = flush()
