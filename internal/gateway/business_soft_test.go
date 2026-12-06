@@ -112,6 +112,46 @@ func TestUnrelatedBodyRejectionDoesNotErasePassedSoftCapability(t *testing.T) {
 	require.EqualValues(t, "request_capability_failed", c.Reason, "explicit capability rejection left the path eligible: %+v", c)
 }
 
+// softCapabilityCandidate plans the route with a hosted-search request, the one
+// soft dimension the conversation validator lets through (media parts are
+// rejected before routing).
+func softCapabilityCandidate(t *testing.T, e *Engine, route domain.Route, token int64) domain.GatewayCandidate {
+	t.Helper()
+	var payload map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(`{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hi"}],"web_search_options":{}}`), &payload))
+	request, err := protocolpkg.PrepareRequest("chat", payload)
+	require.NoError(t, err)
+	return candidateByToken(t, planWith(t, e, route, *route.Gateway, request), token)
+}
+
+// One tenant's malformed body must not take the shared chain out of rotation for
+// everybody. Two attributable rejections are the minimum evidence that the
+// capability itself is broken, and a later success still heals the chain.
+func TestCorroboratedBodyRejectionBlocksSoftCapability(t *testing.T) {
+	e, _, route, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("observation contacted upstream") }, 1)
+	ctx := context.Background()
+	token := tokens[0]
+	snapshot, err := e.Store.ProtocolSnapshot(ctx, token)
+	require.NoError(t, err)
+	v := persistence.BusinessObservation{TokenID: token, KeyID: 91, Model: "actual", Client: "chat", Upstream: "chat", Snapshot: snapshot, Requested: []string{"basic", "web_search"}}
+	reject := func() {
+		t.Helper()
+		e.observeBusiness(ctx, v, RelayResult{Status: "upstream_error", Code: "upstream_request_rejected", HTTPStatus: 400}, 12)
+	}
+	reject()
+	if c := softCapabilityCandidate(t, e, route, token); !c.Eligible {
+		t.Fatalf("a single 400 blocked the shared chain: %+v", c)
+	}
+	reject()
+	c := softCapabilityCandidate(t, e, route, token)
+	require.False(t, c.Eligible, "corroborated rejection left the path eligible: %+v", c)
+	require.EqualValues(t, "request_capability_failed", c.Reason, "corroborated rejection left the path eligible: %+v", c)
+	e.observeBusiness(ctx, v, RelayResult{Status: "succeeded", HTTPStatus: 200}, 10)
+	if c := softCapabilityCandidate(t, e, route, token); !c.Eligible {
+		t.Fatalf("a proven request did not heal the chain: %+v", c)
+	}
+}
+
 func TestObserveBusinessRecordsSoftCapabilityTraffic(t *testing.T) {
 	e, _, _, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("observation contacted upstream") }, 1)
 	ctx := context.Background()
@@ -127,7 +167,13 @@ func TestObserveBusinessRecordsSoftCapabilityTraffic(t *testing.T) {
 		require.EqualValues(t, code, ev.ErrorCode, "multimodal = %q/%q/http %d, want %q/%q/http %d (%v)", ev.Status, ev.ErrorCode, ev.HTTPStatus, status, code, httpStatus, err)
 		require.EqualValues(t, httpStatus, ev.HTTPStatus, "multimodal = %q/%q/http %d, want %q/%q/http %d (%v)", ev.Status, ev.ErrorCode, ev.HTTPStatus, status, code, httpStatus, err)
 	}
-	// An explicit body rejection is attributable to the capability requested.
+	// A body rejection is attributable to the capability the request asked for,
+	// but a single one is not proof: the evidence row is shared by every tenant
+	// routed through this chain, so the first 400 is recorded as the
+	// state machine's non-blocking `retry` verdict instead of a 24h failure.
+	e.observeBusiness(ctx, v, RelayResult{Status: "upstream_error", Code: "upstream_request_rejected", HTTPStatus: 400}, 12)
+	check("retry", "upstream_request_rejected", 400)
+	// The second attributable rejection corroborates it and becomes the verdict.
 	e.observeBusiness(ctx, v, RelayResult{Status: "upstream_error", Code: "upstream_request_rejected", HTTPStatus: 400}, 12)
 	check("failed", "upstream_request_rejected", 400)
 	// A completed request proves it again, and keeps its usage observation.

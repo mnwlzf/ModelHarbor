@@ -53,6 +53,47 @@ func TestNestedSemanticOptionsRequireNativeAndAreNotStripped(t *testing.T) {
 	}
 }
 
+// ProtoJSON accepts the snake_case spelling of both generationConfig and
+// thinkingConfig, and native passthrough forwards whichever the client sent.
+// Reading only the camelCase pair let a `generation_config.thinking_config` body
+// turn thinking on while the reasoning gate stayed unset, so the planner believed
+// the request needed no reasoning at all.
+func TestGeminiReasoningGateAcceptsBothGenerationConfigSpellings(t *testing.T) {
+	for _, tt := range []struct {
+		name, cfg string
+		want      bool
+	}{
+		{"camel-case", `"generationConfig":{"thinkingConfig":{"thinkingBudget":1024}}`, true},
+		{"snake-case-container", `"generation_config":{"thinkingConfig":{"thinkingBudget":1024}}`, true},
+		{"snake-case-both", `"generation_config":{"thinking_config":{"thinking_budget":1024}}`, true},
+		{"snake-case-nested", `"generationConfig":{"thinking_config":{"thinking_budget":1024}}`, true},
+		{"no-thinking", `"generation_config":{"max_output_tokens":64}`, false},
+		{"null-thinking", `"generation_config":{"thinking_config":null}`, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var payload map[string]json.RawMessage
+			body := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],` + tt.cfg + `}`
+			if err := json.Unmarshal([]byte(body), &payload); err != nil {
+				t.Fatal(err)
+			}
+			r, err := PrepareRequest("gemini", payload)
+			if err != nil {
+				t.Fatalf("body rejected: %v", err)
+			}
+			if r.Requirements.Reasoning != tt.want {
+				t.Fatalf("reasoning = %v, want %v", r.Requirements.Reasoning, tt.want)
+			}
+			// A reasoning request is native-Gemini only; the gate is what keeps it
+			// from being converted away.
+			if tt.want {
+				if err = r.CanSend("chat"); err == nil {
+					t.Fatal("reasoning request could be converted away from Gemini")
+				}
+			}
+		})
+	}
+}
+
 func TestRequirementsIgnoreSchemaAndToolResultKeys(t *testing.T) {
 	for _, tt := range []struct {
 		body                     string

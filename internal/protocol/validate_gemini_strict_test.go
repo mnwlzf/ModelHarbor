@@ -36,6 +36,17 @@ func TestGeminiPartSiblingKeysAreWhitelisted(t *testing.T) {
 		{name: "text-signature", part: `{"text":"hi","thoughtSignature":"c2ln"}`},
 		{name: "function-call", part: `{"functionCall":{"name":"f","args":{}}}`, model: true},
 		{name: "function-response", part: `{"functionResponse":{"name":"f","response":{"ok":true}}}`},
+		// `thought` only marks a part as reasoning. It is not a payload, so any
+		// value but a bool is a shape this gateway does not understand.
+		{name: "text-thought-string", part: `{"text":"hi","thought":"true"}`, bad: true},
+		{name: "text-thought-number", part: `{"text":"hi","thought":1}`, bad: true},
+		{name: "text-thought-object", part: `{"text":"hi","thought":{}}`, bad: true},
+		// Part is a proto oneof: text, functionCall and functionResponse are
+		// mutually exclusive. A mixed part used to convert with one payload
+		// silently dropped, so it is refused instead.
+		{name: "text-and-function-call", part: `{"text":"hi","functionCall":{"name":"f","args":{}}}`, model: true, bad: true},
+		{name: "text-and-function-response", part: `{"text":"hi","functionResponse":{"name":"f","response":{"ok":true}}}`, bad: true},
+		{name: "call-and-function-response", part: `{"functionCall":{"name":"f","args":{}},"functionResponse":{"name":"f","response":{"ok":true}}}`, model: true, bad: true},
 		// Every media payload smuggled next to a text payload is refused, in both
 		// protojson spellings.
 		{name: "empty-text-inline-data", part: `{"text":"","inlineData":{"mimeType":"image/png","data":"AAA"}}`, bad: true},
@@ -92,6 +103,42 @@ func TestGeminiSystemInstructionIsValidated(t *testing.T) {
 			}
 			if !c.bad && err != nil {
 				t.Fatalf("documented systemInstruction rejected: %v\nbody: %s", err, c.body)
+			}
+		})
+	}
+}
+
+// ProtoJSON accepts system_instruction as the same field as systemInstruction,
+// and native passthrough forwards whichever spelling the client sent. Validating
+// only the camelCase key left a second, completely unchecked system instruction
+// that could carry executableCode, functionCall, videoMetadata or an inline
+// payload straight to the upstream.
+func TestGeminiSystemInstructionSnakeCaseIsValidated(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		bad  bool
+	}{
+		{name: "text-parts", body: `{"system_instruction":{"parts":[{"text":"sys"}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`},
+		{name: "text-parts-with-role", body: `{"system_instruction":{"role":"system","parts":[{"text":"sys"}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`},
+		{name: "null", body: `{"system_instruction":null,"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`},
+		{name: "both-spellings", body: `{"systemInstruction":{"parts":[{"text":"a"}]},"system_instruction":{"parts":[{"text":"b"}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`},
+		{name: "function-call-part", body: `{"system_instruction":{"parts":[{"functionCall":{"name":"f","args":{}}}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "executable-code-part", body: `{"system_instruction":{"parts":[{"executableCode":{"language":"PYTHON","code":"print(1)"}}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "video-metadata-part", body: `{"system_instruction":{"parts":[{"videoMetadata":{"fps":24}}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "inline-data-part", body: `{"system_instruction":{"parts":[{"text":"sys"},{"inlineData":{"mimeType":"image/png","data":"AAA"}}]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "foreign-key", body: `{"system_instruction":{"parts":[{"text":"sys"}],"cachedContent":"cachedContents/x"},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "plain-string", body: `{"system_instruction":"sys","contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+		{name: "empty-parts", body: `{"system_instruction":{"parts":[]},"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`, bad: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := validateGeminiBody(t, c.body)
+			if c.bad && err == nil {
+				t.Fatalf("unsupported system_instruction accepted\nbody: %s", c.body)
+			}
+			if !c.bad && err != nil {
+				t.Fatalf("documented system_instruction rejected: %v\nbody: %s", err, c.body)
 			}
 		})
 	}

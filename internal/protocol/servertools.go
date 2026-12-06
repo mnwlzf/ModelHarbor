@@ -84,10 +84,13 @@ func PassbackRequired(model string) bool {
 	if strings.HasPrefix(model, "claude") || strings.HasPrefix(model, "anthropic/") || strings.HasPrefix(model, "anthropic.") || strings.Contains(model, "anthropic.claude") {
 		return false
 	}
-	// Vertex publishes the same Anthropic models under a publisher path
-	// (`publishers/anthropic/models/claude-*`); stripping their signed blocks
-	// broke the replay of a conversation the model itself produced.
-	if strings.HasPrefix(model, "publishers/anthropic/") {
+	// Vertex publishes the same Anthropic models under a publisher path. The model
+	// string is either the bare `publishers/anthropic/models/claude-*` form or the
+	// fully qualified `projects/<project>/locations/<location>/publishers/anthropic/
+	// models/claude-*` one, so the match cannot be anchored at the start: only the
+	// short form was recognised, and stripping the signed blocks of a fully
+	// qualified model broke the replay of a conversation the model itself produced.
+	if strings.Contains(model, "publishers/anthropic/") {
 		return false
 	}
 	// OpenAI Responses-native models execute hosted web search themselves and
@@ -205,7 +208,15 @@ func stripResponseItems(payload map[string]json.RawMessage) (bool, error) {
 		return false, nil
 	}
 	if len(kept) == 0 {
-		return false, nil
+		// Every item was a provider tool block. Returning "unchanged" here sent the
+		// original body back, so the upstream rejected the whole conversation with
+		// the very blocks this function exists to remove. Degrade to the same
+		// placeholder the Messages path inserts instead.
+		kept = append(kept, map[string]json.RawMessage{
+			"type":    json.RawMessage(`"message"`),
+			"role":    json.RawMessage(`"user"`),
+			"content": json.RawMessage(`[{"type":"input_text","text":"[provider search results omitted]"}]`),
+		})
 	}
 	encoded, err := json.Marshal(kept)
 	if err != nil {

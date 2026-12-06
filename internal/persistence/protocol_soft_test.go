@@ -120,26 +120,93 @@ func TestRequestCapabilityObservationRecordsSoftTraffic(t *testing.T) {
 	require.True(t, errors.Is(err, ErrInvalidModels), "undecided soft status accepted", err)
 }
 
-// A chain without a live pass keeps recording the failure, so a genuine
-// capability rejection still blocks; only a proven chain suppresses the verdict.
+// A chain without a live pass still has to learn that the capability is broken,
+// but one ambiguous 400/422 is not proof: the evidence row is shared by every
+// downstream tenant of the chain, so the first rejection is recorded as the
+// non-blocking `retry` verdict and only a corroborating second one blocks.
 func TestBodyRejectionRecordsFailureWithoutLivePass(t *testing.T) {
 	s, token, snapshot := softCapabilityStore(t)
 	ctx := context.Background()
 	now := time.Now()
 	v := BusinessObservation{TokenID: token, KeyID: 91, Model: "m", Client: "chat", Upstream: "chat", Snapshot: snapshot, Requested: []string{"basic", "multimodal"}}
-	applied, err := s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "failed", "upstream_request_rejected", false, now)
-	require.NoError(t, err)
-	require.EqualValues(t, []string{"multimodal"}, applied, "cold chain suppressed the first verdict")
-	ev, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "multimodal")
-	require.NoError(t, err)
-	require.EqualValues(t, "failed", ev.Status)
+	reject := func(at time.Time) []string {
+		t.Helper()
+		applied, err := s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "failed", "upstream_request_rejected", false, at)
+		require.NoError(t, err)
+		return applied
+	}
+	status := func() (string, int) {
+		t.Helper()
+		ev, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "multimodal")
+		require.NoError(t, err)
+		return ev.Status, ev.FailCount
+	}
+	applied := reject(now)
+	require.EqualValues(t, []string{"multimodal"}, applied, "cold chain dropped the first rejection")
+	if got, count := status(); got != "retry" || count != 1 {
+		t.Fatalf("first rejection = %q/%d, want retry/1 (a single 400 must not block)", got, count)
+	}
+	applied = reject(now.Add(time.Second))
+	require.EqualValues(t, []string{"multimodal"}, applied, "corroborating rejection dropped")
+	if got, count := status(); got != "failed" || count != 2 {
+		t.Fatalf("corroborated rejection = %q/%d, want failed/2", got, count)
+	}
 	// An expired pass is not a live pass either: the chain must be able to learn
-	// that the capability is broken again.
-	_, err = s.DB.ExecContext(ctx, `UPDATE protocol_evidence SET status='passed',valid_until=? WHERE token_id=? AND model=? AND feature='multimodal'`, now.Add(-time.Hour).Unix(), token, "m")
+	// that the capability is broken again, and it needs the same corroboration
+	// because the pass that earned the row was followed by a fresh start.
+	_, err := s.DB.ExecContext(ctx, `UPDATE protocol_evidence SET status='passed',valid_until=?,fail_count=0 WHERE token_id=? AND model=? AND feature='multimodal'`, now.Add(-time.Hour).Unix(), token, "m")
 	require.NoError(t, err)
-	applied, err = s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, "failed", "upstream_request_rejected", false, now.Add(2*time.Second))
+	reject(now.Add(2 * time.Second))
+	if got, count := status(); got != "retry" || count != 1 {
+		t.Fatalf("first rejection after an expired pass = %q/%d, want retry/1", got, count)
+	}
+	reject(now.Add(3 * time.Second))
+	if got, count := status(); got != "failed" || count != 2 {
+		t.Fatalf("corroborated rejection after an expired pass = %q/%d, want failed/2", got, count)
+	}
+}
+
+// A proven request in between starts the corroboration over, and so does a
+// rotated credential: neither may inherit the old count and block on a single
+// rejection again.
+func TestSoftCapabilityCorroborationResets(t *testing.T) {
+	s, token, snapshot := softCapabilityStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	v := BusinessObservation{TokenID: token, KeyID: 91, Model: "m", Client: "chat", Upstream: "chat", Snapshot: snapshot, Requested: []string{"basic", "multimodal"}}
+	save := func(status string, refutes bool, at time.Time) {
+		t.Helper()
+		_, err := s.SaveRequestCapabilityObservation(ctx, v, []string{"multimodal"}, status, "upstream_request_rejected", refutes, at)
+		require.NoError(t, err)
+	}
+	status := func() string {
+		t.Helper()
+		ev, err := s.ProtocolEvidence(ctx, token, "m", "chat", "chat", "multimodal")
+		require.NoError(t, err)
+		return ev.Status
+	}
+	save("failed", false, now)
+	require.EqualValues(t, "retry", status())
+	// A proven request clears the pending rejection and its count. Its pass is
+	// then allowed to expire, because a live pass would suppress the next
+	// rejection outright and hide whether the count was reset.
+	save("passed", false, now.Add(time.Second))
+	require.EqualValues(t, "passed", status(), "a proven request did not clear the pending rejection")
+	_, err := s.DB.ExecContext(ctx, `UPDATE protocol_evidence SET valid_until=? WHERE token_id=? AND model=? AND feature='multimodal'`, now.Add(-time.Hour).Unix(), token, "m")
 	require.NoError(t, err)
-	require.EqualValues(t, []string{"multimodal"}, applied, "expired pass suppressed a new verdict")
+	save("failed", false, now.Add(2*time.Second))
+	require.EqualValues(t, "retry", status(), "the rejection count survived a pass")
+	// A rotated credential is a different key: the old chain's rejection count
+	// says nothing about it.
+	_, err = s.DB.ExecContext(ctx, `UPDATE account_tokens SET credential='rotated-sealed' WHERE id=?`, token)
+	require.NoError(t, err)
+	rotated, err := s.ProtocolSnapshot(ctx, token)
+	require.NoError(t, err)
+	v.Snapshot = rotated
+	save("failed", false, now.Add(3*time.Second))
+	require.EqualValues(t, "retry", status(), "the rejection count survived a credential rotation")
+	save("failed", false, now.Add(4*time.Second))
+	require.EqualValues(t, "failed", status())
 }
 
 // Two requests that arrive together, one succeeding and one rejected with 400,

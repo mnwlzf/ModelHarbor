@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -51,6 +52,9 @@ func TestPassbackRequiredByVendor(t *testing.T) {
 		"chatgpt-4o-latest", "codex-mini-latest", "openai/gpt-4o",
 		"publishers/anthropic/models/claude-sonnet-4@20250514",
 		"publishers/anthropic/models/claude-3-5-sonnet-v2@20241022",
+		// Vertex also serves the same models under the fully qualified path. The
+		// prefix match used to miss it, so its signed blocks were stripped.
+		"projects/my-project/locations/us-central1/publishers/anthropic/models/claude-sonnet-4@20250514",
 	} {
 		if PassbackRequired(model) {
 			t.Fatalf("%s must keep its own provider blocks", model)
@@ -204,6 +208,46 @@ func TestStripServerToolHistoryResponsesInput(t *testing.T) {
 	}
 	if len(items) != 2 || items[1]["type"] != "function_call" {
 		t.Fatalf("unexpected items: %+v", items)
+	}
+}
+
+// A replayed input made only of provider tool blocks used to be returned
+// unchanged, so the upstream received the very blocks this function removes and
+// rejected the whole conversation. It degrades to a placeholder instead.
+func TestStripServerToolHistoryResponsesAllStrippedKeepsPlaceholder(t *testing.T) {
+	payload := map[string]json.RawMessage{
+		"input": json.RawMessage(`[{"type":"web_search_call","id":"ws_1"}]`),
+	}
+	changed, err := StripServerToolHistory(payload, "responses", "deepseek-v4-pro")
+	if err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if strings.Contains(string(payload["input"]), "web_search_call") {
+		t.Fatalf("provider block survived the strip: %s", payload["input"])
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(payload["input"], &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0]["type"] != "message" || items[0]["role"] != "user" {
+		t.Fatalf("placeholder item missing: %+v", items)
+	}
+	content, _ := items[0]["content"].([]any)
+	if len(content) != 1 || object(content[0])["type"] != "input_text" || !strings.Contains(str(object(content[0])["text"]), "omitted") {
+		t.Fatalf("placeholder content missing: %+v", content)
+	}
+	// A body that still has real history keeps it and is not replaced.
+	payload = map[string]json.RawMessage{
+		"input": json.RawMessage(`[{"role":"user","content":"hi"},{"type":"web_search_call","id":"ws_1"}]`),
+	}
+	if changed, err = StripServerToolHistory(payload, "responses", "deepseek-v4-pro"); err != nil || !changed {
+		t.Fatalf("changed=%v err=%v", changed, err)
+	}
+	if err = json.Unmarshal(payload["input"], &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0]["role"] != "user" {
+		t.Fatalf("real history was replaced: %+v", items)
 	}
 }
 

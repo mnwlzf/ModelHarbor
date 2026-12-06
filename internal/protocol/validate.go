@@ -355,7 +355,26 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 				call, hasCall := b["functionCall"]
 				response, hasResponse := b["functionResponse"]
 				sig, hasSignature := b["thoughtSignature"]
+				thought, hasThought := b["thought"]
 				if !hasText && !hasCall && !hasResponse && !hasSignature {
+					return bad()
+				}
+				// `thought` only marks a part as reasoning; it is not a payload, so
+				// anything but a bool is a shape this gateway does not understand.
+				// Leaving it unchecked let `"thought":{}` ride along beside a text
+				// part and reach the upstream verbatim.
+				if hasThought {
+					if _, ok := thought.(bool); !ok {
+						return bad()
+					}
+				}
+				// Part is a proto oneof: text, functionCall and functionResponse are
+				// mutually exclusive. A part that mixed them was accepted and the
+				// converter then kept whichever payload it tested first, silently
+				// dropping the other one (text vanished beside a call). Refusing is
+				// the package contract: unsupported semantics are rejected, not
+				// removed.
+				if hasText && hasCall || hasText && hasResponse || hasCall && hasResponse {
 					return bad()
 				}
 				if hasText {
@@ -420,31 +439,13 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 		// systemInstruction is forwarded verbatim on native passthrough, so an
 		// unchecked part there was a second way to smuggle an inline payload past
 		// the part whitelist. Only the documented text-part shape is accepted.
-		if sys, exists := o["systemInstruction"]; exists && sys != nil {
-			s, ok := obj(sys)
-			if !ok {
+		// ProtoJSON accepts the snake_case spelling as the same field, so both
+		// must run the same whitelist: checking only the camelCase key let a
+		// `system_instruction` carry executableCode, functionCall, videoMetadata
+		// and any other part this gateway never validates or prices.
+		for _, key := range []string{"systemInstruction", "system_instruction"} {
+			if sys, exists := o[key]; exists && sys != nil && !validGeminiSystemInstruction(sys) {
 				return bad()
-			}
-			for key := range s {
-				if key != "parts" && key != "role" {
-					return bad()
-				}
-			}
-			if role := s["role"]; role != nil && role != "user" && role != "system" && role != "model" {
-				return bad()
-			}
-			sysParts, ok := items(s["parts"])
-			if !ok {
-				return bad()
-			}
-			for _, v := range sysParts {
-				p, ok := obj(v)
-				if !ok || len(p) != 1 {
-					return bad()
-				}
-				if _, ok := p["text"].(string); !ok {
-					return bad()
-				}
 			}
 		}
 	default:
@@ -452,6 +453,40 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 	}
 	return validateTools(p, o["tools"])
 }
+
+// validGeminiSystemInstruction applies the contents-part whitelist to a system
+// instruction object. Both the camelCase and the snake_case field spelling reach
+// the upstream verbatim, so a body may only carry the documented text-part
+// shape: `parts` of single-text-key objects plus an optional role.
+func validGeminiSystemInstruction(v any) bool {
+	s, ok := obj(v)
+	if !ok {
+		return false
+	}
+	for key := range s {
+		if key != "parts" && key != "role" {
+			return false
+		}
+	}
+	if role := s["role"]; role != nil && role != "user" && role != "system" && role != "model" {
+		return false
+	}
+	sysParts, ok := items(s["parts"])
+	if !ok {
+		return false
+	}
+	for _, v := range sysParts {
+		p, ok := obj(v)
+		if !ok || len(p) != 1 {
+			return false
+		}
+		if _, ok := p["text"].(string); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func validateTools(p string, v any) error {
 	if v == nil {
 		return nil
