@@ -191,9 +191,11 @@ func (s *Server) confirmAccountBilling(ctx context.Context, accountID int64) (co
 			}
 			continue
 		}
-		if token.UpstreamID == 0 {
+		if token.UpstreamID <= 0 {
 			// No upstream identity means no endpoint to verify against. Reporting it
-			// as confirmed would be an assumption, so it stays unconfirmed.
+			// as confirmed would be an assumption, so it stays unconfirmed. The
+			// check matches pushTokenChange/pushTokenDelete, which already treat a
+			// negative id as "not bound" instead of only an exact zero.
 			failed++
 			continue
 		}
