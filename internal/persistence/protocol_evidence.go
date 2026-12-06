@@ -26,8 +26,12 @@ const ProtocolEvidenceVersion = 2
 // the configuration fingerprint.
 type ProtocolSnapshot struct{ Credential, Endpoint, Config string }
 
+// queryRower is the read-only subset of *sql.DB and *sql.Tx the protocol
+// helpers need. QueryContext is part of it because the snapshot helpers now
+// read one batch statement instead of a single row per key.
 type queryRower interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 // endpointHash fingerprints one concrete connection target: the base URL a
@@ -84,13 +88,157 @@ func snapshotMatches(current, expected ProtocolSnapshot) bool {
 	return true
 }
 
+// ProtocolEndpoint is one inference base a key may currently be probed against.
+// Hash is the fingerprint evidence rows record; URL is the address a two-turn
+// probe has to dial again.
+type ProtocolEndpoint struct{ Hash, URL string }
+
+// ProtocolRoute is the batch view of one key's routing identity: exactly the
+// facts ProtocolSnapshot and ProtocolSnapshotForBase derive for that key, read
+// from the same site row so the two can never disagree.
+//
+// Snapshot is what ProtocolSnapshot returns (Credential, Config and the site
+// base fingerprint as Endpoint). Endpoints lists every fingerprint
+// ProtocolSnapshotForBase would accept for this key: the site base first, then
+// each enabled apiEndpoint in configured order, deduplicated by fingerprint.
+// BaseURL/Options are the raw site row the fingerprints were computed from, so
+// a caller can bind the route to another base without a second query.
+type ProtocolRoute struct {
+	Snapshot  ProtocolSnapshot
+	BaseURL   string
+	Options   string
+	Endpoints []ProtocolEndpoint
+}
+
+// SnapshotForBase binds the route to the concrete base a request will use. It
+// mirrors ProtocolSnapshotForBase exactly: Config keeps tracking the site-level
+// configuration while Endpoint fingerprints the base that really serves.
+func (r ProtocolRoute) SnapshotForBase(base string) ProtocolSnapshot {
+	return ProtocolSnapshot{Credential: r.Snapshot.Credential, Config: r.Snapshot.Config, Endpoint: endpointHash(base, r.Options)}
+}
+
+// EndpointHashes returns every allowed fingerprint in a stable order: the site
+// base first, then each enabled apiEndpoint as configured.
+func (r ProtocolRoute) EndpointHashes() []string {
+	out := make([]string, len(r.Endpoints))
+	for i, endpoint := range r.Endpoints {
+		out[i] = endpoint.Hash
+	}
+	return out
+}
+
+// protocolRouteFromRow is the only place the fingerprints are derived, so the
+// single-key helpers, the batch API and their callers cannot drift apart.
+func protocolRouteFromRow(credential, base, options string) ProtocolRoute {
+	site := endpointHash(base, options)
+	route := ProtocolRoute{
+		// The site row *is* the configuration revision, so Config always equals
+		// the site-base fingerprint; ProtocolSnapshot has no separate revision.
+		Snapshot:  ProtocolSnapshot{Credential: credential, Endpoint: site, Config: site},
+		BaseURL:   base,
+		Options:   options,
+		Endpoints: []ProtocolEndpoint{{Hash: site, URL: base}},
+	}
+	seen := map[string]bool{site: true}
+	var o domain.SiteOptions
+	if json.Unmarshal([]byte(options), &o) != nil {
+		return route
+	}
+	for _, ep := range o.APIEndpoints {
+		if !ep.Enabled || strings.TrimSpace(ep.URL) == "" {
+			continue
+		}
+		hash := endpointHash(ep.URL, options)
+		if seen[hash] {
+			continue
+		}
+		seen[hash] = true
+		route.Endpoints = append(route.Endpoints, ProtocolEndpoint{Hash: hash, URL: ep.URL})
+	}
+	return route
+}
+
+// protocolRouteBatch caps how many token ids one statement binds. SQLite's
+// default host-parameter budget is 999, so a page that renders more keys than
+// that is split into chunks and merged; the merged result is identical.
+const protocolRouteBatch = 500
+
+// protocolRoutes reads the routing identity of every requested key with one
+// statement per chunk, replacing one ProtocolSnapshot plus one
+// ProtocolSnapshotForBase per enabled endpoint per key.
+//
+// It is strictly read-only: no transaction is opened here, so a caller that
+// already holds one keeps using it (*sql.DB and *sql.Tx both satisfy
+// queryRower). Unknown ids are simply absent from the result, because
+// ProtocolSnapshot reports sql.ErrNoRows for those and the batch cannot invent
+// a row; duplicate ids are read once.
+func protocolRoutes(ctx context.Context, db queryRower, tokens []int64) (map[int64]ProtocolRoute, error) {
+	out := make(map[int64]ProtocolRoute, len(tokens))
+	ids := make([]int64, 0, len(tokens))
+	seen := make(map[int64]bool, len(tokens))
+	for _, token := range tokens {
+		if seen[token] {
+			continue
+		}
+		seen[token] = true
+		ids = append(ids, token)
+	}
+	for start := 0; start < len(ids); start += protocolRouteBatch {
+		end := start + protocolRouteBatch
+		if end > len(ids) {
+			end = len(ids)
+		}
+		chunk := ids[start:end]
+		marks := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, token := range chunk {
+			marks[i] = "?"
+			args[i] = token
+		}
+		// Same joins and columns as the single-key query: a key whose account or
+		// site row is gone is unknown, exactly as before.
+		rows, err := db.QueryContext(ctx, `SELECT t.id,t.credential,s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id IN (`+strings.Join(marks, ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var token int64
+			var credential, base, options string
+			if err = rows.Scan(&token, &credential, &base, &options); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[token] = protocolRouteFromRow(credential, base, options)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// protocolRoute reads one key through the batch path, so the single-key helpers
+// below cannot diverge from it.
+func protocolRoute(ctx context.Context, db queryRower, token int64) (ProtocolRoute, error) {
+	routes, err := protocolRoutes(ctx, db, []int64{token})
+	if err != nil {
+		return ProtocolRoute{}, err
+	}
+	route, ok := routes[token]
+	if !ok {
+		return ProtocolRoute{}, sql.ErrNoRows
+	}
+	return route, nil
+}
+
 func protocolSnapshot(ctx context.Context, db queryRower, token int64) (ProtocolSnapshot, error) {
-	var v ProtocolSnapshot
-	var base, options string
-	err := db.QueryRowContext(ctx, `SELECT t.credential,s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&v.Credential, &base, &options)
-	v.Endpoint = endpointHash(base, options)
-	v.Config = v.Endpoint
-	return v, err
+	route, err := protocolRoute(ctx, db, token)
+	if err != nil {
+		return ProtocolSnapshot{}, err
+	}
+	return route.Snapshot, nil
 }
 
 // protocolSnapshotForBase binds a visit to the inference base that will actually
@@ -98,15 +246,11 @@ func protocolSnapshot(ctx context.Context, db queryRower, token int64) (Protocol
 // concurrent endpoint edit invalidates the visit without confusing endpoint A
 // with endpoint B.
 func protocolSnapshotForBase(ctx context.Context, db queryRower, token int64, base string) (ProtocolSnapshot, error) {
-	var v ProtocolSnapshot
-	var siteBase, options string
-	err := db.QueryRowContext(ctx, `SELECT t.credential,s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&v.Credential, &siteBase, &options)
+	route, err := protocolRoute(ctx, db, token)
 	if err != nil {
-		return v, err
+		return ProtocolSnapshot{}, err
 	}
-	v.Config = endpointHash(siteBase, options)
-	v.Endpoint = endpointHash(base, options)
-	return v, nil
+	return route.SnapshotForBase(base), nil
 }
 
 // protocolEndpointHashes returns every endpoint fingerprint that is currently
@@ -115,49 +259,24 @@ func protocolSnapshotForBase(ctx context.Context, db queryRower, token int64, ba
 // This lets maintenance ignore evidence bound to an endpoint that was removed
 // or disabled, without guessing which sibling endpoint a probe used.
 func protocolEndpointHashes(ctx context.Context, db queryRower, token int64) ([]string, error) {
-	var base, options string
-	err := db.QueryRowContext(ctx, `SELECT s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&base, &options)
+	route, err := protocolRoute(ctx, db, token)
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	out := []string{}
-	add := func(b string) {
-		h := endpointHash(b, options)
-		if !seen[h] {
-			seen[h] = true
-			out = append(out, h)
-		}
-	}
-	add(base)
-	var o domain.SiteOptions
-	if json.Unmarshal([]byte(options), &o) == nil {
-		for _, ep := range o.APIEndpoints {
-			if ep.Enabled && strings.TrimSpace(ep.URL) != "" {
-				add(ep.URL)
-			}
-		}
-	}
-	return out, nil
+	return route.EndpointHashes(), nil
 }
 
 // endpointBaseURLs maps every currently allowed endpoint fingerprint back to the
 // base URL it was computed from. Scheduling only needs the fingerprint, but a
 // two-turn probe must dial the exact host again, so the URL has to be recoverable.
 func endpointBaseURLs(ctx context.Context, db queryRower, token int64) (map[string]string, error) {
-	var base, options string
-	err := db.QueryRowContext(ctx, `SELECT s.base_url,s.options FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&base, &options)
+	route, err := protocolRoute(ctx, db, token)
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]string{endpointHash(base, options): base}
-	var o domain.SiteOptions
-	if json.Unmarshal([]byte(options), &o) == nil {
-		for _, ep := range o.APIEndpoints {
-			if ep.Enabled && strings.TrimSpace(ep.URL) != "" {
-				out[endpointHash(ep.URL, options)] = ep.URL
-			}
-		}
+	out := make(map[string]string, len(route.Endpoints))
+	for _, endpoint := range route.Endpoints {
+		out[endpoint.Hash] = endpoint.URL
 	}
 	return out, nil
 }
@@ -214,6 +333,31 @@ func (s *Store) ProtocolSnapshot(ctx context.Context, token int64) (ProtocolSnap
 // the request will actually use.
 func (s *Store) ProtocolSnapshotForBase(ctx context.Context, token int64, base string) (ProtocolSnapshot, error) {
 	return protocolSnapshotForBase(ctx, s.DB, token, base)
+}
+
+// ProtocolRoutes returns the routing identity of every requested key with one
+// batch statement (chunked only when the id list exceeds SQLite's parameter
+// budget), instead of one snapshot plus one statement per enabled endpoint per
+// key. The per-key result is field-for-field what ProtocolSnapshot and
+// ProtocolSnapshotForBase return; unknown ids are absent from the map and an
+// empty input issues no query at all. Read-only: no transaction is opened.
+func (s *Store) ProtocolRoutes(ctx context.Context, tokenIDs []int64) (map[int64]ProtocolRoute, error) {
+	return protocolRoutes(ctx, s.DB, tokenIDs)
+}
+
+// ProtocolSnapshots is ProtocolRoutes reduced to the site-level snapshot, for
+// callers that only need Credential/Endpoint/Config. It runs the same single
+// batch statement.
+func (s *Store) ProtocolSnapshots(ctx context.Context, tokenIDs []int64) (map[int64]ProtocolSnapshot, error) {
+	routes, err := protocolRoutes(ctx, s.DB, tokenIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]ProtocolSnapshot, len(routes))
+	for token, route := range routes {
+		out[token] = route.Snapshot
+	}
+	return out, nil
 }
 
 func validFeature(f string) bool {

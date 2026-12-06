@@ -1196,11 +1196,13 @@ func (s *Server) probeFlowMatrixKeys(ctx context.Context, env probeFlowEnv, toke
 	// management snapshot UpstreamStatusReason reads. The old code issued four
 	// queries per key and then three more per matrix cell (PoolProtocolReady),
 	// which serialised thousands of statements on the single SQLite connection.
+	// The site base URL and options are no longer selected here: the batch below
+	// reads them together with the credential.
 	args := make([]any, len(tokens))
 	for i, token := range tokens {
 		args[i] = token
 	}
-	rows, err := probeFlowRows(ctx, s.Store.DB, `SELECT t.id,s.id,t.credential,s.options,
+	rows, err := probeFlowRows(ctx, s.Store.DB, `SELECT t.id,t.credential,
 		COALESCE(c.config,''),COALESCE(g.settings,''),t.upstream_id,s.platform,
 		COALESCE(m.snapshot,''),COALESCE(m.settings,'{}')
 		FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id
@@ -1209,9 +1211,7 @@ func (s *Server) probeFlowMatrixKeys(ctx context.Context, env probeFlowEnv, toke
 		LEFT JOIN account_management m ON m.account_id=a.id
 		WHERE t.id IN (`+probeFlowMarks(len(tokens))+`) ORDER BY t.id`, func(rows *sql.Rows) (struct {
 		token      int64
-		site       int64
 		credential string
-		options    string
 		config     string
 		billing    string
 		upstreamID int64
@@ -1221,9 +1221,7 @@ func (s *Server) probeFlowMatrixKeys(ctx context.Context, env probeFlowEnv, toke
 	}, error) {
 		var item struct {
 			token      int64
-			site       int64
 			credential string
-			options    string
 			config     string
 			billing    string
 			upstreamID int64
@@ -1231,20 +1229,24 @@ func (s *Server) probeFlowMatrixKeys(ctx context.Context, env probeFlowEnv, toke
 			snapshot   string
 			settings   string
 		}
-		err := rows.Scan(&item.token, &item.site, &item.credential, &item.options, &item.config, &item.billing,
+		err := rows.Scan(&item.token, &item.credential, &item.config, &item.billing,
 			&item.upstreamID, &item.platform, &item.snapshot, &item.settings)
 		return item, err
 	}, args...)
 	if err != nil {
 		return nil, err
 	}
-	// The endpoint fingerprints come from an unexported persistence hash helper, so
-	// this loader still has to ask for a snapshot — but only once per *site*: every
-	// key of one site shares its base URL and options, and the old per-key plus
-	// per-enabled-endpoint loop issued 1+E statements per key to read the same site
-	// row. The credential the probe rows must match comes from the batch query
-	// above (the same column ProtocolSnapshot returned).
-	endpointCache := make(map[int64]map[string]bool, len(rows))
+	// The endpoint fingerprints come from persistence's hash helpers, so they are
+	// read in one batch: ProtocolRoutes returns, for every key, the same
+	// site-level snapshot and the same allowed endpoint hashes the per-key
+	// helpers produced with 1+E statements each (one per key plus one per enabled
+	// endpoint, all reading the same site row). The credential the probe rows
+	// must match still comes from the batch query above (the same column
+	// ProtocolSnapshot returned).
+	routes, err := s.Store.ProtocolRoutes(ctx, tokens)
+	if err != nil {
+		return nil, err
+	}
 	for _, item := range rows {
 		key := probeFlowMatrixKey{
 			protocols:       map[string]bool{},
@@ -1274,31 +1276,19 @@ func (s *Server) probeFlowMatrixKeys(ctx context.Context, env probeFlowEnv, toke
 		// upstreamStatusReason reads (see probeFlowUpstreamReason).
 		key.upstream = probeFlowUpstreamReason(item.token, item.upstreamID, item.platform, item.snapshot, item.settings, env.now)
 		key.credential = item.credential
-		endpoints, cached := endpointCache[item.site]
-		if !cached {
-			snapshot, e := s.Store.ProtocolSnapshot(ctx, item.token)
-			if e != nil {
-				return nil, e
-			}
-			endpoints = map[string]bool{snapshot.Config: true}
-			var site domain.SiteOptions
-			if json.Unmarshal([]byte(item.options), &site) == nil {
-				for _, endpoint := range site.APIEndpoints {
-					if !endpoint.Enabled || strings.TrimSpace(endpoint.URL) == "" {
-						continue
-					}
-					// PoolProtocolReady also accepts evidence from any enabled sibling
-					// endpoint; reuse the persistence hash instead of recomputing it.
-					bound, e := s.Store.ProtocolSnapshotForBase(ctx, item.token, endpoint.URL)
-					if e != nil {
-						return nil, e
-					}
-					endpoints[bound.Endpoint] = true
-				}
-			}
-			endpointCache[item.site] = endpoints
+		route, ok := routes[item.token]
+		if !ok {
+			// The key's site row disappeared between the two batch reads. The old
+			// per-key read returned sql.ErrNoRows here; guessing an empty endpoint
+			// set would silently paint every cell of that key as blocked instead.
+			return nil, sql.ErrNoRows
 		}
-		// Read-only after this point: the map is shared by every key of the site.
+		// Every enabled sibling endpoint is allowed too: PoolProtocolReady accepts
+		// evidence from any of them, and the batch already carries their hashes.
+		endpoints := make(map[string]bool, len(route.Endpoints))
+		for _, endpoint := range route.Endpoints {
+			endpoints[endpoint.Hash] = true
+		}
 		key.endpoints = endpoints
 		out[item.token] = key
 	}

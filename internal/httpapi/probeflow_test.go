@@ -1323,11 +1323,12 @@ func TestProbeFlowMatrixBlocksUnprobedModelOfDisabledPool(t *testing.T) {
 	require.EqualValues(t, "", view.Cells[0].DueAt)
 }
 
-// TestProbeFlowMatrixStatementsFollowSitesNotKeys is the E4 performance guard: the
-// endpoint fingerprints belong to the site, so a second key on the same site must
-// not add statements. The old loader issued one snapshot query per key plus one
-// per enabled endpoint, all reading the same site row.
-func TestProbeFlowMatrixStatementsFollowSitesNotKeys(t *testing.T) {
+// TestProbeFlowMatrixStatementsAreConstantAcrossKeysAndSites is the E4
+// performance guard. It used to assert one snapshot statement per *site* (the
+// first round of the N+1 fix); the snapshot and endpoint fingerprints are now
+// read by a single batch statement, so neither a second key nor a second site
+// may add one. Only the counting driver can tell the two apart.
+func TestProbeFlowMatrixStatementsAreConstantAcrossKeysAndSites(t *testing.T) {
 	h, store, count := countingHandler(t)
 	ensureProbeFlowSchema(t, store)
 	seed := seedProbeFlowKey(t, store, "site-cache")
@@ -1347,14 +1348,63 @@ func TestProbeFlowMatrixStatementsFollowSitesNotKeys(t *testing.T) {
 	atomic.StoreInt64(count, 0)
 	three := fetchProbeFlowMatrix(t, h, seed.site)
 	require.Len(t, three.Cells, 3, "%v", three.Cells)
-	require.EqualValues(t, single, atomic.LoadInt64(count), "the matrix must read one snapshot per site, not per key: 1 key=%d, 3 keys=%d", single, atomic.LoadInt64(count))
-	// A different site really is a different endpoint set, so the counter is live.
+	require.EqualValues(t, single, atomic.LoadInt64(count), "the matrix must read one snapshot batch, not one per key: 1 key=%d, 3 keys=%d", single, atomic.LoadInt64(count))
+	// A different site really is a different endpoint set, but it rides the same
+	// batch: the statement count must stay identical.
 	other := seedProbeFlowKey(t, store, "site-cache-other")
 	readyProbeFlowCell(t, store, other, "gpt-5.6", now)
 	atomic.StoreInt64(count, 0)
 	four := fetchProbeFlowMatrix(t, h, 0)
 	require.Len(t, four.Cells, 4, "%v", four.Cells)
-	require.Greater(t, atomic.LoadInt64(count), single, "a second site must add its own snapshot statement")
+	require.EqualValues(t, single, atomic.LoadInt64(count), "the matrix must read one snapshot batch, not one per site: 1 site=%d, 2 sites=%d", single, atomic.LoadInt64(count))
+}
+
+// TestProbeFlowMatrixReadsSnapshotsInOneBatch is the E4 guard for the endpoint
+// half of the old N+1: the loader used to issue one ProtocolSnapshot per key
+// plus one ProtocolSnapshotForBase per enabled endpoint. A site with three
+// endpoints and two keys must cost exactly the same statements as a site with
+// one key and no extra endpoint, while still accepting evidence bound to a
+// sibling endpoint (which is what those hashes are for).
+func TestProbeFlowMatrixReadsSnapshotsInOneBatch(t *testing.T) {
+	h, store, count := countingHandler(t)
+	ensureProbeFlowSchema(t, store)
+	seed := seedProbeFlowKey(t, store, "batch-endpoints")
+	require.NoError(t, store.UpdateSiteConfiguration(t.Context(), seed.site, "batch-endpoints-site", "http://localhost:1", domain.SiteOptions{
+		APIEndpoints: []domain.APIEndpoint{
+			{URL: "http://mirror-a.localhost:2", Enabled: true},
+			{URL: "http://mirror-b.localhost:3", Enabled: true},
+			{URL: "http://disabled.localhost:4", Enabled: false},
+		},
+	}))
+	now := time.Now()
+	readyProbeFlowCell(t, store, seed, "gpt-5.6", now)
+	second, err := store.CreateAccountToken(t.Context(), seed.account, "batch-endpoints-key-2", "never-contact", false)
+	require.NoError(t, err)
+	secondSeed := probeFlowSeed{site: seed.site, account: seed.account, token: second}
+	readyProbeFlowCell(t, store, secondSeed, "gpt-5.6", now)
+	// The second key's evidence is bound to the second mirror, not the site base:
+	// only an allowed sibling endpoint may keep that cell green.
+	sibling, err := store.ProtocolSnapshotForBase(t.Context(), second, "http://mirror-b.localhost:3")
+	require.NoError(t, err)
+	_, err = store.DB.Exec(`UPDATE model_pool_probes SET endpoint=? WHERE token_id=?`, sibling.Endpoint, second)
+	require.NoError(t, err)
+	_ = fetchProbeFlowMatrix(t, h, seed.site) // warm lazily-initialised auth state
+	atomic.StoreInt64(count, 0)
+	view := fetchProbeFlowMatrix(t, h, seed.site)
+	batched := atomic.LoadInt64(count)
+	require.Len(t, view.Cells, 2, "%v", view.Cells)
+	for _, cell := range view.Cells {
+		require.EqualValues(t, "ready", cell.State, "a sibling endpoint must stay allowed: %v", cell)
+	}
+	// Baseline: one key, no extra endpoint.
+	plain := seedProbeFlowKey(t, store, "batch-endpoints-plain")
+	readyProbeFlowCell(t, store, plain, "gpt-5.6", now)
+	_ = fetchProbeFlowMatrix(t, h, plain.site)
+	atomic.StoreInt64(count, 0)
+	plainView := fetchProbeFlowMatrix(t, h, plain.site)
+	require.Len(t, plainView.Cells, 1, "%v", plainView.Cells)
+	require.EqualValues(t, batched, atomic.LoadInt64(count),
+		"snapshot/endpoint reads must not scale with keys or endpoints: 2 keys/3 endpoints=%d, 1 key/1 endpoint=%d", batched, atomic.LoadInt64(count))
 }
 
 // TestProbeFlowMatrixClassifiesCodesWithoutEvents covers the E3 backend half: the
