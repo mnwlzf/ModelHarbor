@@ -231,45 +231,78 @@ func ApplyParamOverrideFor(protocol string, payload map[string]json.RawMessage, 
 	}
 	if protocol == "gemini" {
 		config := map[string]any{}
-		if raw := payload["generationConfig"]; raw != nil && string(raw) != "null" {
+		// ProtoJSON accepts both spellings of every field. Reading only
+		// generationConfig meant a snake_case body kept its own sampling values
+		// while the override went into a second object, so the provider could pick
+		// either; the same body also carried two output limits. One object is read
+		// and exactly that spelling is written back.
+		configKey, snake := "generationConfig", false
+		source := payload["generationConfig"]
+		if source == nil || string(source) == "null" {
+			if raw := payload["generation_config"]; raw != nil && string(raw) != "null" {
+				configKey, snake, source = "generation_config", true, raw
+			}
+		}
+		if source != nil && string(source) != "null" {
 			// `null` unmarshals into a nil map, and writing that nil map panics.
-			if err := json.Unmarshal(raw, &config); err != nil || config == nil {
+			if err := json.Unmarshal(source, &config); err != nil || config == nil {
 				config = map[string]any{}
 			}
+		}
+		topP, topK := "topP", "topK"
+		if snake {
+			topP, topK = "top_p", "top_k"
 		}
 		applied := false
 		for k, v := range options.ParamOverride {
 			switch k {
 			case "temperature":
 				config["temperature"] = v
-				// Gemini reads sampling values only from generationConfig. A top-level
-				// copy the client sent is not part of the schema and would compete with
-				// the override, so the override wins and the stray copy goes.
+				// Gemini reads sampling values only from the generation config. A
+				// top-level copy the client sent is not part of the schema and would
+				// compete with the override, so the override wins and the stray copy
+				// goes.
 				delete(out, "temperature")
 				applied = true
 			case "top_p":
-				config["topP"] = v
-				delete(config, "top_p")
+				config[topP] = v
+				// Only the sibling spelling is dropped: deleting the key just
+				// written removed the override again.
+				if snake {
+					delete(config, "topP")
+				} else {
+					delete(config, "top_p")
+				}
 				delete(out, "top_p")
 				delete(out, "topP")
 				applied = true
 			case "top_k":
-				config["topK"] = v
-				delete(config, "top_k")
+				config[topK] = v
+				if snake {
+					delete(config, "topK")
+				} else {
+					delete(config, "top_k")
+				}
 				delete(out, "top_k")
 				delete(out, "topK")
 				applied = true
 			}
 		}
-		// ProtoJSON accepts both spellings, so leaving a snake_case sibling in place
-		// would send two values for one field and let the provider pick either.
+		// Only one spelling may survive: two siblings send two values for one
+		// field and let the provider pick either.
+		delete(out, "generationConfig")
+		delete(out, "generation_config")
 		if !applied || len(config) == 0 {
 			// Nothing to override (or nothing that Gemini accepts): never write an
-			// empty generationConfig, which some upstreams reject outright.
+			// empty generationConfig, which some upstreams reject outright. The
+			// client's own object is passed through untouched.
+			if source != nil {
+				out[configKey] = source
+			}
 			return out
 		}
 		if encoded, err := json.Marshal(config); err == nil {
-			out["generationConfig"] = encoded
+			out[configKey] = encoded
 		}
 		return out
 	}

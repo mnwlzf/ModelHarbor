@@ -93,6 +93,20 @@ func TestGeminiPromptBlockWithEmptyCandidatesIsAContentBlock(t *testing.T) {
 	require.Contains(t, w.Body.String(), "内容被上游安全策略拦截", w.Body.String())
 }
 
+// C4: `"content": null` carries no answer. The previous `content != nil` test
+// accepted the JSON null and released the body as a complete reply.
+func TestGeminiNullContentIsNotAValidAnswer(t *testing.T) {
+	e, key, route, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"candidates":[{"content":null,"finishReason":"STOP"}]}`)
+	}, 1)
+	useGeminiProtocol(t, e, route)
+	w := invoke(e, key, "/v1beta/models/public:generateContent", `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`)
+	require.EqualValues(t, http.StatusBadGateway, w.Code, "%d %s", w.Code, w.Body.String())
+	d := lastDetail(t, e)
+	require.EqualValues(t, "upstream_invalid_envelope", d.Attempts[0].Reason, "%+v", d.Attempts[0])
+}
+
 // A candidate-level SAFETY block carries no content, so the provider omits
 // candidatesTokenCount. Output then stayed nil, ActualCost needs both counts and
 // the reservation of a request that generated nothing was kept as an unknown

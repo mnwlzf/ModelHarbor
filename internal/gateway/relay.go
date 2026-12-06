@@ -289,9 +289,10 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	case "gemini":
 		var candidates []map[string]json.RawMessage
 		// A JSON `null` candidate decoded into a nil map and the response then
-		// passed validation with no content at all.
+		// passed validation with no content at all. An explicit `"content": null`
+		// is the same non-answer: it must not be released as a complete reply.
 		validEnvelope = json.Unmarshal(object["candidates"], &candidates) == nil && len(candidates) > 0 && candidates[0] != nil &&
-			(candidates[0]["content"] != nil || geminiSafetyBlock(candidates[0]))
+			(geminiContentPresent(candidates[0]) || geminiSafetyBlock(candidates[0]))
 		geminiNoAnswer = validEnvelope && !geminiContentPresent(candidates[0])
 	}
 	if !validEnvelope {
@@ -387,7 +388,8 @@ func geminiSafetyBlock(candidate map[string]json.RawMessage) bool {
 }
 
 // geminiContentPresent reports whether a candidate actually carries a content
-// object: a JSON `null` decodes into a non-nil RawMessage and is not an answer.
+// object. A JSON `null` decodes into a non-nil RawMessage, so the previous
+// `content != nil` test released `"content": null` as a finished answer.
 func geminiContentPresent(candidate map[string]json.RawMessage) bool {
 	raw := candidate["content"]
 	return raw != nil && !bytes.Equal(bytes.TrimSpace(raw), []byte("null"))

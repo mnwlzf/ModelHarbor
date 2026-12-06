@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -92,6 +93,39 @@ func TestUpstream402CooldownSkipsTheAccountOnTheNextRequest(t *testing.T) {
 	w := invoke(e, key, "/v1/chat/completions", body)
 	require.EqualValues(t, http.StatusOK, w.Code, "%d %s", w.Code, w.Body.String())
 	require.EqualValues(t, first+1, calls.Load(), "the cooled account was contacted again")
+}
+
+// C4: the client-facing contract must not leak the internal billing literal. The
+// internal code stays billing_required in logs and request records, while the
+// wire body carries a stable code and a readable message.
+func TestUpstreamBillingRequiredBodyIsTranslated(t *testing.T) {
+	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusPaymentRequired)
+		_, _ = io.WriteString(w, `{"error":"no credit"}`)
+	}, 1)
+	w := invoke(e, key, "/v1/chat/completions", `{"model":"public","max_tokens":10,"messages":[{"role":"user","content":"hi"}]}`)
+	require.EqualValues(t, http.StatusBadGateway, w.Code, "%d %s", w.Code, w.Body.String())
+	var body struct {
+		Error struct {
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body), w.Body.String())
+	require.EqualValues(t, "upstream_billing_unavailable", body.Error.Code, w.Body.String())
+	require.EqualValues(t, "gateway_error", body.Error.Type, w.Body.String())
+	require.Contains(t, body.Error.Message, "余额不足", w.Body.String())
+	require.NotContains(t, w.Body.String(), "billing_required", "internal billing code leaked to the client")
+	// The internal record still carries the real reason.
+	d := lastDetail(t, e)
+	require.EqualValues(t, "billing_required", d.Request.ErrorCode, "%+v", d.Request)
+	require.EqualValues(t, http.StatusPaymentRequired, d.Attempts[0].HTTPStatus, "%+v", d.Attempts[0])
+	// A 402 attempt produced no token, so its reservation is released instead of
+	// staying as an unknown charge.
+	require.Zero(t, d.Request.ReservedMicro, "%+v", d.Request)
+	require.NotNil(t, d.Request.CostMicro, "%+v", d.Request)
+	require.Zero(t, *d.Request.CostMicro, "%+v", d.Request)
 }
 
 // A 402 with Retry-After must honour that window instead of the default one.

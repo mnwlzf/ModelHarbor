@@ -42,6 +42,11 @@ const billingCooldown = 15 * time.Minute
 // state the caller cannot act on.
 func clientFacingError(code string) (string, string) {
 	switch code {
+	case "billing_required":
+		// The upstream account this route borrowed is out of credit. Sending the
+		// literal invited the caller to top up an account it does not own, so the
+		// client gets a neutral gateway outcome instead.
+		return "upstream_billing_unavailable", "上游账号余额不足，暂时无法完成请求，请稍后重试"
 	case "content_blocked":
 		return "content_blocked", "内容被上游安全策略拦截，未生成任何输出"
 	}
@@ -224,9 +229,24 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	output := int64(0)
 	found := false
 	if isGemini {
+		// Gemini's REST API accepts both spellings of every field. Reading only
+		// generationConfig.maxOutputTokens let a `generation_config`
+		// (`max_output_tokens`) body bypass the output-limit gate entirely while
+		// still reaching the upstream, so the reservation was priced from the
+		// injected default while the real answer could be a million tokens.
+		configKey, limitKey := "generationConfig", "maxOutputTokens"
+		if payload["generation_config"] != nil {
+			if payload["generationConfig"] != nil {
+				// Two output configurations in one body: the upstream would pick
+				// one of them, so neither can be priced.
+				reject(400, "invalid_generation_config")
+				return
+			}
+			configKey, limitKey = "generation_config", "max_output_tokens"
+		}
 		var cfg map[string]json.RawMessage
-		if payload["generationConfig"] != nil {
-			if json.Unmarshal(payload["generationConfig"], &cfg) != nil {
+		if raw := payload[configKey]; raw != nil && string(raw) != "null" {
+			if json.Unmarshal(raw, &cfg) != nil {
 				reject(400, "invalid_generation_config")
 				return
 			}
@@ -234,16 +254,16 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if cfg == nil {
 			cfg = map[string]json.RawMessage{}
 		}
-		if n, ok := cfg["maxOutputTokens"]; ok && string(n) != "null" {
+		if n, ok := cfg[limitKey]; ok && string(n) != "null" {
 			if json.Unmarshal(n, &output) != nil || output < 1 || output > 1000000 {
 				reject(400, "invalid_output_limit")
 				return
 			}
 			found = true
 		} else {
-			output = 4096
-			cfg["maxOutputTokens"] = json.RawMessage("4096")
-			payload["generationConfig"], _ = json.Marshal(cfg)
+			output = defaultOutputEstimate
+			cfg[limitKey] = json.RawMessage(strconv.FormatInt(defaultOutputEstimate, 10))
+			payload[configKey], _ = json.Marshal(cfg)
 			found = true
 		}
 	}
