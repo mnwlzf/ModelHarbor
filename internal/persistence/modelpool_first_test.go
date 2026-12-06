@@ -273,3 +273,107 @@ func TestFirstPoolRequestCap(t *testing.T) {
 		t.Fatal("first budget cap bypassed", ok, err)
 	}
 }
+
+// A 401/402/429 without Retry-After used to pause the first-check lane for five
+// seconds while the maintenance lane parks the account for fifteen minutes. The
+// first lane could then hit the same rejected credential every few seconds and
+// burn the site's minute, 30/hour and daily quotas the origin gate protects.
+func TestFirstLaneAccountFailureUsesMainLaneBackoff(t *testing.T) {
+	s, _, account, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	firstLaneSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	catalog := firstReserve(t, s, token, now)
+	require.NoError(t, s.CommitPoolCatalog(ctx, catalog, []string{"a", "b"}, now))
+	job := firstReserve(t, s, token, now.Add(time.Second))
+
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, job, "upstream_auth_rejected", 401, now.Add(time.Second)))
+
+	var until int64
+	require.NoError(t, s.DB.QueryRow(`SELECT next_at FROM model_pool_account_backoffs WHERE account_id=?`, account).Scan(&until))
+	require.GreaterOrEqual(t, until, now.Add(minAccountBackoff).Unix(), "the first lane parked the account for less than the maintenance lane's minimum: %d", until)
+	// Five seconds later the same account must not be attempted again.
+	if _, ok, err := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now.Add(6*time.Second)); err != nil || ok {
+		t.Fatal("a five-second pause let the first lane retry a rejected credential", ok, err)
+	}
+
+	// A Retry-After hint larger than the floor still wins.
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, job, "upstream_rate_limited", 429, now.Add(time.Second), 40*time.Minute))
+	require.NoError(t, s.DB.QueryRow(`SELECT next_at FROM model_pool_account_backoffs WHERE account_id=?`, account).Scan(&until))
+	require.GreaterOrEqual(t, until, now.Add(time.Second).Add(40*time.Minute).Unix(), "a long Retry-After was capped by the account floor: %d", until)
+}
+
+// The catalog attempt ladder must survive the account floor: a plain catalog read
+// failure is not an account rejection, so its 5/10/20 second steps stay in force
+// (and the third attempt closes the one-time queue).
+func TestFirstLaneCatalogLadderStillSteps(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	firstLaneSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+
+	at := now
+	for i, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second} {
+		job := firstReserve(t, s, token, at)
+		require.NoError(t, s.PoolWorkFailed(ctx, job, "catalog_unavailable", at))
+		var next int64
+		require.NoError(t, s.DB.QueryRow(`SELECT next_at FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&next))
+		require.EqualValues(t, at.Add(want).Unix(), next, "attempt %d waited %s, want %s", i+1, time.Unix(next, 0).Sub(at), want)
+		_, err := s.DB.Exec(`UPDATE model_pool_first_queue SET next_at=0 WHERE token_id=?`, token)
+		require.NoError(t, err)
+		at = time.Unix(next, 0)
+	}
+	var status string
+	require.NoError(t, s.DB.QueryRow(`SELECT status FROM model_pool_first_queue WHERE token_id=?`, token).Scan(&status))
+	require.Equal(t, "done", status, "the third failed catalog attempt did not close the queue")
+}
+
+// A queue row that ResetTokenProbes (or a deleted token) removed must not abort the
+// failure transaction: the rollback left the five-minute lease on
+// model_pool_first_gates in place and blocked every other new key on the origin.
+func TestFirstLaneMissingQueueRowStillReleasesOriginLease(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	firstLaneSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	job := firstReserve(t, s, token, now)
+	var leased int64
+	require.NoError(t, s.DB.QueryRow(`SELECT lease_until FROM model_pool_first_gates WHERE origin='https://first.example'`).Scan(&leased))
+	require.Greater(t, leased, now.Unix(), "fixture did not take the origin lease")
+
+	_, err := s.DB.ExecContext(ctx, `DELETE FROM model_pool_first_queue WHERE token_id=?`, token)
+	require.NoError(t, err)
+
+	require.NoError(t, s.PoolWorkFailed(ctx, job, "catalog_unavailable", now.Add(time.Second)), "a missing queue row aborted the failure transaction")
+	var lease int64
+	require.NoError(t, s.DB.QueryRow(`SELECT lease_until FROM model_pool_first_gates WHERE origin='https://first.example'`).Scan(&lease))
+	require.EqualValues(t, 0, lease, "the origin lease stayed in place after the queue row vanished")
+}
+
+// A late first-check worker must not re-freeze a key an operator just repaired:
+// ResetTokenProbes deletes the queue row and clears the account backoff, so the
+// old 401 may neither park the account nor keep the origin lease.
+func TestLateFirstWorkerDoesNotRepolluteResetKey(t *testing.T) {
+	s, _, account, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	firstLaneSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	job := firstReserve(t, s, token, now)
+
+	_, err := s.ResetTokenProbes(ctx, token, now.Add(time.Second))
+	require.NoError(t, err)
+
+	require.NoError(t, s.PoolWorkFailedStatus(ctx, job, "upstream_auth_rejected", 401, now.Add(2*time.Second)))
+	require.False(t, accountBackedOff(t, s, account, now.Add(2*time.Second)), "a late 401 re-parked the account the reset had just cleared")
+	var lease int64
+	require.NoError(t, s.DB.QueryRow(`SELECT lease_until FROM model_pool_first_gates WHERE origin='https://first.example'`).Scan(&lease))
+	require.EqualValues(t, 0, lease, "a late first check left the origin lease in place")
+}

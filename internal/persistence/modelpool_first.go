@@ -317,16 +317,29 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	defer tx.Rollback()
 	stale := false
 	if err = poolCurrent(ctx, tx, w); errors.Is(err, ErrRouteConflict) || errors.Is(err, sql.ErrNoRows) {
-		// The lease moved on. The account-level safety response is keyed by account,
-		// not by this visit, so it is still safe (and necessary) to apply.
+		// The lease moved on. Every shared write below is fenced on this flag: the
+		// queue row, the config row, the account backoff and the origin gate all
+		// belong to the visit that owns the lease now, and only that visit may
+		// describe the current credential/endpoint.
 		stale = true
 	} else if err != nil {
 		return err
 	}
+	class := ClassifyProbeFailure(httpStatus, code)
 	delay := 5 * time.Second
-	if w.Model == "" {
+	if !stale && w.Model == "" {
+		// The attempt ladder belongs to the queue row. ResetTokenProbes (and a
+		// deleted token) remove that row while this worker is still in flight;
+		// reading a missing row used to abort the transaction, which left the
+		// five-minute lease on model_pool_first_gates in place and blocked every
+		// other new key of the same site. A missing row simply means there is
+		// nothing left to schedule, so the visit is treated as stale.
 		var attempts int
-		if err = tx.QueryRowContext(ctx, `SELECT catalog_attempts FROM model_pool_first_queue WHERE token_id=?`, w.TokenID).Scan(&attempts); err != nil {
+		err = tx.QueryRowContext(ctx, `SELECT catalog_attempts FROM model_pool_first_queue WHERE token_id=?`, w.TokenID).Scan(&attempts)
+		if errors.Is(err, sql.ErrNoRows) {
+			stale, err = true, nil
+		}
+		if err != nil {
 			return err
 		}
 		if attempts > 1 {
@@ -336,6 +349,15 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 			delay = 20 * time.Second
 		}
 	}
+	// An account-level rejection is not a pacing hint. The maintenance lane parks
+	// the account for minAccountBackoff, and this lane must not undercut it: a
+	// five-second pause let a 401/402/429 without Retry-After retry the same
+	// credential every tick and burn the site's minute, 30/hour and daily quotas
+	// while the ladder above only ever grew to twenty seconds.
+	if class == FailureAccount && delay < minAccountBackoff {
+		delay = minAccountBackoff
+	}
+	// A Retry-After hint may still be longer than the floor, never shorter.
 	for _, d := range delays {
 		if d > delay {
 			delay = d
@@ -376,20 +398,25 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	// A rejected credential, an exhausted balance or a rate limit belongs to this
 	// account. Writing the site-wide first gate for it blocked every other account
 	// on the origin, so the account is parked alone instead.
-	if ClassifyProbeFailure(httpStatus, code) == FailureAccount {
-		var account int64
-		if err = tx.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, w.TokenID).Scan(&account); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if account != 0 {
-			if err = backOffAccount(ctx, tx, account, code, now.Add(delay)); err != nil {
+	//
+	// A stale visit must not park it at all: the lease only moves on when the key
+	// was reset or rotated or the site was repaired, and those paths clear the
+	// account backoff on purpose. Replaying the old verdict froze the new
+	// credential on the previous key's rejection for the whole floor delay.
+	if class == FailureAccount {
+		if !stale {
+			var account int64
+			if err = tx.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, w.TokenID).Scan(&account); err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-		}
-		// A rejected credential never read a model, so the site's hourly read is
-		// given back here exactly as the maintenance lane does; otherwise this key
-		// keeps spending an origin budget it did not use.
-		if !stale {
+			if account != 0 {
+				if err = backOffAccount(ctx, tx, account, code, now.Add(delay)); err != nil {
+					return err
+				}
+			}
+			// A rejected credential never read a model, so the site's hourly read is
+			// given back here exactly as the maintenance lane does; otherwise this key
+			// keeps spending an origin budget it did not use.
 			if err = refundOriginRead(ctx, tx, w); err != nil {
 				return err
 			}
@@ -402,7 +429,7 @@ func (s *Store) firstPoolWorkFailed(ctx context.Context, w PoolWork, code string
 	// A model-level rejection (a 403 for this model, a 400/404/422) says nothing
 	// about the site: closing the first gate for it queued every other key's first
 	// check behind one unusable model.
-	if ClassifyProbeFailure(httpStatus, code) == FailureModel || modelLevelFailure(code) {
+	if class == FailureModel || modelLevelFailure(code) {
 		if err = releaseFirstOrigin(ctx, tx, w); err != nil {
 			return err
 		}

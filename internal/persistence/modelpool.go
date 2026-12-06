@@ -127,6 +127,12 @@ func (s *Store) migrateModelPool() error {
 const (
 	// probeRetryBase is the first re-check delay after an unsuccessful probe.
 	probeRetryBase = 30 * time.Minute
+	// minAccountBackoff is the shortest pause an account-level rejection (401,
+	// 402, 429, a dead credential or an exhausted balance) earns. Both lanes use
+	// it: the maintenance tick runs every 15 seconds and the first-check lane
+	// used to retry after five, so anything shorter than this let one rejected
+	// credential burn the site's 30/hour and daily quotas in seconds.
+	minAccountBackoff = 15 * time.Minute
 	// probeFailureLimit is how many consecutive failures a model/protocol pair
 	// may collect on the short cadence before it is treated as permanently
 	// rejected.
@@ -1489,10 +1495,10 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 		due = now.Add(validity - revalidationLead(w.Config)).Unix()
 		next = due
 	}
-	// A transient retry that keeps still-valid evidence must keep its planned
-	// re-check: resetting it to the retry slot would re-probe a healthy
-	// combination early and spend budget the rest of the catalog needs.
-	keepDue := status == "retry"
+	// due_at always follows next_at. It is the row's "next review" moment for the
+	// pool overview and the probe-flow page, while the scheduler itself only reads
+	// next_at; keeping a passed row's old due_at on a retry left a past review
+	// time next to a future retry slot and the page reported "0 待办 · 1 逾期".
 	var obs domain.PoolObservation
 	if len(observations) > 0 {
 		obs = observations[0]
@@ -1513,13 +1519,48 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if probeEndpoint == "" {
 		probeEndpoint = snapshot.Endpoint
 	}
+	// keepEndpoint is the SQL predicate that says "the proof already on the row
+	// still points at an endpoint this key is configured for". An empty endpoint
+	// is the legacy wildcard and always qualifies.
+	//
+	// The obsolete case is the one that loops: this probe just ran on a currently
+	// configured endpoint while the row's evidence names an endpoint the site no
+	// longer exposes. reserveDueProbe treats such a row as "probe now", so keeping
+	// its validity made one 503 re-probe the pair on every tick (the 15-second
+	// retry storm) instead of waiting for next_at. A retry reported from an
+	// endpoint this key does not configure at all says nothing about the old
+	// target, so that evidence is kept (see the sibling-endpoint contract).
+	hashes, err := protocolEndpointHashes(ctx, tx, w.TokenID)
+	if err != nil {
+		return err
+	}
+	keepEndpoint, keepArgs := "1", []any{}
+	if len(hashes) > 0 && slices.Contains(hashes, probeEndpoint) {
+		marks := make([]string, len(hashes))
+		keepArgs = make([]any, len(hashes))
+		for i, h := range hashes {
+			marks[i], keepArgs[i] = "?", h
+		}
+		keepEndpoint = "(endpoint='' OR endpoint IN (" + strings.Join(marks, ",") + "))"
+	}
 	// A transient retry may only keep the previous credential, endpoint and
 	// validity while the row still holds unexpired evidence for the *current*
 	// credential. Preserving them unconditionally (the earlier fix for sibling
 	// endpoints) left a fresh model with an empty credential and a still-valid
 	// window on a stale one, and reserveDueProbe treats "credential differs" as
 	// "probe now": one 503 then re-probed the model every 15 seconds.
-	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN credential<>? THEN CASE WHEN ?='failed' THEN 1 ELSE 0 END WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN valid_until ELSE ? END,due_at=CASE WHEN ? THEN due_at ELSE ? END,next_at=?,error_code=?,usage=?,credential=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN credential ELSE ? END,endpoint=CASE WHEN ?='retry' AND credential=? AND valid_until>? THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=?`, status, now.Unix(), status, w.SealedKey, status, status, status, w.SealedKey, now.Unix(), valid, keepDue, due, next, code, string(raw), status, w.SealedKey, now.Unix(), w.SealedKey, status, w.SealedKey, now.Unix(), probeEndpoint, w.TokenID, w.Model, w.Protocol); err != nil {
+	setArgs := []any{status, now.Unix(), status, w.SealedKey, status, status,
+		status, w.SealedKey, now.Unix()}
+	setArgs = append(setArgs, keepArgs...)
+	setArgs = append(setArgs, valid, due, next, code, string(raw),
+		status, w.SealedKey, now.Unix())
+	setArgs = append(setArgs, keepArgs...)
+	setArgs = append(setArgs, w.SealedKey,
+		status, w.SealedKey, now.Unix())
+	setArgs = append(setArgs, keepArgs...)
+	setArgs = append(setArgs, probeEndpoint, w.TokenID, w.Model, w.Protocol)
+	query := `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN credential<>? THEN CASE WHEN ?='failed' THEN 1 ELSE 0 END WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND valid_until>? AND ` + keepEndpoint + ` THEN valid_until ELSE ? END,due_at=?,next_at=?,error_code=?,usage=?,credential=CASE WHEN ?='retry' AND credential=? AND valid_until>? AND ` + keepEndpoint + ` THEN credential ELSE ? END,endpoint=CASE WHEN ?='retry' AND credential=? AND valid_until>? AND ` + keepEndpoint + ` THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=?`
+	if _, err = tx.ExecContext(ctx, query, setArgs...); err != nil {
 		return err
 	}
 	// The attempt history is committed with the evidence it explains: a rolled
@@ -1609,7 +1650,7 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 	if w.First {
 		return s.firstPoolWorkFailed(ctx, w, code, httpStatus, now, delays...)
 	}
-	delay := 15 * time.Minute
+	delay := minAccountBackoff
 	for _, d := range delays {
 		if d > delay {
 			delay = d
@@ -1629,11 +1670,12 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 	stale := false
 	if err = poolCurrent(ctx, tx, w); errors.Is(err, ErrRouteConflict) || errors.Is(err, sql.ErrNoRows) {
 		// A concurrent visit took the lease while this one was failing (the caller
-		// releases it before recording the failure). Dropping the whole response
-		// here silently lost the backoff, and the next tick retried the provider at
-		// full speed. The safety response is keyed by account and origin, not by the
-		// visit, so it still applies; the version-guarded config writes below are
-		// skipped because they belong to the visit that is gone.
+		// releases it before recording the failure). The version-guarded config
+		// writes below belong to the visit that is gone, and so does the shared
+		// account/origin response: a lease only moves on when this key was reset,
+		// rotated or the site was repaired, and replaying the old verdict would
+		// re-park the freshly fixed source for another 15-60 minutes. The stale
+		// visit therefore only commits an empty transaction.
 		stale = true
 	} else if err != nil {
 		return err
@@ -1672,7 +1714,16 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 	// account's problem, not the site's: park the account alone, give the shared
 	// read budget back (the request never read a model), and leave every sibling
 	// account on the same origin schedulable.
+	//
+	// A stale visit must not do any of it. The lease moved on, which in practice
+	// means ResetTokenProbes, UpdateSiteConfiguration or a credential rotation
+	// just cleared this account's backoff and the origin gate; replaying the old
+	// verdict froze the repaired source for another 15-60 minutes and parked the
+	// brand-new credential on the previous key's rejection.
 	if ClassifyProbeFailure(httpStatus, code) == FailureAccount && !catalogFailure(code) {
+		if stale {
+			return tx.Commit()
+		}
 		var account int64
 		if err = tx.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, w.TokenID).Scan(&account); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -1681,9 +1732,6 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 			if err = backOffAccount(ctx, tx, account, code, now.Add(delay)); err != nil {
 				return err
 			}
-		}
-		if stale {
-			return tx.Commit()
 		}
 		if err = refundOriginRead(ctx, tx, w); err != nil {
 			return err
@@ -1703,9 +1751,12 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=0,last_error=?,next_refresh=MAX(next_refresh,?),manual_until=0 WHERE token_id=? AND version=?`, code, now.Add(delay).Unix(), w.TokenID, w.Version); err != nil {
 			return err
 		}
-	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=MAX(next_at,excluded.next_at)`, w.Origin, now.Add(delay).Unix()); err != nil {
-		return err
+		// The origin gate is shared with every sibling account, so a late worker
+		// whose lease was taken over (a repaired site, a rotated key) must not
+		// close it again after UpdateSiteConfiguration cleared it.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=MAX(next_at,excluded.next_at)`, w.Origin, now.Add(delay).Unix()); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

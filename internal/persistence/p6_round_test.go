@@ -25,6 +25,11 @@ func TestForbiddenProbeDoesNotGateTheOrigin(t *testing.T) {
 
 	job := poolJob(t, s, token)
 	job.Model, job.Protocol = "m", "chat"
+	// The origin is what the shared gate is keyed by. Without it the assertion
+	// below could never fail: a regression that gated the site would have written
+	// the row under an empty origin, and the lookup would just report ErrNoRows.
+	job.Origin = PoolOrigin("http://example.com")
+	require.NotEmpty(t, job.Origin)
 	require.NoError(t, s.PoolWorkFailedStatus(ctx, job, "upstream_auth_rejected", 403, now))
 
 	var gate int64

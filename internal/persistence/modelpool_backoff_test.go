@@ -157,3 +157,61 @@ func TestModelPoolCatalogReappearanceResetsFailures(t *testing.T) {
 		t.Fatalf("removed model kept its failure history: %d %d %s", failures, next, status)
 	}
 }
+
+// due_at is the row's "next review" moment for the pool overview and the
+// probe-flow page, while the scheduler itself only reads next_at. A retry that
+// kept a passed row's old due_at left a past review time next to a future retry
+// slot, and the page reported "0 待办 · 1 逾期".
+func TestRetryMovesDueAtWithNextAt(t *testing.T) {
+	s, _, _, id, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, id, "chat")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, id), []string{"a"}, now))
+	poolPass(t, s, id, "a", "chat", now)
+	// The evidence lapsed, so the retry has no valid window left to keep and the
+	// previous due_at (now in the past) is exactly the stale value under test.
+	_, err := s.DB.Exec(`UPDATE model_pool_probes SET valid_until=?,due_at=? WHERE token_id=? AND model='a' AND protocol='chat'`, now.Add(-time.Hour).Unix(), now.Add(-time.Hour).Unix(), id)
+	require.NoError(t, err)
+
+	job := poolJob(t, s, id)
+	job.Model, job.Protocol = "a", "chat"
+	require.NoError(t, s.CommitPoolProbe(ctx, job, "retry", "upstream_http_error", domain.Usage{}, now))
+
+	var next, due int64
+	require.NoError(t, s.DB.QueryRow(`SELECT next_at,due_at FROM model_pool_probes WHERE token_id=? AND model='a' AND protocol='chat'`, id).Scan(&next, &due))
+	require.EqualValues(t, now.Add(probeRetryBase).Unix(), next)
+	require.EqualValues(t, next, due, "a retry kept the previous due_at (%d) while next_at moved to %d", due, next)
+}
+
+// A retry reported against an endpoint the key no longer configures must drop the
+// old window with the endpoint. reserveDueProbe treats such a row as "probe now",
+// so keeping valid_until re-probed the pair on every tick (the 15-second storm)
+// instead of waiting for its retry slot.
+func TestRetryDropsValidityOfRetiredEndpoint(t *testing.T) {
+	s, _, _, id, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	poolSetup(t, s, id, "chat")
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, id), []string{"a"}, now))
+	poolPass(t, s, id, "a", "chat", now)
+	// The endpoint that earned the proof was dropped from the site configuration.
+	_, err := s.DB.Exec(`UPDATE model_pool_probes SET endpoint='retired-endpoint' WHERE token_id=? AND model='a' AND protocol='chat'`, id)
+	require.NoError(t, err)
+	var validBefore int64
+	require.NoError(t, s.DB.QueryRow(`SELECT valid_until FROM model_pool_probes WHERE token_id=? AND model='a' AND protocol='chat'`, id).Scan(&validBefore))
+	require.Greater(t, validBefore, now.Unix(), "fixture lost the still-valid proof")
+
+	job := poolJob(t, s, id)
+	job.Model, job.Protocol = "a", "chat"
+	require.NoError(t, s.CommitPoolProbe(ctx, job, "retry", "upstream_http_error", domain.Usage{}, now))
+
+	var endpoint string
+	var valid int64
+	require.NoError(t, s.DB.QueryRow(`SELECT endpoint,valid_until FROM model_pool_probes WHERE token_id=? AND model='a' AND protocol='chat'`, id).Scan(&endpoint, &valid))
+	require.EqualValues(t, 0, valid, "a retry kept the validity of an endpoint the key no longer configures")
+	require.NotEqual(t, "retired-endpoint", endpoint, "the retired endpoint was kept on the row")
+	// The pair must not be due again before its own retry slot.
+	require.Equal(t, "", reserveProbeIn(t, s, id, now.Add(15*time.Second)), "a retired endpoint re-probed the pair 15 seconds later")
+	require.Equal(t, "a", reserveProbeIn(t, s, id, now.Add(probeRetryBase+time.Minute)), "the retry never became eligible again")
+}
