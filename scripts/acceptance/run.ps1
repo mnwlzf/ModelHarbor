@@ -18,6 +18,13 @@
     expands ${env:MODELHARBOR_ADMIN_TOKEN} itself, so only the variable name
     reaches the arguments.
 
+    Which token that is depends on the mode. The isolated instance generates a
+    fresh one-time token on every start and writes it to
+    .tmp\acceptance-data\admin.token, so the isolated run reads that file;
+    data\admin.token belongs to the live 18080 instance and would be rejected with
+    401 there. -SkipIsolated keeps the old behaviour: an exported
+    MODELHARBOR_ADMIN_TOKEN wins, otherwise data\admin.token is read.
+
     Exit code is the run's: 0 pass, 1 assertion failed, 2 usage, 3 invalid case,
     4 environment, 5 timeout. Only 0 means the acceptance run passed.
 
@@ -33,19 +40,29 @@
 
 .PARAMETER Proxy
     Passed to install-da.ps1 when da.exe is missing (restricted networks).
+
+.PARAMETER DryRun
+    Print the resolved plan (layers, base, dbPath, evidence directory, token
+    source, da binary) plus the start-isolated.ps1 plan, then exit without running
+    lint, starting an instance, recording evidence or stopping anything. Offline
+    self-check: it neither downloads da nor needs a live instance.
 #>
 param(
     [string]$Layer = '',
     [switch]$SkipIsolated,
     [string]$Evidence = '',
-    [string]$Proxy = ''
+    [string]$Proxy = '',
+    [switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $da = Join-Path $repoRoot 'bin\da.exe'
+$liveTokenFile = Join-Path $repoRoot 'data\admin.token'
+$isolatedWork = Join-Path $repoRoot '.tmp\acceptance-data'
+$isolatedTokenFile = Join-Path $isolatedWork 'admin.token'
 
-if (-not (Test-Path $da)) {
+if (-not $DryRun -and -not (Test-Path $da)) {
     & (Join-Path $PSScriptRoot 'install-da.ps1') -Proxy $Proxy
 }
 
@@ -60,20 +77,40 @@ if (-not $Evidence) {
     $Evidence = Join-Path $repoRoot ('acceptance\evidence\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 }
 
-# The run needs a real admin token, but it must never become an argument. Reuse
-# MODELHARBOR_ADMIN_TOKEN when the caller exported it, otherwise read
-# data\admin.token into this process only, and restore the previous value when the
-# run ends (also when the script is dot-sourced).
+# Where the run points, and where its token comes from, follow from the mode. Both
+# are resolved here so -DryRun can print them without touching anything.
+$base = 'http://127.0.0.1:18080'
+$dbPath = 'data/modelharbor.db'
+if ($SkipIsolated) {
+    $tokenSource = if ($env:MODELHARBOR_ADMIN_TOKEN) { 'MODELHARBOR_ADMIN_TOKEN from the environment' } else { $liveTokenFile }
+} else {
+    $base = 'http://127.0.0.1:18082'
+    $dbPath = '.tmp/acceptance-data/modelharbor.db'
+    $tokenSource = $isolatedTokenFile
+}
+
+if ($DryRun) {
+    Write-Host 'dry-run: nothing is linted, downloaded, started, recorded or stopped'
+    Write-Host "  repo        : $repoRoot"
+    Write-Host "  layers      : $(if ($layers) { $layers -join ',' } else { 'all' })"
+    Write-Host "  isolated    : $(-not $SkipIsolated)"
+    Write-Host "  base        : $base"
+    Write-Host "  dbPath      : $dbPath"
+    Write-Host "  evidence    : $Evidence"
+    Write-Host "  da          : $da (exists: $(Test-Path $da))"
+    Write-Host "  token source: $tokenSource"
+    Write-Host '  start-isolated plan:'
+    & (Join-Path $PSScriptRoot 'start-isolated.ps1') -DryRun
+    return
+}
+
+# The run needs a real admin token, but it must never become an argument: da
+# expands ${env:MODELHARBOR_ADMIN_TOKEN} itself. The value is set inside the try
+# (after the isolated instance exists, so its generated token can be read) and the
+# previous value is restored in finally, also when the script is dot-sourced.
 $hadToken = Test-Path 'Env:MODELHARBOR_ADMIN_TOKEN'
 $previousToken = $null
 if ($hadToken) { $previousToken = (Get-Item 'Env:MODELHARBOR_ADMIN_TOKEN').Value }
-if (-not $env:MODELHARBOR_ADMIN_TOKEN) {
-    $tokenFile = Join-Path $repoRoot 'data\admin.token'
-    if (-not (Test-Path $tokenFile)) {
-        throw 'MODELHARBOR_ADMIN_TOKEN is not set and data\admin.token does not exist'
-    }
-    $env:MODELHARBOR_ADMIN_TOKEN = (Get-Content $tokenFile -Raw).Trim()
-}
 
 Push-Location $repoRoot
 $started = $false
@@ -82,14 +119,24 @@ try {
     & $da lint (Join-Path $repoRoot 'acceptance\cases') --var adminToken=unused
     if ($LASTEXITCODE -ne 0) { throw "da lint failed with exit code $LASTEXITCODE" }
 
-    $base = 'http://127.0.0.1:18080'
-    $dbPath = 'data/modelharbor.db'
     if (-not $SkipIsolated) {
         Write-Host '== isolated instance'
         & (Join-Path $PSScriptRoot 'start-isolated.ps1')
         $started = $true
-        $base = 'http://127.0.0.1:18082'
-        $dbPath = '.tmp/acceptance-data/modelharbor.db'
+        # The one-time token only exists after the instance started. Reading
+        # data\admin.token here is what made a standalone isolated run answer 401
+        # on every case, and it also required the live token file to be present.
+        if (-not (Test-Path $isolatedTokenFile)) {
+            throw "isolated token file missing: $isolatedTokenFile (start-isolated.ps1 should have written it)"
+        }
+        $env:MODELHARBOR_ADMIN_TOKEN = (Get-Content $isolatedTokenFile -Raw).Trim()
+        Write-Host "== token: $isolatedTokenFile (one-time, this instance only)"
+    } elseif (-not $env:MODELHARBOR_ADMIN_TOKEN) {
+        if (-not (Test-Path $liveTokenFile)) {
+            throw 'MODELHARBOR_ADMIN_TOKEN is not set and data\admin.token does not exist'
+        }
+        $env:MODELHARBOR_ADMIN_TOKEN = (Get-Content $liveTokenFile -Raw).Trim()
+        Write-Host "== token: $liveTokenFile"
     }
 
     Write-Host "== run (base=$base)"

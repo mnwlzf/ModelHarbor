@@ -47,27 +47,39 @@ acceptance/
 .\scripts\acceptance\run.ps1 -Layer api,db    # 只跑只读接口/数据库用例（可加 -SkipIsolated）
 ```
 
-`da` 本身不启停被测服务：需要手工拆步时先确保实例在跑，再把地址和令牌作为变量传入。
+`da` 本身不启停被测服务：需要手工拆步时先确保实例在跑，再把地址和令牌作为变量传入。令牌一律走 `${env:MODELHARBOR_ADMIN_TOKEN}`，不进命令行（`da` 会在输出与 bundle 里脱敏）。
 
 ```powershell
 # 1) 用例必须合法（令牌只由 --var 注入，门槛用占位值）
 .\bin\da.exe lint acceptance\cases --var adminToken=unused
 
-# 2) api / db：只读，可对正在使用的 18080 执行
-$token = (Get-Content .\data\admin.token -Raw).Trim()
+# 2) api / db：只读，可对正在使用的 18080 执行，令牌来自线上数据目录
+$env:MODELHARBOR_ADMIN_TOKEN = (Get-Content .\data\admin.token -Raw).Trim()
 .\bin\da.exe run acceptance\cases --layer api --layer db `
-  --var adminToken=$token `
+  --var adminToken=${env:MODELHARBOR_ADMIN_TOKEN} `
   --record acceptance\evidence\$(Get-Date -Format yyyyMMdd-HHmmss)
 
 # 3) web：先起 18082 数据副本（复用真实模型池数据，不碰 18080）
+#    副本的令牌是每次启动新生成的一次性随机值，只写在 .tmp\acceptance-data\admin.token；
+#    这里读 data\admin.token 会全部 401。start-isolated.ps1 返回时会把
+#    MODELHARBOR_ADMIN_TOKEN 还原成调用方原来的值，不会替你把副本令牌留在环境里。
 .\scripts\acceptance\start-isolated.ps1
-.\bin\da.exe run acceptance\cases --layer web --var adminToken=$token
+$env:MODELHARBOR_ADMIN_TOKEN = (Get-Content .\.tmp\acceptance-data\admin.token -Raw).Trim()
+.\bin\da.exe run acceptance\cases --layer web `
+  --var adminToken=${env:MODELHARBOR_ADMIN_TOKEN}
 .\scripts\acceptance\start-isolated.ps1 -Stop
 
-# 4) 全部三层一起跑
-.\bin\da.exe run acceptance\cases --var adminToken=$token
+# 4) 全部三层一起跑：用 run.ps1，令牌由它按模式选文件
+.\scripts\acceptance\run.ps1
 ```
 
-`web` 层每个用例都会新起一个浏览器并自己登录，`localStorage` 不跨用例复用；`live`/`destructive`/`restart` 标签只允许在隔离实例上运行。隔离实例用的是 `data/` 的副本（含 `master.key`，缺了它凭证无法解密、实例起不来）。
+想先看脚本会做什么而不动任何东西（不建目录、不删数据、不起进程、不下载 `da`）：
+
+```powershell
+.\scripts\acceptance\run.ps1 -DryRun
+.\scripts\acceptance\start-isolated.ps1 -DryRun
+```
+
+`web` 层每个用例都会新起一个浏览器并自己登录，`localStorage` 不跨用例复用；`live`/`destructive`/`restart` 标签只允许在隔离实例上运行。隔离实例用的是 `data/` 的副本（`modelharbor.db` 快照 + `master.key`，缺了它凭证无法解密、实例起不来）；`admin.token` 不在副本清单里——每次启动重新生成，随 `.tmp\acceptance-data` 一起删除。
 
 重建 `bin\modelharbor.exe` 前先 `-Stop`：隔离实例就是从这个路径启动的，Windows 会锁住文件导致 `go build` 报 “being used by another process”。改了前端还要先 `npm run build`，二进制通过 `go:embed` 内嵌 `web/dist`，不重建就会继续发旧包。

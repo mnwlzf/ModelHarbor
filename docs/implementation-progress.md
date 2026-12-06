@@ -2,6 +2,17 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-06 · 第七轮复审修复（验收脚本与文档）
+
+- `scripts/acceptance/start-isolated.ps1`：`MODELHARBOR_ADMIN_TOKEN` 纳入环境快照与 `finally` 还原。此前只还原 `ADDRESS`/`DATA_DIR`/`DISABLE_WORKERS`，独立运行（不经 `run.ps1`）时会把调用方 shell 里的令牌永久换成一次性令牌，`-Stop` 之后那个值就失效了。
+- 同脚本的健康检查改为“子进程还活着才继续等”：每轮先看 `$proc.HasExited`，退出即失败（`Refresh()` 后读退出码，读不到就只报“已退出”）并附 stderr 尾部；启动前用 `Get-NetTCPConnection` 探测端口占用，被占就报持有者 pid 并中止，不再出现“别的进程答 200、脚本宣布就绪”。
+- 同脚本的清理收进 `try/finally`：任何失败路径（子进程刚起来就退出、启动异常、Ctrl+C）都会杀掉子进程并删 pidfile，不再只在 20s 超时那一支清理；`-Stop` 与清理前用可执行文件路径校验 pidfile 里的 pid，pid 被系统复用给别的进程时只告警、不误杀。
+- `scripts/acceptance/run.ps1`：令牌来源按模式分叉。隔离模式读 `start-isolated.ps1` 写好的 `.tmp\acceptance-data\admin.token`，不再强依赖并读取线上 `data\admin.token`（新克隆或本机没有线上实例时，也不会在 lint 之前就抛“令牌不存在”）；`-SkipIsolated` 保持原语义（环境变量优先，否则读 `data\admin.token`）。令牌仍在实例起来之后、`try` 内设置，`finally` 还原调用方原值。
+- 两个脚本新增 `-DryRun`：只打印解析出的端口、数据目录、二进制、令牌来源、子进程环境变量与将要执行的命令，不建目录、不删数据、不起进程；`run.ps1 -DryRun` 还会串起 `start-isolated.ps1 -DryRun`，并跳过 `install-da.ps1` 与 lint，可在没有实例、没有 `da`、没有二进制时自检。
+- 文档同步：`acceptance/README.md` 与 `docs/acceptance.md` 的手工拆步命令改为 web/隔离层读 `.tmp\acceptance-data\admin.token`（此前照旧读 `data\admin.token`，独立跑 `da` 会 401）；规则 6 的副本清单去掉 `admin.token`，并写明四个环境变量在 `finally` 还原、`/healthz` 轮询会因进程退出立即失败。
+- 上一节「D 组 账单与脚本」中“`run.ps1` 的 `${env:MODELHARBOR_ADMIN_TOKEN}` 自动拿到隔离实例的令牌”依赖的是 start-isolated 覆盖环境变量这一副作用；本轮改为显式读文件后，该说法不再成立。
+- 验证：`[System.Management.Automation.Language.Parser]::ParseFile` 对两个脚本 0 错误；在 `.tmp` 沙箱里用替身“二进制”跑了 5 个场景（子进程提前退出、端口被占、正常就绪、`-Stop` 遇到非本程序的 pid、20s 超时）——失败路径都清掉了 pidfile 与子进程，四个环境变量均还原。未启动真实 ModelHarbor 实例，未触达真实上游。
+
 ## 2026-12-06 · 第六轮复审 P0 / P1 / P2 收口
 
 - **P0-1 403 冻结整站（上一轮引入的回归）**：`PoolWorkFailedStatus` 与 `firstPoolWorkFailed` 的模型级分支改为 `modelLevelFailure(code) || ClassifyProbeFailure(httpStatus, code) == FailureModel`。此前 403 只按错误码判定（`upstream_auth_rejected` 不在模型级名单里），会穿透到站点传输分支：关掉整站 15–60 分钟的 `model_pool_gates` 并清空 `manual_until`。
