@@ -176,6 +176,41 @@ func ActualCost(s domain.ChannelGatewaySettings, u domain.Usage) *int64 {
 	return v
 }
 
+// Image ranks for a request that carries inline images. Higher is preferred.
+// Negative evidence is deliberately absent: a fresh multimodal failure already
+// excluded the candidate during planning, and it must never out-rank anything.
+const (
+	imageRankUnverified = 0
+	imageRankSiteProven = 1
+	imageRankProven     = 2
+)
+
+// imageRank answers how much this gateway already knows about images on one
+// (key, model, client, upstream) chain. `passed` is the only positive verdict:
+// `unverified` and an aged `expired` both mean "no evidence", which the balanced
+// gate treats as allowed.
+func (e *Engine) imageRank(ctx context.Context, c domain.Channel, client, upstream string) (int, error) {
+	v, err := e.Store.ProtocolEvidence(ctx, c.TokenID, c.UpstreamModel, client, upstream, "multimodal")
+	if err != nil {
+		return imageRankUnverified, err
+	}
+	if v.Status == "passed" {
+		return imageRankProven, nil
+	}
+	return imageRankUnverified, nil
+}
+
+// requiresMultimodal reports whether this decision was planned for a request
+// that carries inline images, which is the only case where ImageRank applies.
+func requiresMultimodal(d domain.GatewayDecision) bool {
+	for _, feature := range d.RequiredCapabilities {
+		if feature == "multimodal" {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Route, cfg domain.RouteGatewaySettings, protocol string, input, output int64, excluded map[int64]bool, prepared ...*protocolpkg.PreparedRequest) (domain.GatewayDecision, error) {
 	var request *protocolpkg.PreparedRequest
 	if len(prepared) > 0 {
@@ -247,6 +282,17 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			traces[c.ID] = trace
 		}
 		v.Conversion = v.UpstreamProtocol != "" && v.UpstreamProtocol != protocol
+		// Image capability ranking: the planner already turned a *fresh failure*
+		// into eligibility, so what is left here is ordering. A chain that really
+		// carried an image outranks one nobody has tried, because the prober sends
+		// text only: "unverified" means "never attempted", not "suspected".
+		if request != nil && request.Requirements.Multimodal && v.UpstreamProtocol != "" {
+			rank, err := e.imageRank(ctx, c, protocol, v.UpstreamProtocol)
+			if err != nil {
+				return d, err
+			}
+			v.ImageRank = rank
+		}
 		rate := ts.EffectiveRate
 		switch {
 		case !p.Enabled || p.Revoked || p.ExpiresAt != "" && !fresh(p.ExpiresAt):
@@ -676,6 +722,13 @@ func (e *Engine) Select(d domain.GatewayDecision, advance bool) *domain.GatewayC
 		}
 		return pool[i].Channel.ID < pool[j].Channel.ID
 	})
+	if requiresMultimodal(d) {
+		// Ordering, not eligibility: when the request carries images, a key that
+		// already carried one goes first, and the site hint (C) goes before a key
+		// nobody has tried. The sort is stable, so each strategy's own order — the
+		// operator's priority positions included — survives inside one rank.
+		sort.SliceStable(pool, func(i, j int) bool { return pool[i].ImageRank > pool[j].ImageRank })
+	}
 	if d.Strategy == "cost_first" {
 		sort.SliceStable(pool, func(i, j int) bool {
 			a, b := pool[i], pool[j]

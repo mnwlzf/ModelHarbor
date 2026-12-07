@@ -617,6 +617,14 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					if c.Reason == "request_capability_unverified" {
 						request.ErrorCode = "request_capability_unverified"
 					}
+					if c.Reason == "request_capability_failed" && request.ErrorCode == "no_eligible_upstream" && activePrepared.Requirements.Multimodal && !activePrepared.Requirements.WebSearch {
+						// 图片是本次请求唯一要求的软能力，而这条链路上的图片能力刚被
+						// 判定失败（1h 软熔断）。这是模型能力问题：客户端换模型或稍后
+						// 重试才有意义，不是"网关没有可用上游"。
+						request.ErrorCode = "image_capability_unsupported"
+						request.Status = "rejected"
+						request.HTTPStatus = 400
+					}
 					if c.Reason == "evidence_failed" && request.ErrorCode == "no_eligible_upstream" {
 						// 能力刚刚失败、仍在冷却窗口内：这是客户端可见的 400，
 						// 不是"网关没有可用上游"。

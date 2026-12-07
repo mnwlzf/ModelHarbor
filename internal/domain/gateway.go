@@ -75,7 +75,13 @@ type GatewayCandidate struct {
 	Eligible      bool                   `json:"eligible"`
 	Reason        string                 `json:"reason"`
 	Score         float64                `json:"score"`
-	ExpectedMicro *int64                 `json:"expectedMicro"`
+	// ImageRank orders the candidates of a request that carries inline images:
+	// 2 means this exact (key, model, protocol) chain already carried one, 1 means
+	// the same site proved it on another key, 0 means unverified. A fresh failure
+	// is never a rank — the planner already applied it as eligibility — so a rank
+	// can only ever reorder candidates that are otherwise equal.
+	ImageRank     int    `json:"imageRank,omitempty"`
+	ExpectedMicro *int64 `json:"expectedMicro"`
 	ReserveMicro  *int64                 `json:"reserveMicro"`
 	SuccessRate   float64                `json:"successRate"`
 	Samples       int                    `json:"samples"`
