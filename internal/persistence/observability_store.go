@@ -1210,6 +1210,23 @@ func (s *Store) ResetObservabilityBudget(ctx context.Context, day time.Time, tok
 	if err = tx.Commit(); err != nil {
 		return 0, err
 	}
+	// 只删账本不清暂停标记，调度器会继续认为"今天已暂停"，重置按钮就变成只改
+	// 页面不改行为。这里顺手清掉进程内的暂停标记（不清就会一直等 UTC 零点）。
+	if tokenID > 0 {
+		clearProbeBudgetPaused(tokenID)
+	} else if rows, qerr := s.DB.QueryContext(ctx, `SELECT token_id FROM model_pool_config`); qerr == nil {
+		ids := make([]int64, 0, 16)
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				ids = append(ids, id)
+			}
+		}
+		rows.Close()
+		for _, id := range ids {
+			clearProbeBudgetPaused(id)
+		}
+	}
 	return n, nil
 }
 

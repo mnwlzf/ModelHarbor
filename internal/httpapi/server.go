@@ -23,7 +23,6 @@ import (
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/jsonsafe"
 	"modelharbor/internal/managementauth"
-	"modelharbor/internal/observability"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 	"modelharbor/internal/qqbot"
@@ -60,7 +59,7 @@ func (s *Server) Handler() http.Handler {
 	// 不返回错误。队列满时事件被丢弃并计入 observability.Dropped()，由 /summary
 	// 的 droppedEvents 暴露；存储故障只记在 Sink 的失败计数里，不影响业务与测试。
 	if s.Store != nil {
-		observability.RegisterStore(s.Store)
+		registerObservabilitySink(s.Store)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {

@@ -53,6 +53,10 @@ func clientFacingError(code string) (string, string) {
 		// 所有候选渠道都用 400 拒绝了这类请求体：这是"没有渠道支持这个能力"，
 		// 客户端要改的是请求本身，而不是重试网关。
 		return "capability_unsupported", "当前没有支持工具调用或图片输入的渠道，请稍后重试"
+	case "capability_temporarily_failed":
+		// 该能力刚刚被上游拒绝、正处于冷却窗口内：渠道本身是好的，换请求形态
+		// 或稍后重试即可，不要把它说成"没有渠道支持"。
+		return "capability_temporarily_failed", "该能力刚刚被上游拒绝，网关已暂时熔断，请稍后重试或减少请求能力"
 	}
 	return code, code
 }
@@ -560,6 +564,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pinResponseDecision(&decision, *binding)
 		}
 		request.Decision = decision
+		// 全挂兜底：所有候选都在冷却里时 Plan 仍会给出一个候选，这里把"这是降级
+		// 结果"显式告诉客户端，便于排查（也避免被当成正常选路）。
+		if decision.Degraded {
+			w.Header().Set("X-MH-Degraded", "1")
+		}
 		if sent == 0 && e.Logger != nil {
 			e.Logger.Info("gateway.request_admitted", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", policy.ID, "model", model, "protocol", protocol, "stream", stream, "continuation", prepared.Continuation, "strategy", decision.Strategy, "candidate_count", len(decision.Candidates), "eligible_count", eligibleCount(decision.Candidates))
 		}
@@ -587,6 +596,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 					if c.Reason == "request_capability_unverified" {
 						request.ErrorCode = "request_capability_unverified"
+					}
+					if c.Reason == "evidence_failed" && request.ErrorCode == "no_eligible_upstream" {
+						// 能力刚刚失败、仍在冷却窗口内：这是客户端可见的 400，
+						// 不是"网关没有可用上游"。
+						request.ErrorCode = "capability_temporarily_failed"
+						request.Status = "rejected"
+						request.HTTPStatus = 400
 					}
 					if c.Reason == "budget_exceeded" || c.Reason == "request_cost_limit" {
 						budgetReason = c.Reason
@@ -1124,6 +1140,9 @@ func downstreamStatus(code string, upstream int) int {
 		// A capability every candidate refused is a client-visible 400: the caller
 		// has to change the request (drop tools/images, or use another model).
 		"capability_unsupported",
+		// A capability that failed minutes ago is a temporary client-visible 400
+		// as well: waiting or shrinking the request fixes it.
+		"capability_temporarily_failed",
 		// A content block is the provider's decision about the prompt, so the
 		// caller (not the channel) has to change the request.
 		"content_blocked":
