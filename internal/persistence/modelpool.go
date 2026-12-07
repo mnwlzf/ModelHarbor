@@ -7,10 +7,13 @@ import (
 	"errors"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"modelharbor/internal/domain"
+	"modelharbor/internal/observability"
 )
 
 func (s *Store) migrateModelPool() error {
@@ -125,7 +128,10 @@ func (s *Store) migrateModelPool() error {
 }
 
 const (
-	// probeRetryBase is the first re-check delay after an unsuccessful probe.
+	// probeRetryBase is the first re-check delay the *capability* evidence path
+	// uses after an unsuccessful capability probe (see probeRetryDelay). The
+	// channel ladder below is separate: a capability that was never observed is
+	// re-checked much less often than a channel the gateway has circuit-broken.
 	probeRetryBase = 30 * time.Minute
 	// minAccountBackoff is the shortest pause an account-level rejection (401,
 	// 402, 429, a dead credential or an exhausted balance) earns. Both lanes use
@@ -133,15 +139,78 @@ const (
 	// used to retry after five, so anything shorter than this let one rejected
 	// credential burn the site's 30/hour and daily quotas in seconds.
 	minAccountBackoff = 15 * time.Minute
-	// probeFailureLimit is how many consecutive failures a model/protocol pair
-	// may collect on the short cadence before it is treated as permanently
-	// rejected.
+	// probeFailureLimit is how many consecutive failures a capability may collect
+	// on the short cadence before it is parked.
 	probeFailureLimit = 6
-	// probeParkDelay is the re-check delay of a permanently rejected
-	// combination. It still gives the pair a bounded recovery attempt without
-	// spending the daily probe budget that untested combinations need.
+	// probeParkDelay is the re-check delay of a permanently rejected capability.
 	probeParkDelay = 7 * 24 * time.Hour
 )
+
+// Channel recovery cadence. A channel (token × protocol) that failed is
+// re-probed on this ladder: 10 → 20 → 40 → 60 minutes, then it stays at the
+// ceiling. The ceiling is deliberate: a channel that stays broken still costs
+// ~24 probes a day, and the daily budget is the second, harder bound.
+const (
+	channelRetryBase = 10 * time.Minute
+	channelRetryCap  = 60 * time.Minute
+	// coldWarmAge is how stale a channel's evidence must be before the scheduler
+	// spends another probe on it. It replaces the old "re-probe the whole catalog
+	// every 24h" band: a channel that carries traffic is proven by that traffic,
+	// and only an idle one needs a pre-warm.
+	coldWarmAge = 24 * time.Hour
+)
+
+// recoveryBackoffLadder is the sequence above, exposed for tests and for the
+// operator-facing timeline.
+var recoveryBackoffLadder = []time.Duration{channelRetryBase, 20 * time.Minute, 40 * time.Minute, channelRetryCap}
+
+// channelRetryDelay is the ladder step for the n-th consecutive failure of one
+// channel.
+func channelRetryDelay(failures int) time.Duration {
+	if failures < 1 {
+		failures = 1
+	}
+	i := failures - 1
+	if i >= len(recoveryBackoffLadder) {
+		i = len(recoveryBackoffLadder) - 1
+	}
+	return recoveryBackoffLadder[i]
+}
+
+// probeJitterSeed derives a stable per-channel seed for the recovery jitter. It
+// must not depend on the wall clock: the same channel and attempt count produce
+// the same offset, which keeps a scheduled retry stable across ticks (a shifting
+// next_at would re-arm the retry forever).
+func probeJitterSeed(w PoolWork, attempt int) int64 {
+	seed := int64(1469598103934665603)
+	for _, s := range []string{strconv.FormatInt(w.TokenID, 10), w.Model, w.Protocol} {
+		for i := 0; i < len(s); i++ {
+			seed ^= int64(s[i])
+			seed *= 1099511628211
+		}
+	}
+	seed ^= int64(attempt) * 7919
+	if seed < 0 {
+		seed = -seed
+	}
+	return seed
+}
+
+// channelRecoveryDelay adds a deterministic jitter of at most a tenth of the
+// step. A site whose channels all failed at the same moment must not re-probe
+// them in lockstep: that burst is exactly what the per-minute gate exists to
+// smooth, and jitter keeps the recovery probes spread instead of piling up.
+func channelRecoveryDelay(failures int, seed int64) time.Duration {
+	base := channelRetryDelay(failures)
+	bucket := int64(base/time.Second) / 10
+	if bucket < 1 {
+		return base
+	}
+	if seed < 0 {
+		seed = -seed
+	}
+	return base + time.Duration(seed%bucket)*time.Second
+}
 
 // Probe tiers, in scheduling order. The values are part of the probe-flow
 // contract and are stored verbatim on every event and decision row.
@@ -224,20 +293,277 @@ func normalizePoolConfig(v *domain.ModelPoolConfig) {
 // legacyProbeDailyLimit is the pre-tier default of ProbeDailyLimit.
 const legacyProbeDailyLimit = 12
 
-// probeSafetyLimit is the total number of paid probes one key may issue per UTC
-// day. It exists only to stop a runaway loop. The inherited default is the
-// floor, and it grows to three probes per enabled model so a large catalog can
-// still be verified and re-checked; an operator who configured a value below
-// the floor keeps that deliberate spend cap.
+// probeSafetyLimit is the hard number of paid probes one key may issue per UTC
+// day. It is a ceiling, not a per-catalog allowance: the old "three probes per
+// enabled model" growth let a forty-model key spend 120 probes a day, which is
+// exactly the runaway the budget exists to stop. The inherited default (48) is
+// the floor through normalizePoolConfig; an operator who configured something
+// else keeps that deliberate spend cap.
+//
+// The models argument is retained so the two scheduling lanes keep one call
+// shape; it no longer influences the cap.
 func probeSafetyLimit(cfg domain.ModelPoolConfig, models int) int {
-	limit := cfg.ProbeDailyLimit
-	if limit < domain.MinProbeDailySafetyLimit {
-		return limit
+	_ = models
+	return cfg.ProbeDailyLimit
+}
+
+// ---------------------------------------------------------------------------
+// Data budget (§6 of the redesign): three gates, one ledger, one pause switch.
+// ---------------------------------------------------------------------------
+
+// Per-source gates. They bound the burst a single site can receive regardless
+// of how many keys point at it. The configured ProbeRatePerMinute can only make
+// the minute gate stricter.
+const (
+	originHourlyProbeLimit = 30
+	originMinuteProbeLimit = 2
+)
+
+// probeVisitKinds is the paid-probe ledger: every kind of paid visit counts
+// against the daily cap, including the one-time first check, so the two lanes
+// cannot double the configured spend.
+const probeVisitKinds = "'probe','revalidation','recovery','manual','first_probe'"
+
+// ProbeBudgetStatus is the operator-facing view of one key's probe budget. It
+// is derived from the recorded visits and usage, never stored, so it cannot
+// drift from what the scheduler enforces.
+type ProbeBudgetStatus struct {
+	Day            string `json:"day"`
+	DailyLimit     int    `json:"dailyLimit"`
+	DailyUsed      int    `json:"dailyUsed"`
+	DiscoveryLimit int    `json:"discoveryLimit"`
+	DiscoveryUsed  int    `json:"discoveryUsed"`
+	HourlyLimit    int    `json:"hourlyLimit"`
+	HourlyUsed     int    `json:"hourlyUsed"`
+	PerMinuteLimit int    `json:"perMinuteLimit"`
+	PerMinuteUsed  int    `json:"perMinuteUsed"`
+	Paused         bool   `json:"paused"`
+	ResetAt        string `json:"resetAt"`
+	EstTokens      int64  `json:"estTokens"`
+}
+
+// budgetPauseMark remembers that this process reported a budget pause for one
+// key on one UTC day. The pause itself is derived from the ledger (see
+// ProbeBudget), so a restart or the day rollover resumes probing without any
+// bookkeeping here; the mark only keeps budget.pause from being emitted on every
+// scheduler tick, and lets the first granted probe of a new day report
+// budget.resume.
+type budgetPauseMark struct {
+	day    string
+	paused bool
+}
+
+var probeBudgetPause = struct {
+	sync.Mutex
+	marks map[int64]budgetPauseMark
+}{marks: map[int64]budgetPauseMark{}}
+
+// markProbeBudgetPaused reports whether this is the first pause of the day for
+// this key.
+func markProbeBudgetPaused(token int64, day string) bool {
+	probeBudgetPause.Lock()
+	defer probeBudgetPause.Unlock()
+	if mark := probeBudgetPause.marks[token]; mark.day == day && mark.paused {
+		return false
 	}
-	if floor := models * 3; floor > limit {
-		limit = floor
+	probeBudgetPause.marks[token] = budgetPauseMark{day: day, paused: true}
+	return true
+}
+
+// resumeProbeBudget reports whether this key was paused on an earlier day: the
+// first probe of a new UTC day is the automatic rollover.
+func resumeProbeBudget(token int64, day string) bool {
+	probeBudgetPause.Lock()
+	defer probeBudgetPause.Unlock()
+	mark := probeBudgetPause.marks[token]
+	if mark.day == "" || mark.day == day {
+		return false
 	}
-	return limit
+	probeBudgetPause.marks[token] = budgetPauseMark{day: day}
+	return true
+}
+
+// clearProbeBudgetPaused forgets the pause marker and reports whether this key
+// was paused before (which is what a budget.resume event means).
+func clearProbeBudgetPaused(token int64) bool {
+	probeBudgetPause.Lock()
+	defer probeBudgetPause.Unlock()
+	mark, was := probeBudgetPause.marks[token]
+	delete(probeBudgetPause.marks, token)
+	return was && mark.paused
+}
+
+// budgetDayStart is the UTC midnight of now. The ledger always rolls over at
+// UTC 00:00, exactly like the daily gateway quota; the page may display local
+// time.
+func budgetDayStart(now time.Time) time.Time { return now.UTC().Truncate(24 * time.Hour) }
+
+// probeBudgetStart is the instant today's probe usage is counted from: UTC
+// midnight, moved forward by the last manual reset. A reset recorded on a
+// previous day is ignored, so the automatic rollover always wins.
+func probeBudgetStart(cfg domain.ModelPoolConfig, now time.Time) int64 {
+	start := budgetDayStart(now)
+	if cfg.BudgetResetAt != "" {
+		if at, err := time.Parse(time.RFC3339, cfg.BudgetResetAt); err == nil && at.After(start) && !at.After(now) {
+			return at.Unix()
+		}
+	}
+	return start.Unix()
+}
+
+// probeBudgetUsed reads today's paid-probe ledger of one key.
+func probeBudgetUsed(ctx context.Context, db queryRower, token int64, cfg domain.ModelPoolConfig, now time.Time) (start int64, used, discovery int, err error) {
+	start = probeBudgetStart(cfg, now)
+	err = db.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN (`+probeVisitKinds+`) AND at>=?`, token, start).Scan(&used)
+	if err != nil {
+		return start, 0, 0, err
+	}
+	err = db.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='probe' AND at>=?`, token, start).Scan(&discovery)
+	return start, used, discovery, err
+}
+
+// ProbeBudget reports the ledger and the gates of one key. Paused is derived:
+// probing stops when today's paid visits reach the daily cap, and it resumes at
+// UTC midnight or after ResetProbeBudget. Business traffic is never affected.
+func (s *Store) ProbeBudget(ctx context.Context, token int64, now time.Time) (ProbeBudgetStatus, error) {
+	v := ProbeBudgetStatus{Day: budgetDayStart(now).Format("2006-01-02"), HourlyLimit: originHourlyProbeLimit, PerMinuteLimit: originMinuteProbeLimit}
+	cfg, err := s.PoolConfig(ctx, token)
+	if err != nil {
+		return v, err
+	}
+	normalizePoolConfig(&cfg)
+	v.DailyLimit, v.DiscoveryLimit, v.PerMinuteLimit, v.ResetAt = probeSafetyLimit(cfg, 0), cfg.DiscoveryDailyLimit, cfg.ProbeRatePerMinute, cfg.BudgetResetAt
+	start, used, discovery, err := probeBudgetUsed(ctx, s.DB, token, cfg, now)
+	if err != nil {
+		return v, err
+	}
+	v.DailyUsed, v.DiscoveryUsed = used, discovery
+	v.Paused = v.DailyLimit > 0 && used >= v.DailyLimit
+	var baseURL string
+	if err = s.DB.QueryRowContext(ctx, `SELECT s.base_url FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id WHERE t.id=?`, token).Scan(&baseURL); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return v, err
+	}
+	if origin := PoolOrigin(baseURL); origin != "" {
+		if err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND kind IN (`+probeVisitKinds+`) AND at>=?`, origin, now.Add(-time.Hour).Unix()).Scan(&v.HourlyUsed); err != nil {
+			return v, err
+		}
+		if err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND kind IN (`+probeVisitKinds+`) AND at>=?`, origin, now.Add(-time.Minute).Unix()).Scan(&v.PerMinuteUsed); err != nil {
+			return v, err
+		}
+	}
+	// Token estimate: accumulated from the usage the probes already recorded.
+	// No new table, no second accounting path.
+	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(CASE WHEN json_valid(detail) THEN COALESCE(json_extract(detail,'$.usage.input'),0)+COALESCE(json_extract(detail,'$.usage.output'),0) ELSE 0 END),0) FROM model_pool_probe_events WHERE token_id=? AND finished_at>=?`, token, start).Scan(&v.EstTokens)
+	return v, err
+}
+
+// ResetProbeBudget clears today's probe spend for one key. It is the operator's
+// "the fault is fixed, probe now" button: the recorded visits stay (the history
+// is the audit trail), but the ledger is counted from this instant on, so the
+// scheduler resumes immediately instead of waiting for UTC midnight.
+//
+// The config row is updated with json_set so the optimistic version is
+// untouched: an in-flight worker must not be discarded just because the
+// operator reset a counter.
+func (s *Store) ResetProbeBudget(ctx context.Context, tokenID int64) (int, error) {
+	return s.ResetProbeBudgetAt(ctx, tokenID, time.Now())
+}
+
+// ResetProbeBudgetAt is ResetProbeBudget with an explicit clock (tests, and the
+// scheduler's own simulated time).
+func (s *Store) ResetProbeBudgetAt(ctx context.Context, tokenID int64, now time.Time) (int, error) {
+	cfg, err := s.PoolConfig(ctx, tokenID)
+	if err != nil {
+		return 0, err
+	}
+	normalizePoolConfig(&cfg)
+	_, used, _, err := probeBudgetUsed(ctx, s.DB, tokenID, cfg, now)
+	if err != nil {
+		return 0, err
+	}
+	res, err := s.DB.ExecContext(ctx, `UPDATE model_pool_config SET config=json_set(config,'$.budgetResetAt',?) WHERE token_id=?`, now.UTC().Format(time.RFC3339), tokenID)
+	if err != nil {
+		return 0, err
+	}
+	if n, e := res.RowsAffected(); e == nil && n == 0 {
+		// A key without a stored configuration row has nothing to reset: its
+		// ledger would be counted from midnight either way.
+		return used, nil
+	}
+	clearProbeBudgetPaused(tokenID)
+	observability.Emit(ctx, observability.Event{Kind: observability.KindBudgetResume, Outcome: "resumed", Reason: "manual_reset", TokenID: tokenID, Fields: map[string]any{"usedBefore": used}})
+	return used, nil
+}
+
+// probeTriggerTier maps a scheduling band onto the observation contract's
+// trigger enum (`docs/probe-observability.md` §2.2). The scheduler speaks tiers;
+// the event stream speaks triggers.
+func probeTriggerTier(tier string) string {
+	switch tier {
+	case TierRecovery:
+		return "recovery"
+	case TierRevalidation:
+		// The revalidation band is now the cold-channel pre-warm: evidence older
+		// than 24h on a channel that carries no traffic.
+		return "cold_warm"
+	case TierDiscovery:
+		return "discovery"
+	case TierBootstrap:
+		return "first_use"
+	case TierManual:
+		return "manual"
+	}
+	return "cold_warm"
+}
+
+// emitBudgetReject records one refused probe together with the gate that
+// refused it. Observability is best effort: a dropped event never fails a
+// reservation.
+func emitBudgetReject(ctx context.Context, w PoolWork, reason string) {
+	observability.Emit(ctx, observability.Event{
+		Kind:     observability.KindBudgetReject,
+		TokenID:  w.TokenID,
+		Protocol: w.Protocol,
+		Model:    w.Model,
+		Outcome:  "rejected",
+		Reason:   reason,
+		Trigger:  string(probeTriggerTier(w.Tier)),
+	})
+}
+
+// emitBudgetPause reports the transition into "active probing stopped". It is
+// emitted once per key per UTC day: the rank and file of the refusals are
+// budget.reject events, and repeating the pause on every tick would bury them.
+func emitBudgetPause(ctx context.Context, w PoolWork, now time.Time, used, limit int) {
+	day := budgetDayStart(now).Format("2006-01-02")
+	if !markProbeBudgetPaused(w.TokenID, day) {
+		return
+	}
+	observability.Emit(ctx, observability.Event{
+		Kind:    observability.KindBudgetPause,
+		At:      now,
+		TokenID: w.TokenID,
+		Outcome: "paused",
+		Reason:  "daily_exhausted",
+		Fields:  map[string]any{"used": used, "limit": limit, "day": day},
+	})
+}
+
+// emitBudgetResume reports the automatic day rollover: the key was paused when
+// the previous UTC day ended, and a probe has just been granted.
+func emitBudgetResume(ctx context.Context, w PoolWork, now time.Time) {
+	day := budgetDayStart(now).Format("2006-01-02")
+	if !resumeProbeBudget(w.TokenID, day) {
+		return
+	}
+	observability.Emit(ctx, observability.Event{
+		Kind:    observability.KindBudgetResume,
+		At:      now,
+		TokenID: w.TokenID,
+		Outcome: "resumed",
+		Reason:  "day_rollover",
+		Fields:  map[string]any{"day": day},
+	})
 }
 
 // revalidationLead is how long before valid_until a passed probe is re-checked.
@@ -762,8 +1088,8 @@ func (s *Store) applyPoolBlockers(ctx context.Context, token int64, config domai
 }
 
 type PoolWork struct {
-	Recovery                []domain.GatewayCooldown
-	TokenID                 int64
+	Recovery []domain.GatewayCooldown
+	TokenID  int64
 	// SiteID/AccountID denormalize the token's owner so the probe history can be
 	// written in the same transaction as the evidence without a second lookup.
 	SiteID, AccountID       int64
@@ -779,6 +1105,12 @@ type PoolWork struct {
 	// Tier records which scheduling band produced this reservation. It is
 	// empty for a catalog read, which is not a probe.
 	Tier string
+	// Challenge marks a visit that ran the single channel challenge (random
+	// arithmetic, streamed) rather than a per-feature capability probe. Such a
+	// visit must never extend a business cooldown: a probe that fails because the
+	// channel is already cooling is not allowed to extend the very cooldown it
+	// exists to disprove.
+	Challenge bool
 }
 
 func (s *Store) PoolTokens(ctx context.Context) ([]int64, error) {
@@ -903,7 +1235,19 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('catalog','probe','recovery','revalidation','manual','first_catalog','first_probe')`, origin, now.Add(-time.Minute).Unix()).Scan(&lastMinute); err != nil {
 		return w, false, err
 	}
-	throttled := !manual && (gate > now.Unix() || lastMinute >= rate || reads >= 30)
+	throttled := !manual && (gate > now.Unix() || lastMinute >= rate || reads >= originHourlyProbeLimit)
+	// throttleReason names the *budget* gate that stopped a probe, so a refusal
+	// can be reported as budget.reject. Plain pacing (the origin gate) is not a
+	// budget: it is the ordinary spacing between two visits.
+	throttleReason := ""
+	if !manual {
+		switch {
+		case lastMinute >= rate || lastMinute >= originMinuteProbeLimit:
+			throttleReason = "per_minute"
+		case reads >= originHourlyProbeLimit:
+			throttleReason = "hourly"
+		}
+	}
 	kind := ""
 	// A due catalog read only takes the slot when it may actually run. Returning
 	// early on a gated catalog read starved the recovery and revalidation bands:
@@ -935,14 +1279,11 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 		}
 		// Paid probes need a confirmed balance mode: an unverified or expired
 		// billing snapshot would spend money nobody agreed to.
-		start := now.UTC().Truncate(24 * time.Hour).Unix()
-		var used, discoveryUsed, models int
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN ('probe','revalidation','recovery','manual','first_probe') AND at>=?`, token, start).Scan(&used); err != nil {
-			return w, false, err
+		_, used, discoveryUsed, e := probeBudgetUsed(ctx, tx, token, w.Config, now)
+		if e != nil {
+			return w, false, e
 		}
-		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='probe' AND at>=?`, token, start).Scan(&discoveryUsed); err != nil {
-			return w, false, err
-		}
+		var models int
 		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM token_models WHERE token_id=? AND available=1 AND enabled=1 AND manual_disabled=0`, token).Scan(&models); err != nil {
 			return w, false, err
 		}
@@ -950,6 +1291,7 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 			manual:         manual,
 			blockDiscovery: blockDiscovery,
 			throttled:      throttled,
+			throttleReason: throttleReason,
 			used:           used,
 			discoveryUsed:  discoveryUsed,
 			models:         models,
@@ -999,6 +1341,11 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	}
 	if err = tx.Commit(); err != nil {
 		return w, false, err
+	}
+	if kind != "catalog" && kind != "first_catalog" {
+		// The first granted probe after a day the key was paused is the
+		// automatic rollover: report it once so the timeline explains why.
+		emitBudgetResume(ctx, w, now)
 	}
 	s.recordPoolDecision(ctx, w, reservationDecision(kind, w.Tier), "", now)
 	return w, true, nil
@@ -1079,14 +1426,48 @@ func (s *Store) poolDecisionCounters(ctx context.Context, token int64, now time.
 }
 
 // probeBudget carries the throttles and daily counters a probe reservation
-// needs. A manual run ignores all of them, and recovery ignores the budgets.
+// needs. Every automatic band is subject to the daily cap; the two per-source
+// gates apply to the pre-warm and discovery bands, while recovery is exempt from
+// the *pacing* gates (an expired cooldown can only be cleared by a probe) but
+// never from the hard daily ceiling. A manual run is the operator speaking and
+// ignores the budget, which is what makes "probe this now" meaningful.
 type probeBudget struct {
 	manual         bool
 	blockDiscovery bool
 	throttled      bool
+	// throttleReason names the budget gate behind throttled (per_minute /
+	// hourly); it is empty when only the origin pacing gate is closed.
+	throttleReason string
 	used           int
 	discoveryUsed  int
 	models         int
+}
+
+// probeGate is the gate a candidate ran into, if any.
+type probeGate string
+
+const (
+	gateNone      probeGate = ""
+	gateCooldown  probeGate = "cooldown"
+	gatePerMinute probeGate = "per_minute"
+	gateHourly    probeGate = "hourly"
+	gateDaily     probeGate = "daily"
+	gateDiscovery probeGate = "discovery"
+)
+
+// decisionReason maps a gate onto the scheduler decision vocabulary the
+// probe-flow page already understands. The event stream uses the gate names
+// themselves (see emitBudgetReject).
+func decisionReason(g probeGate) string {
+	switch g {
+	case gateDiscovery:
+		return "budget_discovery"
+	case gateDaily, gatePerMinute, gateHourly:
+		return "budget_rate"
+	case gateCooldown:
+		return "gate_cooldown"
+	}
+	return "queue_empty"
 }
 
 // visitKindForTier maps a tier onto the durable visit kind. The daily counters
@@ -1105,37 +1486,61 @@ func visitKindForTier(tier string) string {
 	}
 }
 
-// reserveProbeWork selects one probe visit in tier order: recovery, then
-// revalidation, then discovery. When no visit is granted it also returns the
-// contract reason, so the caller can record why the key idled.
+// reserveProbeWork selects one probe visit in consumption-priority order:
+//
+//	P1 recovery      a channel the gateway circuit-broke needs one passing probe
+//	P2 cold warm     evidence older than 24h on a channel that carries no traffic
+//	P3 discovery     a model that was never verified (DiscoveryDailyLimit)
+//
+// The old third band, "re-probe the whole catalog every 24h", is gone: a channel
+// that serves traffic is proven by that traffic, and re-probing every model
+// every day was the single largest source of probe spend.
+//
+// When no visit is granted the function also returns the scheduler's reason, and
+// every *budget* refusal is reported on the event stream so the operator can see
+// why probing stopped (business traffic is never affected).
 func reserveProbeWork(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, b probeBudget) (bool, string, error) {
 	// P1 recovery: an expired cooldown is only cleared by a passing probe, and
-	// until then every model of the key is unusable. Nothing may starve it.
+	// until then every model of the key is unusable. Nothing may starve it but
+	// the daily ceiling.
 	if err := reserveRecoveryWork(ctx, tx, w, now); err != nil {
 		return false, "", err
 	}
 	if w.Model != "" {
 		w.Tier = TierRecovery
-		ok, err := admitProbe(ctx, tx, w, now, b)
+		ok, gate, err := admitProbe(ctx, tx, w, now, b)
 		if err != nil || ok {
 			return ok, "", err
 		}
-		return false, "gate_cooldown", nil
+		return false, reportBudgetRefusal(ctx, w, b, gate, now), nil
 	}
-	// P2 revalidation: an existing proof reached its planned re-check, or no
-	// longer matches the credential/endpoint it was recorded for. This band is
-	// deliberately unbudgeted: letting it starve behind discovery is exactly
-	// what let proven models expire while their key still had unused capacity.
-	if err := reserveDueProbe(ctx, tx, w, now); err != nil {
+	// P1b channel recovery: a channel the scheduler already judged failed is
+	// re-probed on the recovery ladder (10 → 20 → 40 → 60 minutes). Without this
+	// band a failed channel would wait for the cold-warm age before its next
+	// attempt, which is not a recovery schedule.
+	if err := reserveFailedProbe(ctx, tx, w, now); err != nil {
+		return false, "", err
+	}
+	if w.Model != "" {
+		w.Tier = TierRecovery
+		ok, gate, err := admitProbe(ctx, tx, w, now, b)
+		if err != nil || ok {
+			return ok, "", err
+		}
+		return false, reportBudgetRefusal(ctx, w, b, gate, now), nil
+	}
+	// P2 cold warm: an idle channel whose evidence is about to become meaningless
+	// gets one pre-warm before it is first used again.
+	if err := reserveColdWarmProbe(ctx, tx, w, now); err != nil {
 		return false, "", err
 	}
 	if w.Model != "" {
 		w.Tier = TierRevalidation
-		ok, err := admitProbe(ctx, tx, w, now, b)
+		ok, gate, err := admitProbe(ctx, tx, w, now, b)
 		if err != nil || ok {
 			return ok, "", err
 		}
-		return false, "budget_rate", nil
+		return false, reportBudgetRefusal(ctx, w, b, gate, now), nil
 	}
 	// P3 discovery: models that were never verified for this credential. These
 	// are the only visits the discovery quota applies to.
@@ -1143,7 +1548,7 @@ func reserveProbeWork(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Tim
 		return false, "first_pending", nil
 	}
 	if b.throttled {
-		return false, "budget_rate", nil
+		return false, reportBudgetRefusal(ctx, w, b, throttleGate(b), now), nil
 	}
 	if err := reserveUnverifiedProbe(ctx, tx, w, now, b.manual); err != nil {
 		return false, "", err
@@ -1152,6 +1557,10 @@ func reserveProbeWork(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Tim
 	// starve every capability check behind hundreds of fresh basic probes. A
 	// capability visit re-checks a model that is already discovered, so it is a
 	// revalidation: it must not consume the new-model discovery quota.
+	//
+	// This lane is opt-in (ProbeProfile == "coding"). The default path never
+	// writes capability evidence: only basic/streaming are proven by the channel
+	// challenge.
 	if w.Config.ProbeProfile == "coding" && (w.Model == "" || b.used%2 == 1) {
 		advanced := *w
 		advanced.Model, advanced.Protocol, advanced.Feature, advanced.ClientProtocol = "", "", "", ""
@@ -1161,55 +1570,74 @@ func reserveProbeWork(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Tim
 		if advanced.Model != "" {
 			*w = advanced
 			w.Tier = TierRevalidation
-			ok, err := admitProbe(ctx, tx, w, now, b)
+			ok, gate, err := admitProbe(ctx, tx, w, now, b)
 			if err != nil || ok {
 				return ok, "", err
 			}
-			return false, "budget_rate", nil
+			return false, reportBudgetRefusal(ctx, w, b, gate, now), nil
 		}
 	}
 	if w.Model == "" {
 		return false, "queue_empty", nil
 	}
 	w.Tier = TierDiscovery
-	ok, err := admitProbe(ctx, tx, w, now, b)
+	ok, gate, err := admitProbe(ctx, tx, w, now, b)
 	if err != nil || ok {
 		return ok, "", err
 	}
-	if b.discoveryUsed+1 > w.Config.DiscoveryDailyLimit {
-		return false, "budget_discovery", nil
+	return false, reportBudgetRefusal(ctx, w, b, gate, now), nil
+}
+
+// throttleGate names the per-source gate that is closed.
+func throttleGate(b probeBudget) probeGate {
+	switch b.throttleReason {
+	case "per_minute":
+		return gatePerMinute
+	case "hourly":
+		return gateHourly
 	}
-	return false, "budget_rate", nil
+	return gateNone
+}
+
+// reportBudgetRefusal publishes the refusal and returns the reason the decision
+// row should carry.
+func reportBudgetRefusal(ctx context.Context, w *PoolWork, b probeBudget, gate probeGate, now time.Time) string {
+	if gate == gateDaily || gate == gatePerMinute || gate == gateHourly {
+		emitBudgetReject(ctx, *w, string(gate))
+	}
+	if gate == gateDaily {
+		emitBudgetPause(ctx, *w, now, b.used, probeSafetyLimit(w.Config, b.models))
+	}
+	return decisionReason(gate)
 }
 
 // admitProbe applies the daily budgets and the cooldown guard to a candidate.
-// The discovery quota only bounds new models; the safety valve bounds every
-// paid probe, because that is what stops a runaway loop. Recovery and manual
-// work are exempt from both: a key whose cooldown expired, or one an operator
-// explicitly asked about, must not wait for tomorrow.
-func admitProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, b probeBudget) (bool, error) {
-	if !b.manual && w.Tier != TierRecovery {
-		// Revalidation and discovery both spend money against the same origin, so
-		// both queue behind its gate and per-minute rate. Only recovery is exempt:
-		// an expired cooldown can only be cleared by a probe, and a key stuck there
-		// serves nothing at all.
-		if b.throttled {
-			return false, nil
+// The discovery quota only bounds new models; the daily ceiling bounds every
+// automatic probe, recovery included, because that is what stops a runaway
+// loop from a site-wide outage. Manual work is exempt: an operator who asked for
+// a probe has already accepted the spend.
+func admitProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, b probeBudget) (bool, probeGate, error) {
+	if !b.manual {
+		// The pre-warm and discovery bands queue behind the per-source gates.
+		// Recovery is exempt from pacing: an expired cooldown can only be cleared
+		// by a probe, and a key stuck there serves nothing at all.
+		if w.Tier != TierRecovery && b.throttled {
+			return false, throttleGate(b), nil
 		}
 		if w.Tier == TierDiscovery && b.discoveryUsed+1 > w.Config.DiscoveryDailyLimit {
-			return false, nil
+			return false, gateDiscovery, nil
 		}
 		if b.used+1 > probeSafetyLimit(w.Config, b.models) {
-			return false, nil
+			return false, gateDaily, nil
 		}
 	}
 	if len(w.Recovery) == 0 {
 		_, blocked, err := recoveryScopes(ctx, tx, *w, now)
 		if err != nil {
-			return false, err
+			return false, gateNone, err
 		}
 		if blocked {
-			return false, nil
+			return false, gateCooldown, nil
 		}
 	}
 	if b.manual {
@@ -1217,7 +1645,7 @@ func admitProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, b p
 		// the budgets, and the event must say so.
 		w.Tier = TierManual
 	}
-	return true, nil
+	return true, gateNone, nil
 }
 
 // reserveRecoveryWork wraps reserveRecovery, which fills Recovery plus the
@@ -1245,6 +1673,46 @@ func reserveRecoveryWork(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.
 // treating the mismatch as "probe now" turned one transient failure into a
 // 15-second retry loop.
 func reserveDueProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time) error {
+	return reserveStaleProbe(ctx, tx, w, now, 0)
+}
+
+// reserveFailedProbe picks a channel the scheduler has already judged failed
+// whose recovery slot has arrived. It is the "恢复探测" band of the queue: the
+// ladder in channelRetryDelay decides when the next attempt runs, and the daily
+// budget decides whether there is one at all.
+func reserveFailedProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND p.status='failed' AND p.next_at<=? ORDER BY p.next_at,p.model,p.protocol`, w.TokenID, now.Unix())
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	return scanProbeCandidate(rows, w)
+}
+
+// reserveColdWarmProbe is the only re-check band of the new scheduler: a channel
+// (token × protocol) whose evidence is older than coldWarmAge and that carries
+// no business traffic gets one pre-warm, so a silent failure (quota exhausted,
+// key revoked, model retired) is discovered before the first user request.
+//
+// It deliberately does NOT re-probe the whole catalog on a timer: a channel that
+// serves traffic is proven by that traffic, and the old "everything every 24h"
+// cadence was the largest single source of probe spend.
+func reserveColdWarmProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time) error {
+	return reserveStaleProbe(ctx, tx, w, now, coldWarmAge)
+}
+
+// reserveStaleProbe selects the most urgent re-check among combinations that
+// were already probed: evidence bound to a credential or endpoint this key no
+// longer uses first (it is not evidence at all), then the oldest evidence.
+//
+//	age == 0        every planned re-check is eligible (the legacy inspector)
+//	age == 24h      only an idle channel with evidence older than 24h qualifies
+//
+// A credential change only skips the planned re-check while the row still carries
+// unexpired evidence: otherwise the row is simply due at its own next_at, and
+// treating the mismatch as "probe now" turned one transient failure into a
+// 15-second retry loop.
+func reserveStaleProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, age time.Duration) error {
 	endpoints, err := protocolEndpointHashes(ctx, tx, w.TokenID)
 	if err != nil {
 		return err
@@ -1252,10 +1720,25 @@ func reserveDueProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time
 	stale, staleArgs := endpointStaleSQL("p.endpoint", endpoints)
 	validity := time.Duration(w.Config.ProbeValidityHours) * time.Hour
 	overdue := int64(validity / (6 * time.Second))
-	args := []any{w.TokenID, now.Unix(), w.SealedKey, now.Unix()}
+	args := []any{w.TokenID}
+	query := `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND p.tested_at>0 AND (`
+	if age > 0 {
+		// Idle and stale: the planned slot has arrived AND the evidence is older
+		// than the cold-warm age AND no business request refreshed this channel
+		// within that window (a busy channel proves itself). Failed rows are
+		// owned by the recovery band, which runs on its own ladder.
+		query += `(p.status<>'failed' AND p.next_at<=? AND p.tested_at<=? AND NOT EXISTS(SELECT 1 FROM protocol_evidence e WHERE e.token_id=p.token_id AND e.model=p.model AND e.source='business_request' AND e.tested_at>?))`
+		args = append(args, now.Unix(), now.Add(-age).Unix(), now.Add(-age).Unix())
+	} else {
+		query += `p.next_at<=?`
+		args = append(args, now.Unix())
+	}
+	query += ` OR (p.credential<>? AND p.valid_until>?)`
+	args = append(args, w.SealedKey, now.Unix())
 	args = append(args, staleArgs...)
+	query += stale + `) ORDER BY CASE WHEN p.status='failed' THEN 3 WHEN p.valid_until<=? THEN 0 WHEN p.valid_until<?+? THEN 1 ELSE 2 END,p.valid_until,p.next_at,p.tested_at,p.model,p.protocol`
 	args = append(args, now.Unix(), now.Unix(), overdue)
-	rows, err := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND p.tested_at>0 AND (p.next_at<=? OR (p.credential<>? AND p.valid_until>?)`+stale+`) ORDER BY CASE WHEN p.status='failed' THEN 3 WHEN p.valid_until<=? THEN 0 WHEN p.valid_until<?+? THEN 1 ELSE 2 END,p.valid_until,p.next_at,p.tested_at,p.model,p.protocol`, args...)
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
@@ -1446,7 +1929,14 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if err = poolCurrent(ctx, tx, w); err != nil {
 		return err
 	}
-	if err = finishRecovery(ctx, tx, w, status, code, now); err != nil {
+	// A challenge visit never rewrites the business circuit breaker. Its whole
+	// point is to find out whether a cooled channel came back; letting its own
+	// failure extend the cooldown it is trying to disprove is how a channel that
+	// hit one 503 stays dark forever (Higress' documented trap). A passing
+	// challenge still clears the cooldowns it proved gone.
+	if w.Challenge && status != "passed" {
+		// Nothing to finish: the recovery ladder below owns the retry cadence.
+	} else if err = finishRecovery(ctx, tx, w, status, code, now); err != nil {
 		return err
 	}
 	var active bool
@@ -1456,11 +1946,12 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	if !active {
 		return ErrModelDisabled
 	}
-	// Consecutive rejections stretch the re-check delay. Without it a model the
-	// upstream rejects permanently would be re-probed every 30 minutes forever
-	// and consume the daily probe budget of combinations that are still unproven.
-	// A transient "retry" (rate limit / 5xx) keeps the base delay so a busy but
-	// healthy combination is not parked.
+	// Consecutive rejections stretch the re-check delay along the channel
+	// recovery ladder (10 → 20 → 40 → 60 minutes, capped). Without it a channel
+	// the upstream rejects permanently would be re-probed every few minutes
+	// forever and consume the daily probe budget of the channels that still work.
+	// A recovery visit adds jitter so a site-wide outage does not make every
+	// channel of every key retry in lockstep.
 	failures := 0
 	stateBefore, evidenceCredential := "", ""
 	err = tx.QueryRowContext(ctx, `SELECT fail_count,COALESCE(status,''),COALESCE(credential,'') FROM model_pool_probes WHERE token_id=? AND model=? AND protocol=?`, w.TokenID, w.Model, w.Protocol).Scan(&failures, &stateBefore, &evidenceCredential)
@@ -1471,22 +1962,30 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 		stateBefore = "pending"
 	}
 	// A rotated credential starts its own failure history: inheriting the previous
-	// key's fail_count parked a brand-new credential at the 7-day cadence.
+	// key's fail_count parked a brand-new credential at the longest cadence.
 	if evidenceCredential != "" && evidenceCredential != w.SealedKey {
 		failures = 0
 	}
+	retryDelay := func(attempt int) time.Duration {
+		if w.Tier != TierRecovery {
+			return channelRetryDelay(attempt)
+		}
+		return channelRecoveryDelay(attempt, probeJitterSeed(w, attempt))
+	}
 	// A pass keeps the evidence authoritative until it expires and plans the
 	// next re-check ahead of that deadline: two thirds of the validity by
-	// default. The old half-life cadence re-probed every model twice as often as
-	// needed, which is what made the fixed daily cap run out before the catalog
-	// was verified.
+	// default.
 	valid := int64(0)
-	next := now.Add(probeRetryBase).Unix()
+	next := now.Add(retryDelay(failures + 1)).Unix()
 	due := next
 	if status == "failed" {
-		next = now.Add(probeRetryDelay(failures + 1)).Unix()
-		// A rejected combination returns to the revalidation band once its
-		// backoff ends instead of starting over as an undiscovered model.
+		// A rejected combination returns to the scheduled band once its backoff
+		// ends instead of starting over as an undiscovered model.
+		due = next
+	}
+	if status == "retry" {
+		// A transient answer (rate limit, 5xx, transport) keeps the same ladder:
+		// the channel is not proven bad, but it must not be hammered either.
 		due = next
 	}
 	if status == "passed" {
@@ -1633,6 +2132,18 @@ func probeEventDetail(usage domain.Usage, obs domain.PoolObservation) string {
 	return string(raw)
 }
 
+// PoolProbeState reports the evidence status already stored for one channel.
+// The worker uses it to write channel.state only on a real migration, and to
+// describe the migration it observed.
+func (s *Store) PoolProbeState(ctx context.Context, token int64, model, protocol string) (string, error) {
+	var status string
+	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(status,'') FROM model_pool_probes WHERE token_id=? AND model=? AND protocol=?`, token, model, protocol).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return status, err
+}
+
 func (s *Store) PoolWorkFailed(ctx context.Context, w PoolWork, code string, now time.Time, delays ...time.Duration) error {
 	return s.PoolWorkFailedStatus(ctx, w, code, 0, now, delays...)
 }
@@ -1651,6 +2162,13 @@ func (s *Store) PoolWorkFailedStatus(ctx context.Context, w PoolWork, code strin
 		return s.firstPoolWorkFailed(ctx, w, code, httpStatus, now, delays...)
 	}
 	delay := minAccountBackoff
+	if w.Challenge {
+		// A challenge visit already follows the channel recovery ladder
+		// (10 → 20 → 40 → 60 minutes), and the per-origin gates plus the daily
+		// budget bound how often it can run. Keeping the account floor here would
+		// make the first ladder step unreachable and delay every recovery.
+		delay = channelRetryBase
+	}
 	for _, d := range delays {
 		if d > delay {
 			delay = d

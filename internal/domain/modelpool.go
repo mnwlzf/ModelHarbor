@@ -26,10 +26,16 @@ type ModelPoolConfig struct {
 	RevalidateBeforeHours int      `json:"revalidateBeforeHours"`
 	Protocols             []string `json:"protocols"`
 	Strategy              string   `json:"strategy"`
-	NextRefresh           string   `json:"nextRefresh"`
-	LastRefresh           string   `json:"lastRefresh"`
-	LastError             string   `json:"lastError"`
-	TodayProbeRequests    int      `json:"todayProbeRequests"`
+	// BudgetResetAt is the last manual probe-budget reset (RFC3339, UTC). Today's
+	// probe spend is counted from max(UTC midnight, this), so an operator can
+	// resume probing immediately instead of waiting for the day rollover. It is
+	// deliberately not part of the scheduling version: resetting a counter must
+	// not invalidate a visit that is already in flight.
+	BudgetResetAt      string `json:"budgetResetAt"`
+	NextRefresh        string `json:"nextRefresh"`
+	LastRefresh        string `json:"lastRefresh"`
+	LastError          string `json:"lastError"`
+	TodayProbeRequests int    `json:"todayProbeRequests"`
 }
 
 // Defaults for the scheduling knobs. They are duplicated in persistence so a
@@ -113,7 +119,7 @@ type PoolObservation struct {
 }
 
 type ModelPoolStatus struct {
-	Config ModelPoolConfig `json:"config"`
+	Config ModelPoolConfig  `json:"config"`
 	Probes []ModelPoolProbe `json:"probes"`
 	// Active reports whether the site, account and key behind this pool are all
 	// enabled and the key still has a credential. A manual re-probe is pointless

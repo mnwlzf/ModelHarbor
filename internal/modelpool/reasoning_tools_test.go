@@ -39,6 +39,12 @@ func TestReasoningToolProbesVerifyAllThreeClientChains(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
+		if raw, e := json.Marshal(body); e == nil {
+			if answer, challenge := challengeExpectedAnswer(raw); challenge {
+				writeChallengeStream(w, "chat", answer)
+				return
+			}
+		}
 		hasResult, hasThought := false, false
 		for _, m := range request.Messages {
 			if m.Role == "tool" {
