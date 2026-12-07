@@ -55,6 +55,12 @@ func (s *Server) Handler() http.Handler {
 	if s.Gateway.Logger == nil {
 		s.Gateway.Logger = s.Logger
 	}
+	// 观测事件落库（契约 §3）：注册只绑定 Sink 并启动后台批量写入，本身不阻塞、
+	// 不返回错误。队列满时事件被丢弃并计入 observability.Dropped()，由 /summary
+	// 的 droppedEvents 暴露；存储故障只记在 Sink 的失败计数里，不影响业务与测试。
+	if s.Store != nil {
+		registerObservabilitySink(s.Store)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.Store.DB.PingContext(r.Context()); err != nil {
@@ -139,6 +145,15 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /probe-flow/timeline", s.probeFlowTimeline)
 	admin.HandleFunc("GET /probe-flow/events/{id}", s.probeFlowEvent)
 	admin.HandleFunc("GET /probe-flow/export", s.probeFlowExport)
+	// 观测读接口（契约 docs/probe-observability.md §4）。只增不改：/probe-flow/*
+	// 保持原样，两套视图互不替代。
+	admin.HandleFunc("GET /observability/summary", s.observabilitySummary)
+	admin.HandleFunc("GET /observability/events", s.observabilityEvents)
+	admin.HandleFunc("GET /observability/channels", s.observabilityChannels)
+	admin.HandleFunc("GET /observability/channels/{tokenId}/{protocol}/timeline", s.observabilityTimeline)
+	admin.HandleFunc("GET /observability/budget", s.observabilityBudget)
+	admin.HandleFunc("POST /observability/budget/reset", s.observabilityBudgetReset)
+	admin.HandleFunc("GET /observability/requests/{requestId}/trace", s.observabilityTrace)
 	adminHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		admin.ServeHTTP(w, r)
 		if out, ok := w.(*diagnosticWriter); ok {

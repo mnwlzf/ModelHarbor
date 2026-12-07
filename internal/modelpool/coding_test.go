@@ -44,6 +44,12 @@ func TestCodingProbesAreGatedAndVerifyConvertedToolRoundtrip(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
+		if raw, e := json.Marshal(body); e == nil {
+			if answer, challenge := challengeExpectedAnswer(raw); challenge {
+				writeChallengeStream(w, "chat", answer)
+				return
+			}
+		}
 		toolResult := false
 		for _, m := range req.Messages {
 			if m.Role == "tool" {

@@ -50,6 +50,9 @@ func TestZeroLimitsAllowConcurrentAdmissionsAndUnlimitedUpstream(t *testing.T) {
 	require.False(t, e.Acquire(c, 0), "positive key cap ignored")
 }
 
+// Evidence is key scoped, and a key without it is no longer unusable: the balanced
+// policy admits the unproven candidate ("unknown, allowed") without disabling the
+// key. gate.policy=strict keeps the old refusal for the same candidate.
 func TestManualModelRequiresKeyScopedProbe(t *testing.T) {
 	e, secret, route, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 2)
 	ctx := context.Background()
@@ -60,10 +63,18 @@ func TestManualModelRequiresKeyScopedProbe(t *testing.T) {
 	require.NoError(t, err)
 	d, err := e.Plan(ctx, p, route, *route.Gateway, "chat", 1, 1, nil)
 	require.NoError(t, err)
-	require.EqualValues(t, "model_probe_required", d.Candidates[0].Reason, "probe gate not key scoped: %+v", d.Candidates)
-	require.False(t, d.Candidates[0].Eligible, "probe gate not key scoped: %+v", d.Candidates)
+	require.True(t, d.Candidates[0].Eligible, "unproven key excluded under the balanced policy: %+v", d.Candidates)
+	require.EqualValues(t, "eligible", d.Candidates[0].Reason, "unproven key excluded under the balanced policy: %+v", d.Candidates)
+	require.False(t, d.Degraded, "an admitted route reported as degraded: %+v", d)
 	require.True(t, d.Candidates[1].Eligible, "probe gate not key scoped: %+v", d.Candidates)
 	var enabled bool
 	require.NoError(t, e.Store.DB.QueryRowContext(ctx, "SELECT enabled FROM account_tokens WHERE id=?", tokens[0]).Scan(&enabled))
 	require.True(t, enabled, "unprobed model disabled entire key")
+	// strict: the same candidate is refused because its evidence is missing.
+	require.NoError(t, e.Store.SetGatePolicy(ctx, "strict"))
+	d, err = e.Plan(ctx, p, route, *route.Gateway, "chat", 1, 1, nil)
+	require.NoError(t, err)
+	require.EqualValues(t, "model_probe_required", d.Candidates[0].Reason, "strict admitted unproven evidence: %+v", d.Candidates)
+	require.False(t, d.Candidates[0].Eligible, "strict admitted unproven evidence: %+v", d.Candidates)
+	require.True(t, d.Candidates[1].Eligible, "strict rejected the proven key: %+v", d.Candidates)
 }

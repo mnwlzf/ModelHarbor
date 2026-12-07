@@ -28,6 +28,11 @@ func TestImportedKeyAutomaticallyDiscoversProbesAndBuildsRoute(t *testing.T) {
 		case "/v1/models":
 			io.WriteString(w, `{"data":[{"id":"imported-model"}]}`)
 		case "/v1/chat/completions":
+			raw, _ := io.ReadAll(r.Body)
+			if answer, challenge := challengeExpectedAnswer(raw); challenge {
+				writeChallengeStream(w, "chat", answer)
+				return
+			}
 			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
 		default:
 			t.Error("unexpected path", r.URL.Path)

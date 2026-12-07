@@ -9,12 +9,6 @@ import (
 	protocolpkg "modelharbor/internal/protocol"
 )
 
-// softCapabilityWindow bounds how long a rejected soft capability keeps a path
-// out of rotation. No probe can re-establish an image or hosted-search path, so
-// a permanent block would make a fixed channel unreachable forever. The durable
-// attempt re-check uses the same window, so it is owned by the store.
-const softCapabilityWindow = persistence.SoftCapabilityWindow
-
 // softRequestFeatures keeps the requested capabilities that only real traffic
 // can prove. They never become a hard gate: an unverified soft capability is
 // allowed, because the prober deliberately never sends media or hosted search.
@@ -66,10 +60,14 @@ func requestFeatures(r protocolpkg.Requirements, continuation bool) []string {
 	return out
 }
 
-// softFailureFresh reports whether a failed soft-capability verdict is recent
-// enough to keep blocking. An unparsable timestamp is treated as blocking so a
-// corrupt row fails closed.
-func softFailureFresh(testedAt string, now time.Time) bool {
+// softFailureFresh reports whether a failed capability verdict is recent enough
+// to keep blocking. It is the same window the durable attempt re-check applies, so
+// both paths age a rejection out at the same instant. An unparsable timestamp is
+// treated as blocking so a corrupt row fails closed.
+func softFailureFresh(testedAt string, now time.Time, window time.Duration) bool {
+	if window <= 0 {
+		window = persistence.SoftCapabilityWindow
+	}
 	if testedAt == "" {
 		return true
 	}
@@ -77,12 +75,63 @@ func softFailureFresh(testedAt string, now time.Time) bool {
 	if err != nil {
 		return true
 	}
-	return now.Sub(at) < softCapabilityWindow
+	return now.Sub(at) < window
+}
+
+// gatePolicy is the admission policy of one planning pass: `gate.policy` plus the
+// capability fuse window (`capability.softTtl`).
+// strict keeps the pre-redesign question — a candidate must be proven before it
+// may carry traffic. The default (balanced) treats missing evidence as "unknown,
+// allowed" and only vetoes evidence that is a *fresh failure*.
+type gatePolicy struct {
+	strict  bool
+	softTTL time.Duration
+}
+
+// capabilityWindow is the fuse window for a failed capability verdict. A zero
+// window means "not resolved", so the documented default applies.
+func (p gatePolicy) capabilityWindow() time.Duration {
+	if p.softTTL <= 0 {
+		return persistence.SoftCapabilityWindow
+	}
+	return p.softTTL
+}
+
+// protocolPlan is the observable outcome of choosing an upstream protocol for one
+// candidate. reason carries the planner's internal reason when no path is usable;
+// evidence carries the contract evidence state (healthy / unknown / failed) so the
+// gate.decision event can report why an admitted candidate was allowed.
+type protocolPlan struct {
+	upstream string
+	reason   string
+	evidence string
+}
+
+// evidenceFailureFresh reports whether a capability verdict is a failure the gate
+// must still honour: `unverified` and `expired` are admitted, a `failed` verdict
+// only until the capability fuse window runs out.
+func evidenceFailureFresh(v domain.ProtocolEvidence, now time.Time, window time.Duration) bool {
+	return persistence.EvidenceFailureFresh(v, now, window)
 }
 
 // Protocol choice is part of eligibility, not an operation performed after
 // selecting a channel. Unsupported conversions must not hide another valid path.
-func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s domain.ChannelGatewaySettings, client string, allowConversion bool, request *protocolpkg.PreparedRequest) (string, string, error) {
+func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s domain.ChannelGatewaySettings, client string, allowConversion bool, request *protocolpkg.PreparedRequest, policy ...gatePolicy) (string, string, error) {
+	plan, err := e.planProtocol(ctx, c, s, client, allowConversion, request, policy...)
+	return plan.upstream, plan.reason, err
+}
+
+func (e *Engine) planProtocol(ctx context.Context, c domain.Channel, s domain.ChannelGatewaySettings, client string, allowConversion bool, request *protocolpkg.PreparedRequest, policy ...gatePolicy) (protocolPlan, error) {
+	admission := gatePolicy{}
+	if len(policy) > 0 {
+		admission = policy[0]
+	} else if strict, window, err := e.Store.AdmissionPolicy(ctx); err != nil {
+		return protocolPlan{}, err
+	} else {
+		// Callers outside the planner (the model listing) get the configured policy,
+		// so the advertised models never disagree with the admission decision.
+		admission = gatePolicy{strict: strict, softTTL: window}
+	}
 	protocols := []string{}
 	if supportsProtocol(s, client) {
 		protocols = append(protocols, client)
@@ -99,7 +148,7 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 		}
 	}
 	if len(protocols) == 0 {
-		return "", "protocol_not_supported", nil
+		return protocolPlan{reason: "protocol_not_supported"}, nil
 	}
 	reason := "protocol_not_supported"
 	// The native path is what the client actually asked for. A conversion candidate
@@ -126,32 +175,21 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 			}
 		}
 		// Discovery and manual channel configuration are not probe evidence.
-		// Gate every key-model path, including manually configured routes.
-		ready, err := e.Store.ModelProtocolReady(ctx, c.TokenID, c.UpstreamModel, client, upstream)
-		if err != nil {
-			return "", "", err
-		}
-		if !ready {
-			fail("model_probe_required")
-			continue
-		}
-		// Auto-managed channels additionally need a valid pool membership; the
-		// capability evidence below applies to every channel, because a legacy
-		// hand-written route must not bypass the advanced capability gates.
-		if c.AutoManaged {
-			snapshot, snapErr := e.Store.ProtocolSnapshot(ctx, c.TokenID)
-			if snapErr != nil {
-				return "", "", snapErr
-			}
-			ready, err := e.Store.PoolProtocolReady(ctx, c.TokenID, c.UpstreamModel, upstream, snapshot.Endpoint)
+		// Under gate.policy=strict every key-model path (including manually
+		// configured routes) must still be proven before it may be planned.
+		if admission.strict {
+			ready, err := e.Store.StrictProtocolReady(ctx, c.TokenID, c.UpstreamModel, client, upstream, c.AutoManaged)
 			if err != nil {
-				return "", "", err
+				return protocolPlan{}, err
 			}
 			if !ready {
 				fail("model_probe_required")
 				continue
 			}
 		}
+		// Under the balanced policy no evidence is required at all: a brand-new key
+		// is admitted on its first request (unknown → allowed) and only a fresh
+		// failure vetoes a capability.
 		features := []string{}
 		soft := []string{}
 		if upstream != client {
@@ -187,16 +225,34 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 				features = append(features, "continuation")
 			}
 		}
+		now := time.Now()
 		verified := true
+		state := "healthy"
 		for _, feature := range features {
 			v, err := e.Store.ProtocolEvidence(ctx, c.TokenID, c.UpstreamModel, client, upstream, feature)
 			if err != nil {
-				return "", "", err
+				return protocolPlan{}, err
+			}
+			if admission.strict {
+				// strict: every required capability must still be proven.
+				if v.Status != "passed" {
+					verified = false
+					state = "unknown"
+					fail("request_capability_unverified")
+					break
+				}
+				continue
+			}
+			// balanced: evidence only vetoes. A current failure excludes the path,
+			// anything else (unverified / expired / passed) lets it through.
+			if evidenceFailureFresh(v, now, admission.capabilityWindow()) {
+				verified = false
+				state = "failed"
+				fail("evidence_failed")
+				break
 			}
 			if v.Status != "passed" {
-				verified = false
-				fail("request_capability_unverified")
-				break
+				state = "unknown"
 			}
 		}
 		if !verified {
@@ -207,10 +263,11 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 		for _, feature := range soft {
 			v, err := e.Store.ProtocolEvidence(ctx, c.TokenID, c.UpstreamModel, client, upstream, feature)
 			if err != nil {
-				return "", "", err
+				return protocolPlan{}, err
 			}
-			if v.Status == "failed" && softFailureFresh(v.TestedAt, time.Now()) {
+			if v.Status == "failed" && softFailureFresh(v.TestedAt, now, admission.capabilityWindow()) {
 				verified = false
+				state = "failed"
 				fail("request_capability_failed")
 				break
 			}
@@ -218,12 +275,12 @@ func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s doma
 		if !verified {
 			continue
 		}
-		return upstream, "eligible", nil
+		return protocolPlan{upstream: upstream, reason: "eligible", evidence: state}, nil
 	}
 	if nativeReason != "" {
 		// The client's own protocol is what it asked for; a later conversion
 		// candidate's failure must not hide that reason from the caller.
-		return "", nativeReason, nil
+		return protocolPlan{reason: nativeReason}, nil
 	}
-	return "", reason, nil
+	return protocolPlan{reason: reason}, nil
 }

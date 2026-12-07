@@ -49,6 +49,14 @@ func clientFacingError(code string) (string, string) {
 		return "upstream_billing_unavailable", "上游账号余额不足，暂时无法完成请求，请稍后重试"
 	case "content_blocked":
 		return "content_blocked", "内容被上游安全策略拦截，未生成任何输出"
+	case "capability_unsupported":
+		// 所有候选渠道都用 400 拒绝了这类请求体：这是"没有渠道支持这个能力"，
+		// 客户端要改的是请求本身，而不是重试网关。
+		return "capability_unsupported", "当前没有支持工具调用或图片输入的渠道，请稍后重试"
+	case "capability_temporarily_failed":
+		// 该能力刚刚被上游拒绝、正处于冷却窗口内：渠道本身是好的，换请求形态
+		// 或稍后重试即可，不要把它说成"没有渠道支持"。
+		return "capability_temporarily_failed", "该能力刚刚被上游拒绝，网关已暂时熔断，请稍后重试或减少请求能力"
 	}
 	return code, code
 }
@@ -395,6 +403,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	request.HTTPStatus = 503
 	request.ErrorCode = "no_eligible_upstream"
 	w.Header().Set("x-request-id", id)
+	// TODO(integration): 由 lead 在合并时接 X-MH-Degraded —— 读 W1 的
+	// Decision.Degraded，在全挂兜底成功时设置 X-MH-Degraded: 1。本分支不引用
+	// 尚未存在的字段。
 	started := time.Now()
 	settled, reserved, totalReserve := int64(0), int64(0), int64(0)
 	unknown := false
@@ -454,6 +465,20 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		e.Release(c)
 		guard = nil
 	}
+	// W4：请求内降级。activePrepared 一旦被替换成"剥离可降级参数"的版本，degraded
+	// 就置位并不再复位，所以一个请求最多是"原请求 + 一次降级重试"——不递归、不无限
+	// 重试。droppedParams 同时用于响应头和 degrade.retry 事件。
+	activePrepared := prepared
+	degraded := false
+	droppedParams := []string{}
+	degradedNonStream := false
+	var pendingDegrade *degradeRetryRecord
+	// retryChannel 锁住"同渠道重试"的目标渠道：Select 会推进轮转，不锁就未必还
+	// 选回刚才那个渠道。
+	retryChannel := int64(0)
+	// capabilityUnsupported 记下"被所有渠道拒绝的不可降级能力"（B 表），循环出口
+	// 用它给出明确的 400。
+	capabilityUnsupported := ""
 	for sent < maxAttempts {
 		if localRetries >= maxLocal {
 			request.ErrorCode = "candidate_retry_exhausted"
@@ -527,7 +552,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			c.HasKey = current.HasKey
 			c.ModelDisabled = current.ModelDisabled
 		}
-		decision, planErr := e.Plan(ctx, policy, route, cfg, protocol, input, output, excluded, prepared)
+		decision, planErr := e.Plan(ctx, policy, route, cfg, protocol, input, output, excluded, activePrepared)
 		if planErr != nil {
 			request.ErrorCode = "routing_unavailable"
 			if e.Logger != nil {
@@ -539,6 +564,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			pinResponseDecision(&decision, *binding)
 		}
 		request.Decision = decision
+		// 全挂兜底：所有候选都在冷却里时 Plan 仍会给出一个候选，这里把"这是降级
+		// 结果"显式告诉客户端，便于排查（也避免被当成正常选路）。
+		if decision.Degraded {
+			w.Header().Set("X-MH-Degraded", "1")
+		}
 		if sent == 0 && e.Logger != nil {
 			e.Logger.Info("gateway.request_admitted", "request_id", id, "route_id", route.ID, "route_version", route.Version, "key_id", policy.ID, "model", model, "protocol", protocol, "stream", stream, "continuation", prepared.Continuation, "strategy", decision.Strategy, "candidate_count", len(decision.Candidates), "eligible_count", eligibleCount(decision.Candidates))
 		}
@@ -546,6 +576,14 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			e.Logger.Debug("gateway.route_decision", "request_id", id, "route_id", route.ID, "route_version", route.Version, "strategy", decision.Strategy, "candidates", candidateDiagnostics(decision.Candidates))
 		}
 		candidate := e.Select(decision, true)
+		if retryChannel != 0 {
+			// A 表要求"同一渠道重试一次"：降级后的请求优先回到刚才那个渠道。
+			// 它若已不可用（例如被别的请求冷却了），就正常换渠道。
+			if pinned := pinnedCandidate(decision, retryChannel); pinned != nil {
+				candidate = pinned
+			}
+			retryChannel = 0
+		}
 		if candidate == nil {
 			if request.AttemptCount == 0 {
 				budgetReason := ""
@@ -558,6 +596,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					}
 					if c.Reason == "request_capability_unverified" {
 						request.ErrorCode = "request_capability_unverified"
+					}
+					if c.Reason == "evidence_failed" && request.ErrorCode == "no_eligible_upstream" {
+						// 能力刚刚失败、仍在冷却窗口内：这是客户端可见的 400，
+						// 不是"网关没有可用上游"。
+						request.ErrorCode = "capability_temporarily_failed"
+						request.Status = "rejected"
+						request.HTTPStatus = 400
 					}
 					if c.Reason == "budget_exceeded" || c.Reason == "request_cost_limit" {
 						budgetReason = c.Reason
@@ -591,7 +636,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
-		converted, conversionErr := prepared.Body(v.UpstreamProtocol)
+		converted, conversionErr := activePrepared.Body(v.UpstreamProtocol)
 		if conversionErr != nil {
 			request.Status = "rejected"
 			request.HTTPStatus = 400
@@ -694,6 +739,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// protocol is passed explicitly: guessing it from payload keys let a
 		// forged Chat body select the Gemini path.
 		attemptPayload := platform.ApplyParamOverrideFor(v.UpstreamProtocol, converted, site.SiteOptions)
+		// 客户端要不要流式由它自己决定，upstreamStream 才是这次真正发给上游的形态：
+		// stream 被上游拒绝后，降级重试改走非流式，响应再在本地包装成 SSE 返回。
+		upstreamStream := stream && !degradedNonStream
+		if degradedNonStream {
+			attemptPayload["stream"] = json.RawMessage("false")
+			delete(attemptPayload, "stream_options")
+		}
 		// Providers that only accept text/thinking/tool blocks reject replayed
 		// server-tool blocks with 400, which would break the whole conversation.
 		// Anthropic-native models keep them (their signature restores pages).
@@ -789,15 +841,26 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		totalReserve = nextReserve
 		attemptPayload["model"], _ = json.Marshal(v.Channel.UpstreamModel)
-		if v.UpstreamProtocol == "chat" && stream {
+		if v.UpstreamProtocol == "chat" && upstreamStream {
 			attemptPayload["stream_options"] = json.RawMessage("{\"include_usage\":true}")
 		}
+		// 降级标记必须在上游开始写响应之前设置；失败尝试会在循环出口把它删掉，
+		// 免得错误响应上挂着一个"已降级"的头。
+		setDegradedParamsHeader(w, droppedParams)
 		attemptStart := time.Now()
 		priorUnknown := unknown
 		unknown = true
 		reserved += reserve
 		request.Status = "outcome_unknown"
 		request.ErrorCode = "upstream_execution_interrupted"
+		// stream 被拒后的降级重试用非流式请求，响应先落到缓冲区：上游拒绝时一个
+		// 字节都还没发给客户端，所以还能继续换渠道；成功时再在本地包装成 SSE。
+		var buffered *bufferedResponse
+		relayWriter := http.ResponseWriter(w)
+		if degradedNonStream {
+			buffered = newBufferedResponse()
+			relayWriter = buffered
+		}
 		result := func() RelayResult {
 			defer release(v)
 			siteClient := e.SiteClientFor(site)
@@ -810,8 +873,11 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					relayCtx = context.WithValue(relayCtx, responseParentKey{}, binding.ID)
 				}
 			}
-			return Relay(relayCtx, siteClient, w, strings.TrimRight(base, "/"), secret, protocol, model, attemptPayload, stream, v.UpstreamProtocol)
+			return Relay(relayCtx, siteClient, relayWriter, strings.TrimRight(base, "/"), secret, protocol, model, attemptPayload, upstreamStream, v.UpstreamProtocol)
 		}()
+		if buffered != nil {
+			result = flushDegradedStream(ctx, w, buffered, protocol, model, result)
+		}
 		attempt.DurationMs = time.Since(attemptStart).Milliseconds()
 		if e.Logger != nil {
 			e.Logger.Info("gateway.attempt_finished", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "account_id", v.Channel.AccountID, "token_id", v.Channel.TokenID, "status", result.Status, "error_code", result.Code, "diagnostic_code", result.DiagnosticCode, "upstream_http_status", result.HTTPStatus, "retry_authorized", result.Retry, "response_committed", result.Committed, "duration_ms", time.Since(attemptStart).Milliseconds(), "ttft_ms", result.TTFTMs, "response_bytes", result.Bytes, "usage_source", result.Usage.Source, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output, "client_request_id_present", result.UpstreamClientID != "", "upstream_request_id_present", result.UpstreamID != "")
@@ -873,7 +939,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		saveErr := e.Store.SaveAttempt(logctx, attempt)
-		e.observeBusiness(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol, Snapshot: capturedSnapshot, Requested: requestFeatures(prepared.Requirements, prepared.Continuation), Results: requestToolResults(protocol, payload)}, result, time.Since(attemptStart).Milliseconds())
+		// Requested 必须来自 activePrepared：降级剥掉 web_search 之后，这份证据不
+		// 能再声称"联网能力通过"。
+		e.observeBusiness(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol, Snapshot: capturedSnapshot, Requested: requestFeatures(activePrepared.Requirements, activePrepared.Continuation), Results: requestToolResults(protocol, payload)}, result, time.Since(attemptStart).Milliseconds())
 		diagnostics.Log(ctx, slog.LevelInfo, "gateway.attempt_settled", "attempt", seq, "channel_id", v.Channel.ID, "cost_source", attempt.CostSource, "cost_micro", attempt.CostMicro, "remaining_reserved_micro", reserved, "outcome_unknown", unknown, "persisted", saveErr == nil, "cache_read_tokens", result.Usage.CacheRead, "cache_write_tokens", result.Usage.CacheWrite)
 		if result.Retry {
 			scope := fmt.Sprintf("token:%d", token.ID)
@@ -943,15 +1011,81 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			break
 		}
+		// 上一次降级重试的结果回来了：无论成败都要留一条 degrade.retry，否则
+		// "剥离了参数却没人知道结果"正是这套机制最需要审计的地方。
+		if pendingDegrade != nil {
+			emitDegradeRetry(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol}, v.Channel.ID, *pendingDegrade, result.Status == "succeeded", result.Code, result.HTTPStatus)
+			pendingDegrade = nil
+		}
 		if result.Status == "succeeded" {
 			request.ErrorCode = ""
 			break
+		}
+		// 降级重试也被这个渠道拒了，而且这次拒绝已经无法归因到被剥离的参数上：
+		// 换一个上游仍可能接受降级后的请求（docs/probe-redesign.md §3.6 的
+		// "失败 → 换下一个渠道"）。保留上游的原始错误码。
+		if degraded && !result.Committed && isBodyRejection(result) && attributeBodyRejection(capsOfRequest(activePrepared.Requirements, found), result) == "" {
+			if e.Logger != nil {
+				e.Logger.Warn("gateway.degraded_retry_failed", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "dropped", droppedParams, "upstream_http_status", result.HTTPStatus)
+			}
+			continue
+		}
+		// W4 能力归因：上游用 400/415/422 拒绝的是"这个请求体"，只有当请求确实
+		// 要求了某个能力时才可归因。归因结果决定动作：
+		//   A 表（可降级）→ 剥离该能力相关参数，同一渠道重试一次；
+		//   B 表（不可降级）→ 不剥离（剥离等于答非所问），换下一个渠道。
+		// 归因失败时保持原有语义：把上游的 4xx 原样还给客户端。
+		if capability := attributeBodyRejection(capsOfRequest(activePrepared.Requirements, found), result); capability != "" {
+			e.observeCapabilityBlock(ctx, persistence.BusinessObservation{TokenID: token.ID, KeyID: policy.ID, Model: v.Channel.UpstreamModel, Client: protocol, Upstream: v.UpstreamProtocol}, v.Channel.ID, capability, result)
+			if isDegradableCapability(capability) && !degraded {
+				next, degradeErr := degradeRequest(protocol, activePrepared, capability)
+				if degradeErr == nil {
+					degraded = true
+					activePrepared = next.prepared
+					droppedParams = next.dropped
+					degradedNonStream = next.nonStream
+					pendingDegrade = &degradeRetryRecord{dropped: next.dropped, capability: capability, trigger: result.Code, httpStatus: result.HTTPStatus}
+					// 上游拒的是请求体而不是渠道，所以渠道不进冷却，而且必须回到
+					// 候选池里——"同一渠道重试一次"依赖这一点。
+					retryChannel = v.Channel.ID
+					releaseSameChannel(excluded, route, v)
+					if e.Logger != nil {
+						e.Logger.Warn("gateway.degrade_retry_started", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "capability", capability, "dropped", next.dropped, "stream_retry_non_stream", next.nonStream, "upstream_http_status", result.HTTPStatus)
+					}
+					continue
+				}
+				// 没有可剥离的参数（或剥离后请求不再合法）：这个渠道确实不支持
+				// 这个能力，按不可降级处理。
+				if e.Logger != nil {
+					e.Logger.Warn("gateway.capability_not_degradable", "request_id", id, "route_id", route.ID, "approach", "no_degradable_parameter", "capability", capability, "error_class", diagnostics.ErrorClass(degradeErr))
+				}
+			}
+			// B 表（以及已经降级过一次的 A 表）：不剥离，换下一个渠道。
+			if !isDegradableCapability(capability) && capabilityUnsupported == "" {
+				capabilityUnsupported = capability
+			}
+			if e.Logger != nil {
+				e.Logger.Warn("gateway.capability_failover", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "capability", capability, "upstream_http_status", result.HTTPStatus)
+			}
+			continue
 		}
 		if !result.Retry || result.Committed {
 			break
 		}
 	}
 	if !committed {
+		// 所有候选渠道都拒了这类请求体：这是"没有渠道支持这个能力"，不是上游
+		// 故障，必须给客户端一个能照着改的 400。只在最后的结局确实是一次请求体
+		// 拒绝时才这样映射——否则会把 5xx/超时/取消说成"不支持这个能力"。
+		if capabilityUnsupported != "" {
+			switch request.ErrorCode {
+			case "upstream_request_rejected", "upstream_http_error", "no_eligible_upstream":
+				request.Status = "rejected"
+				request.ErrorCode = "capability_unsupported"
+			}
+		}
+		// 降级参数头只属于成功响应：失败时把它摘掉，免得错误响应上挂着"已降级"。
+		w.Header().Del(degradedParamsHeader)
 		// The pre-seeded 503 is only a placeholder. Mapping must be unconditional:
 		// gating it on an out-of-range status left budget and continuation codes
 		// with a 503 even though downstreamStatus knows their real status.
@@ -1003,6 +1137,12 @@ func downstreamStatus(code string, upstream int) int {
 		"stateful_feature_not_supported", "non_token_feature_not_supported",
 		"protocol_conversion_unsupported", "continuation_state_unavailable",
 		"continuation_not_enabled", "continuation_context_limit", "request_capability_unverified",
+		// A capability every candidate refused is a client-visible 400: the caller
+		// has to change the request (drop tools/images, or use another model).
+		"capability_unsupported",
+		// A capability that failed minutes ago is a temporary client-visible 400
+		// as well: waiting or shrinking the request fixes it.
+		"capability_temporarily_failed",
 		// A content block is the provider's decision about the prompt, so the
 		// caller (not the channel) has to change the request.
 		"content_blocked":

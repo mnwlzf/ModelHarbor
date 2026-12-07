@@ -20,17 +20,23 @@ func probeSchedule(t *testing.T, s *Store, token int64, model, protocol string) 
 	return failures, next, valid, status
 }
 
-// A model the upstream rejects permanently must stop paying for a probe every
-// half hour: the re-check delay grows with each consecutive failure and settles
-// on a parked cadence instead of consuming the daily probe budget forever.
-func TestModelPoolPermanentFailureBacksOffAndParks(t *testing.T) {
+// A channel the upstream rejects repeatedly must stop paying for a probe every
+// few minutes: the re-check delay climbs the recovery ladder (10 → 20 → 40 → 60
+// minutes) and then stays at the ceiling. It is never parked forever: the ladder
+// ceiling plus the daily budget is what bounds the spend, and a channel that is
+// probed once an hour still recovers on its own.
+func TestModelPoolRejectionClimbsRecoveryLadderAndCaps(t *testing.T) {
 	s, _, _, id, _ := modelStore(t)
 	ctx := context.Background()
 	now := time.Now()
 	poolSetup(t, s, id, "chat")
+	// The ladder spans several hours, so the paid-probe confirmation has to
+	// outlive the simulated clock.
+	rate := 1.0
+	require.NoError(t, s.SetTokenGatewaySettings(ctx, id, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(72 * time.Hour).Format(time.RFC3339)}))
 	err := s.CommitPoolCatalog(ctx, poolJob(t, s, id), []string{"a"}, now)
 	require.NoError(t, err)
-	want := []time.Duration{30 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour, 8 * time.Hour, probeParkDelay, probeParkDelay}
+	want := []time.Duration{10 * time.Minute, 20 * time.Minute, 40 * time.Minute, time.Hour, time.Hour, time.Hour, time.Hour}
 	at := now.Truncate(time.Second)
 	for i, delay := range want {
 		job := poolJob(t, s, id)
@@ -46,15 +52,22 @@ func TestModelPoolPermanentFailureBacksOffAndParks(t *testing.T) {
 		require.Equal(t, delay, got, "attempt %d scheduled %s, want %s", i+1, got, delay)
 		at = time.Unix(next, 0)
 	}
-	// The parked pair is not due for a week, so a visit one hour later must read
-	// the catalog instead of spending a paid probe on it.
-	_, err = s.DB.Exec(`UPDATE model_pool_config SET next_refresh=0,lease_until=0 WHERE token_id=?`, id)
+	// The pair is due again an hour later: a broken channel keeps getting one
+	// bounded recovery attempt instead of disappearing from the schedule. The
+	// evidence is aged as well, because the scheduled band only re-checks a
+	// channel that carries no traffic and whose evidence is older than 24h.
+	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=? WHERE token_id=?`, at.Add(48*time.Hour).Unix(), id)
 	require.NoError(t, err)
-	job, ok, err := s.ReservePoolWork(ctx, id, "http://example.com", at.Add(time.Hour))
-	if err != nil || !ok {
-		t.Fatal(ok, err)
-	}
-	require.EqualValues(t, "", job.Model, "parked combination was probed again: %+v", job)
+	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_probes SET tested_at=? WHERE token_id=? AND model='a' AND protocol='chat'`, now.Add(-25*time.Hour).Unix(), id)
+	require.NoError(t, err)
+	job, ok, err := s.ReservePoolWork(ctx, id, "http://example.com", at.Add(-time.Minute))
+	require.NoError(t, err)
+	require.False(t, ok, "the pair was re-probed before its ceiling slot: %+v", job)
+	job, ok, err = s.ReservePoolWork(ctx, id, "http://example.com", at.Add(time.Minute))
+	require.NoError(t, err)
+	require.True(t, ok, "the capped pair never became eligible again: %+v", job)
+	require.EqualValues(t, "a", job.Model, "the capped pair never became eligible again: %+v", job)
+	require.EqualValues(t, TierRecovery, job.Tier, "a rejected pair must return as a recovery probe: %+v", job)
 }
 
 // A transient retry (rate limit / 5xx) must keep the base re-check delay and
@@ -76,7 +89,7 @@ func TestModelPoolRetryKeepsBaseDelay(t *testing.T) {
 		require.EqualValues(t, 0, failures, "transient retry accumulated rejection history: %d", failures)
 		require.EqualValues(t, "retry", status, "status %s, want retry", status)
 		got := time.Unix(next, 0).Sub(now)
-		require.Equal(t, probeRetryBase, got, "retry %d scheduled %s, want %s", i+1, got, probeRetryBase)
+		require.Equal(t, channelRetryBase, got, "retry %d scheduled %s, want %s", i+1, got, channelRetryBase)
 	}
 }
 
@@ -180,7 +193,7 @@ func TestRetryMovesDueAtWithNextAt(t *testing.T) {
 
 	var next, due int64
 	require.NoError(t, s.DB.QueryRow(`SELECT next_at,due_at FROM model_pool_probes WHERE token_id=? AND model='a' AND protocol='chat'`, id).Scan(&next, &due))
-	require.EqualValues(t, now.Add(probeRetryBase).Unix(), next)
+	require.EqualValues(t, now.Add(channelRetryBase).Unix(), next)
 	require.EqualValues(t, next, due, "a retry kept the previous due_at (%d) while next_at moved to %d", due, next)
 }
 

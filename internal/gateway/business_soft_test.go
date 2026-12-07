@@ -63,7 +63,7 @@ func TestSoftCapabilitiesGateOnlyOnFailedTraffic(t *testing.T) {
 		require.True(t, c.Eligible, "clean path was blocked by another key's verdict: %+v", c)
 	}
 	// The verdict expires so a channel fixed on the provider side can recover.
-	fail(tokens[1], time.Now().Add(-softCapabilityWindow-time.Hour))
+	fail(tokens[1], time.Now().Add(-persistence.SoftCapabilityWindow-time.Hour))
 	d = planWith(t, e, route, cfg, request)
 	if c := candidateByToken(t, d, tokens[1]); !c.Eligible {
 		require.True(t, c.Eligible, "stale rejection kept a path out of rotation: %+v", c)

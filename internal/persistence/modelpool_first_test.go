@@ -166,7 +166,10 @@ func TestFirstPoolSharedLeaseCrashAndOriginConcurrency(t *testing.T) {
 	if _, ok, e := s.ReservePoolWork(ctx, one, "https://new-origin", now.Add(6*time.Minute)); e != nil || ok {
 		t.Fatal("crashed first pair immediately retried by normal", ok, e)
 	}
-	_, err = s.DB.Exec(`UPDATE model_pool_probes SET next_at=0 WHERE token_id=? AND model='a'`, one)
+	// The pair becomes schedulable again as a fresh discovery: the scheduled band
+	// only re-checks a channel whose evidence is older than 24h, so an untested
+	// row is what the normal lane picks up here.
+	_, err = s.DB.Exec(`UPDATE model_pool_probes SET next_at=0,status='pending',tested_at=0,valid_until=0 WHERE token_id=? AND model='a'`, one)
 	require.NoError(t, err)
 	// A newer regular reservation fences late first commits and late skip calls.
 	newer, ok, err := s.ReservePoolWork(ctx, one, "https://new-origin", now.Add(6*time.Minute))
