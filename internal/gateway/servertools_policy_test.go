@@ -22,7 +22,7 @@ func TestPaidServerToolsRefusedForCappedKeys(t *testing.T) {
 	}
 	for name, body := range bodies {
 		t.Run(name+"/uncapped", func(t *testing.T) {
-			if !textCostOnly([]byte(body), domain.KeyPolicy{}) {
+			if !requestFeaturesAllowed([]byte(body), domain.KeyPolicy{}) {
 				t.Fatalf("uncapped key refused a paid tool the operator enabled: %s", body)
 			}
 		})
@@ -34,7 +34,7 @@ func TestPaidServerToolsRefusedForCappedKeys(t *testing.T) {
 			{"request_ceiling", domain.KeyPolicy{MaxRequestMicro: micro(5000)}},
 		} {
 			t.Run(name+"/"+capped.name, func(t *testing.T) {
-				if textCostOnly([]byte(body), capped.policy) {
+				if requestFeaturesAllowed([]byte(body), capped.policy) {
 					t.Fatalf("capped key (%s) reached an uncounted paid tool: %s", capped.name, body)
 				}
 			})
@@ -47,7 +47,7 @@ func TestPaidServerToolsRefusedForCappedKeys(t *testing.T) {
 func TestPaidServerToolsRefusedWithoutSwitch(t *testing.T) {
 	t.Setenv("MODELHARBOR_ALLOW_PAID_SERVER_TOOLS", "")
 	body := `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"web_search"}]}`
-	if textCostOnly([]byte(body), domain.KeyPolicy{}) {
+	if requestFeaturesAllowed([]byte(body), domain.KeyPolicy{}) {
 		t.Fatal("paid tool accepted without the operator switch")
 	}
 }

@@ -7,12 +7,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// P1-8: every body below is a documented position that carries a payload the
-// local estimator cannot price, and each one used to reach the upstream. The
-// upstream handler fails the test, so a forwarded request cannot pass silently.
+// P1-8: every body below is a position the gateway still refuses on purpose, and
+// each one used to reach the upstream. The upstream handler fails the test, so a
+// forwarded request cannot pass silently. Input media is no longer in this list:
+// it is forwarded and the upstream decides.
 func TestScanRejectsDocumentedPayloadSmuggling(t *testing.T) {
 	e, key, _, _ := setup(t, func(w http.ResponseWriter, r *http.Request) {
-		t.Errorf("unpriced payload reached upstream: %s", r.URL.Path)
+		t.Errorf("refused payload reached upstream: %s", r.URL.Path)
 	}, 1)
 	webFetch := func(source string) string {
 		return `{"model":"public","max_tokens":8,"messages":[{"role":"user","content":[{"type":"web_fetch_tool_result","tool_use_id":"srvtoolu_1","content":{"type":"web_fetch_result","url":"https://x.test/a","content":{"type":"document","source":` + source + `}}}]}]}`
@@ -25,22 +26,18 @@ func TestScanRejectsDocumentedPayloadSmuggling(t *testing.T) {
 			code: "stateful_feature_not_supported",
 		},
 		{
-			name: "messages-web-fetch-document",
-			path: "/v1/messages",
-			body: webFetch(`{"type":"base64","media_type":"application/pdf","data":"AAA"}`),
-			code: "non_token_feature_not_supported",
-		},
-		{
 			name: "messages-web-fetch-file-id",
 			path: "/v1/messages",
 			body: webFetch(`{"type":"file","file_id":"file-victim-1"}`),
 			code: "stateful_feature_not_supported",
 		},
 		{
+			// A media payload beside a thought signature is a part shape the
+			// conversation validator does not understand.
 			name: "gemini-inline-data-snake-case",
 			path: "/v1beta/models/public:generateContent",
 			body: `{"contents":[{"role":"user","parts":[{"inline_data":{"mime_type":"image/png","data":"AAA"},"thoughtSignature":"c2ln"}]}]}`,
-			code: "non_token_feature_not_supported",
+			code: "invalid_conversation",
 		},
 		{
 			name: "gemini-response-modalities",

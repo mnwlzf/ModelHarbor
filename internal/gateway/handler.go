@@ -306,7 +306,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Local reservation estimate only; the upstream payload stays untouched.
 		output = defaultOutputEstimate
 	}
-	if !textCostOnly(raw, policy) {
+	if !requestFeaturesAllowed(raw, policy) {
 		reject(400, "non_token_feature_not_supported")
 		return
 	}
@@ -1262,26 +1262,20 @@ func walkContent(block gjson.Result, depth int, match func(gjson.Result) bool) b
 	return false
 }
 
-// textCostOnly reports whether a request can be priced from token counts alone.
+// requestFeaturesAllowed reports whether a request only asks for features this
+// gateway can carry end to end.
 //
-// The scan is a path whitelist, not a whole-tree keyword search. Only the
-// positions where a protocol actually carries a payload the upstream bills
-// outside tokens are read, so a tool schema or a tool-call argument that merely
-// mentions `file_id` or `image` no longer looks like a multimodal request.
-// Both scanners run before the request is attributed to a protocol, so the
-// whitelist covers all four dialects at once: chat/messages content blocks,
-// Responses input items, and Gemini contents/tools.
+// Input media is no longer judged here. Images, documents and inline audio are
+// forwarded verbatim on native passthrough, and whether the upstream accepts
+// them is the upstream's answer; cost is reconciled from the upstream ledger,
+// so "cannot be priced locally" is not a reason to refuse a request.
 //
-// Nested envelopes are followed instead of guessed: a tool result's own content
-// blocks, a Gemini functionResponse's parts, and the systemInstruction parts are
-// read at the depth the protocol documents them, and a Gemini field is read
-// under both its camelCase and its proto (snake_case) spelling.
-//
-// The policy is part of the verdict, not a detail of it: a key with a budget or a
-// per-request ceiling cannot be charged for a provider-executed tool, because the
-// local estimator prices tokens only. Enabling MODELHARBOR_ALLOW_PAID_SERVER_TOOLS
-// must not turn a capped key into a way to spend uncounted money.
-func textCostOnly(raw []byte, policy domain.KeyPolicy) bool {
+// Two request shapes are still refused:
+//   - output media: asking for image or audio output cannot be relayed, because
+//     the response envelope validation only understands text and tool calls;
+//   - provider-executed tools: they are billed per use upstream, so they keep
+//     the explicit operator opt-in.
+func requestFeaturesAllowed(raw []byte, policy domain.KeyPolicy) bool {
 	if !gjson.ValidBytes(raw) {
 		return false
 	}
@@ -1290,98 +1284,19 @@ func textCostOnly(raw []byte, policy domain.KeyPolicy) bool {
 		return true
 	}
 	paidTools := paidServerToolsUsable(policy)
-	// Hosted search is billed per query upstream and is invisible to the local
-	// estimator, so it needs the same explicit operator opt-in as a
-	// provider-executed tool. An explicit null is "unset": `"web_search_options":
-	// null` is what a client serializes for "no hosted search", and rejecting it
-	// refused an otherwise plain text request.
+	// Hosted search is billed per query upstream, so it needs the same explicit
+	// operator opt-in as a provider-executed tool. An explicit null is "unset":
+	// `"web_search_options": null` is what a client serializes for "no hosted
+	// search", and rejecting it refused an otherwise plain text request.
 	if mediaPresent(body.Get("web_search_options")) && !paidTools {
 		return false
 	}
-	// Request-level media and cache handles. Each key is the documented request
-	// field of one dialect (Chat `audio`, Responses `file_id`, Gemini
-	// `inlineData`/`fileData`/`cachedContent`), not a keyword. Gemini's wire
-	// format is protobuf-backed and protojson accepts the proto field name
-	// (`inline_data`, `cached_content`) beside the camelCase spelling, so both
-	// spellings of the same documented field are read. An explicit null is
-	// "unset", so it carries no payload.
-	for _, key := range []string{
-		"file_id", "image_url", "audio", "video",
-		"inlineData", "inline_data", "fileData", "file_data",
-		"cachedContent", "cached_content",
-	} {
-		if mediaPresent(body.Get(key)) {
-			return false
-		}
-	}
-	// An output-modality list is media only when it asks for a non-text asset:
-	// `["text"]`/`["TEXT"]` is ordinary text output and was refused as
-	// multimodal, while `["TEXT","IMAGE"]` must still be refused.
-	if modalityMedia(body.Get("modalities")) {
+	// Output media. Chat asks through `modalities` or the top-level audio block,
+	// Gemini through generationConfig.responseModalities; a list naming only text
+	// is ordinary text output.
+	if modalityMedia(body.Get("modalities")) || mediaPresent(body.Get("audio")) {
 		return false
 	}
-	// mediaPart is the only place a content block is judged: by its declared
-	// type or by a media payload attached to it. Every entry below is a block
-	// type the protocols document (a declared position, not a keyword match):
-	// `document`, `video` and `input_video` are the block types for a fetched
-	// page and for video input, so they are priced per asset, not per token.
-	mediaPart := func(part gjson.Result) bool {
-		switch part.Get("type").String() {
-		case "image", "image_url", "input_image", "audio", "input_audio", "file", "input_file",
-			"document", "video", "input_video",
-			"computer", "file_search", "code_interpreter":
-			return true
-		}
-		if mediaPresent(part.Get("image_url")) || mediaPresent(part.Get("file_id")) || mediaPresent(part.Get("audio")) {
-			return true
-		}
-		// Gemini puts an inline payload in the part itself, as a sibling of
-		// `text`/`thoughtSignature`; both protojson spellings name the same field.
-		for _, key := range []string{"inlineData", "inline_data", "fileData", "file_data"} {
-			if mediaPresent(part.Get(key)) {
-				return true
-			}
-		}
-		return false
-	}
-	// Chat and Messages carry content blocks under messages[].content[]; Chat
-	// additionally returns a generated audio asset as messages[].audio, whose id
-	// addresses an upstream-hosted (tenant-scoped) audio object.
-	for _, message := range body.Get("messages").Array() {
-		if mediaPresent(message.Get("audio")) {
-			return false
-		}
-		for _, part := range message.Get("content").Array() {
-			if walkContent(part, 0, mediaPart) {
-				return false
-			}
-		}
-	}
-	// Responses carries input items, each with its own content/output blocks.
-	for _, item := range body.Get("input").Array() {
-		if walkContent(item, 0, mediaPart) {
-			return false
-		}
-	}
-	// Gemini documents parts under contents[].parts[] and systemInstruction.parts[];
-	// both are declared positions, so both are read.
-	for _, content := range body.Get("contents").Array() {
-		for _, part := range content.Get("parts").Array() {
-			if walkContent(part, 0, mediaPart) {
-				return false
-			}
-		}
-	}
-	for _, key := range []string{"systemInstruction", "system_instruction"} {
-		for _, part := range body.Get(key).Get("parts").Array() {
-			if walkContent(part, 0, mediaPart) {
-				return false
-			}
-		}
-	}
-	// generationConfig.responseModalities asks the upstream for image or audio
-	// output, which it bills per asset instead of per token. A text-only list is
-	// still priced from tokens.
 	for _, key := range []string{"generationConfig", "generation_config"} {
 		for _, modalities := range []string{"responseModalities", "response_modalities"} {
 			if modalityMedia(body.Get(key).Get(modalities)) {
@@ -1418,8 +1333,7 @@ func textCostOnly(raw []byte, policy domain.KeyPolicy) bool {
 		}
 		typ, _ := declaration["type"].(string)
 		// Provider-executed tools (web search, read url, ...) are billed per use
-		// by the provider and cannot be priced here, so they require an explicit
-		// operator opt-in and an uncapped key.
+		// by the provider, so they require an explicit operator opt-in.
 		if protocolpkg.IsServerToolType(typ) {
 			if !paidTools {
 				return false

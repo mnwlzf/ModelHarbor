@@ -54,6 +54,89 @@ func text(v any, types ...string) bool {
 	}
 	return true
 }
+// inputMediaBlockTypes are the content-block types each protocol documents for
+// inline input media, with the keys that carry the payload. The payload is
+// forwarded verbatim on native passthrough, so validation only checks that the
+// documented container is present; whether the upstream accepts the asset is
+// the upstream's answer.
+var inputMediaBlockTypes = map[string]map[string][]string{
+	"chat": {
+		"image_url":   {"image_url"},
+		"input_image": {"image_url"},
+		"input_audio": {"input_audio"},
+		"file":        {"file"},
+		"input_file":  {"file", "file_data", "filename", "file_id"},
+	},
+	"messages": {
+		"image":    {"source"},
+		"document": {"source"},
+	},
+	"responses": {
+		"input_image": {"image_url", "file_id"},
+		"input_file":  {"file", "file_data", "filename", "file_id"},
+		"input_audio": {"input_audio"},
+		"input_video": {"video_url"},
+	},
+}
+
+func isTextBlock(b Obj, types []string) bool {
+	for _, t := range types {
+		if b["type"] == t {
+			_, ok := b["text"].(string)
+			return ok
+		}
+	}
+	return false
+}
+
+// mediaBlock reports whether a block is a documented input-media block that
+// actually carries a payload.
+func mediaBlock(b Obj, types map[string][]string) bool {
+	typ, _ := b["type"].(string)
+	keys, ok := types[typ]
+	if !ok {
+		return false
+	}
+	for _, key := range keys {
+		switch v := b[key].(type) {
+		case string:
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
+		case map[string]any:
+			if v != nil {
+				return true
+			}
+		case []any:
+			return true
+		}
+	}
+	return false
+}
+
+// content accepts a plain string, an array of text blocks, or an array that
+// also carries documented input-media blocks. Every other block shape stays
+// refused.
+func content(v any, textTypes []string, mediaTypes map[string][]string) bool {
+	if _, ok := v.(string); ok {
+		return true
+	}
+	a, ok := items(v)
+	if !ok {
+		return false
+	}
+	for _, v := range a {
+		b, ok := obj(v)
+		if !ok {
+			return false
+		}
+		if !isTextBlock(b, textTypes) && !mediaBlock(b, mediaTypes) {
+			return false
+		}
+	}
+	return true
+}
+
 func arguments(v any) bool {
 	s, ok := v.(string)
 	if !ok {
@@ -112,7 +195,7 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 			}
 			switch role {
 			case "user", "system", "developer":
-				if !text(m["content"], "text") {
+				if !content(m["content"], []string{"text"}, inputMediaBlockTypes["chat"]) {
 					return bad()
 				}
 			case "assistant":
@@ -219,7 +302,7 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 					if m["role"] != "user" || !consume(b["tool_use_id"]) {
 						return bad()
 					}
-					if c, exists := b["content"]; exists && !text(c, "text") {
+					if c, exists := b["content"]; exists && !content(c, []string{"text"}, inputMediaBlockTypes["messages"]) {
 						return bad()
 					}
 					if val, exists := b["is_error"]; exists {
@@ -246,6 +329,11 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 					// just as opaque and just as strippable as the result itself, so
 					// refusing it rejected a history the gateway can carry.
 					if !nonblank(b["error_code"]) && !nonblank(b["tool_use_id"]) {
+						return bad()
+					}
+				case "image", "document":
+					// Inline input media: the source object is forwarded verbatim.
+					if _, ok := obj(b["source"]); !ok {
 						return bad()
 					}
 				default:
@@ -289,7 +377,7 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 				default:
 					return bad()
 				}
-				if !text(m["content"], "input_text", "output_text", "text") {
+				if !content(m["content"], []string{"input_text", "output_text", "text"}, inputMediaBlockTypes["responses"]) {
 					return bad()
 				}
 			case "web_search_call":
@@ -308,7 +396,12 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 				if !consume(m["call_id"]) {
 					return bad()
 				}
-				if _, ok := m["output"].(string); !ok {
+				if _, ok := m["output"].(string); !ok && !content(m["output"], []string{"input_text", "output_text", "text"}, inputMediaBlockTypes["responses"]) {
+					return bad()
+				}
+			case "input_image", "input_file", "input_audio", "input_video":
+				// A standalone input-media item is forwarded verbatim.
+				if !mediaBlock(m, inputMediaBlockTypes["responses"]) {
 					return bad()
 				}
 			default:
@@ -346,7 +439,8 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 				// whitelist and the functionResponse `parts` ban.
 				for key := range b {
 					switch key {
-					case "text", "thought", "thoughtSignature", "functionCall", "functionResponse":
+					case "text", "thought", "thoughtSignature", "functionCall", "functionResponse",
+					"inlineData", "inline_data", "fileData", "file_data":
 					default:
 						return bad()
 					}
@@ -356,7 +450,15 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 				response, hasResponse := b["functionResponse"]
 				sig, hasSignature := b["thoughtSignature"]
 				thought, hasThought := b["thought"]
-				if !hasText && !hasCall && !hasResponse && !hasSignature {
+				inline, hasInline := b["inlineData"]
+				if !hasInline {
+					inline, hasInline = b["inline_data"]
+				}
+				file, hasFile := b["fileData"]
+				if !hasFile {
+					file, hasFile = b["file_data"]
+				}
+				if !hasText && !hasCall && !hasResponse && !hasSignature && !hasInline && !hasFile {
 					return bad()
 				}
 				// `thought` only marks a part as reasoning; it is not a payload, so
@@ -376,6 +478,24 @@ func validateConversation(p string, o Obj, priorTools ...string) error {
 				// removed.
 				if hasText && hasCall || hasText && hasResponse || hasCall && hasResponse {
 					return bad()
+				}
+				// An input-media part carries exactly one payload. A sibling text, function
+				// payload or thought signature beside it is a shape this gateway does not
+				// understand, so it stays refused.
+				if (hasInline || hasFile) && (hasText || hasCall || hasResponse || hasSignature) {
+					return bad()
+				}
+				if hasInline {
+					f, ok := obj(inline)
+					if !ok || !nonblank(f["mimeType"]) && !nonblank(f["mime_type"]) || !nonblank(f["data"]) {
+						return bad()
+					}
+				}
+				if hasFile {
+					f, ok := obj(file)
+					if !ok || !nonblank(f["mimeType"]) && !nonblank(f["mime_type"]) || !nonblank(f["fileUri"]) && !nonblank(f["file_uri"]) {
+						return bad()
+					}
 				}
 				if hasText {
 					if _, ok := val.(string); !ok {
