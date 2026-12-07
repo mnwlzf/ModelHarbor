@@ -54,14 +54,32 @@ func TestAutomaticModelPoolDiscoveryProbeAuthorizationAndForward(t *testing.T) {
 		if _, ok := body["tools"]; ok {
 			t.Error("unexpected tools")
 		}
+		raw := requestBytes(body)
+		answer, challenge := challengeExpectedAnswer(raw)
 		switch r.URL.Path {
 		case "/v1/chat/completions":
+			if challenge {
+				writeChallengeStream(w, "chat", answer)
+				return
+			}
 			io.WriteString(w, `{"id":"c","choices":[{"message":{"role":"assistant","content":"OK"}}],"usage":{"prompt_tokens":4,"completion_tokens":1}}`)
 		case "/v1/messages":
+			if challenge {
+				writeChallengeStream(w, "messages", answer)
+				return
+			}
 			io.WriteString(w, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"OK"}],"usage":{"input_tokens":4,"output_tokens":1}}`)
 		case "/v1/responses":
+			if challenge {
+				writeChallengeStream(w, "responses", answer)
+				return
+			}
 			io.WriteString(w, `{"id":"r","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":4,"output_tokens":1}}`)
-		case "/v1beta/models/model-a:generateContent":
+		case "/v1beta/models/model-a:generateContent", "/v1beta/models/model-a:streamGenerateContent":
+			if challenge {
+				writeChallengeStream(w, "gemini", answer)
+				return
+			}
 			io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"OK"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":4,"candidatesTokenCount":1}}`)
 		default:
 			t.Error("unexpected endpoint", r.URL.Path)

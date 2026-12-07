@@ -45,14 +45,21 @@ func TestFirstAndRegularWorkersShareOneNetworkProbe(t *testing.T) {
 	release := make(chan struct{})
 	var calls atomic.Int32
 	worker, _ := firstFixture(t, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"data":[{"id":"fast"}]}`)
 			return
 		}
 		calls.Add(1)
 		close(entered)
 		<-release
+		raw, _ := io.ReadAll(r.Body)
+		answer, challenge := challengeExpectedAnswer(raw)
+		if challenge {
+			writeChallengeStream(w, "chat", answer)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
 	})
 	ctx := context.Background()

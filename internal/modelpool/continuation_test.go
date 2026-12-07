@@ -37,6 +37,12 @@ func TestContinuationProbeRequiresRealMemoryAndSharesVisitBudget(t *testing.T) {
 				}
 				var o map[string]any
 				json.NewDecoder(r.Body).Decode(&o)
+				if raw, e := json.Marshal(o); e == nil {
+					if answer, challenge := challengeExpectedAnswer(raw); challenge {
+						writeChallengeStream(w, "responses", answer)
+						return
+					}
+				}
 				text := "OK"
 				if o["store"] == true {
 					input, _ := o["input"].(string)

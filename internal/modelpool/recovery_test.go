@@ -18,16 +18,22 @@ import (
 	"modelharbor/internal/secure"
 )
 
-// P0-3: a daily-budget check must not short-circuit the recovery reservation.
-// The whole path ReservePoolWork -> Worker.execute -> CommitPoolProbe must run,
-// because the worker rejects a job whose ProtocolSnapshot differs from the one
-// the reservation committed.
-func TestRecoveryVisitRunsThroughWorkerWhenDailyBudgetExhausted(t *testing.T) {
+// The whole path ReservePoolWork -> Worker.execute -> CommitPoolProbe must run
+// for a recovery visit, because the worker rejects a job whose ProtocolSnapshot
+// differs from the one the reservation committed. The daily budget has room for
+// one more probe: exhaustion stopping the recovery lane is covered by
+// TestDailyBudgetStopsProbingButServesTraffic.
+func TestRecoveryVisitRunsThroughWorker(t *testing.T) {
 	var requests atomic.Int64
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
-		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("x-request-id", "recovery-link")
+		raw, _ := io.ReadAll(r.Body)
+		if answer, challenge := challengeExpectedAnswer(raw); challenge {
+			writeChallengeStream(w, "chat", answer)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		io.WriteString(w, `{"id":"c","choices":[{"message":{"role":"assistant","content":"OK"}}],"usage":{"prompt_tokens":4,"completion_tokens":1}}`)
 	}))
 	defer upstream.Close()
@@ -51,7 +57,7 @@ func TestRecoveryVisitRunsThroughWorkerWhenDailyBudgetExhausted(t *testing.T) {
 	must(s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(time.Hour).Format(time.RFC3339), MaxAccountInflight: 2, MaxKeyInflight: 2}))
 	cfg, err := s.PoolConfig(ctx, token)
 	must(err)
-	cfg.Enabled, cfg.AutoProbe, cfg.ProbeDailyLimit = true, true, 1
+	cfg.Enabled, cfg.AutoProbe, cfg.ProbeDailyLimit = true, true, 2
 	cfg.Protocols = []string{"chat"}
 	must(s.SetPoolConfig(ctx, token, cfg))
 	cfg, err = s.PoolConfig(ctx, token)

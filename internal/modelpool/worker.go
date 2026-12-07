@@ -7,16 +7,54 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"modelharbor/internal/diagnostics"
-	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 )
+
+// maxConcurrentProbes bounds how many channel challenges one worker runs at the
+// same time. A probe is a 45-second network visit; running them strictly one at
+// a time let a single slow channel delay every other key's recovery, while
+// unbounded concurrency would turn a site-wide outage into a burst the upstream
+// (and the per-origin gate) cannot absorb. Three in flight is the documented
+// default.
+const maxConcurrentProbes = 3
+
+// probeSlots is a counting semaphore over probe executions.
+type probeSlots struct{ ch chan struct{} }
+
+func newProbeSlots(n int) *probeSlots {
+	if n < 1 {
+		n = 1
+	}
+	return &probeSlots{ch: make(chan struct{}, n)}
+}
+
+// acquire waits for a free slot, or gives up when the context ends.
+func (p *probeSlots) acquire(ctx context.Context) error {
+	select {
+	case p.ch <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// release frees a slot.
+func (p *probeSlots) release() {
+	select {
+	case <-p.ch:
+	default:
+	}
+}
+
+// inFlight reports how many slots are currently taken; tests and logs use it.
+func (p *probeSlots) inFlight() int { return len(p.ch) }
 
 type Worker struct {
 	Store  *persistence.Store
@@ -52,16 +90,26 @@ func (w *Worker) Tick(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	slots := newProbeSlots(maxConcurrentProbes)
+	var wg sync.WaitGroup
 	for _, id := range tokens {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			break
 		}
-		if err = w.work(ctx, id, now); err != nil {
-			// One broken key must not abort maintenance for every other key.
-			w.Logger.Warn("model_pool.work_failed", "token_id", id, "error_class", diagnostics.ErrorClass(err))
-			continue
+		if err = slots.acquire(ctx); err != nil {
+			break
 		}
+		wg.Add(1)
+		go func(token int64) {
+			defer wg.Done()
+			defer slots.release()
+			if e := w.work(ctx, token, now); e != nil {
+				// One broken key must not abort maintenance for every other key.
+				w.Logger.Warn("model_pool.work_failed", "token_id", token, "error_class", diagnostics.ErrorClass(e))
+			}
+		}(id)
 	}
+	wg.Wait()
 	return nil
 }
 
@@ -188,39 +236,23 @@ func (w *Worker) execute(ctx context.Context, id int64, job persistence.PoolWork
 		return err
 	}
 	job.ProtocolSnapshot = endpointSnapshot
-	payload := probePayload(job.Model, job.Protocol)
 	client := platform.SiteClient(site, gateway.NewHTTPClient())
 	defer client.CloseIdleConnections()
 	if job.Feature == "continuation" || job.Feature == "continuation_start" {
 		return w.continuationProbe(timeout, site, job, base, key, client, now)
 	}
 	if job.Feature != "" {
+		// Per-feature capability probes remain for the explicit `coding` profile.
+		// The default path never writes capability evidence other than the
+		// basic/streaming proof the channel challenge carries.
+		job.Challenge = false
 		return w.codingProbe(timeout, job, base, key, client, now)
 	}
-	started := time.Now()
-	capture := &probeResponse{header: make(http.Header)}
-	result := gateway.Relay(timeout, client, capture, base, key, job.Protocol, job.Model, payload, false)
-	status, code := "retry", result.Code
-	if result.Status == "succeeded" {
-		if !capture.overflow && basicReplyUsable(capture.body.Bytes(), job.Protocol) {
-			status, code = "passed", ""
-		} else {
-			status, code = "failed", "probe_feature_not_observed"
-		}
-	} else if result.HTTPStatus == 401 || result.HTTPStatus == 403 || result.HTTPStatus == 400 || result.HTTPStatus == 404 || result.HTTPStatus == 422 {
-		status = "failed"
-	}
-	observation := domain.PoolObservation{HTTPStatus: result.HTTPStatus, DurationMs: time.Since(started).Milliseconds(), UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}
-	err = w.Store.CommitPoolProbe(ctx, job, status, code, result.Usage, now, observation)
-	if err == persistence.ErrRouteConflict || err == persistence.ErrModelDisabled {
-		diagnostics.Log(ctx, slog.LevelWarn, "model_pool.work_discarded", "reason", "source_or_model_changed")
-		return nil
-	}
-	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.probe_completed", "status", status, "http_status", result.HTTPStatus, "duration_ms", observation.DurationMs, "error_code", code, "persisted", err == nil, "input_tokens", result.Usage.Input, "output_tokens", result.Usage.Output, "billing_ref", diagnostics.Ref(domain.Sub2APIBillingRequestID(result.UpstreamClientID)), "recovery", len(job.Recovery) > 0, "recovery_scope_count", len(job.Recovery))
-	if err == nil && status != "passed" {
-		return w.Store.PoolWorkFailedStatus(ctx, job, code, result.HTTPStatus, now, result.RetryAfter)
-	}
-	return err
+	// The default path: one random arithmetic challenge per channel visit. It
+	// replaces the old "one payload per model per feature" matrix and proves both
+	// a conversation and a stream in a single paid request.
+	job.Challenge = true
+	return w.challengeProbe(ctx, job, base, key, client, now)
 }
 
 // Basic probes must leave room for hidden reasoning tokens: a 32-token budget
@@ -248,6 +280,12 @@ func probeOutputTokens(model string) int {
 }
 
 // Fixed minimal text input; no tools, user content or multimodal capabilities.
+//
+// It is no longer on the default path: the scheduled probe is the channel
+// challenge (see challenge.go), which asks a random arithmetic question so an
+// upstream cannot answer from a cache. The per-feature payload is kept, and
+// still used by the opt-in `coding` capability probes through codingPayload,
+// because a rollback must not lose the ability to ask for a tool round-trip.
 func probePayload(model, protocol string) map[string]json.RawMessage {
 	v := map[string]any{"model": model, "stream": false}
 	limit := probeOutputTokens(model)
@@ -276,4 +314,3 @@ func probePayload(model, protocol string) map[string]json.RawMessage {
 	}
 	return out
 }
-

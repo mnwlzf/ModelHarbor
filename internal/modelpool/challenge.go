@@ -1,0 +1,485 @@
+package modelpool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"math/rand"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"modelharbor/internal/diagnostics"
+	"modelharbor/internal/domain"
+	"modelharbor/internal/gateway"
+	"modelharbor/internal/observability"
+	"modelharbor/internal/persistence"
+	protocolpkg "modelharbor/internal/protocol"
+)
+
+// The single channel challenge replaces the old one-payload-per-feature matrix.
+//
+// Why a random arithmetic question:
+//   - a fixed prompt ("Reply OK") is cacheable and forgeable: an upstream that
+//     replays a cached answer looks healthy forever;
+//   - an answer that must be *computed* proves the channel really forwarded the
+//     prompt to a model, and the expected value is only known here.
+//
+// Why stream=true: one request proves both "can talk" and "can stream", so the
+// probe budget buys two capabilities at once.
+const (
+	// ChallengeMaxOutputTokens is the answer budget of one challenge. It is
+	// deliberately tiny: the reply is a number, and a larger budget only lets a
+	// broken upstream bill more before the answer is judged.
+	ChallengeMaxOutputTokens = 32
+	// ChallengeTimeout bounds the whole visit (connect + stream). A stalled
+	// upstream must never hold a worker slot or the probe budget.
+	ChallengeTimeout = 45 * time.Second
+	// ChallengeReadLimit is how much of the stream is retained. The verdict only
+	// needs the answer frames; the rest is dropped to keep the probe's footprint
+	// bounded whatever the upstream sends.
+	ChallengeReadLimit = 64 * 1024
+	// ChallengeSlowTTFB is the first-frame latency above which a correct answer
+	// still means "degraded": the channel works, it is just too slow to sit in
+	// front of user traffic with full weight.
+	ChallengeSlowTTFB = 6 * time.Second
+)
+
+// Challenge is one random addition/subtraction question.
+type Challenge struct {
+	// Prompt is the few-shot request body: three solved examples and a fresh
+	// question, with the instruction to answer with the number only.
+	Prompt string
+	// Answer is the expected reply, as the upstream will print it.
+	Answer string
+}
+
+// ChallengeVerdict is the four-state outcome of one challenge probe.
+//
+//	healthy   the channel answered correctly and quickly
+//	degraded  the channel answered correctly but the first frame was slow
+//	failed    the channel answered 2xx with nothing or the wrong number
+//	error     the request never produced a judgeable answer (non-2xx, transport)
+type ChallengeVerdict string
+
+const (
+	VerdictHealthy  ChallengeVerdict = "healthy"
+	VerdictDegraded ChallengeVerdict = "degraded"
+	VerdictFailed   ChallengeVerdict = "failed"
+	VerdictError    ChallengeVerdict = "error"
+)
+
+// ChallengeResult is the judgement of one visit, with the facts the probe
+// timeline needs to explain it.
+type ChallengeResult struct {
+	Verdict    ChallengeVerdict
+	HTTPStatus int
+	TTFB       time.Duration
+	Duration   time.Duration
+	// Answer is what the upstream actually said, bounded for the event payload.
+	Answer string
+	// ErrorCode is the stable reason code; empty for healthy/degraded.
+	ErrorCode string
+	// Options are the response details the evidence row records.
+	UpstreamRequestID       string
+	UpstreamClientRequestID string
+	Truncated               bool
+}
+
+// newChallenge builds one question from src. Both the few-shot examples and the
+// asked question are random, so no upstream can cache or hard-code the answer.
+func newChallenge(src *rand.Rand) Challenge {
+	var b strings.Builder
+	b.WriteString("Calculate and respond with ONLY the number.\n")
+	for i := 0; i < 3; i++ {
+		b.WriteString(challengePair(src, true))
+		b.WriteString("\n")
+	}
+	q, answer := challengeQuestion(src)
+	b.WriteString("Q: " + q + " = ?\nA:")
+	return Challenge{Prompt: b.String(), Answer: answer}
+}
+
+// challengePair renders one solved few-shot example.
+func challengePair(src *rand.Rand, solved bool) string {
+	q, answer := challengeQuestion(src)
+	if !solved {
+		return "Q: " + q + " = ?\nA:"
+	}
+	return "Q: " + q + " = ?\nA: " + answer
+}
+
+// challengeQuestion returns one addition or subtraction whose operands stay in
+// a range a model cannot confuse with dates, ids or other prompt content.
+func challengeQuestion(src *rand.Rand) (string, string) {
+	a, b := 2+src.Intn(29), 2+src.Intn(29)
+	if src.Intn(2) == 0 {
+		return fmt.Sprintf("%d + %d", a, b), strconv.Itoa(a + b)
+	}
+	hi, lo := a, b
+	if lo > hi {
+		hi, lo = lo, hi
+	}
+	return fmt.Sprintf("%d - %d", hi, lo), strconv.Itoa(hi - lo)
+}
+
+// randomChallenge draws a fresh question. math/rand's package-level source is
+// goroutine safe, which matters because the worker probes concurrently.
+func randomChallenge() Challenge {
+	return newChallenge(rand.New(rand.NewSource(time.Now().UnixNano() ^ rand.Int63())))
+}
+
+// body encodes the challenge for the upstream protocol. The request is always
+// streaming and always capped at ChallengeMaxOutputTokens.
+func (c Challenge) body(model, protocol string) (map[string]json.RawMessage, error) {
+	r := protocolpkg.Request{
+		Model:    model,
+		Max:      ChallengeMaxOutputTokens,
+		Stream:   true,
+		Messages: []protocolpkg.Message{{Role: "user", Text: c.Prompt}},
+	}
+	o, err := protocolpkg.EncodeRequest(protocol, r)
+	if err != nil {
+		return nil, err
+	}
+	// Gemini carries model and streaming outside the encoded body.
+	o["model"], o["stream"] = model, true
+	if protocol == "chat" && needsMaxCompletionTokens(model) {
+		// The reasoning-model family rejects max_tokens; keep the same budget
+		// under the field it accepts.
+		delete(o, "max_tokens")
+		o["max_completion_tokens"] = ChallengeMaxOutputTokens
+	}
+	raw, err := json.Marshal(o)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]json.RawMessage{}
+	if err = json.Unmarshal(raw, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// challengeCapture buffers the streamed answer in bounded memory and remembers
+// when the first frame arrived. It never fails the write: an oversized reply is
+// truncated (the verdict does not need the tail) instead of aborting the relay.
+type challengeCapture struct {
+	header    http.Header
+	buf       bytes.Buffer
+	firstAt   time.Time
+	truncated bool
+}
+
+func newChallengeCapture() *challengeCapture {
+	return &challengeCapture{header: make(http.Header)}
+}
+
+func (c *challengeCapture) Header() http.Header { return c.header }
+func (c *challengeCapture) WriteHeader(int)     {}
+func (c *challengeCapture) Flush()              {}
+
+func (c *challengeCapture) Write(p []byte) (int, error) {
+	if len(p) > 0 && c.firstAt.IsZero() {
+		c.firstAt = time.Now()
+	}
+	if room := ChallengeReadLimit - c.buf.Len(); room > 0 {
+		if len(p) <= room {
+			c.buf.Write(p)
+		} else {
+			c.buf.Write(p[:room])
+			c.truncated = true
+		}
+	} else {
+		c.truncated = true
+	}
+	return len(p), nil
+}
+
+// numberPattern finds the number in a reply such as "11", " 11\n" or "$11".
+var numberPattern = regexp.MustCompile(`-?\d+`)
+
+// replyNumber extracts the answer the upstream printed, or "" when the reply
+// carries no number at all.
+func replyNumber(text string) string {
+	if m := numberPattern.FindString(strings.TrimSpace(text)); m != "" {
+		return m
+	}
+	return ""
+}
+
+// evaluateChallenge turns one observable visit into the four-state verdict.
+//
+// The transportError argument is the relay's own code for a visit that never
+// reached a judgeable body (DNS failure, reset, deadline); it is only used to
+// name the failure, never to invent a verdict: a non-2xx status or an empty
+// answer is always `error`, a 2xx with a wrong or empty answer is `failed`.
+func evaluateChallenge(expected string, httpStatus int, ttfb time.Duration, body []byte, protocol, transportCode string, truncated bool, duration time.Duration) ChallengeResult {
+	out := ChallengeResult{HTTPStatus: httpStatus, TTFB: ttfb, Duration: duration, Truncated: truncated}
+	if httpStatus < 200 || httpStatus >= 300 {
+		out.Verdict = VerdictError
+		out.ErrorCode = errorCodeForStatus(httpStatus, transportCode)
+		return out
+	}
+	reply, err := parseProbeReply(body, protocol, true)
+	if err != nil {
+		// A 2xx whose stream cannot be read is not a transport error: the channel
+		// answered, it just answered with nothing usable.
+		out.Verdict = VerdictFailed
+		out.ErrorCode = "probe_answer_unreadable"
+		return out
+	}
+	out.Answer = strings.TrimSpace(reply.Text)
+	if len(out.Answer) > 64 {
+		out.Answer = out.Answer[:64]
+	}
+	if reply.Finish == "length" && strings.TrimSpace(reply.Text) == "" {
+		// A truncated answer that never printed a number is a failed answer, not a
+		// slow one: the channel burned the whole output budget on thinking.
+		out.Verdict = VerdictFailed
+		out.ErrorCode = "probe_answer_empty"
+		return out
+	}
+	got := replyNumber(reply.Text)
+	switch {
+	case strings.TrimSpace(reply.Text) == "":
+		out.Verdict = VerdictFailed
+		out.ErrorCode = "probe_answer_empty"
+	case got != expected:
+		out.Verdict = VerdictFailed
+		out.ErrorCode = "probe_answer_mismatch"
+	case ttfb >= ChallengeSlowTTFB:
+		out.Verdict = VerdictDegraded
+	default:
+		out.Verdict = VerdictHealthy
+	}
+	return out
+}
+
+// errorCodeForStatus names a non-2xx or a transport failure with the stable
+// vocabulary the probe timeline and the failure classifier already use.
+func errorCodeForStatus(httpStatus int, transportCode string) string {
+	switch httpStatus {
+	case 401, 403:
+		return "upstream_auth_rejected"
+	case 402:
+		return "billing_required"
+	case 429:
+		return "upstream_rate_limited"
+	case 400, 404, 415, 422:
+		return "upstream_request_rejected"
+	}
+	if httpStatus == 0 {
+		if transportCode != "" {
+			return transportCode
+		}
+		return "upstream_transport_error"
+	}
+	if transportCode != "" && transportCode != "upstream_http_error" {
+		return transportCode
+	}
+	return "upstream_http_error"
+}
+
+// probeStatus maps a verdict onto the evidence status the pool stores. The
+// four states are an observability concept; the table keeps its three-valued
+// contract (a channel that answered correctly is usable even when slow).
+func probeStatus(v ChallengeVerdict) string {
+	switch v {
+	case VerdictHealthy, VerdictDegraded:
+		return "passed"
+	case VerdictFailed:
+		return "failed"
+	default:
+		return "retry"
+	}
+}
+
+// hardRejection reports a non-2xx that proves this credential/channel is not
+// usable, as opposed to a transient upstream condition. Only these are recorded
+// as a failed evidence row; everything else keeps the previous window while the
+// recovery ladder retries.
+func hardRejection(httpStatus int) bool {
+	switch httpStatus {
+	case 400, 401, 402, 403, 404, 415, 422:
+		return true
+	}
+	return false
+}
+
+// probeTrigger maps the scheduling band onto the contract's trigger enum.
+func probeTrigger(tier string) string {
+	switch tier {
+	case persistence.TierRecovery:
+		return "recovery"
+	case persistence.TierRevalidation:
+		return "cold_warm"
+	case persistence.TierDiscovery:
+		return "discovery"
+	case persistence.TierBootstrap:
+		return "first_use"
+	case persistence.TierManual:
+		return "manual"
+	}
+	return "cold_warm"
+}
+
+// challengeProbe runs the single channel challenge and records its verdict.
+//
+// The probe itself never touches the gateway's business cooldown: see
+// persistence.CommitPoolProbe's challenge branch. A probe that fails must not
+// extend the circuit breaker it is trying to disprove, or a channel the
+// upstream rejects once can never come back.
+func (w *Worker) challengeProbe(ctx context.Context, job persistence.PoolWork, base, key string, client *http.Client, now time.Time) error {
+	challenge := randomChallenge()
+	payload, err := challenge.body(job.Model, job.Protocol)
+	if err != nil {
+		return err
+	}
+	prepared, err := protocolpkg.PrepareRequest(job.Protocol, payload)
+	if err != nil {
+		return err
+	}
+	upstreamPayload, err := prepared.Body(job.Protocol)
+	if err != nil {
+		return w.Store.CommitPoolProbe(ctx, job, "failed", "protocol_conversion_unsupported", domain.Usage{}, now)
+	}
+	capture := newChallengeCapture()
+	started := time.Now()
+	timeout, cancel := context.WithTimeout(ctx, ChallengeTimeout)
+	defer cancel()
+	result := gateway.Relay(timeout, client, capture, base, key, job.Protocol, job.Model, upstreamPayload, true)
+	finished := time.Now()
+	ttfb := finished.Sub(started)
+	if !capture.firstAt.IsZero() {
+		ttfb = capture.firstAt.Sub(started)
+	}
+	out := evaluateChallenge(challenge.Answer, result.HTTPStatus, ttfb, capture.buf.Bytes(), job.Protocol, result.Code, capture.truncated, finished.Sub(started))
+	out.UpstreamRequestID, out.UpstreamClientRequestID = result.UpstreamID, result.UpstreamClientID
+
+	status := probeStatus(out.Verdict)
+	if out.Verdict == VerdictError && hardRejection(result.HTTPStatus) {
+		status = "failed"
+	}
+	// The previous evidence status is read before the commit so the migration
+	// event describes a real change instead of this visit's own result.
+	before, _ := w.Store.PoolProbeState(ctx, job.TokenID, job.Model, job.Protocol)
+	observation := domain.PoolObservation{HTTPStatus: result.HTTPStatus, DurationMs: finished.Sub(started).Milliseconds(), UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}
+	err = w.Store.CommitPoolProbe(ctx, job, status, out.ErrorCode, result.Usage, now, observation)
+	if err == persistence.ErrRouteConflict || err == persistence.ErrModelDisabled {
+		w.emitProbeResult(ctx, job, out, result.Usage, now)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	w.emitProbeResult(ctx, job, out, result.Usage, now)
+	w.emitChannelState(ctx, job, out, before, status, now)
+	// One line per probe for the operational log. The prompt is never logged: it
+	// is random arithmetic, but the log stays free of request bodies by contract.
+	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.probe_completed", "status", status, "verdict", string(out.Verdict), "http_status", result.HTTPStatus, "error_code", out.ErrorCode, "ttfb_ms", out.TTFB.Milliseconds(), "duration_ms", out.Duration.Milliseconds(), "truncated", out.Truncated, "input_tokens", tokenCount(result.Usage.Input), "output_tokens", tokenCount(result.Usage.Output), "tier", job.Tier, "recovery", len(job.Recovery) > 0)
+	if out.Verdict == VerdictFailed || out.Verdict == VerdictError {
+		return w.Store.PoolWorkFailedStatus(ctx, job, out.ErrorCode, result.HTTPStatus, now, result.RetryAfter)
+	}
+	return nil
+}
+
+// emitProbeResult publishes the probe outcome on the shared event stream.
+func (w *Worker) emitProbeResult(ctx context.Context, job persistence.PoolWork, out ChallengeResult, usage domain.Usage, now time.Time) {
+	fields := map[string]any{
+		"ttfbMs":    out.TTFB.Milliseconds(),
+		"truncated": out.Truncated,
+		"tier":      job.Tier,
+	}
+	if out.Answer != "" {
+		fields["answer"] = out.Answer
+	}
+	if out.UpstreamRequestID != "" {
+		fields["upstreamRequestId"] = out.UpstreamRequestID
+	}
+	observability.Emit(ctx, observability.Event{
+		Kind:       observability.KindProbeResult,
+		At:         now,
+		TokenID:    job.TokenID,
+		Protocol:   job.Protocol,
+		Model:      job.Model,
+		Outcome:    string(out.Verdict),
+		Reason:     out.ErrorCode,
+		Trigger:    probeTrigger(job.Tier),
+		HTTPStatus: out.HTTPStatus,
+		DurationMs: out.Duration.Milliseconds(),
+		TokensIn:   tokenCount(usage.Input),
+		TokensOut:  tokenCount(usage.Output),
+		Fields:     fields,
+	})
+}
+
+// tokenCount turns an optional usage counter into the event's int64 shape.
+func tokenCount(v *int64) int64 {
+	if v == nil {
+		return 0
+	}
+	return *v
+}
+
+// emitChannelState publishes a state migration. The pool table keeps the
+// three-valued evidence status, so a migration is "the row's status changed";
+// the outcome reports the four-state channel model the contract uses.
+func (w *Worker) emitChannelState(ctx context.Context, job persistence.PoolWork, out ChallengeResult, before, after string, now time.Time) {
+	if before == after {
+		return
+	}
+	state := channelState(out.Verdict)
+	if state == "" {
+		return
+	}
+	observability.Emit(ctx, observability.Event{
+		Kind:       observability.KindChannelState,
+		At:         now,
+		TokenID:    job.TokenID,
+		Protocol:   job.Protocol,
+		Model:      job.Model,
+		Outcome:    state,
+		Reason:     channelStateReason(out),
+		HTTPStatus: out.HTTPStatus,
+		DurationMs: out.Duration.Milliseconds(),
+	})
+}
+
+// channelState maps a verdict onto the four-state channel model.
+func channelState(v ChallengeVerdict) string {
+	switch v {
+	case VerdictHealthy:
+		return "healthy"
+	case VerdictDegraded:
+		return "degraded"
+	case VerdictFailed:
+		return "failed"
+	}
+	return ""
+}
+
+// channelStateReason explains a migration with the contract's reason enum.
+func channelStateReason(out ChallengeResult) string {
+	if out.Verdict == VerdictHealthy || out.Verdict == VerdictDegraded {
+		return "recovered_probe"
+	}
+	switch out.HTTPStatus {
+	case 401, 403:
+		return "auth_rejected"
+	case 429:
+		return "rate_limited"
+	}
+	switch out.ErrorCode {
+	case "request_deadline_exceeded", "upstream_transport_error", "upstream_transport_unknown":
+		return "timeout"
+	}
+	if out.Verdict == VerdictFailed {
+		return "probe_failed"
+	}
+	return "server_error"
+}
