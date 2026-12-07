@@ -16,21 +16,21 @@ import (
 	protocolpkg "modelharbor/internal/protocol"
 )
 
-// captureSink records the events the engine emits instead of writing them to the
+// gateEventSink records the events the engine emits instead of writing them to the
 // observability store.
-type captureSink struct {
+type gateEventSink struct {
 	mu     sync.Mutex
 	events []observability.Event
 }
 
-func (c *captureSink) WriteBatch(_ context.Context, events []observability.Event) error {
+func (c *gateEventSink) WriteBatch(_ context.Context, events []observability.Event) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = append(c.events, events...)
 	return nil
 }
 
-func (c *captureSink) ofKind(kind string) []observability.Event {
+func (c *gateEventSink) ofKind(kind string) []observability.Event {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := []observability.Event{}
@@ -42,9 +42,9 @@ func (c *captureSink) ofKind(kind string) []observability.Event {
 	return out
 }
 
-func captureObservability(t *testing.T) *captureSink {
+func captureObservability(t *testing.T) *gateEventSink {
 	t.Helper()
-	sink := &captureSink{}
+	sink := &gateEventSink{}
 	observability.Register(sink)
 	t.Cleanup(func() { observability.Close() })
 	return sink
