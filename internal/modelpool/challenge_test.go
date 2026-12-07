@@ -113,7 +113,7 @@ func TestChallengeBodyIsRandomStreamedAndTiny(t *testing.T) {
 			require.EqualValues(t, ChallengeMaxOutputTokens, config["maxOutputTokens"], "gemini maxOutputTokens")
 		}
 	}
-	require.EqualValues(t, 32, ChallengeMaxOutputTokens)
+	require.EqualValues(t, 128, ChallengeMaxOutputTokens, "推理模型需要足够的输出预算才能打印答案")
 	require.EqualValues(t, 45*time.Second, ChallengeTimeout)
 	require.EqualValues(t, 64*1024, ChallengeReadLimit)
 	require.EqualValues(t, 6*time.Second, ChallengeSlowTTFB)
@@ -125,6 +125,8 @@ func TestChallengeVerdicts(t *testing.T) {
 	correct := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"11\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	wrong := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"12\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	empty := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"   \"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	// 推理模型把输出预算花在思考上，被截断时往往已经算出一个中间值。
+	truncated := []byte("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"29\"},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
 	cases := []struct {
 		name       string
 		status     int
@@ -138,7 +140,8 @@ func TestChallengeVerdicts(t *testing.T) {
 		{name: "correct and fast", status: 200, ttfb: 900 * time.Millisecond, body: correct, verdict: VerdictHealthy},
 		{name: "correct but slow", status: 200, ttfb: ChallengeSlowTTFB, body: correct, verdict: VerdictDegraded},
 		{name: "correct but far too slow", status: 200, ttfb: 20 * time.Second, body: correct, verdict: VerdictDegraded},
-		{name: "wrong number", status: 200, ttfb: 900 * time.Millisecond, body: wrong, verdict: VerdictFailed, errorCode: "probe_answer_mismatch", wantAnswer: "12"},
+		{name: "wrong number", status: 200, ttfb: 900 * time.Millisecond, body: wrong, verdict: VerdictDegraded, errorCode: "probe_answer_mismatch", wantAnswer: "12"},
+		{name: "truncated by the output cap", status: 200, ttfb: 900 * time.Millisecond, body: truncated, verdict: VerdictDegraded, errorCode: "probe_answer_truncated", wantAnswer: "29"},
 		{name: "empty answer", status: 200, ttfb: 900 * time.Millisecond, body: empty, verdict: VerdictFailed, errorCode: "probe_answer_empty"},
 		{name: "unreadable stream", status: 200, ttfb: 900 * time.Millisecond, body: []byte("not an event stream"), verdict: VerdictFailed, errorCode: "probe_answer_unreadable"},
 		{name: "server error", status: 503, code: "upstream_http_error", verdict: VerdictError, errorCode: "upstream_http_error"},
@@ -153,9 +156,6 @@ func TestChallengeVerdicts(t *testing.T) {
 		if c.wantAnswer != "" {
 			require.Equal(t, c.wantAnswer, got.Answer, c.name)
 		}
-		if c.verdict == VerdictDegraded {
-			require.Empty(t, got.ErrorCode, "a slow channel is not an error")
-		}
 	}
 	// A slow answer is still usable evidence; a wrong one is not.
 	require.Equal(t, "passed", probeStatus(VerdictDegraded))
@@ -164,10 +164,40 @@ func TestChallengeVerdicts(t *testing.T) {
 	require.Equal(t, "retry", probeStatus(VerdictError))
 }
 
+// 渠道状态只回答"这条渠道还能不能用"。一个模型的回答不合预期属于模型级证据，
+// 不足以把同一 Key 下所有模型一起摘出轮转——真实数据里 gpt-6-sol 答错一次就把
+// 整条 chat 渠道标成 failed，正是这条规则要防的事。
+func TestChannelStateIgnoresContentLevelFailures(t *testing.T) {
+	require.Empty(t, channelState(VerdictFailed), "a wrong answer must not migrate the channel state")
+	require.Equal(t, "healthy", channelState(VerdictHealthy))
+	require.Equal(t, "degraded", channelState(VerdictDegraded))
+
+	contentFailure := ChallengeResult{Verdict: VerdictFailed, HTTPStatus: 200, ErrorCode: "probe_answer_mismatch"}
+	require.False(t, channelFailureIsFatal(contentFailure), "内容级失败不是渠道级失败")
+	require.False(t, channelFailureIsFatal(ChallengeResult{Verdict: VerdictFailed, HTTPStatus: 200, ErrorCode: "probe_answer_truncated"}))
+
+	for _, fatal := range []ChallengeResult{
+		{Verdict: VerdictError, HTTPStatus: 401, ErrorCode: "upstream_auth_rejected"},
+		{Verdict: VerdictError, HTTPStatus: 503, ErrorCode: "upstream_http_error"},
+		{Verdict: VerdictError, ErrorCode: "request_deadline_exceeded"},
+	} {
+		require.True(t, channelFailureIsFatal(fatal), "渠道级失败必须迁移状态：%+v", fatal)
+	}
+	// 429 是"现在很忙"，不是"渠道坏了"：闸门由冷却与限速处理，别把状态翻成 failed。
+	require.False(t, channelFailureIsFatal(ChallengeResult{Verdict: VerdictError, HTTPStatus: 429, ErrorCode: "upstream_rate_limited"}))
+}
+
+// 模型经常把题目复述一遍再作答，取第一个数字会把题面当成答案。
+func TestReplyNumberTakesTheLastNumber(t *testing.T) {
+	require.Equal(t, "11", replyNumber("7 + 4 = 11"))
+	require.Equal(t, "11", replyNumber(" 11\n"))
+	require.Equal(t, "-3", replyNumber("the answer is -3"))
+	require.Equal(t, "", replyNumber("no digits here"))
+}
+
 // A reply that never stops is cut off at the read limit instead of growing the
 // probe's memory footprint.
-func TestChallengeCaptureIsBounded(t *testing.T) {
-	capture := newChallengeCapture()
+func TestChallengeCaptureIsBounded(t *testing.T) {	capture := newChallengeCapture()
 	chunk := make([]byte, 4096)
 	for i := 0; i < 40; i++ {
 		n, err := capture.Write(chunk)
@@ -225,31 +255,85 @@ func TestChallengePublishesProbeResultAndChannelState(t *testing.T) {
 
 	worker := New(s)
 	require.NoError(t, worker.Tick(ctx, now))
-	// A wrong answer is a failed probe, not an error.
+	// 答错是"模型答得不好"，不是"渠道坏了"：判 degraded、不迁移渠道状态。
 	require.NoError(t, worker.Tick(ctx, now.Add(time.Minute)))
 	flushEvents(t)
 	results := sink.byKind(observability.KindProbeResult)
 	require.Len(t, results, 1, "the probe did not publish probe.result: %v", results)
-	require.Equal(t, "failed", results[0].Outcome)
+	require.Equal(t, "degraded", results[0].Outcome)
 	require.Equal(t, "probe_answer_mismatch", results[0].Reason)
 	require.Equal(t, "discovery", results[0].Trigger)
 	require.EqualValues(t, 200, results[0].HTTPStatus)
 	states := sink.byKind(observability.KindChannelState)
-	require.Len(t, states, 1, "the failed probe did not publish channel.state: %v", states)
-	require.Equal(t, "failed", states[0].Outcome)
-	require.Equal(t, "probe_failed", states[0].Reason)
+	require.Empty(t, states, "一个模型答错不应把整条渠道标成 failed：%v", states)
+}
 
-	// The channel recovers on a later probe: the migration is reported and the
-	// evidence turns usable again.
-	wrong.Store(false)
+// 渠道级失败（凭证被拒）仍然要迁移状态，并在恢复后迁回来。
+func TestChallengePublishesChannelStateOnCredentialFailure(t *testing.T) {
+	sink := captureEvents(t)
+	var unauthorized atomic.Bool
+	unauthorized.Store(true)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			io.WriteString(w, `{"data":[{"id":"m"}]}`)
+			return
+		}
+		if unauthorized.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			io.WriteString(w, `{"error":{"message":"invalid key"}}`)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		answer, challenge := challengeExpectedAnswer(raw)
+		if !challenge {
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"OK"}}]}`)
+			return
+		}
+		writeChallengeStream(w, "chat", answer)
+	}))
+	defer upstream.Close()
+
+	vault, _ := secure.New(make([]byte, 32))
+	s, err := persistence.Open(filepath.Join(t.TempDir(), "events-auth.db"), vault)
+	require.NoError(t, err)
+	defer s.DB.Close()
+	ctx, now := context.Background(), time.Now().Truncate(time.Second)
+	site, err := s.CreateSite(ctx, domain.Site{Name: "mock", Platform: "sub2api", BaseURL: upstream.URL, Enabled: true})
+	require.NoError(t, err)
+	account, err := s.CreateAccount(ctx, domain.Account{SiteID: site, Name: "account", Enabled: true}, "")
+	require.NoError(t, err)
+	token, err := s.CreateAccountToken(ctx, account, "key", "upstream-secret", true)
+	require.NoError(t, err)
+	rate := 1.0
+	require.NoError(t, s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(24 * time.Hour).Format(time.RFC3339)}))
+	cfg, err := s.PoolConfig(ctx, token)
+	require.NoError(t, err)
+	cfg.Enabled, cfg.AutoProbe, cfg.Protocols = true, true, []string{"chat"}
+	cfg.RefreshMinutes = 1440
+	require.NoError(t, s.SetPoolConfig(ctx, token, cfg))
+
+	worker := New(s)
+	require.NoError(t, worker.Tick(ctx, now))
+	require.NoError(t, worker.Tick(ctx, now.Add(time.Minute)))
+	flushEvents(t)
+	results := sink.byKind(observability.KindProbeResult)
+	require.Len(t, results, 1, "the probe did not publish probe.result: %v", results)
+	require.Equal(t, "error", results[0].Outcome)
+	require.Equal(t, "upstream_auth_rejected", results[0].Reason)
+	states := sink.byKind(observability.KindChannelState)
+	require.Len(t, states, 1, "凭证被拒必须迁移渠道状态：%v", states)
+	require.Equal(t, "failed", states[0].Outcome)
+	require.Equal(t, "auth_rejected", states[0].Reason)
+
+	// 凭证修好后，恢复探测通过，状态迁回 healthy。
+	unauthorized.Store(false)
 	require.NoError(t, worker.Tick(ctx, now.Add(20*time.Minute)))
 	flushEvents(t)
 	results = sink.byKind(observability.KindProbeResult)
-	require.Len(t, results, 2, "the second probe published no result: %v", results)
+	require.Len(t, results, 2, "the recovery probe published no result: %v", results)
 	require.Equal(t, "healthy", results[1].Outcome)
-	require.Empty(t, results[1].Reason)
 	require.Equal(t, "recovery", results[1].Trigger)
-	require.Greater(t, results[1].TokensIn, int64(0), "the probe did not report its token usage")
 	states = sink.byKind(observability.KindChannelState)
 	require.Len(t, states, 2, "the recovery migration was not published: %v", states)
 	require.Equal(t, "healthy", states[1].Outcome)

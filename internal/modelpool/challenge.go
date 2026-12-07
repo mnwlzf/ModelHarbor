@@ -32,10 +32,12 @@ import (
 // Why stream=true: one request proves both "can talk" and "can stream", so the
 // probe budget buys two capabilities at once.
 const (
-	// ChallengeMaxOutputTokens is the answer budget of one challenge. It is
-	// deliberately tiny: the reply is a number, and a larger budget only lets a
-	// broken upstream bill more before the answer is judged.
-	ChallengeMaxOutputTokens = 32
+	// ChallengeMaxOutputTokens is the answer budget of one challenge. 32 was too
+	// small once reasoning models became the default: they spend the budget on
+	// thinking and get cut off before printing the number, which then looked like
+	// a broken channel. 128 still caps a broken upstream's bill while leaving a
+	// reasoning model room to finish a one-digit answer.
+	ChallengeMaxOutputTokens = 128
 	// ChallengeTimeout bounds the whole visit (connect + stream). A stalled
 	// upstream must never hold a worker slot or the probe budget.
 	ChallengeTimeout = 45 * time.Second
@@ -205,11 +207,17 @@ var numberPattern = regexp.MustCompile(`-?\d+`)
 
 // replyNumber extracts the answer the upstream printed, or "" when the reply
 // carries no number at all.
+//
+// The last number wins: chatty models echo the question ("7 + 4 = 11") or print a
+// running total before the answer, and taking the first number read "7" as the
+// answer. The instruction still asks for the number only; this is the fallback
+// for models that ignore it.
 func replyNumber(text string) string {
-	if m := numberPattern.FindString(strings.TrimSpace(text)); m != "" {
-		return m
+	matches := numberPattern.FindAllString(strings.TrimSpace(text), -1)
+	if len(matches) == 0 {
+		return ""
 	}
-	return ""
+	return matches[len(matches)-1]
 }
 
 // evaluateChallenge turns one observable visit into the four-state verdict.
@@ -237,25 +245,28 @@ func evaluateChallenge(expected string, httpStatus int, ttfb time.Duration, body
 	if len(out.Answer) > 64 {
 		out.Answer = out.Answer[:64]
 	}
-	if reply.Finish == "length" && strings.TrimSpace(reply.Text) == "" {
-		// A truncated answer that never printed a number is a failed answer, not a
-		// slow one: the channel burned the whole output budget on thinking.
-		out.Verdict = VerdictFailed
-		out.ErrorCode = "probe_answer_empty"
-		return out
-	}
 	got := replyNumber(reply.Text)
+	// 答错和"答不出"是两件事：
+	//   - 2xx 且完全没有正文 → 渠道确实没在服务，判 failed；
+	//   - 2xx 有正文但数字不对（含被输出上限截断）→ 模型答得不好，判 degraded。
+	// 真实数据里 gpt-6-sol 只输出 1 个 token 就给了个错数字，按 failed 处理会把
+	// 整条渠道摘出轮转，代价远大于收益。答错仍然写进 probe.result 供复查。
+	truncatedAnswer := reply.Finish == "length" && got != expected
+	blank := strings.TrimSpace(reply.Text) == ""
 	switch {
-	case strings.TrimSpace(reply.Text) == "":
+	case got == expected && ttfb >= ChallengeSlowTTFB:
+		out.Verdict = VerdictDegraded
+	case got == expected:
+		out.Verdict = VerdictHealthy
+	case truncatedAnswer:
+		out.Verdict = VerdictDegraded
+		out.ErrorCode = "probe_answer_truncated"
+	case blank:
 		out.Verdict = VerdictFailed
 		out.ErrorCode = "probe_answer_empty"
-	case got != expected:
-		out.Verdict = VerdictFailed
-		out.ErrorCode = "probe_answer_mismatch"
-	case ttfb >= ChallengeSlowTTFB:
-		out.Verdict = VerdictDegraded
 	default:
-		out.Verdict = VerdictHealthy
+		out.Verdict = VerdictDegraded
+		out.ErrorCode = "probe_answer_mismatch"
 	}
 	return out
 }
@@ -436,10 +447,17 @@ func (w *Worker) emitChannelState(ctx context.Context, job persistence.PoolWork,
 		return
 	}
 	state := channelState(out.Verdict)
+	// 内容级降级（答错 / 被输出上限截断）同样只属于这个模型：渠道本身没有变慢，
+	// 把整条渠道标成 degraded 会让同一 Key 下的其它模型一起降权。
+	if state == "degraded" && out.ErrorCode != "" {
+		return
+	}
 	if state == "" {
-		// A hard rejection (401/402/403/…) is an error verdict that still proves
-		// the channel unusable: report the migration it caused.
-		if after != "failed" {
+		// A content-level failure (wrong or empty answer on a 2xx) says this
+		// model's reply was unusable, not that the channel is down: one bad model
+		// must not take every sibling model of the same key out of rotation. Only
+		// a transport or credential rejection proves the channel unusable.
+		if !channelFailureIsFatal(out) {
 			return
 		}
 		state = "failed"
@@ -458,16 +476,36 @@ func (w *Worker) emitChannelState(ctx context.Context, job persistence.PoolWork,
 }
 
 // channelState maps a verdict onto the four-state channel model.
+//
+// `failed` is deliberately absent: a content-level verdict (2xx with a wrong or
+// empty answer) is model-scoped evidence -- it is written to the model's probe
+// row and the probe.result event, never to the channel state. Channel-level
+// failure is decided by channelFailureIsFatal below.
 func channelState(v ChallengeVerdict) string {
 	switch v {
 	case VerdictHealthy:
 		return "healthy"
 	case VerdictDegraded:
 		return "degraded"
-	case VerdictFailed:
-		return "failed"
 	}
 	return ""
+}
+
+// channelFailureIsFatal reports a verdict the channel itself cannot survive: the
+// credential was rejected, the upstream answered 5xx, or the visit never
+// produced a judgeable response (deadline, transport reset).
+func channelFailureIsFatal(out ChallengeResult) bool {
+	if out.Verdict != VerdictError {
+		return false
+	}
+	if hardRejection(out.HTTPStatus) || out.HTTPStatus >= 500 {
+		return true
+	}
+	switch out.ErrorCode {
+	case "request_deadline_exceeded", "upstream_transport_error", "upstream_transport_unknown":
+		return true
+	}
+	return false
 }
 
 // channelStateReason explains a migration with the contract's reason enum.
