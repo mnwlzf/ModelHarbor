@@ -29,6 +29,9 @@ Object.assign(reasonLabels,{continuation_state_unavailable:'会话状态不存�
 // Gateway-side codes that reach the client unchanged. Without these the log and
 // routing pages showed the raw English identifier.
 Object.assign(reasonLabels,{budget_exceeded:'额度已用尽，请充值或调整额度',key_budget_exhausted:'Key 额度已用尽',key_limit_or_budget_exceeded:'Key 额度或限额已用尽',request_deadline_exceeded:'网关等待上游超时',candidate_stale:'候选在发送前已失效，已改用其它候选',candidate_retry_exhausted:'候选重试次数已用尽',attempt_log_unavailable:'请求记录写入失败',request_log_finalize_failed:'请求记录收尾失败',cost_overflow:'费用估算溢出',upstream_key_gone:'该 Key 在上游已不存在',upstream_forbidden:'上游拒绝此操作（权限不足）',billing_manual_locked:'此 Key 的计费由人工设定，自动核验不会覆盖'});
+// 输入媒体相关的新码：请求形状超限、跨协议转不了、能力被拒三者语义不同，
+// 界面必须分别说清楚，不能都归成"渠道不可用"。
+Object.assign(reasonLabels,{media_too_large:'单次请求图片过多或过大（上限 8 张 / 16 MiB）',media_conversion_unsupported:'该协议组合暂不支持图片转换',image_capability_unsupported:'该模型的当前渠道不支持图片输入',capability_unsupported:'当前没有支持该能力的渠道',capability_temporarily_failed:'该能力刚被上游拒绝，已暂时熔断'});
 export const reasonText=(v:string)=>reasonLabels[v]||v||'—';
 
 // Manual "sync now" returns short machine labels per account. They used to be

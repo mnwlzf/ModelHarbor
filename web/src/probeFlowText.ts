@@ -88,6 +88,12 @@ export const probeErrorText: Record<string, string> = {
   // billing_required 字面量），并把提示词级安全拦截记为 content_blocked。
   upstream_billing_unavailable: '上游账号余额不足，暂时无法完成请求',
   content_blocked: '内容被上游安全策略拦截',
+  // 输入媒体放行后的三个新码：请求形状超限、跨协议转不了、模型能力被拒。
+  media_too_large: '单次请求图片过多或过大（上限 8 张 / 16 MiB）',
+  media_conversion_unsupported: '该协议组合暂不支持图片转换',
+  image_capability_unsupported: '该模型的当前渠道不支持图片输入',
+  capability_unsupported: '当前没有支持该能力的渠道',
+  capability_temporarily_failed: '该能力刚被上游拒绝，已暂时熔断',
 };
 
 // 调度决策不是契约 §6 的枚举，但同样会出现在时间线上，必须给中文。

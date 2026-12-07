@@ -57,6 +57,16 @@ func clientFacingError(code string) (string, string) {
 		// 该能力刚刚被上游拒绝、正处于冷却窗口内：渠道本身是好的，换请求形态
 		// 或稍后重试即可，不要把它说成"没有渠道支持"。
 		return "capability_temporarily_failed", "该能力刚刚被上游拒绝，网关已暂时熔断，请稍后重试或减少请求能力"
+	case "image_capability_unsupported":
+		// 所有候选渠道都因为图片输入被拒（或仍在 1 小时软熔断窗口内）。这是模型
+		// 能力问题，不是网关故障：换模型或稍后重试才有意义。
+		return "capability_unsupported", "该模型的当前渠道不支持图片输入，请稍后重试或更换模型"
+	case "media_too_large":
+		// 请求形状问题：图片太多或太大。客户端需要压缩或分批发送。
+		return "media_too_large", "单次请求的图片过多或过大（上限 8 张、base64 合计 16 MiB），请压缩或分批发送"
+	case "media_conversion_unsupported":
+		// 我们转不了，不是模型不支持：必须与能力失败区分开。
+		return "media_conversion_unsupported", "该协议组合暂不支持图片转换"
 	}
 	return code, code
 }
@@ -305,6 +315,16 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// Local reservation estimate only; the upstream payload stays untouched.
 		output = defaultOutputEstimate
+	}
+	// Inline images are forwarded as a model capability (see
+	// requestFeaturesAllowed), but how much of them one request carries is the
+	// caller's responsibility: a body inside the 32 MiB wire cap can still make an
+	// upstream decode dozens of full-resolution images. Bounding the count and the
+	// base64 volume keeps that answer a client-visible 400, and keeps an oversized
+	// image from ever being attributed to the model in the capability evidence.
+	if images, size := inlineImageUsage(protocol, gjson.ParseBytes(raw)); images > maxRequestImages || size > maxImageBase64Bytes {
+		reject(400, "media_too_large")
+		return
 	}
 	if !requestFeaturesAllowed(raw, policy) {
 		reject(400, "non_token_feature_not_supported")
@@ -1136,10 +1156,14 @@ func downstreamStatus(code string, upstream int) int {
 		"max_tokens_required", "invalid_conversation", "invalid_store",
 		"stateful_feature_not_supported", "non_token_feature_not_supported",
 		"protocol_conversion_unsupported", "continuation_state_unavailable",
+		// An image the caller cannot convert is the caller's answer, exactly like
+		// the generic conversion failure above; a request whose images exceed the
+		// count/size budget is one too.
+		"media_conversion_unsupported", "media_too_large",
 		"continuation_not_enabled", "continuation_context_limit", "request_capability_unverified",
 		// A capability every candidate refused is a client-visible 400: the caller
 		// has to change the request (drop tools/images, or use another model).
-		"capability_unsupported",
+		"capability_unsupported", "image_capability_unsupported",
 		// A capability that failed minutes ago is a temporary client-visible 400
 		// as well: waiting or shrinking the request fixes it.
 		"capability_temporarily_failed",
