@@ -428,11 +428,11 @@ func TestFirstLaneCountsEveryPaidVisitKind(t *testing.T) {
 	require.False(t, ok, "the first lane spent a daily budget the maintenance lane already used")
 }
 
-// The daily valve, not the raw cap: the maintenance lane lifts it to three probes
-// per enabled model, and the one-time check must not be the only lane held to the
-// raw number. The visit kind here is one both lanes always counted, so this case
-// isolates the limit from the kind coverage above.
-func TestFirstLaneUsesProbeSafetyLimit(t *testing.T) {
+// The daily cap is one hard ceiling shared by both lanes: a key that already
+// spent its day in the maintenance lane must not get a second budget from the
+// one-time check. The cap is deliberately not lifted by the catalog size — that
+// growth is what let a large catalog spend three times the configured budget.
+func TestFirstLaneSharesHardDailyCap(t *testing.T) {
 	s, _, _, token, _ := modelStore(t)
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
@@ -441,7 +441,7 @@ func TestFirstLaneUsesProbeSafetyLimit(t *testing.T) {
 		names[i] = fmt.Sprintf("m%d", i)
 	}
 	cfg := poolSetup(t, s, token, "chat")
-	cfg.ProbeDailyLimit = domain.MinProbeDailySafetyLimit // 17 models: valve == 51
+	cfg.ProbeDailyLimit = domain.MinProbeDailySafetyLimit
 	require.NoError(t, s.SetPoolConfig(ctx, token, cfg))
 	firstBilling(t, s, token, now)
 	firstQueueSetup(t, s, token, now)
@@ -452,7 +452,7 @@ func TestFirstLaneUsesProbeSafetyLimit(t *testing.T) {
 
 	_, ok, err := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now.Add(time.Second))
 	require.NoError(t, err)
-	require.True(t, ok, "the first lane was held to the raw cap instead of the safety valve")
+	require.False(t, ok, "the first lane overspent the key's hard daily cap")
 }
 
 // The origin's hourly budget counts the retained read table too; a lane that only
@@ -625,5 +625,5 @@ func TestRotatedCredentialStartsNewProbeCooldown(t *testing.T) {
 	var next int64
 	require.NoError(t, s.DB.QueryRowContext(ctx, `SELECT fail_count,next_at FROM model_pool_probes WHERE token_id=? AND model='m' AND protocol='chat'`, token).Scan(&fails, &next))
 	require.EqualValues(t, 1, fails, "the new credential inherited the old key's failure count")
-	require.EqualValues(t, now.Add(probeRetryBase).Unix(), next, "the new credential inherited the parked retry cadence")
+	require.EqualValues(t, now.Add(channelRetryBase).Unix(), next, "the new credential inherited the parked retry cadence")
 }

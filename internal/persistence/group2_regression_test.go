@@ -111,7 +111,10 @@ func TestRecoveryVisitIsFullyReservedWhenDailyBudgetExhausted(t *testing.T) {
 	rate := 1.0
 	err = s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", EffectiveRate: &rate, ValidUntil: now.Add(time.Hour).Format(time.RFC3339)})
 	require.NoError(t, err)
-	cfg.ProbeDailyLimit = 1
+	// One paid probe is already recorded, and one is still allowed: this case is
+	// about the shape of the recovery visit, not about the daily ceiling (that is
+	// covered by TestProbeBudgetStopsActiveProbing).
+	cfg.ProbeDailyLimit = 2
 	err = s.SetPoolConfig(ctx, token, cfg)
 	require.NoError(t, err)
 	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=? WHERE token_id=?`, now.Add(30*time.Minute).Unix(), token)

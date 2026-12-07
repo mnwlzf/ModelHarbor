@@ -13,13 +13,13 @@ import (
 
 const poolTestOrigin = "http://example.com"
 
-// overdueProbe moves one model/protocol pair into the state the old scheduler
-// could never recover from: an existing pass inside the last sixth of its
-// validity, with its planned and retry slots already in the past.
+// overdueProbe moves one model/protocol pair into the state the scheduled band
+// exists for: a channel that carries no traffic whose evidence is older than the
+// cold-warm age and whose planned slot has already passed.
 func overdueProbe(t *testing.T, s *Store, token int64, model string, now time.Time) {
 	t.Helper()
-	_, err := s.DB.Exec(`UPDATE model_pool_probes SET valid_until=?,next_at=?,due_at=? WHERE token_id=? AND model=? AND protocol='chat'`,
-		now.Add(time.Hour).Unix(), now.Add(-time.Hour).Unix(), now.Add(-time.Hour).Unix(), token, model)
+	_, err := s.DB.Exec(`UPDATE model_pool_probes SET tested_at=?,valid_until=?,next_at=?,due_at=? WHERE token_id=? AND model=? AND protocol='chat'`,
+		now.Add(-coldWarmAge-time.Hour).Unix(), now.Add(time.Hour).Unix(), now.Add(-time.Hour).Unix(), now.Add(-time.Hour).Unix(), token, model)
 	require.NoError(t, err)
 }
 
@@ -80,14 +80,11 @@ func TestDiscoveryQuotaDoesNotStopRevalidation(t *testing.T) {
 		t.Fatalf("work reserved while discovery was out of budget: %+v %v", job, err)
 	}
 
-	// Round two starts on the next UTC day (so the discovery quota is renewed)
-	// and after every planned re-check. The twelve existing proofs must be
-	// refreshed without waiting for the four remaining discoveries.
-	nextDay := now.UTC().Truncate(24 * time.Hour).Add(24 * time.Hour)
-	at = now.Add(17 * time.Hour)
-	if at.Before(nextDay.Add(time.Hour)) {
-		at = nextDay.Add(time.Hour)
-	}
+	// Round two starts more than a day later: the discovery quota is renewed, and
+	// every proof written in round one is older than the cold-warm age. The
+	// twelve idle channels must be pre-warmed without waiting for the four
+	// remaining discoveries.
+	at = now.Add(coldWarmAge + 6*time.Hour)
 	_, err := s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=? WHERE token_id=?`, at.Add(48*time.Hour).Unix(), token)
 	require.NoError(t, err)
 	revalidated, laterDiscoveries := 0, 0
