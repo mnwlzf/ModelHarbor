@@ -220,6 +220,12 @@ func (e *Engine) observeBusiness(ctx context.Context, v persistence.BusinessObse
 	// refuted by real traffic only, because the prober stays text-only. A request
 	// that completed proves them; an explicit body rejection (400/415/422) is
 	// attributable to what the request asked for, unlike a timeout or a 5xx.
+	//
+	// 这里是"能力软熔断"的执行点：SaveRequestCapabilityObservation 按
+	// persistence.SoftCapabilityWindow 落库，protocol_plan.go 的
+	// request_capability_failed 据此把这条链路的这个能力维度踢出轮转。渠道本身
+	// 不冷却——能力失败不是渠道故障。W4 的 capability.block 事件（1 小时窗口、
+	// 2 次佐证）由 handler 在归因处写，和这里共用同一套归因判据 isBodyRejection。
 	if soft := softRequestFeatures(v.Requested); len(soft) > 0 {
 		status, code := "", ""
 		refutesPassed := false

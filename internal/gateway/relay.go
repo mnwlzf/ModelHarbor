@@ -42,6 +42,11 @@ type RelayResult struct {
 	// a streaming block is discovered after the 200 + SSE headers went out, so
 	// "not committed" can no longer stand in for "nothing was generated".
 	NoCost bool
+	// Rejection is the capability the upstream's own error body named when it
+	// refused the request body (400/415/422). It is a hint, never a verdict: the
+	// caller still has to check that the request actually asked for it, and the
+	// upstream text itself is never forwarded or stored.
+	Rejection string
 }
 
 // idleBody aborts a stalled read at the request deadline instead of a fixed 60s
@@ -185,6 +190,10 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 	phase = "headers"
 	diagnostics.Log(ctx, slog.LevelInfo, "gateway.upstream_headers", "upstream_http_status", response.StatusCode, "headers_ms", ttft, "stream", stream, "is_sse", strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream"), "upstream_request_ref", diagnostics.Ref(result.UpstreamID), "billing_ref", diagnostics.Ref(domain.Sub2APIBillingRequestID(result.UpstreamClientID)))
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		// The body is read only to attribute a body rejection to a capability;
+		// it is never forwarded, stored or logged. The remainder is still drained
+		// so the connection can be reused.
+		rejection, _ := io.ReadAll(io.LimitReader(response.Body, 8*1024))
 		_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 64*1024))
 		result.Status = "upstream_error"
 		result.Code = "upstream_http_error"
@@ -210,6 +219,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		case 400, 404, 422:
 			result.Code = "upstream_request_rejected"
 		}
+		result.Rejection = classifyRejection(rejection, response.StatusCode)
 		if seconds, e := strconv.Atoi(response.Header.Get("Retry-After")); e == nil && seconds >= 0 {
 			if seconds > 3600 {
 				seconds = 3600
