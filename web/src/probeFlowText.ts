@@ -149,16 +149,231 @@ export const probeBlockedLabel = (blockedBy?: string | null, blockedByText?: str
   return hasOwn(probeReasonText, blockedBy) ? probeReasonText[blockedBy] : '阻塞原因待确认';
 };
 
-export type ProbeFlowTab = 'overview' | 'matrix' | 'timeline';
+// —— 观测契约（docs/probe-observability.md §2.2 / §4 / §5）——
+// 后端事件里的 kind / outcome / reason / trigger / state 都是内部标识，界面一律
+// 走这里的中文；任何字典没收录的新码都要落到中文兜底，不能把英文标识符渲染出去。
+
+export type ObservabilityWindow = '1h' | '24h' | '7d';
+
+export const observabilityWindowText: Record<string, string> = {
+  '1h': '近 1 小时',
+  '24h': '近 24 小时',
+  '7d': '近 7 天',
+};
+
+export const observabilityKindText: Record<string, string> = {
+  'probe.result': '探针结果',
+  'channel.state': '渠道状态迁移',
+  'gate.decision': '选路决策',
+  'degrade.retry': '降级重试',
+  'capability.block': '能力软熔断',
+  'budget.reject': '预算拦截',
+  'budget.pause': '预算暂停',
+  'budget.resume': '预算恢复',
+};
+
+// 渠道健康状态。paused 不是渠道状态，而是预算耗尽时页面的提示态。
+export const observabilityStateText: Record<string, string> = {
+  healthy: '健康',
+  degraded: '降级',
+  failed: '故障',
+  unknown: '未知',
+  paused: '已暂停',
+};
+
+// 同一个 outcome 码在不同 kind 下含义不同（failed 在探针里是「答错」，在渠道里是
+// 「故障」），所以按 kind 给字典，再回落到通用字典。
+const observabilityOutcomeByKind: Record<string, Record<string, string>> = {
+  'probe.result': { healthy: '通过', degraded: '通过但偏慢', failed: '未通过', error: '请求异常' },
+  'channel.state': { unknown: '未知', healthy: '健康', degraded: '降级', failed: '故障' },
+  'gate.decision': { chosen: '已选中', degraded_fallback: '全挂兜底放行', no_candidate: '无候选' },
+  'degrade.retry': { success: '重试成功', failed: '重试失败' },
+  'capability.block': { blocked: '能力已熔断' },
+  'budget.reject': { rejected: '已拦截' },
+  'budget.pause': { paused: '已暂停' },
+  'budget.resume': { resumed: '已恢复' },
+};
+export const observabilityOutcomeText: Record<string, string> = {
+  ...observabilityStateText,
+  error: '请求异常',
+  chosen: '已选中',
+  degraded_fallback: '全挂兜底放行',
+  no_candidate: '无候选',
+  success: '重试成功',
+  blocked: '能力已熔断',
+  rejected: '已拦截',
+  resumed: '已恢复',
+};
+
+// 候选排除原因（契约 §2.2 的稳定枚举）。
+export const observabilityCandidateReasonText: Record<string, string> = {
+  eligible: '正常可选',
+  unknown_allowed: '无证据但放行',
+  degraded: '可用但降权',
+  cooldown_active: '冷却中',
+  evidence_failed: '能力证据失败且未过期',
+  no_model: '上游目录没有该模型',
+  key_not_allowed: '该 Key 无此模型权限',
+  budget_paused: '预算耗尽，探测暂停（不影响准入）',
+  route_disabled: '路由/通道已停用',
+  all_cooling_fallback: '全挂兜底放行',
+};
+
+// 渠道状态迁移原因（channel.state）。
+export const observabilityChannelReasonText: Record<string, string> = {
+  probe_failed: '探针失败',
+  auth_rejected: '凭证被拒',
+  rate_limited: '上游限流',
+  server_error: '上游 5xx',
+  timeout: '超时',
+  recovered_probe: '探针确认恢复',
+  recovered_traffic: '真实请求恢复',
+  manual: '人工操作',
+};
+
+// 预算事件原因。
+export const observabilityBudgetReasonText: Record<string, string> = {
+  daily: '日预算用尽',
+  hourly: '小时上限',
+  per_minute: '每分钟上限',
+  daily_exhausted: '日预算耗尽',
+  manual_reset: '人工重置',
+  day_rollover: '跨日自动恢复',
+};
+
+export const observabilityTriggerText: Record<string, string> = {
+  first_use: '首次使用',
+  cold_warm: '冷渠道预热',
+  recovery: '故障恢复',
+  discovery: '新模型发现',
+  revalidation: '定期复审',
+  manual: '人工触发',
+};
+
+export const observabilityCapabilityText: Record<string, string> = {
+  basic: '基础对话',
+  streaming: '流式',
+  tools: '工具调用',
+  reasoning: '思考',
+  web_search: '联网搜索',
+  image: '图片输入',
+};
+
+// 决策链里的实际尝试状态（契约 §4.6 attempts[].status），与选路结果不是一套枚举。
+export const observabilityAttemptStatusText: Record<string, string> = {
+  running: '进行中',
+  succeeded: '成功',
+  upstream_error: '上游错误',
+  outcome_unknown: '结果未知',
+  stream_interrupted: '流中断',
+  cancelled: '已取消',
+  rejected: '已拒绝',
+  interrupted: '进程中断',
+};
+
+// 单表覆盖观测契约的全部 key，供测试逐项核对与兜底查询。
+export const observabilityText: Record<string, string> = {
+  ...observabilityWindowText,
+  ...observabilityKindText,
+  ...observabilityStateText,
+  ...observabilityOutcomeText,
+  ...observabilityCandidateReasonText,
+  ...observabilityChannelReasonText,
+  ...observabilityBudgetReasonText,
+  ...observabilityTriggerText,
+  ...observabilityCapabilityText,
+  ...observabilityAttemptStatusText,
+};
+
+const hasOwnText = (map: Record<string, string>, value?: string | null) => !!value && Object.prototype.hasOwnProperty.call(map, value);
+
+const fallbackLabel = (map: Record<string, string>, value: string, unknown: string) => (hasOwnText(map, value) ? map[value] : unknown);
+
+export const observabilityKindLabel = (value?: string | null) => (value ? fallbackLabel(observabilityKindText, value, '其他事件') : '—');
+export const observabilityWindowLabel = (value?: string | null) => (value ? fallbackLabel(observabilityWindowText, value, '自定义窗口') : '—');
+export const observabilityStateLabel = (value?: string | null) => (value ? fallbackLabel(observabilityStateText, value, '状态待确认') : '—');
+export const observabilityTriggerLabel = (value?: string | null) => (value ? fallbackLabel(observabilityTriggerText, value, '触发待确认') : '—');
+export const observabilityCapabilityLabel = (value?: string | null) => (value ? fallbackLabel(observabilityCapabilityText, value, '其他能力') : '—');
+export const observabilityAttemptStatusLabel = (value?: string | null) => (value ? fallbackLabel(observabilityAttemptStatusText, value, '状态待确认') : '—');
+
+export const observabilityOutcomeLabel = (kind?: string | null, outcome?: string | null) => {
+  if (!outcome) return '—';
+  const byKind = kind ? observabilityOutcomeByKind[kind] : undefined;
+  if (byKind && hasOwnText(byKind, outcome)) return byKind[outcome];
+  return fallbackLabel(observabilityOutcomeText, outcome, '结果待确认');
+};
+
+// 事件流的结果下拉：选定 kind 后只列该 kind 的取值，避免选到永远不会出现的组合。
+export const observabilityOutcomeOptions = (kind?: string | null) =>
+  Object.entries(kind && observabilityOutcomeByKind[kind] ? observabilityOutcomeByKind[kind] : observabilityOutcomeText).map(([value, label]) => ({ value, label }));
+
+// 候选原因优先用契约枚举；其余 kind 的 reason 是上游错误码，交给调用方传入的
+// 网关码表二次翻译，最后仍然回落到中文。
+export const observabilityReasonLabel = (kind?: string | null, reason?: string | null, translate?: (value: string) => string) => {
+  if (!reason) return '—';
+  if (kind === 'gate.decision' || kind === 'trace') return fallbackLabel(observabilityCandidateReasonText, reason, '原因待确认');
+  if (kind === 'channel.state') return fallbackLabel(observabilityChannelReasonText, reason, '原因待确认');
+  if (kind && kind.startsWith('budget.')) return fallbackLabel(observabilityBudgetReasonText, reason, '原因待确认');
+  if (hasChinese(reason)) return reason;
+  const external = translate?.(reason)?.trim();
+  if (external && external !== reason) return external;
+  return '原因待确认';
+};
+
+// 状态色（契约 §5）：healthy 绿 / degraded 橙 / failed 红 / unknown 灰 / paused 紫。
+const stateColors: Record<string, string> = { healthy: 'green', degraded: 'orange', failed: 'red', unknown: 'default', paused: 'purple' };
+const outcomeColors: Record<string, string> = { chosen: 'green', degraded_fallback: 'orange', no_candidate: 'red', success: 'green', blocked: 'orange', rejected: 'red', resumed: 'green', error: 'red' };
+export const observabilityStateColor = (state?: string | null) => (state && stateColors[state]) || 'default';
+export const observabilityOutcomeColor = (kind?: string | null, outcome?: string | null) => {
+  if (!outcome) return 'default';
+  if (stateColors[outcome]) return stateColors[outcome];
+  if (outcomeColors[outcome]) return outcomeColors[outcome];
+  return kind === 'degrade.retry' && outcome === 'failed' ? 'red' : 'default';
+};
+
+export const observabilityPercent = (value?: number | null, digits = 1) =>
+  value == null || Number.isNaN(value) ? '—' : `${(value * 100).toFixed(digits)}%`;
+
+// 事件流接口的查询串；空条件不写入，游标由页面状态维护。
+export const observabilityEventsQuery = (input: { kind?: string; tokenId?: number; requestId?: string; outcome?: string; from?: string; to?: string; cursor?: string; limit?: number }) => {
+  const params = new URLSearchParams();
+  if (input.kind) params.set('kind', input.kind);
+  if (input.tokenId) params.set('tokenId', String(input.tokenId));
+  if (input.requestId) params.set('requestId', input.requestId);
+  if (input.outcome) params.set('outcome', input.outcome);
+  if (input.from) params.set('from', input.from);
+  if (input.to) params.set('to', input.to);
+  if (input.cursor) params.set('cursor', input.cursor);
+  if (input.limit) params.set('limit', String(input.limit));
+  return params.toString();
+};
+
+const observabilityWindow = (value?: string | null): ObservabilityWindow =>
+  value === '1h' || value === '7d' ? value : '24h';
+
+const positiveHours = (value?: string | null) => {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 && parsed <= 720 ? parsed : 24;
+};
+
+export type ProbeFlowTab = 'overview' | 'matrix' | 'timeline' | 'obs-overview' | 'obs-events' | 'obs-channels' | 'obs-budget';
+
+// 观测页签（docs/probe-observability.md §5）。原「总览」是探测池的总览，
+// 观测的汇总页因此叫「观测总览」，避免两个「总览」并排。
+export const observabilityTabs: ProbeFlowTab[] = ['obs-overview', 'obs-events', 'obs-channels', 'obs-budget'];
 
 export const probeFlowTabs: { key: ProbeFlowTab; label: string }[] = [
   { key: 'overview', label: '总览' },
   { key: 'matrix', label: '模型 × 账号矩阵' },
   { key: 'timeline', label: '时间线' },
+  { key: 'obs-overview', label: '观测总览' },
+  { key: 'obs-events', label: '事件流' },
+  { key: 'obs-channels', label: '渠道健康' },
+  { key: 'obs-budget', label: '预算' },
 ];
 
 export const probeFlowTab = (value?: string | null): ProbeFlowTab =>
-  value === 'matrix' || value === 'timeline' ? value : 'overview';
+  probeFlowTabs.some(tab => tab.key === value) ? (value as ProbeFlowTab) : 'overview';
 
 export type ProbeFlowQuery = {
   tab: ProbeFlowTab;
@@ -171,6 +386,13 @@ export type ProbeFlowQuery = {
   from: string;
   to: string;
   limit?: number;
+  // 观测页签的筛选（docs/probe-observability.md §4）。
+  window: ObservabilityWindow;
+  kind: string;
+  outcome: string;
+  requestId: string;
+  trace: string;
+  hours: number;
 };
 
 const hasOwn = (map: Record<string, string>, value?: string | null) => !!value && Object.prototype.hasOwnProperty.call(map, value);
@@ -202,6 +424,12 @@ export const parseProbeFlowQuery = (search: string | URLSearchParams): ProbeFlow
     from: dateOrEmpty(params.get('from')),
     to: dateOrEmpty(params.get('to')),
     limit: positiveInt(params.get('limit')),
+    window: observabilityWindow(params.get('window')),
+    kind: hasOwn(observabilityKindText, params.get('kind')) ? (params.get('kind') as string) : '',
+    outcome: hasOwn(observabilityOutcomeText, params.get('outcome')) ? (params.get('outcome') as string) : '',
+    requestId: (params.get('requestId') || '').trim().slice(0, 200),
+    trace: (params.get('trace') || '').trim().slice(0, 200),
+    hours: positiveHours(params.get('hours')),
   };
 };
 

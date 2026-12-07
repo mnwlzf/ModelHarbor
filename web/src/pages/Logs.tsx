@@ -1,5 +1,5 @@
 import {useEffect,useState} from 'react';
-import {useSearchParams} from 'react-router-dom';
+import {Link,useSearchParams} from 'react-router-dom';
 import {Alert,Button,Card,Descriptions,Drawer,Empty,Input,Select,Skeleton,Space,Switch,Table,type TableColumnsType,Tabs,Tag,Timeline,Tooltip,Typography} from 'antd';
 import {ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
@@ -227,7 +227,7 @@ export default function Logs(){
       {key:'billing',label:'账单补全',children:<BillingPanel/>},
       {key:'collection',label:'历史采集内核',children:<Collection/>},
     ]}/>
-    <Drawer title="请求链路与账号切换" size="min(1200px, 100vw)" open={!!selected} onClose={()=>setSelected(undefined)} destroyOnHidden>
+    <Drawer title="请求链路与账号切换" size="min(1200px, 100vw)" open={!!selected} onClose={()=>setSelected(undefined)} destroyOnHidden extra={detail.data?<Link to={'/probe-flow?tab=obs-events&trace='+encodeURIComponent(detail.data.request.id)}><Button size="small">查看决策链</Button></Link>:undefined}>
       {detail.error&&<Alert type="error" showIcon title="读取请求链路失败" description={detail.error.message} action={<Button size="small" onClick={()=>detail.refetch()}>重试</Button>} style={{marginBottom:16}}/>}
       {detail.isPending?<Skeleton active paragraph={{rows:10}}/>:detail.data&&<RequestDetailView detail={detail.data}/>}
     </Drawer>

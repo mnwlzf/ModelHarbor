@@ -1,3 +1,4 @@
+import {observabilityMock} from './observabilityMock.ts';
 
 export type KeyPolicy = {id:number;name:string;prefix:string;enabled:boolean;revoked:boolean;expiresAt:string;siteIds:number[];accountIds:number[];tokenIds:number[];minRate:number|null;maxRate:number|null;strategy:string;maxRpm:number;maxInflight:number;budgetMicro:number|null;maxRequestMicro:number|null;createdAt:string};
 // 列表行在策略之外附带：密钥是否还能再次查看、已发起请求数、已占用额度（预占 + 已结算）。
@@ -48,6 +49,7 @@ export type Decision = {routeId:number;model:string;strategy:string;candidates:C
 export type SyncJob = {id:string;scope:string;status:string;pages:number;read:number;inserted:number;errorCode:string};
 export type Status = {name:string;version:string;database:string;capabilities:{platform:string;models:boolean;logCollection:boolean;reserved?:boolean}[]};
 
+
 export const session = {get:()=>sessionStorage.getItem('modelharbor.admin')||'',set:(v:string)=>sessionStorage.setItem('modelharbor.admin',v),clear:()=>sessionStorage.removeItem('modelharbor.admin')};
 export async function api<T>(path:string,init:RequestInit={}):Promise<T> {
   const res=await fetch(`/api/v1/admin${path}`,{...init,headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.get()}`,...init.headers}});
@@ -96,3 +98,33 @@ export type PoolOverview={sources:PoolSourceSummary[];models:PoolModelSummary[];
 Object.assign(reasonLabels,{upstream_status_unverified:'上游状态待核实',upstream_status_expired:'上游状态快照已过期，请同步账号',upstream_account_unavailable:'上游账号不可用',upstream_balance_exhausted:'上游余额不足',upstream_key_identity_unverified:'上游 Key 身份待核验',upstream_key_unavailable:'上游 Key 已停用',upstream_key_expired:'上游 Key 已到期',upstream_quota_exhausted:'上游 Key 配额已耗尽',upstream_group_unavailable:'上游分组不可用',upstream_key_missing:'上游 Key 已不存在',upstream_cooldown:'上游正在冷却',upstream_recovery_pending:'冷却已结束，等待受限恢复探测',management_identity_changed:'管理身份已变化，旧补账已隔离',account_deleted:'账号已删除，保留历史账目'});
 // 矩阵/模型卡新增的运行时阻塞与探测错误码；缺了这些，页面只能回落到「异常，展开查看详情」。
 Object.assign(reasonLabels,{billing_required:'计费证据失效，请核验计费',upstream_request_rejected:'上游拒绝该模型请求',upstream_error_envelope:'上游返回错误报文',upstream_invalid_envelope:'上游响应结构无法解析',upstream_body_incomplete:'上游响应体不完整',upstream_invalid_json:'上游响应不是合法 JSON',upstream_invalid_tool_arguments:'上游工具调用参数无法解析',upstream_response_failed:'上游响应失败',upstream_not_sse:'上游未按 SSE 流式返回',upstream_stream_line_too_large:'上游流式单行超出长度上限',probe_response_context_expired:'探测上下文已过期，将重试',endpoint_changed:'端点已变更，需重新探测',upstream_billing_unavailable:'上游账号余额不足，暂时无法完成请求',content_blocked:'内容被上游安全策略拦截'});
+
+// —— 观测契约（docs/probe-observability.md §4，字段冻结）——
+// 后端读接口尚未合并时，页面用 ?mock=1 走 observabilityMock 的夹具；生产路径
+// 永远请求真实接口，不把假数据混进判断。
+export type ObservabilityWindow='1h'|'24h'|'7d';
+export type ObservabilitySummary={window:string;probes:{total:number;healthy:number;failed:number;byTrigger:Record<string,number>;tokens:number;avgDurationMs:number;droppedEvents:number};gate:{requests:number;noCandidate:number;degradedFallback:number;rejectedReasons:Record<string,number>};channels:{total:number;healthy:number;degraded:number;failed:number;unknown:number};budget:{used:number;limit:number;rejected:number;paused:boolean};degrade:{retries:number;success:number;blockedCapabilities:number}};
+export type ObservabilityEvent={id:number;at:string;kind:string;tokenId:number;protocol:string;model:string;requestId?:string;outcome:string;reason?:string;trigger?:string;httpStatus?:number;durationMs?:number;tokensIn?:number;tokensOut?:number;fields:Record<string,unknown>};
+export type ObservabilityEventsPage={items:ObservabilityEvent[];nextCursor:string};
+export type ObservabilityCandidate={channelId:number;tokenId:number;eligible:boolean;reason:string;state:string;cooldownUntil?:string};
+export type ObservabilityChannel={tokenId:number;tokenName:string;protocol:string;state:string;cooldownUntil:string;reason:string;lastProbeAt:string;lastSuccessAt:string;lastFailureAt:string;probes:{total:number;failed:number};requests:{total:number;failed:number;successRate:number};budget:{used:number;limit:number}};
+export type ObservabilityChannels={items:ObservabilityChannel[]};
+export type ObservabilityTransition={at:string;from:string;to:string;reason:string;cooldownUntil?:string};
+export type ObservabilityChannelTimeline={transitions:ObservabilityTransition[];probes:ObservabilityEvent[];degradations:ObservabilityEvent[]};
+export type ObservabilityBudgetItem={tokenId:number;used:number;limit:number;byTrigger:Record<string,number>;tokens:number;rejected:number};
+export type ObservabilityBudget={day:string;items:ObservabilityBudgetItem[];paused:boolean;pausedAt:string;resetAt:string};
+export type ObservabilityAttempt={sequence:number;channelId:number;tokenId:number;status:string;httpStatus:number;durationMs:number;upstreamId:string};
+export type ObservabilityDegradation={attempt:number;capability:string;dropped:string[];outcome:string};
+export type ObservabilityTrace={requestId:string;routeId:number;model:string;protocol:string;outcome:string;candidates:ObservabilityCandidate[];attempts:ObservabilityAttempt[];degradations:ObservabilityDegradation[]};
+
+export const observabilityMockEnabled=()=>typeof window!=='undefined'&&new URLSearchParams(window.location.search).get('mock')==='1';
+
+// path 以 /observability 开头，与真实接口同形；mock 模式下由夹具按同一形状回答。
+export async function observability<T>(path:string):Promise<T> {
+  if(observabilityMockEnabled())return observabilityMock(path) as T;
+  return api<T>(path);
+}
+export async function observabilityPost<T>(path:string):Promise<T> {
+  if(observabilityMockEnabled())return observabilityMock(path) as T;
+  return api<T>(path,{method:'POST',body:'{}'});
+}
