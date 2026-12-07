@@ -74,13 +74,22 @@ func TestTokenListShowsMaskedSecretAndUpstreamGroup(t *testing.T) {
 	}
 }
 
-// Upstream invocation keys are write-only: the list exposes a masked hint and
-// there is no endpoint that returns the plaintext credential.
-func TestTokenSecretIsNotRetrievable(t *testing.T) {
+// Upstream invocation keys never appear in a list response. An administrator
+// can still reveal one key at a time, uncached, to hand it to a tool.
+func TestTokenSecretIsNotListedButCanBeRevealedByAdmin(t *testing.T) {
 	h, store, tokenID := keyTableFixture(t)
 	path := "/api/v1/admin/tokens/" + itoa(tokenID) + "/secret"
-	if w := request(h, "GET", path, "", true); w.Code != 404 {
-		require.EqualValues(t, 404, w.Code, "secret endpoint still served: %d %s", w.Code, w.Body.String())
+	w := request(h, "GET", path, "", true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "sk-7efabc123456789a5b1") {
+		require.EqualValues(t, 200, w.Code, "reveal failed: %d %s", w.Code, w.Body.String())
+		require.True(t, strings.Contains(w.Body.String(), "sk-7efabc123456789a5b1"), "reveal must return the stored credential")
+	}
+	require.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	if w := request(h, "GET", path, "", false); w.Code != 401 {
+		require.EqualValues(t, 401, w.Code, "reveal must require the administrator token: %d %s", w.Code, w.Body.String())
+	}
+	if w := request(h, "GET", "/api/v1/admin/tokens/999999/secret", "", true); w.Code != 404 {
+		require.EqualValues(t, 404, w.Code, "unknown key: %d %s", w.Code, w.Body.String())
 	}
 	if w := request(h, "GET", "/api/v1/admin/accounts/1/tokens", "", true); w.Code != 200 || strings.Contains(w.Body.String(), "sk-7efabc123456789a5b1") {
 		require.EqualValues(t, 200, w.Code, "list leaked the credential: %s", w.Body.String())

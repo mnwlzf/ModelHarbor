@@ -1,5 +1,7 @@
 
 export type KeyPolicy = {id:number;name:string;prefix:string;enabled:boolean;revoked:boolean;expiresAt:string;siteIds:number[];accountIds:number[];tokenIds:number[];minRate:number|null;maxRate:number|null;strategy:string;maxRpm:number;maxInflight:number;budgetMicro:number|null;maxRequestMicro:number|null;createdAt:string};
+// 列表行在策略之外附带：密钥是否还能再次查看、已发起请求数、已占用额度（预占 + 已结算）。
+export type DownstreamKey = KeyPolicy & {hasSecret:boolean;requestCount:number;usedMicro:number};
 export type TokenGatewaySettings = {billingMode:string;billingSource:string;groupId:string;groupRate:number|null;effectiveRate:number|null;validUntil:string;maxAccountInflight:number;maxKeyInflight:number};
 export type ChannelGatewaySettings = {channelId:number;protocol:string;protocols?:string[];weight:number;inputPriceMicro:number|null;outputPriceMicro:number|null;cacheReadPriceMicro:number|null;cacheWritePriceMicro:number|null;priceValidUntil:string;priceSource:string};
 export type RouteGatewaySettings = {version:number;allowConversion:boolean;allowContinuation?:boolean;maxContextTokens?:number;strategy:string;maxAttempts:number;timeoutSeconds:number;channels:ChannelGatewaySettings[]};

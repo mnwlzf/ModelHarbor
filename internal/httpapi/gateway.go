@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"math"
 	"modelharbor/internal/diagnostics"
 	"net/http"
@@ -26,13 +27,77 @@ func nonnegative(v *int64) bool { return v == nil || *v >= 0 && *v <= 1000000000
 func validRate(v *float64) bool {
 	return v == nil || !math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0 && *v <= 100000
 }
+// downstreamKeyView is the list row: the policy plus what the operator needs to
+// hand the key out again and to see how much of the budget is taken.
+type downstreamKeyView struct {
+	domain.KeyPolicy
+	HasSecret    bool  `json:"hasSecret"`
+	RequestCount int64 `json:"requestCount"`
+	UsedMicro    int64 `json:"usedMicro"`
+}
+
 func (s *Server) downstreamKeys(w http.ResponseWriter, r *http.Request) {
-	items, err := s.Store.DownstreamKeys(r.Context())
+	rows, err := s.Store.DownstreamKeys(r.Context())
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
+	usage, err := s.Store.DownstreamKeyUsage(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	items := make([]downstreamKeyView, 0, len(rows))
+	for _, row := range rows {
+		u := usage[row.Policy.ID]
+		items = append(items, downstreamKeyView{KeyPolicy: row.Policy, HasSecret: row.HasSecret, RequestCount: u.RequestCount, UsedMicro: u.UsedMicro})
+	}
 	write(w, 200, items)
+}
+
+// downstreamKeySecret returns a stored client key so it can be copied again.
+// The response must never be cached: it is the credential itself.
+func (s *Server) downstreamKeySecret(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	plain, err := s.Store.RevealDownstreamKey(r.Context(), id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		problem(w, 404, "key_not_found", "分发 Key 不存在或已删除")
+		return
+	case errors.Is(err, persistence.ErrKeySecretUnavailable):
+		problem(w, 409, "secret_unavailable", "该 Key 签发时没有保存密钥，无法找回；请轮换后重新分发")
+		return
+	case err != nil:
+		s.internal(w, err)
+		return
+	}
+	diagnostics.Log(r.Context(), slog.LevelInfo, "admin.downstream_key_revealed", "key_id", id)
+	w.Header().Set("Cache-Control", "no-store")
+	write(w, 200, map[string]string{"secret": plain})
+}
+
+// rotateDownstreamKey replaces the secret of an existing key. The old secret
+// stops working at once, so the caller must hand the new one to the tool.
+func (s *Server) rotateDownstreamKey(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	updated, plain, err := s.Store.RotateDownstreamKey(r.Context(), id)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "key_not_found", "分发 Key 不存在或已删除")
+		return
+	}
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	diagnostics.Log(r.Context(), slog.LevelInfo, "admin.downstream_key_rotated", "key_id", id)
+	w.Header().Set("Cache-Control", "no-store")
+	write(w, 200, map[string]any{"key": updated, "secret": plain})
 }
 func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	var v domain.KeyPolicy
@@ -146,6 +211,31 @@ func (s *Server) deleteDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, 200, map[string]bool{"ok": true})
 }
+// tokenSecret returns one upstream key for an explicit reveal request. It is
+// never part of a list response, and the response must not be cached: it is the
+// credential itself.
+func (s *Server) tokenSecret(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	plain, err := s.Store.TokenSecret(r.Context(), id)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		problem(w, 404, "key_not_found", "上游 Key 不存在")
+		return
+	case errors.Is(err, persistence.ErrTokenSecretEmpty):
+		problem(w, 409, "secret_unavailable", "该 Key 没有保存密钥")
+		return
+	case err != nil:
+		s.internal(w, err)
+		return
+	}
+	diagnostics.Log(r.Context(), slog.LevelInfo, "admin.token_secret_revealed", "token_id", id)
+	w.Header().Set("Cache-Control", "no-store")
+	write(w, 200, map[string]string{"secret": plain})
+}
+
 func (s *Server) tokenGateway(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {
@@ -311,6 +401,69 @@ func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
 	if filter.Model != "" && !domain.ValidModelName(filter.Model) {
 		problem(w, 400, "invalid_model", "模型名称无效")
 		return
+	}
+	query := r.URL.Query()
+	for _, item := range []struct {
+		name   string
+		code   string
+		label  string
+		target *int64
+	}{{"siteId", "invalid_site_id", "站点编号", &filter.SiteID}, {"accountId", "invalid_account_id", "账号编号", &filter.AccountID}, {"tokenId", "invalid_token_id", "上游 Key 编号", &filter.TokenID}} {
+		if raw := strings.TrimSpace(query.Get(item.name)); raw != "" {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n < 1 || n > 1<<31 {
+				problem(w, 400, item.code, item.label+"无效")
+				return
+			}
+			*item.target = n
+		}
+	}
+	if raw := strings.TrimSpace(query.Get("protocol")); raw != "" {
+		switch raw {
+		case "chat", "messages", "responses", "gemini":
+			filter.Protocol = raw
+		default:
+			problem(w, 400, "invalid_protocol", "协议无效")
+			return
+		}
+	}
+	if raw := strings.TrimSpace(query.Get("stream")); raw != "" {
+		switch raw {
+		case "true":
+			yes := true
+			filter.Stream = &yes
+		case "false":
+			no := false
+			filter.Stream = &no
+		default:
+			problem(w, 400, "invalid_stream", "流式参数无效")
+			return
+		}
+	}
+	if raw := strings.TrimSpace(query.Get("errorCode")); raw != "" {
+		if len(raw) > 100 || strings.IndexFunc(raw, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_') }) >= 0 {
+			problem(w, 400, "invalid_error_code", "原因码无效")
+			return
+		}
+		filter.ErrorCode = raw
+	}
+	if raw := strings.TrimSpace(query.Get("billing")); raw != "" {
+		switch raw {
+		case "matched", "pending", "paused", "expired", "detached", "unmatchable", "none":
+			filter.Billing = raw
+		default:
+			problem(w, 400, "invalid_billing", "账单状态无效")
+			return
+		}
+	}
+	if raw := strings.TrimSpace(query.Get("q")); raw != "" {
+		// Request IDs and upstream IDs are printable ASCII; anything else is a
+		// mistyped value and must not reach the query as a search term.
+		if len(raw) > 200 || strings.IndexFunc(raw, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+			problem(w, 400, "invalid_query", "搜索内容无效")
+			return
+		}
+		filter.Query = raw
 	}
 	for _, name := range []string{"from", "to"} {
 		if value := r.URL.Query().Get(name); value != "" {

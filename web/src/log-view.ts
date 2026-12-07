@@ -1,0 +1,174 @@
+// 调用日志页的纯展示计算：状态词典、耗时 / 速度 / 用量口径。
+// 抽成独立模块是为了能在 `node --test` 里直接验证口径，不依赖浏览器渲染；
+// 这里只做类型引用，运行时不再引入 api.ts，方便测试直接 import。
+
+import type {ProxyRequest, Usage} from './api';
+
+export type StatusMeta = {label: string; color: string; timeline: string; dot: string; hint: string};
+
+// hint 是悬浮在状态上的解释：只描述这个状态代表什么，不写排查步骤。
+export const statusMeta: Record<string, StatusMeta> = {
+  running: {label: '进行中', color: 'blue', timeline: 'blue', dot: '#1677ff', hint: '请求尚未结束，耗时与用量会随后续响应更新'},
+  succeeded: {label: '成功', color: 'green', timeline: 'green', dot: '#16a34a', hint: '上游已完整返回响应'},
+  upstream_error: {label: '上游错误', color: 'red', timeline: 'red', dot: '#d4380d', hint: '上游返回 HTTP 错误或错误报文，没有完整回答'},
+  outcome_unknown: {label: '结果未知', color: 'orange', timeline: 'orange', dot: '#d97706', hint: '请求已发出但没有收到可判定的响应，是否已计费同样未知'},
+  stream_interrupted: {label: '流中断', color: 'red', timeline: 'red', dot: '#d4380d', hint: '流式响应中途断开，客户端收到的内容不完整'},
+  cancelled: {label: '已取消', color: 'default', timeline: 'gray', dot: '#9aa3ad', hint: '客户端在响应完成前取消'},
+  no_candidate: {label: '无候选', color: 'orange', timeline: 'orange', dot: '#d97706', hint: '没有符合条件的上游候选，请求没有发往上游'},
+  rejected: {label: '已拒绝', color: 'red', timeline: 'red', dot: '#d4380d', hint: '网关在进入上游前拒绝，或上游明确拒绝（如内容拦截）且不计费'},
+  interrupted: {label: '进程中断', color: 'orange', timeline: 'orange', dot: '#d97706', hint: '进程重启导致记录中断，结果未知'},
+};
+export const statusInfo = (v: string): StatusMeta => statusMeta[v] || {label: v || '—', color: 'default', timeline: 'gray', dot: '#9aa3ad', hint: '未收录的状态'};
+
+const protocols: Record<string, string> = {chat: 'Chat', messages: 'Messages', responses: 'Responses', gemini: 'Gemini'};
+export const protocolName = (v: string) => protocols[v] || v || '—';
+
+// 协议列显示客户端实际请求的入口路径，比协议名更容易和调用方对上。
+const protocolPaths: Record<string, string> = {chat: '/v1/chat/completions', messages: '/v1/messages', responses: '/v1/responses', gemini: '/v1beta/models'};
+export const protocolPath = (v: string) => protocolPaths[v] || v || '—';
+
+export const shortNumber = (value: number | null | undefined) => (value == null ? '—' : value.toLocaleString());
+
+// 用量列用紧凑写法：万位以下保留精确值，方便对账；更大才缩写成 K / M / B。
+export function tokenText(value: number | null | undefined): string {
+  if (value == null) return '—';
+  if (value < 10000) return value.toLocaleString();
+  if (value < 1e6) return (value / 1e3).toFixed(1) + 'K';
+  if (value < 1e9) return (value / 1e6).toFixed(2) + 'M';
+  return (value / 1e9).toFixed(2) + 'B';
+}
+
+// 时间列的第二行：同年只写月-日，跨年才带年份，避免把今年的行挤成三行。
+export function dateLabel(started: Date, now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const md = pad(started.getMonth() + 1) + '-' + pad(started.getDate());
+  return started.getFullYear() === now.getFullYear() ? md : started.getFullYear() + '-' + md;
+}
+
+export const elapsed = (ms: number) => {
+  const n = Math.max(0, Math.round(ms));
+  if (n < 1000) return n + ' ms';
+  if (n < 10000) return (n / 1000).toFixed(2) + ' s';
+  if (n < 60000) return (n / 1000).toFixed(1) + ' s';
+  const seconds = Math.floor(n / 1000);
+  return Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's';
+};
+
+export type Speed = {text: string; rate: number | null};
+
+// 速度口径与 Sub2API 一致：输出 Token ÷ 总耗时（含首字等待），保留一位小数。
+// 输出可能包含推理 Token；没有输出或没有耗时时不计算，显示 —。
+export function speedOf(request: ProxyRequest): Speed {
+  const a = request.lastAttempt;
+  const matched = a?.upstreamBilling.status === 'matched';
+  const output = matched ? a?.upstreamBilling.output : a?.usage.output;
+  const duration = a?.durationMs ?? 0;
+  const valid = output != null && output > 0 && duration > 0;
+  const rate = valid ? output! * 1000 / duration : null;
+  return {text: rate == null ? '—' : rate.toFixed(1), rate};
+}
+
+export type LogUsage = {source: 'ledger' | 'response' | 'none'; usage: Usage; cacheShare: string};
+
+// 已对账的请求优先展示上游账单用量（口径与金额一致），否则用上游响应实报；
+// 两者都没有时整格显示“未报告”，不把未知写成 0。
+export function usageOf(request: ProxyRequest): LogUsage {
+  const a = request.lastAttempt;
+  const bill = a?.upstreamBilling;
+  const ledger = bill?.status === 'matched';
+  const usage: Usage = ledger
+    ? {input: bill!.input, output: bill!.output, cacheRead: bill!.cacheRead, cacheWrite: bill!.cacheCreation, source: 'upstream_reported'}
+    : a?.usage ?? request.usage;
+  const {input, output, cacheRead, cacheWrite} = usage;
+  const known = input != null || output != null || cacheRead != null || cacheWrite != null;
+  // 缓存命中率与 Sub2API 同口径：缓存读取 ÷（普通输入 + 缓存读取 + 缓存写入）。
+  // 普通输入不含缓存读写，直接拿它做分母会超过 100%，看起来像算错。
+  const prompt = (input ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
+  const cacheShare = cacheRead != null && cacheRead > 0 && prompt > 0 ? (cacheRead / prompt * 100).toFixed(1) + '%' : '';
+  return {source: !known ? 'none' : ledger ? 'ledger' : 'response', usage, cacheShare};
+}
+
+// 历史采集内核的任务状态与错误码（internal/logsync）。
+const jobStatus: Record<string, {label: string; color: string; hint: string}> = {
+  complete: {label: '完整', color: 'green', hint: '已遍历到末页，本范围没有遗漏'},
+  partial: {label: '部分完成', color: 'orange', hint: '中途失败；已保存检查点，下次从断点续采'},
+  running: {label: '采集中', color: 'blue', hint: '正在翻页'},
+  pending: {label: '待采集', color: 'default', hint: '尚未开始'},
+};
+const jobErrors: Record<string, string> = {
+  cancelled: '采集被取消',
+  checkpoint_read_failed: '检查点读取失败',
+  cursor_cycle: '分页游标重复，已停止以避免死循环',
+  upstream_fetch_failed: '上游分页读取失败',
+  invalid_pagination: '分页结果不完整或自相矛盾',
+  invalid_record: '上游记录字段无效',
+  page_commit_failed: '写入本地记录失败',
+  page_limit_exceeded: '超过单轮页数上限',
+};
+export const syncJobStatus = (v: string) => jobStatus[v] || {label: v || '—', color: 'default', hint: '未收录的状态'};
+export const syncJobError = (v?: string) => (v ? jobErrors[v] || v : '');
+
+// 「尝试账单」筛选按任一尝试的对账行匹配；none 表示没有任何对账行
+// （没有发起上游尝试，或还没排队）。
+export const billingFilterOptions = [
+  {value: 'matched', label: '已对账'},
+  {value: 'pending', label: '待上游入账'},
+  {value: 'paused', label: '已暂停'},
+  {value: 'expired', label: '超出回补期限'},
+  {value: 'detached', label: '已隔离'},
+  {value: 'unmatchable', label: '缺少关联 ID'},
+  {value: 'none', label: '无对账记录'},
+];
+
+export const timePresets = [
+  {value: '', label: '全部时间'},
+  {value: '1h', label: '近 1 小时'},
+  {value: '6h', label: '近 6 小时'},
+  {value: 'today', label: '今天'},
+  {value: '7d', label: '近 7 天'},
+  {value: 'custom', label: '自定义'},
+];
+
+const parseLocal = (v?: string) => {
+  if (!v) return undefined;
+  const d = new Date(v);
+  return Number.isNaN(d.getTime()) ? undefined : d;
+};
+
+// 相对时间预设每次取数都按“现在”重算，页面停留跨过整点时窗口会跟着走。
+export function timeRange(preset: string, now: Date, from?: string, to?: string): {from?: Date; to?: Date} {
+  switch (preset) {
+    case '1h': return {from: new Date(now.getTime() - 3600000)};
+    case '6h': return {from: new Date(now.getTime() - 6 * 3600000)};
+    case 'today': {const start = new Date(now); start.setHours(0, 0, 0, 0); return {from: start};}
+    case '7d': return {from: new Date(now.getTime() - 7 * 86400000)};
+    case 'custom': return {from: parseLocal(from), to: parseLocal(to)};
+    default: return {};
+  }
+}
+
+export type LogFilters = {
+  keyId?: number; status?: string; model?: string; siteId?: number; accountId?: number; tokenId?: number;
+  protocol?: string; stream?: string; billing?: string; errorCode?: string; q?: string; switched?: boolean;
+  from?: Date; to?: Date;
+};
+
+// 只发送真正设置了的条件；空值不参与查询键，避免同一个结果重复取数。
+export function requestQuery(filters: LogFilters, page: number, pageSize: number): string {
+  const q = new URLSearchParams({page: String(page), pageSize: String(pageSize)});
+  if (filters.keyId) q.set('keyId', String(filters.keyId));
+  if (filters.status) q.set('status', filters.status);
+  if (filters.model) q.set('model', filters.model);
+  if (filters.siteId) q.set('siteId', String(filters.siteId));
+  if (filters.accountId) q.set('accountId', String(filters.accountId));
+  if (filters.tokenId) q.set('tokenId', String(filters.tokenId));
+  if (filters.protocol) q.set('protocol', filters.protocol);
+  if (filters.stream) q.set('stream', filters.stream);
+  if (filters.billing) q.set('billing', filters.billing);
+  if (filters.errorCode) q.set('errorCode', filters.errorCode);
+  if (filters.q) q.set('q', filters.q);
+  if (filters.switched) q.set('switched', 'true');
+  if (filters.from) q.set('from', filters.from.toISOString());
+  if (filters.to) q.set('to', filters.to.toISOString());
+  return q.toString();
+}

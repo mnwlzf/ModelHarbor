@@ -52,8 +52,17 @@ func (s *Store) migrateGateway() error {
 		return err
 	}
 	// Soft delete keeps request history (proxy_requests references this table).
-	return s.requireColumns("downstream_keys", map[string]string{"deleted_at": "TEXT NOT NULL DEFAULT ''"})
+	// secret holds the client key sealed with the master key so an operator can
+	// hand it to a downstream tool again; keys issued before this column existed
+	// keep an empty value and can only be rotated.
+	return s.requireColumns("downstream_keys", map[string]string{"deleted_at": "TEXT NOT NULL DEFAULT ''", "secret": "TEXT NOT NULL DEFAULT ''"})
 }
+
+// ErrKeySecretUnavailable marks a key whose secret was never stored, which is
+// the case for every key issued before secrets became retrievable.
+var ErrKeySecretUnavailable = errors.New("downstream key secret was never stored")
+
+func downstreamKeyContext(id int64) string { return fmt.Sprintf("downstream-key:%d", id) }
 
 // DeleteDownstreamKey retires a client key: it can no longer authenticate and
 // is hidden from the list, while historical requests keep their reference.
@@ -77,7 +86,7 @@ func (s *Store) DeleteDownstreamKey(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE downstream_keys SET policy=?,deleted_at=? WHERE id=? AND deleted_at=''`, string(updated), time.Now().UTC().Format(time.RFC3339Nano), id)
+	res, err := tx.ExecContext(ctx, `UPDATE downstream_keys SET policy=?,deleted_at=?,secret='' WHERE id=? AND deleted_at=''`, string(updated), time.Now().UTC().Format(time.RFC3339Nano), id)
 	if err != nil {
 		return err
 	}
@@ -114,30 +123,128 @@ func (s *Store) CreateDownstreamKey(ctx context.Context, p domain.KeyPolicy) (do
 		return p, "", err
 	}
 	raw, _ = json.Marshal(p)
-	if _, err = tx.ExecContext(ctx, "UPDATE downstream_keys SET policy=? WHERE id=?", string(raw), p.ID); err != nil {
+	sealed, err := sealDownstreamSecret(s.Vault, p.ID, plain)
+	if err != nil {
+		return p, "", err
+	}
+	if _, err = tx.ExecContext(ctx, "UPDATE downstream_keys SET policy=?,secret=? WHERE id=?", string(raw), sealed, p.ID); err != nil {
 		return p, "", err
 	}
 	return p, plain, tx.Commit()
 }
-func (s *Store) DownstreamKeys(ctx context.Context) ([]domain.KeyPolicy, error) {
-	rows, err := s.DB.QueryContext(ctx, "SELECT policy FROM downstream_keys WHERE deleted_at='' ORDER BY id DESC")
+
+// sealDownstreamSecret stores the key so it can be shown again. A store opened
+// without a vault (tests, read-only tooling) keeps the key unrecoverable.
+func sealDownstreamSecret(vault *secure.Vault, id int64, plain string) (string, error) {
+	if vault == nil {
+		return "", nil
+	}
+	return vault.Seal(plain, downstreamKeyContext(id))
+}
+
+// RevealDownstreamKey returns the stored client key. It is the same value the
+// gateway authenticates, so what an operator copies is what a tool can use.
+func (s *Store) RevealDownstreamKey(ctx context.Context, id int64) (string, error) {
+	var sealed string
+	if err := s.DB.QueryRowContext(ctx, "SELECT secret FROM downstream_keys WHERE id=? AND deleted_at=''", id).Scan(&sealed); err != nil {
+		return "", err
+	}
+	if sealed == "" || s.Vault == nil {
+		return "", ErrKeySecretUnavailable
+	}
+	return s.Vault.Open(sealed, downstreamKeyContext(id))
+}
+
+// RotateDownstreamKey issues a new secret for an existing policy. The previous
+// secret stops authenticating immediately; limits, scope and history stay.
+func (s *Store) RotateDownstreamKey(ctx context.Context, id int64) (domain.KeyPolicy, string, error) {
+	var p domain.KeyPolicy
+	plain, err := secure.Token("mh_sk_")
+	if err != nil {
+		return p, "", err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return p, "", err
+	}
+	defer tx.Rollback()
+	var raw string
+	if err = tx.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE id=? AND deleted_at=''", id).Scan(&raw); err != nil {
+		return p, "", err
+	}
+	if err = json.Unmarshal([]byte(raw), &p); err != nil {
+		return p, "", err
+	}
+	sealed, err := sealDownstreamSecret(s.Vault, id, plain)
+	if err != nil {
+		return p, "", err
+	}
+	p.Prefix = plain[:14]
+	updated, err := json.Marshal(p)
+	if err != nil {
+		return p, "", err
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE downstream_keys SET key_hash=?,policy=?,secret=? WHERE id=? AND deleted_at=''", secure.Hash(plain), string(updated), sealed, id)
+	if err != nil {
+		return p, "", err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return p, "", sql.ErrNoRows
+	}
+	return p, plain, tx.Commit()
+}
+
+// DownstreamKeyRow is a listed key plus whether its secret can still be shown.
+type DownstreamKeyRow struct {
+	Policy    domain.KeyPolicy
+	HasSecret bool
+}
+
+func (s *Store) DownstreamKeys(ctx context.Context) ([]DownstreamKeyRow, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT policy,secret<>'' FROM downstream_keys WHERE deleted_at='' ORDER BY id DESC")
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []domain.KeyPolicy{}
+	items := []DownstreamKeyRow{}
 	for rows.Next() {
 		var raw string
+		var hasSecret bool
 		var p domain.KeyPolicy
-		if err = rows.Scan(&raw); err != nil {
+		if err = rows.Scan(&raw, &hasSecret); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(raw), &p); err != nil {
 			return nil, err
 		}
-		items = append(items, p)
+		items = append(items, DownstreamKeyRow{Policy: p, HasSecret: hasSecret})
 	}
 	return items, rows.Err()
+}
+
+// KeyUsage is what a client key currently holds: every request counts, and the
+// amount is the budget the gateway has reserved plus what it settled.
+type KeyUsage struct {
+	RequestCount int64
+	UsedMicro    int64
+}
+
+func (s *Store) DownstreamKeyUsage(ctx context.Context) (map[int64]KeyUsage, error) {
+	rows, err := s.DB.QueryContext(ctx, "SELECT key_id,COUNT(*),COALESCE(SUM(reserved_micro+settled_micro),0) FROM proxy_requests GROUP BY key_id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	usage := map[int64]KeyUsage{}
+	for rows.Next() {
+		var id int64
+		var v KeyUsage
+		if err = rows.Scan(&id, &v.RequestCount, &v.UsedMicro); err != nil {
+			return nil, err
+		}
+		usage[id] = v
+	}
+	return usage, rows.Err()
 }
 func (s *Store) DownstreamKey(ctx context.Context, id int64) (domain.KeyPolicy, error) {
 	var p domain.KeyPolicy
@@ -946,9 +1053,26 @@ func (s *Store) RecentAccepted(ctx context.Context, keyID int64, since string) (
 	return items, rows.Err()
 }
 
+// RequestFilter narrows the request list. Every field is optional; upstream
+// dimensions (site / account / key) match a request when any of its attempts
+// used that upstream, so a switched request stays visible under every source
+// it touched.
 type RequestFilter struct {
 	Model, From, To string
 	Switched        bool
+	Protocol        string
+	Stream          *bool
+	SiteID          int64
+	AccountID       int64
+	TokenID         int64
+	ErrorCode       string
+	// Billing matches an attempt reconciliation row. "none" selects requests
+	// that have no reconciliation row at all (never attempted upstream, or not
+	// queued yet); every other value is a billing_pending.status.
+	Billing string
+	// Query is a substring of the request ID or of any attempt's upstream /
+	// client request ID.
+	Query string
 }
 
 func (s *Store) ProxyRequestPage(ctx context.Context, page, size int, keyID int64, status string, filters ...RequestFilter) (domain.RequestPage, error) {
@@ -987,6 +1111,52 @@ func (s *Store) ProxyRequestPage(ctx context.Context, page, size int, keyID int6
 		}
 		if f.Switched {
 			where += " AND json_extract(data,'$.attemptCount')>1"
+		}
+		if f.Protocol != "" {
+			where += " AND json_extract(data,'$.protocol')=?"
+			args = append(args, f.Protocol)
+		}
+		if f.Stream != nil {
+			// json_extract turns a JSON boolean into 1 / 0.
+			stream := 0
+			if *f.Stream {
+				stream = 1
+			}
+			where += " AND json_extract(data,'$.stream')=?"
+			args = append(args, stream)
+		}
+		if f.ErrorCode != "" {
+			where += " AND json_extract(data,'$.errorCode')=?"
+			args = append(args, f.ErrorCode)
+		}
+		if f.SiteID > 0 || f.AccountID > 0 || f.TokenID > 0 {
+			// token_id is a column; account and site resolve through the live
+			// rows, so a request whose upstream was deleted is not matched.
+			upstream := "EXISTS(SELECT 1 FROM proxy_attempts a JOIN account_tokens t ON t.id=a.token_id JOIN accounts c ON c.id=t.account_id WHERE a.request_id=proxy_requests.id"
+			if f.TokenID > 0 {
+				upstream += " AND a.token_id=?"
+				args = append(args, f.TokenID)
+			}
+			if f.AccountID > 0 {
+				upstream += " AND t.account_id=?"
+				args = append(args, f.AccountID)
+			}
+			if f.SiteID > 0 {
+				upstream += " AND c.site_id=?"
+				args = append(args, f.SiteID)
+			}
+			where += " AND " + upstream + ")"
+		}
+		if f.Billing == "none" {
+			where += " AND NOT EXISTS(SELECT 1 FROM billing_pending b WHERE b.request_id=proxy_requests.id)"
+		} else if f.Billing != "" {
+			where += " AND EXISTS(SELECT 1 FROM billing_pending b WHERE b.request_id=proxy_requests.id AND b.status=?)"
+			args = append(args, f.Billing)
+		}
+		if f.Query != "" {
+			// instr avoids LIKE wildcards, so a pasted ID is matched literally.
+			where += " AND (instr(id,?)>0 OR EXISTS(SELECT 1 FROM proxy_attempts a WHERE a.request_id=proxy_requests.id AND (instr(COALESCE(json_extract(a.data,'$.upstreamRequestId'),''),?)>0 OR instr(COALESCE(json_extract(a.data,'$.upstreamClientRequestId'),''),?)>0)))"
+			args = append(args, f.Query, f.Query, f.Query)
 		}
 	}
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM proxy_requests "+where, args...).Scan(&result.Total); err != nil {
