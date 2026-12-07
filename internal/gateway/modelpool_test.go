@@ -17,9 +17,10 @@ import (
 )
 
 // An expired cooldown is the scheduling signal for the pool worker's limited
-// recovery probe, not a free pass for business traffic. Plan keeps the candidate
-// ineligible while that recovery is pending, so the tolerance in the durable
-// attempt re-check (an expired row does not block) cannot skip the recovery.
+// recovery probe. The planner keeps the candidate out of rotation while that
+// recovery is pending, but §3.7 forbids turning "everything is cooling" into a
+// 503: with no other candidate the healthiest excluded one is admitted as the
+// degraded fallback.
 func TestExpiredCooldownWithPendingRecoveryKeepsBusinessTrafficOut(t *testing.T) {
 	e, _, route, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("planning contacted upstream") }, 1)
 	ctx := context.Background()
@@ -43,12 +44,16 @@ func TestExpiredCooldownWithPendingRecoveryKeepsBusinessTrafficOut(t *testing.T)
 	request, err := protocolpkg.PrepareRequest("chat", payload)
 	require.NoError(t, err)
 	cfgRoute := *route.Gateway
-	c := candidateByToken(t, planWith(t, e, route, cfgRoute, request), token)
-	require.False(t, c.Eligible, "business traffic bypassed the pending recovery: %+v", c)
-	require.EqualValues(t, "upstream_recovery_pending", c.Reason, "business traffic bypassed the pending recovery: %+v", c)
+	d := planWith(t, e, route, cfgRoute, request)
+	c := candidateByToken(t, d, token)
+	require.True(t, d.Degraded, "all-cooling route returned an empty decision: %+v", d)
+	require.True(t, c.Eligible, "all-cooling fallback not admitted: %+v", c)
+	require.EqualValues(t, "all_cooling_fallback", c.Reason, "all-cooling fallback not marked: %+v", c)
+	require.Len(t, c.Cooldowns, 1, "fallback lost the cooldown it bypassed: %+v", c)
+	require.EqualValues(t, "upstream_temporary_failure", c.Cooldowns[0].Reason, "fallback lost the cooldown it bypassed: %+v", c)
 
 	// Without an opted-in recovery the expired row is only a scheduling hint, and
-	// ordinary traffic is admitted again (it is the row's expiry that admits it).
+	// ordinary traffic is admitted again — no degradation involved.
 	cfg, err = e.Store.PoolConfig(ctx, token)
 	require.NoError(t, err)
 	cfg.AutoProbe = false
@@ -56,8 +61,10 @@ func TestExpiredCooldownWithPendingRecoveryKeepsBusinessTrafficOut(t *testing.T)
 	pending, err = e.Store.AutomaticRecovery(ctx, token, "actual", "chat")
 	require.NoError(t, err)
 	require.False(t, pending)
-	c = candidateByToken(t, planWith(t, e, route, cfgRoute, request), token)
+	d = planWith(t, e, route, cfgRoute, request)
+	c = candidateByToken(t, d, token)
 	require.True(t, c.Eligible, "expired cooldown still blocked traffic without a recovery: %+v", c)
+	require.False(t, d.Degraded, "healthy route reported as degraded: %+v", d)
 }
 
 func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *testing.T) {
@@ -100,8 +107,13 @@ func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *t
 	policy := domain.KeyPolicy{Enabled: true, FollowModelPool: true}
 	d, err := e.Plan(ctx, policy, pool, *pool.Gateway, "chat", 1, 1, nil)
 	require.NoError(t, err)
-	require.True(t, d.Candidates[0].Eligible, "unprobed protocol selected %v", d)
-	require.False(t, d.Candidates[1].Eligible, "unprobed protocol selected %v", d)
+	// Balanced admission (the default): only a fresh failure excludes a capability,
+	// so an unproven protocol is "unknown, allowed" rather than unavailable.
+	require.True(t, d.Candidates[0].Eligible, "probed protocol excluded %v", d)
+	require.True(t, d.Candidates[1].Eligible, "unproven protocol excluded under the balanced policy %v", d)
+	// The pre-redesign gate is still reachable as gate.policy=strict, and it is
+	// what refuses an unverified advanced capability.
+	require.NoError(t, e.Store.SetGatePolicy(ctx, "strict"))
 	for _, body := range []string{
 		`{"model":"actual","messages":[{"role":"user","content":"hi"}],"max_tokens":5,"stream":true}`,
 		`{"model":"actual","messages":[{"role":"user","content":"hi"}],"max_tokens":5,"tools":[{"type":"function","function":{"name":"f","parameters":{"type":"object"}}}]}`,
@@ -116,15 +128,18 @@ func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *t
 		require.Nil(t, e.Select(limited, false), "basic probe authorized an unverified feature %v", limited)
 		require.True(t, strings.Contains(limited.Candidates[0].Reason, "capability_unverified"), "basic probe authorized an unverified feature %v", limited)
 	}
+	require.NoError(t, e.Store.SetGatePolicy(ctx, "balanced"))
 	d, err = e.Plan(ctx, policy, manual, *manual.Gateway, "chat", 1, 1, nil)
 	require.NoError(t, err)
 	require.True(t, d.Candidates[0].Eligible, "manual route must use the same per-key protocol evidence %v", d)
-	require.EqualValues(t, "model_probe_required", d.Candidates[1].Reason, "manual route must use the same per-key protocol evidence %v", d)
+	require.True(t, d.Candidates[1].Eligible, "an unproven manual path is admitted under the balanced policy %v", d)
 	policy.TokenIDs = []int64{tokens[1]}
 	d, err = e.Plan(ctx, policy, pool, *pool.Gateway, "chat", 1, 1, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, "upstream_key_not_allowed", d.Candidates[0].Reason, "source restriction bypass %v", d)
-	require.Nil(t, e.Select(d, false), "source restriction bypass %v", d)
+	if selected := e.Select(d, false); selected == nil || selected.Channel.TokenID != tokens[1] {
+		require.FailNowf(t, "", "source restriction bypass: selected %+v from %v", selected, candidateDiagnostics(d.Candidates))
+	}
 	policy.TokenIDs = nil
 	limit := 0.5
 	policy.MaxRate = &limit
@@ -138,13 +153,16 @@ func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *t
 	require.NoError(t, err)
 	require.EqualValues(t, "budget_requires_known_price", d.Candidates[0].Reason, "unknown pool pricing bypassed budget %v", d)
 	policy.BudgetMicro = nil
-	// Even a stale admitted route snapshot must not bypass expiry/config removal.
+	// Expired evidence is "unknown", not "unavailable": the balanced policy admits
+	// it, gate.policy=strict still refuses the same route snapshot.
 	_, err = e.Store.DB.Exec(`UPDATE model_pool_probes SET valid_until=?`, now.Add(-time.Second).Unix())
 	require.NoError(t, err)
 	d, err = e.Plan(ctx, policy, pool, *pool.Gateway, "chat", 1, 1, nil)
 	require.NoError(t, err)
-	if d.Candidates[0].Reason != "model_probe_required" {
-		raw, _ := json.Marshal(d)
-		require.EqualValues(t, "model_probe_required", d.Candidates[0].Reason, "stale probe admitted %v", string(raw))
-	}
+	require.True(t, d.Candidates[0].Eligible, "expired pool evidence blocked the balanced policy %v", d)
+	require.NoError(t, e.Store.SetGatePolicy(ctx, "strict"))
+	d, err = e.Plan(ctx, policy, pool, *pool.Gateway, "chat", 1, 1, nil)
+	require.NoError(t, err)
+	raw, _ := json.Marshal(d)
+	require.EqualValues(t, "model_probe_required", d.Candidates[0].Reason, "stale probe admitted under strict %v", string(raw))
 }
