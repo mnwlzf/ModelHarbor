@@ -189,6 +189,11 @@ const (
 // (key, model, client, upstream) chain. `passed` is the only positive verdict:
 // `unverified` and an aged `expired` both mean "no evidence", which the balanced
 // gate treats as allowed.
+//
+// A site hint sits between the two: another key of the same site proved the same
+// model accepts images, so this chain is a better bet than one nobody has tried.
+// It is only ever a rank — the planner already turned this chain's own fresh
+// failure into eligibility, before ranking runs at all.
 func (e *Engine) imageRank(ctx context.Context, c domain.Channel, client, upstream string) (int, error) {
 	v, err := e.Store.ProtocolEvidence(ctx, c.TokenID, c.UpstreamModel, client, upstream, "multimodal")
 	if err != nil {
@@ -196,6 +201,13 @@ func (e *Engine) imageRank(ctx context.Context, c domain.Channel, client, upstre
 	}
 	if v.Status == "passed" {
 		return imageRankProven, nil
+	}
+	inherited, err := e.Store.SiteImageEvidence(ctx, c.SiteID, c.TokenID, c.UpstreamModel, upstream, time.Now())
+	if err != nil {
+		return imageRankUnverified, err
+	}
+	if inherited {
+		return imageRankSiteProven, nil
 	}
 	return imageRankUnverified, nil
 }

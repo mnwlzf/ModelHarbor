@@ -48,7 +48,7 @@ func (s *Store) migrateModelPool() error {
 		`CREATE TABLE IF NOT EXISTS model_pool_first_queue(token_id INTEGER PRIMARY KEY REFERENCES account_tokens(id) ON DELETE CASCADE,credential TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',catalog_done INTEGER NOT NULL DEFAULT 0,catalog_attempts INTEGER NOT NULL DEFAULT 0,probe_requests INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0,expires_at INTEGER NOT NULL)`,
 		`CREATE TABLE IF NOT EXISTS model_pool_first_attempts(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,protocol TEXT NOT NULL,PRIMARY KEY(token_id,model,protocol))`,
 		`CREATE TABLE IF NOT EXISTS model_pool_first_gates(origin TEXT PRIMARY KEY,next_at INTEGER NOT NULL,lease_until INTEGER NOT NULL DEFAULT 0,lease_visit INTEGER NOT NULL DEFAULT 0)`,
-		`CREATE TABLE IF NOT EXISTS protocol_evidence(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,client_protocol TEXT NOT NULL,upstream_protocol TEXT NOT NULL,feature TEXT NOT NULL,status TEXT NOT NULL,tested_at INTEGER NOT NULL,valid_until INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '',source TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,version INTEGER NOT NULL,observation TEXT NOT NULL DEFAULT '{}',PRIMARY KEY(token_id,model,client_protocol,upstream_protocol,feature))`,
+		`CREATE TABLE IF NOT EXISTS protocol_evidence(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,client_protocol TEXT NOT NULL,upstream_protocol TEXT NOT NULL,feature TEXT NOT NULL,status TEXT NOT NULL,tested_at INTEGER NOT NULL,valid_until INTEGER NOT NULL,error_code TEXT NOT NULL DEFAULT '',source TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,version INTEGER NOT NULL,observation TEXT NOT NULL DEFAULT '{}',site_id INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(token_id,model,client_protocol,upstream_protocol,feature))`,
 		`INSERT OR IGNORE INTO schema_migrations(name) VALUES('protocol_evidence_v1')`,
 		`CREATE TABLE IF NOT EXISTS protocol_probe_turns(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,protocol TEXT NOT NULL,client_protocol TEXT NOT NULL,call_id TEXT NOT NULL,name TEXT NOT NULL,arguments TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,base_url TEXT NOT NULL DEFAULT '',expires_at INTEGER NOT NULL,PRIMARY KEY(token_id,model,protocol,client_protocol))`,
 		`CREATE TABLE IF NOT EXISTS protocol_probe_states(token_id INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,model TEXT NOT NULL,upstream_id TEXT NOT NULL,marker TEXT NOT NULL,credential TEXT NOT NULL,endpoint TEXT NOT NULL,expires_at INTEGER NOT NULL,PRIMARY KEY(token_id,model))`,
@@ -75,6 +75,18 @@ func (s *Store) migrateModelPool() error {
 		}
 	}
 	if err = tx.Commit(); err != nil {
+		return err
+	}
+	// site_id is a dimension of the evidence, not part of its identity: the
+	// primary key and every verdict stay (token, model, client, upstream,
+	// feature) scoped. It exists so the pool can aggregate per site and so a pass
+	// on one key can hint its siblings.
+	//
+	// The column is added outside the DDL loop above, because that loop runs on
+	// every start: an ALTER inside it fails the second time with "duplicate
+	// column". requireColumns is the idempotent form and leaves an old row at its
+	// documented default of 0.
+	if err = s.requireColumns("protocol_evidence", map[string]string{"site_id": "INTEGER NOT NULL DEFAULT 0"}); err != nil {
 		return err
 	}
 	// Probes are bound to the endpoint they were verified against; a site with

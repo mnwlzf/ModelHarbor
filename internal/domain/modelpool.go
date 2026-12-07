@@ -113,6 +113,11 @@ type ProtocolEvidence struct {
 	// capability cooldown grows with it, so a permanently rejected capability stops
 	// consuming the paid probe budget on every maintenance pass.
 	FailCount int `json:"failCount"`
+	// SiteID is the site the evidence was written for, derived from
+	// token → account → site. It is a dimension used for aggregation and for the
+	// same-site hint; it is not part of the evidence identity, and a row migrated
+	// from an older schema carries the documented default of 0.
+	SiteID int64 `json:"siteId"`
 }
 
 type ProtocolProbeObservation struct {
