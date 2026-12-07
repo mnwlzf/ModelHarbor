@@ -364,7 +364,9 @@ func BillingWindowFor(intervalMinutes int, autoSync bool) time.Duration {
 }
 
 func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time, intervalMinutes int, autoSync bool) domain.TokenGatewaySettings {
-	v := domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "sub2api_management_import", MaxAccountInflight: 2, MaxKeyInflight: 2}
+	// 0 means "no cap" for both fields, matching the documented operator
+	// semantics; an import must not silently limit concurrency to 2.
+	v := domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "sub2api_management_import", MaxAccountInflight: 0, MaxKeyInflight: 0}
 	if snapshot.Source != "sub2api-management" || snapshot.Profile.ID <= 0 || snapshot.Profile.Status != "active" || key.ID <= 0 || key.Status != "active" || key.GroupID == nil || *key.GroupID <= 0 {
 		return v
 	}

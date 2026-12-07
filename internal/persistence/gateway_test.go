@@ -35,10 +35,10 @@ func TestAccountConcurrencyZeroDoesNotImposeLimit(t *testing.T) {
 			t.Fatalf("got %d want %d: %v", got, want, err)
 		}
 	}
-	check(2)
+	check(0)
 	err = s.SetTokenGatewaySettings(ctx, a, domain.TokenGatewaySettings{MaxAccountInflight: 0})
 	require.NoError(t, err)
-	check(2)
+	check(0)
 	err = s.SetTokenGatewaySettings(ctx, b, domain.TokenGatewaySettings{MaxAccountInflight: 0})
 	require.NoError(t, err)
 	check(0)

@@ -63,7 +63,7 @@ func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 			snap.Groups = append([]domain.ManagementGroup(nil), base.Groups...)
 			tt.mutate(&snap, &k)
 			v := importedKeyBilling(k, snap, now, 30, true)
-			if v.BillingMode != tt.want || v.EffectiveRate != nil || v.BillingSource != "sub2api_management_import" || v.MaxAccountInflight != 2 || v.MaxKeyInflight != 2 {
+			if v.BillingMode != tt.want || v.EffectiveRate != nil || v.BillingSource != "sub2api_management_import" || v.MaxAccountInflight != 0 || v.MaxKeyInflight != 0 {
 				t.Fatalf("billing=%+v", v)
 			}
 			if tt.want == "balance" || tt.want == "subscription" {

@@ -25,7 +25,9 @@ func InspectSub2APIBilling(ctx context.Context, base, management, key string, up
 }
 func InspectSub2APIBillingForSite(ctx context.Context, site domain.Site, management, key string, upstreamID int64) (domain.TokenGatewaySettings, error) {
 	base := site.BaseURL
-	v := domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "sub2api_key_group", MaxAccountInflight: 2, MaxKeyInflight: 2, ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	// 0 means "no cap"; keep the neutral default so inspection never tightens a
+	// key's concurrency just by being unverified.
+	v := domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "sub2api_key_group", MaxAccountInflight: 0, MaxKeyInflight: 0, ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
 	if upstreamID <= 0 {
 		return v, fmt.Errorf("invalid upstream key id")
 	}

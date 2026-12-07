@@ -317,7 +317,9 @@ func (s *Store) TokenGatewaySettings(ctx context.Context, id int64) (domain.Toke
 	var raw string
 	err := s.DB.QueryRowContext(ctx, "SELECT settings FROM token_gateway_settings WHERE token_id=?", id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
-		return domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "unverified", MaxAccountInflight: 2, MaxKeyInflight: 2}, nil
+		// No stored settings means no operator-declared concurrency cap: 0 is the
+		// documented "unlimited" value, so an unconfigured key must not be capped.
+		return domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "unverified", MaxAccountInflight: 0, MaxKeyInflight: 0}, nil
 	}
 	if err == nil {
 		err = json.Unmarshal([]byte(raw), &v)
@@ -1652,7 +1654,7 @@ func (s *Store) AccountConcurrencyLimit(ctx context.Context, id int64) (int, err
 		if err = rows.Scan(&raw); err != nil {
 			return 0, err
 		}
-		n := 2
+		n := 0
 		if raw != "" {
 			var v domain.TokenGatewaySettings
 			if err = json.Unmarshal([]byte(raw), &v); err != nil {
