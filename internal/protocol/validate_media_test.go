@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 )
 
@@ -68,21 +69,26 @@ func TestMalformedMediaBlocksStayRefused(t *testing.T) {
 	}
 }
 
-// A conversion cannot carry media, so it fails loudly instead of forwarding a
-// body that lost the image.
+// A conversion carries inline images (see image_convert_test.go), but the media
+// types with no neutral form still fail loudly instead of forwarding a body that
+// lost the asset. The error carries ErrMediaConversionUnsupported, because this
+// is the adapter's limit and not a statement about the model.
 func TestMediaConversionFailsLoudly(t *testing.T) {
 	for _, tc := range []struct{ name, from, to, body string }{
-		{"chat-to-messages", "chat", "messages", `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"x"}}]}]}`},
-		{"messages-to-chat", "messages", "chat", `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAA"}}]}]}`},
-		{"gemini-to-chat", "gemini", "chat", `{"contents":[{"role":"user","parts":[{"inlineData":{"mimeType":"image/png","data":"AAA"}}]}]}`},
+		{"messages-document-to-chat", "messages", "chat", `{"model":"m","max_tokens":8,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"AAA"}}]}]}`},
+		{"gemini-file-data-to-chat", "gemini", "chat", `{"contents":[{"role":"user","parts":[{"fileData":{"mimeType":"image/png","fileUri":"gs://b/x.png"}}]}]}`},
+		{"chat-input-file-to-gemini", "chat", "gemini", `{"model":"m","messages":[{"role":"user","content":[{"type":"input_file","filename":"a.pdf","file_data":"AAA"}]}]}`},
+		{"chat-input-audio-to-gemini", "chat", "gemini", `{"model":"m","messages":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"AAA","format":"wav"}}]}]}`},
+		{"gemini-remote-image-to-chat", "gemini", "chat", `{"contents":[{"role":"user","parts":[{"fileData":{"mimeType":"image/png","fileUri":"https://x/y.png"}}]}]}`},
+		{"chat-remote-image-to-gemini", "chat", "gemini", `{"model":"m","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://x/y.png"}}]}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := map[string]json.RawMessage{}
 			if err := json.Unmarshal([]byte(tc.body), &payload); err != nil {
 				t.Fatalf("bad test body: %v", err)
 			}
-			if _, err := ConvertRequest(tc.from, tc.to, payload); err == nil {
-				t.Fatalf("conversion must refuse media instead of dropping it: %s", tc.body)
+			if _, err := ConvertRequest(tc.from, tc.to, payload); !errors.Is(err, ErrMediaConversionUnsupported) {
+				t.Fatalf("conversion must refuse this media as a conversion limit (%v), got %v: %s", ErrMediaConversionUnsupported, err, tc.body)
 			}
 		})
 	}

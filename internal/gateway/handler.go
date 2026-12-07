@@ -614,6 +614,14 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						request.ErrorCode = "protocol_conversion_unsupported"
 						break
 					}
+					if c.Reason == "media_conversion_unsupported" {
+						// 我们转不了这类图片（例如目标协议只收 base64），与"模型不支持
+						// 图片"是两件事，必须给出不同的错误码。
+						request.Status = "rejected"
+						request.HTTPStatus = 400
+						request.ErrorCode = "media_conversion_unsupported"
+						break
+					}
 					if c.Reason == "request_capability_unverified" {
 						request.ErrorCode = "request_capability_unverified"
 					}

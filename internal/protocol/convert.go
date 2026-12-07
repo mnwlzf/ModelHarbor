@@ -4,11 +4,110 @@ package protocol
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 )
 
 type Obj = map[string]any
+
+// ErrMediaConversionUnsupported marks a media part this adapter cannot express
+// in the target dialect. It is a limit of our translator, never a statement about
+// the model: the gateway maps it to its own error code and must not record it as
+// capability evidence.
+var ErrMediaConversionUnsupported = errors.New("media conversion unsupported")
+
+// mediaConversionError wraps the sentinel so a caller can tell "we cannot
+// translate these images" from "the request is otherwise invalid".
+func mediaConversionError(format string, args ...any) error {
+	return fmt.Errorf("%w: %s", ErrMediaConversionUnsupported, fmt.Sprintf(format, args...))
+}
+
+// Image is one inline input image in protocol-neutral form. URL is either a
+// remote http(s) URL or a data URL ("data:<mime>;base64,<data>"); the data URL
+// is the only shape every dialect can express without a pre-fetch.
+type Image struct{ URL string }
+
+// splitDataURL splits a base64 data URL into its media type and payload. A
+// non-data URL, a non-base64 data URL or a header without a media type is not
+// convertible, because Messages and Gemini both need the media type.
+func splitDataURL(url string) (mime, data string, ok bool) {
+	if !strings.HasPrefix(strings.ToLower(url), "data:") {
+		return "", "", false
+	}
+	comma := strings.IndexByte(url, ',')
+	if comma < 0 {
+		return "", "", false
+	}
+	header, payload := url[len("data:"):comma], url[comma+1:]
+	semicolon := strings.IndexByte(header, ';')
+	if semicolon <= 0 || !strings.Contains(strings.ToLower(header[semicolon:]), "base64") {
+		return "", "", false
+	}
+	return header[:semicolon], payload, payload != ""
+}
+
+func dataURL(mime, data string) string { return "data:" + mime + ";base64," + data }
+
+// messagesImageEncoder renders a neutral image URL as a Messages image source:
+// a data URL becomes a base64 source, anything else stays a remote url source.
+func messagesImageEncoder(url string) Obj {
+	if mime, data, ok := splitDataURL(url); ok {
+		return Obj{"type": "base64", "media_type": mime, "data": data}
+	}
+	return Obj{"type": "url", "url": url}
+}
+
+// imageURLValue reads the URL of a Chat/Responses image part. Chat documents
+// `image_url` as an object, Responses as a plain string, and clients send either
+// shape to either endpoint.
+func imageURLValue(v any) string {
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return str(object(v)["url"])
+}
+
+// messagesImageSource decodes a Messages `image` block (base64 or url source)
+// into the neutral URL form.
+func messagesImageSource(source Obj) (string, error) {
+	switch str(source["type"]) {
+	case "base64":
+		mime, data := str(source["media_type"]), str(source["data"])
+		if mime == "" || data == "" {
+			return "", fmt.Errorf("invalid Messages base64 image")
+		}
+		return dataURL(mime, data), nil
+	case "url":
+		url := str(source["url"])
+		if url == "" {
+			return "", fmt.Errorf("invalid Messages image url")
+		}
+		return url, nil
+	}
+	return "", mediaConversionError("Messages image source %q", str(source["type"]))
+}
+
+// geminiInlineImage reads a Gemini inlineData part in both documented spellings.
+func geminiInlineImage(part Obj) (string, bool) {
+	for _, key := range []string{"inlineData", "inline_data"} {
+		value, exists := part[key]
+		if !exists || value == nil {
+			continue
+		}
+		inline := object(value)
+		mime := str(inline["mimeType"])
+		if mime == "" {
+			mime = str(inline["mime_type"])
+		}
+		data := str(inline["data"])
+		if mime == "" || data == "" {
+			return "", false
+		}
+		return dataURL(mime, data), true
+	}
+	return "", false
+}
 
 func object(v any) Obj {
 	o, _ := v.(map[string]any)
@@ -30,6 +129,10 @@ type Message struct {
 	Role, Text, ToolID string
 	Reasoning          string
 	Calls              []ToolCall
+	// Images are the inline images of this turn, appended after its text. The
+	// neutral form keeps only what every dialect can express, so a document, an
+	// audio part or a file reference is rejected instead of silently dropped.
+	Images []Image
 }
 type Request struct {
 	Model, System     string
@@ -57,6 +160,56 @@ func textContent(v any) (string, error) {
 		}
 	}
 	return out, nil
+}
+
+// inputMediaTypes are the input media block types with no neutral equivalent.
+// A cross-protocol request carrying one is a limit of this translator, not a
+// malformed request, so it gets ErrMediaConversionUnsupported.
+var inputMediaTypes = map[string]bool{
+	"document": true, "file": true, "input_file": true,
+	"audio": true, "input_audio": true, "video": true, "input_video": true,
+}
+
+// imageContent decodes a Chat- or Responses-shaped content value into text plus
+// inline images. Both dialects carry the same text part names and mint images as
+// `image_url`, so one decoder serves both and only the URL reader differs.
+func imageContent(v any, textTypes []string, imageURL func(Obj) (string, error)) (string, []Image, error) {
+	if s, ok := v.(string); ok {
+		return s, nil, nil
+	}
+	text := ""
+	out := []Image{}
+	for _, v := range list(v) {
+		o := object(v)
+		typ := str(o["type"])
+		isText := false
+		for _, name := range textTypes {
+			if typ == name {
+				text += str(o["text"])
+				isText = true
+				break
+			}
+		}
+		if isText {
+			continue
+		}
+		if typ == "image_url" || typ == "input_image" {
+			url, err := imageURL(o)
+			if err != nil {
+				return "", nil, err
+			}
+			if url == "" {
+				return "", nil, fmt.Errorf("image part without a url")
+			}
+			out = append(out, Image{URL: url})
+			continue
+		}
+		if inputMediaTypes[typ] {
+			return "", nil, mediaConversionError("input media part %q", typ)
+		}
+		return "", nil, fmt.Errorf("unsupported content block: %s", typ)
+	}
+	return text, out, nil
 }
 
 // toolChoice is the protocol-neutral form of a tool choice. Request.ToolChoice
@@ -421,18 +574,23 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 			if role != "user" && role != "assistant" && role != "system" && role != "developer" && role != "tool" {
 				return r, fmt.Errorf("unsupported role")
 			}
-			text, e := textContent(m["content"])
+			text, images, e := imageContent(m["content"], []string{"text", "input_text", "output_text"}, func(o Obj) (string, error) {
+				return imageURLValue(o["image_url"]), nil
+			})
 			if e != nil {
 				return r, e
 			}
 			if role == "system" || role == "developer" {
+				if len(images) > 0 {
+					return r, mediaConversionError("image in a system message")
+				}
 				if r.System != "" {
 					r.System += "\n"
 				}
 				r.System += text
 				continue
 			}
-			msg := Message{Role: role, Text: text, ToolID: str(m["tool_call_id"]), Reasoning: str(m["reasoning_content"])}
+			msg := Message{Role: role, Text: text, ToolID: str(m["tool_call_id"]), Reasoning: str(m["reasoning_content"]), Images: images}
 			for _, t := range list(m["tool_calls"]) {
 				c := object(t)
 				f := object(c["function"])
@@ -477,6 +635,17 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 					switch str(c["type"]) {
 					case "text":
 						msg.Text += str(c["text"])
+					case "image":
+						url, e := messagesImageSource(object(c["source"]))
+						if e != nil {
+							return r, e
+						}
+						msg.Images = append(msg.Images, Image{URL: url})
+					case "document":
+						// A document has no neutral form: Chat and Gemini cannot carry
+						// a Messages document, and pretending it is text would answer the
+						// wrong question.
+						return r, mediaConversionError("Messages document part")
 					case "thinking":
 						if c["signature"] != nil {
 							return r, fmt.Errorf("signed reasoning requires native protocol")
@@ -485,7 +654,7 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 					case "tool_use":
 						msg.Calls = append(msg.Calls, ToolCall{ID: str(c["id"]), Name: str(c["name"]), Arguments: raw(c["input"])})
 					case "tool_result":
-						if msg.Text != "" || len(msg.Calls) > 0 {
+						if msg.Text != "" || len(msg.Calls) > 0 || len(msg.Images) > 0 {
 							r.Messages = append(r.Messages, msg)
 							msg = Message{Role: role}
 						}
@@ -502,7 +671,7 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 					}
 				}
 			}
-			if msg.Text != "" || msg.Reasoning != "" || len(msg.Calls) > 0 {
+			if msg.Text != "" || msg.Reasoning != "" || len(msg.Calls) > 0 || len(msg.Images) > 0 {
 				r.Messages = append(r.Messages, msg)
 			}
 		}
@@ -544,16 +713,29 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 						return r, fmt.Errorf("tool output must be text")
 					}
 					r.Messages = append(r.Messages, Message{Role: "tool", ToolID: str(m["call_id"]), Text: s})
+				case "input_image":
+					// An image is a valid standalone input item, not only a part of a
+					// message item.
+					url := imageURLValue(m["image_url"])
+					if url == "" {
+						return r, fmt.Errorf("image item without a url")
+					}
+					r.Messages = append(r.Messages, Message{Role: "user", Images: []Image{{URL: url}}})
 				case "", "message":
-					s, e := textContent(m["content"])
+					s, images, e := imageContent(m["content"], []string{"input_text", "output_text", "text"}, func(o Obj) (string, error) {
+						return imageURLValue(o["image_url"]), nil
+					})
 					if e != nil {
 						return r, e
 					}
 					role := str(m["role"])
 					if role == "system" || role == "developer" {
+						if len(images) > 0 {
+							return r, mediaConversionError("image in a system message")
+						}
 						r.System += "\n" + s
 					} else if role == "user" || role == "assistant" {
-						msg := Message{Role: role, Text: s}
+						msg := Message{Role: role, Text: s, Images: images}
 						if role == "assistant" {
 							msg.Reasoning = pendingReasoning
 							pendingReasoning = ""
@@ -655,11 +837,20 @@ func DecodeRequest(p string, o Obj) (Request, error) {
 						}
 					}
 					r.Messages = append(r.Messages, Message{Role: "tool", ToolID: id, Text: raw(c["response"])})
+				} else if url, inline := geminiInlineImage(part); inline {
+					if part["text"] != nil {
+						return r, fmt.Errorf("Gemini part mixes text with an image")
+					}
+					msg.Images = append(msg.Images, Image{URL: url})
+				} else if part["fileData"] != nil || part["file_data"] != nil {
+					// A file reference names an object on the provider's side: this
+					// gateway can neither fetch it nor express it in another dialect.
+					return r, mediaConversionError("Gemini fileData part")
 				} else {
 					return r, fmt.Errorf("unsupported Gemini part")
 				}
 			}
-			if msg.Text != "" || len(msg.Calls) > 0 {
+			if msg.Text != "" || len(msg.Calls) > 0 || len(msg.Images) > 0 {
 				r.Messages = append(r.Messages, msg)
 			}
 		}
@@ -744,6 +935,18 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 		}
 		for _, m := range r.Messages {
 			x := Obj{"role": m.Role, "content": m.Text}
+			if len(m.Images) > 0 {
+				// A string content cannot carry an image, so the text becomes its own
+				// part and the images follow in order.
+				content := []any{}
+				if m.Text != "" {
+					content = append(content, Obj{"type": "text", "text": m.Text})
+				}
+				for _, img := range m.Images {
+					content = append(content, Obj{"type": "image_url", "image_url": Obj{"url": img.URL}})
+				}
+				x["content"] = content
+			}
 			if m.Reasoning != "" {
 				x["reasoning_content"] = m.Reasoning
 			}
@@ -783,6 +986,9 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 				}
 				if m.Text != "" {
 					blocks = append(blocks, Obj{"type": "text", "text": m.Text})
+				}
+				for _, img := range m.Images {
+					blocks = append(blocks, Obj{"type": "image", "source": messagesImageEncoder(img.URL)})
 				}
 				for _, c := range m.Calls {
 					var args any
@@ -825,7 +1031,16 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 				input = append(input, Obj{"type": "function_call_output", "call_id": m.ToolID, "output": m.Text})
 				continue
 			}
-			if m.Text != "" {
+			if len(m.Images) > 0 {
+				parts := []any{}
+				if m.Text != "" {
+					parts = append(parts, Obj{"type": "input_text", "text": m.Text})
+				}
+				for _, img := range m.Images {
+					parts = append(parts, Obj{"type": "input_image", "image_url": img.URL})
+				}
+				input = append(input, Obj{"type": "message", "role": m.Role, "content": parts})
+			} else if m.Text != "" {
 				input = append(input, Obj{"type": "message", "role": m.Role, "content": m.Text})
 			}
 			for _, c := range m.Calls {
@@ -874,6 +1089,16 @@ func EncodeRequest(p string, r Request) (Obj, error) {
 			} else {
 				if m.Text != "" {
 					parts = append(parts, Obj{"text": m.Text})
+				}
+				for _, img := range m.Images {
+					// Gemini carries inline bytes only: a remote URL would need a
+					// pre-fetch this translator does not do, so it is a conversion
+					// limit rather than a rejected request.
+					mime, data, ok := splitDataURL(img.URL)
+					if !ok {
+						return nil, mediaConversionError("Gemini requires base64 inline images")
+					}
+					parts = append(parts, Obj{"inlineData": Obj{"mimeType": mime, "data": data}})
 				}
 				for _, c := range m.Calls {
 					names[c.ID] = c.Name

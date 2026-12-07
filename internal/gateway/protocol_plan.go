@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -170,7 +171,16 @@ func (e *Engine) planProtocol(ctx context.Context, c domain.Channel, s domain.Ch
 		}
 		if request != nil {
 			if err := request.CanSend(upstream); err != nil {
-				fail("protocol_conversion_unsupported")
+				// A media part this translator cannot express is our own limit, not
+				// the model's: it keeps its own reason so the caller sees
+				// "this protocol combination cannot carry images" instead of the
+				// generic conversion failure, and it never becomes capability
+				// evidence.
+				if errors.Is(err, protocolpkg.ErrMediaConversionUnsupported) {
+					fail("media_conversion_unsupported")
+				} else {
+					fail("protocol_conversion_unsupported")
+				}
 				continue
 			}
 		}

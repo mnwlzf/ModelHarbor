@@ -30,6 +30,32 @@ func plainConversionBlocks(v any) error {
 	return nil
 }
 
+// conversionBlocks validates a content array that may carry inline images. Only
+// the shapes the translator can express are allowed: text parts and image parts.
+// Every other media type is a limit of this adapter, so it reports the media
+// sentinel instead of the generic "cannot be translated" field error.
+func conversionBlocks(v any, allowImages bool) error {
+	for _, v := range list(v) {
+		b := object(v)
+		typ := str(b["type"])
+		switch {
+		case typ == "text" || typ == "input_text" || typ == "output_text":
+			if err := conversionFields(b, "type", "text"); err != nil {
+				return err
+			}
+		case allowImages && (typ == "image_url" || typ == "input_image"):
+			if err := conversionFields(b, "type", "image_url"); err != nil {
+				return err
+			}
+		case inputMediaTypes[typ]:
+			return mediaConversionError("input media part %q", typ)
+		default:
+			return fmt.Errorf("field cannot be translated: %s", typ)
+		}
+	}
+	return nil
+}
+
 // Validate protocol-owned nested fields too. A top-level whitelist alone would
 // silently remove cache_control, function_call, signatures or other semantic
 // fields from message blocks. JSON Schema itself is opaque and is not walked.
@@ -41,7 +67,7 @@ func conversionMessageFields(p string, o Obj) error {
 			if err := conversionFields(m, "role", "content", "tool_calls", "tool_call_id", "reasoning_content"); err != nil {
 				return err
 			}
-			if err := plainConversionBlocks(m["content"]); err != nil {
+			if err := conversionBlocks(m["content"], true); err != nil {
 				return err
 			}
 			for _, v := range list(m["tool_calls"]) {
@@ -78,6 +104,15 @@ func conversionMessageFields(p string, o Obj) error {
 					if err == nil {
 						err = plainConversionBlocks(b["content"])
 					}
+				case "image":
+					err = conversionFields(b, "type", "source")
+					if err == nil {
+						err = conversionFields(object(b["source"]), "type", "media_type", "data", "url")
+					}
+				case "document":
+					// Chat, Responses and Gemini have no document part: refusing it is
+					// the adapter's limit, not a malformed request.
+					err = mediaConversionError("Messages document part")
 				}
 				if err != nil {
 					return err
@@ -94,8 +129,10 @@ func conversionMessageFields(p string, o Obj) error {
 			case "", "message":
 				err = conversionFields(m, "type", "role", "content")
 				if err == nil {
-					err = plainConversionBlocks(m["content"])
+					err = conversionBlocks(m["content"], true)
 				}
+			case "input_image":
+				err = conversionFields(m, "type", "image_url")
 			case "function_call":
 				err = conversionFields(m, "type", "call_id", "name", "arguments")
 			case "function_call_output":
@@ -113,8 +150,21 @@ func conversionMessageFields(p string, o Obj) error {
 			}
 			for _, v := range list(m["parts"]) {
 				b := object(v)
-				if err := conversionFields(b, "text", "functionCall", "functionResponse"); err != nil {
+				if b["fileData"] != nil || b["file_data"] != nil {
+					// A file reference names an object on the provider's side; this
+					// translator can neither fetch it nor express it elsewhere.
+					return mediaConversionError("Gemini fileData part")
+				}
+				if err := conversionFields(b, "text", "functionCall", "functionResponse", "inlineData", "inline_data"); err != nil {
 					return err
+				}
+				for _, key := range []string{"inlineData", "inline_data"} {
+					if b[key] == nil {
+						continue
+					}
+					if err := conversionFields(object(b[key]), "mimeType", "mime_type", "data"); err != nil {
+						return err
+					}
 				}
 				if b["functionCall"] != nil {
 					if err := conversionFields(object(b["functionCall"]), "id", "name", "args"); err != nil {
