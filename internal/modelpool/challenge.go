@@ -428,14 +428,21 @@ func tokenCount(v *int64) int64 {
 
 // emitChannelState publishes a state migration. The pool table keeps the
 // three-valued evidence status, so a migration is "the row's status changed";
-// the outcome reports the four-state channel model the contract uses.
+// the outcome reports the four-state channel model the contract uses. A
+// transport-level error deliberately claims no state: it says nothing about the
+// channel, only about the attempt.
 func (w *Worker) emitChannelState(ctx context.Context, job persistence.PoolWork, out ChallengeResult, before, after string, now time.Time) {
 	if before == after {
 		return
 	}
 	state := channelState(out.Verdict)
 	if state == "" {
-		return
+		// A hard rejection (401/402/403/…) is an error verdict that still proves
+		// the channel unusable: report the migration it caused.
+		if after != "failed" {
+			return
+		}
+		state = "failed"
 	}
 	observability.Emit(ctx, observability.Event{
 		Kind:       observability.KindChannelState,
