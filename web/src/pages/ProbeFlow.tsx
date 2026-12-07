@@ -2,10 +2,11 @@
 // /probe-flow?tab=timeline&tokenId=7&model=gpt-5.6&status=failed&from=...
 import {useEffect,useMemo,useState} from 'react';
 import {Link,useNavigate,useSearchParams} from 'react-router-dom';
-import {Alert,App,Button,Card,Descriptions,Drawer,Empty,Input,Select,Space,Table,Tabs,Tag,Tooltip,Typography} from 'antd';
+import {Alert,App,Button,Card,Descriptions,Drawer,Empty,Input,Segmented,Select,Skeleton,Space,Table,type TableColumnsType,Tabs,Tag,Tooltip,Typography} from 'antd';
 import {DownloadOutlined,InfoCircleOutlined,ReloadOutlined} from '@ant-design/icons';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
-import {api,apiBlob,protocolOptions,reasonText,type ProbeFlowEvent,type ProbeFlowKeySummary,type ProbeFlowMatrix,type ProbeFlowMatrixCell,type ProbeFlowOverview,type ProbeFlowTimeline,type ProbeFlowTimelineItem,type Site} from '../api';
+import {api,apiBlob,num,protocolOptions,reasonText,type ModelPoolProbe,type ModelPoolStatus,type ProbeFlowEvent,type ProbeFlowKeySummary,type ProbeFlowMatrix,type ProbeFlowMatrixCell,type ProbeFlowOverview,type ProbeFlowTimeline,type ProbeFlowTimelineItem,type Site} from '../api';
+import {poolState} from '../pool-status';
 import {
   formatProbeCountdown,localInputToRFC3339,matrixTone,matrixToneList,parseProbeFlowQuery,probeBlockedLabel,probeDecisionLabel,
   probeErrorLabel,probeFailureClassText,probeFailureLabel,probeFlowLink,probeFlowTabs,probeFlowTimelineQuery,probeReasonLabel,probeStateLabel,probeStatusLabel,
@@ -87,52 +88,137 @@ function KeyCard({data,now,selected}:{data:ProbeFlowKeySummary;now:number;select
  </Card>;
 }
 
+// 模型列表：行 = 模型，展开看这个模型在每把 Key 上的状态。
+// 之前按「模型 × 账号」铺成矩阵，模型一多就没人能读；列表一次只展开一个模型，
+// 展开后每把 Key 一行，状态、原因、验证时间与各协议探测都能直接看到。
+const groupedTone=(cell:ProbeFlowMatrixCell)=>{const key=matrixTone(cell.state,cell.failureClass).key;return key==='ok'?'ok':key==='pending'?'pending':key==='retry'?'retry':key==='manual'?'manual':'blocked';};
+const groupedTones:{key:string;label:string}[]=[{key:'',label:'全部'},{key:'ok',label:'可用'},{key:'pending',label:'待验证'},{key:'retry',label:'待重试'},{key:'manual',label:'人工触发中'},{key:'blocked',label:'受阻'}];
+
 function MatrixTab({query,update,active}:{query:ProbeFlowQuery;update:UpdateFilter;active:boolean}){
- const navigate=useNavigate();
- const sites=useQuery({queryKey:['sites'],queryFn:()=>api<Site[]>('/sites'),enabled:active});
- const matrix=useQuery({queryKey:['probe-flow','matrix',query.siteId],queryFn:()=>api<ProbeFlowMatrix>('/probe-flow/matrix'+(query.siteId?'?siteId='+query.siteId:'')),refetchInterval:15000,enabled:active});
- const data=matrix.data;const cellsByModelAccount=useMemo(()=>{
-  const map=new Map<string,ProbeFlowMatrixCell[]>();
-  for(const cell of data?.cells||[]){const key=cell.model+'\u0000'+cell.accountId;const list=map.get(key);if(list)list.push(cell);else map.set(key,[cell]);}
-  return map;
- },[data]);
- const rows=useMemo(()=>(data?.models||[]).map(model=>({model})),[data]);
- const columns=useMemo(()=>[
-  {title:'模型',dataIndex:'model',fixed:'left' as const,width:220,render:(value:string)=><strong>{value}</strong>},
-  ...(data?.accounts||[]).map(account=>({
-   title:<Tooltip title={'账号下的 Key：'+(account.tokenIds.length?account.tokenIds.map(id=>'Key '+id).join('、'):'暂无')}><span>{account.name||'未知账号'}<span className="muted"> · {account.tokenIds.length} Key</span></span></Tooltip>,
-   key:'account-'+account.accountId,width:150,align:'center' as const,
-   render:(_:unknown,row:{model:string})=>{
-    const cells=cellsByModelAccount.get(row.model+'\u0000'+account.accountId)||[];
-    if(!cells.length)return <span className="muted">—</span>;
-    const sorted=[...cells].sort((left,right)=>matrixRank(right)-matrixRank(left));const cell=sorted[0];const tone=matrixTone(cell.state,cell.failureClass);
-    const details=sorted.map(item=>{const itemTone=matrixTone(item.state,item.failureClass);const reason=item.errorText||(item.failureClass?probeFailureLabel(item.failureClass):'');const notes=[reason,item.verifiedAt?'验证于 '+probeTimestamp(item.verifiedAt):'',item.dueAt?'计划复审 '+probeTimestamp(item.dueAt):''].filter(Boolean);return `Key ${item.tokenId}：${itemTone.label}${notes.length?' · '+notes.join(' · '):''}`;});
-    return <Tooltip title={<div>{details.map(line=><div key={line}>{line}</div>)}</div>}><button type="button" className={'probe-matrix-cell '+tone.className} style={{background:tone.background,borderColor:tone.border,color:tone.text}} aria-label={`${row.model} · ${account.name}：${tone.label}（${sorted.length} 个 Key）`} onClick={()=>navigate(probeFlowLink({tab:'timeline',tokenId:cell.tokenId,model:row.model,siteId:query.siteId}))}>{tone.label}</button></Tooltip>;
-   },
-  })),
- ],
- [data,cellsByModelAccount,query.siteId]);
- return <>
-  <div style={{display:'flex',gap:12,flexWrap:'wrap',alignItems:'center',justifyContent:'space-between',marginBottom:16}}>
-   <Space wrap>
-    <Select allowClear showSearch optionFilterProp="label" style={{width:260}} placeholder="全部站点" value={query.siteId} options={sites.data?.map(site=>({value:site.id,label:site.name}))} onChange={value=>update({siteId:value})}/>
-    <span className="muted">点击格子查看该模型在该账号上的时间线。</span>
-   </Space>
-   <Space wrap size={12}>{matrixToneList.map(tone=><span key={tone.key} style={{display:'inline-flex',alignItems:'center',gap:6,fontSize:12}}><i style={{width:10,height:10,borderRadius:2,background:tone.background,border:'1px solid '+tone.border,display:'inline-block'}}/>{tone.label}</span>)}</Space>
-  </div>
-  {matrix.error&&<Alert type="error" showIcon title={matrix.error.message}/>}
-  {matrix.isPending?<Card loading/>:data?.models.length&&data.accounts.length?<Card size="small" styles={{body:{padding:0,overflow:'auto'}}}><Table<{model:string}> size="small" bordered rowKey="model" pagination={false} scroll={{x:'max-content'}} dataSource={rows} columns={columns}/></Card>:
-   <Empty description={query.siteId?'该站点下还没有模型 × 账号矩阵':'还没有模型 × 账号矩阵'}>
-    <p className="muted" style={{maxWidth:460,margin:'0 auto 12px'}}>可能原因：站点尚未开启自动维护与真实探测；上游目录还没有返回模型；或该站点下没有启用的账号/Key。先在「站点与账号」完成连接与探测配置。</p>
-    <Link to="/sites"><Button>前往站点与账号</Button></Link>
-   </Empty>}
- </>;
+  const navigate=useNavigate();
+  const sites=useQuery({queryKey:['sites'],queryFn:()=>api<Site[]>('/sites'),enabled:active});
+  const matrix=useQuery({queryKey:['probe-flow','matrix',query.siteId],queryFn:()=>api<ProbeFlowMatrix>('/probe-flow/matrix'+(query.siteId?'?siteId='+query.siteId:'')),refetchInterval:15000,enabled:active});
+  const overview=useQuery({queryKey:['probe-flow','overview'],queryFn:()=>api<ProbeFlowOverview>('/probe-flow/overview'),enabled:active});
+  const[keyword,setKeyword]=useState('');const[tone,setTone]=useState('');const[detail,setDetail]=useState<ProbeFlowMatrixCell|null>(null);
+  const data=matrix.data;
+  const keyInfo=useMemo(()=>new Map((overview.data?.keys||[]).map(key=>[key.tokenId,key])),[overview.data]);
+  const cellsByModel=useMemo(()=>{const map=new Map<string,ProbeFlowMatrixCell[]>();for(const cell of data?.cells||[]){const list=map.get(cell.model);if(list)list.push(cell);else map.set(cell.model,[cell]);}return map;},[data]);
+  const keyCount=(data?.accounts||[]).reduce((sum,account)=>sum+account.tokenIds.length,0);
+  const toneCounts=useMemo(()=>{const counts:Record<string,number>={};for(const cell of data?.cells||[]){const key=groupedTone(cell);counts[key]=(counts[key]||0)+1;}return counts;},[data]);
+  const rows=useMemo(()=>{
+    const models=(data?.models||[]).filter(model=>!keyword||model.toLowerCase().includes(keyword.toLowerCase()));
+    const matched=tone?models.filter(model=>(cellsByModel.get(model)||[]).some(cell=>groupedTone(cell)===tone)):models;
+    return matched.map(model=>({model}));
+  },[data,cellsByModel,keyword,tone]);
+  const columns:TableColumnsType<{model:string}>=[
+    {title:'模型',dataIndex:'model',width:320,render:(value:string,row)=>{
+      const cells=cellsByModel.get(row.model)||[];const ok=cells.filter(cell=>groupedTone(cell)==='ok').length;
+      return <div className="probe-model-name"><strong title={value}>{value}</strong><span className="probe-model-count" title="可用 Key / 持有该模型的 Key"><b>{ok}</b> / {cells.length} 把 Key 可用</span></div>;
+    }},
+    {title:'各 Key 状态',key:'tones',render:(_,row)=>{
+      const cells=cellsByModel.get(row.model)||[];
+      const counts=new Map<string,number>();for(const cell of cells){const key=matrixTone(cell.state,cell.failureClass).key;counts.set(key,(counts.get(key)||0)+1);}
+      const pills=matrixToneList.filter(item=>counts.get(item.key)).map(item=><span key={item.key} className={'probe-matrix-cell '+item.className}><i className="probe-matrix-dot" style={{background:item.text}}/>{item.label} {counts.get(item.key)}</span>);
+      return pills.length?<Space wrap size={6}>{pills}</Space>:<span className="muted">没有任何 Key 持有这个模型</span>;
+    }},
+    {title:'最近验证',key:'verified',width:170,render:(_,row)=>{
+      const latest=(cellsByModel.get(row.model)||[]).map(cell=>cell.verifiedAt).filter(Boolean).sort().pop();
+      return probeTimestamp(latest);
+    }},
+    {title:'操作',key:'ops',width:100,render:(_,row)=><Button type="link" size="small" onClick={()=>navigate(probeFlowLink({tab:'timeline',model:row.model,siteId:query.siteId}))}>时间线</Button>},
+  ];
+  return <>
+   <div className="probe-matrix-toolbar">
+    <Space wrap>
+     <Select allowClear showSearch optionFilterProp="label" style={{width:220}} placeholder="全部站点" value={query.siteId} options={sites.data?.map(site=>({value:site.id,label:site.name}))} onChange={value=>update({siteId:value})}/>
+     <Input.Search placeholder="搜索模型名称" allowClear style={{width:220}} value={keyword} onChange={event=>setKeyword(event.target.value)}/>
+     <span className="muted">{rows.length} 个模型 · {keyCount} 把 Key；展开一行看这个模型在每把 Key 上的情况。</span>
+    </Space>
+    <Segmented value={tone} onChange={value=>setTone(String(value))} options={groupedTones.map(item=>({value:item.key,label:item.key?`${item.label} ${toneCounts[item.key]||0}`:`${item.label} ${data?.models.length||0}`}))}/>
+   </div>
+   {matrix.error&&<Alert type="error" showIcon title={matrix.error.message}/>}
+   {matrix.isPending?<Card loading/>:data?.models.length?
+    <Card size="small" className="probe-matrix" styles={{body:{padding:0}}}><Table<{model:string}> size="small" rowKey="model" pagination={{pageSize:50,showSizeChanger:false,showTotal:total=>`共 ${total} 个模型`}} dataSource={rows} columns={columns}
+     expandable={{expandedRowRender:row=><ModelKeyCards model={row.model} cells={cellsByModel.get(row.model)||[]} keyInfo={keyInfo} siteId={query.siteId} onDetail={setDetail}/>}}
+     locale={{emptyText:<Empty description="没有匹配的模型"><Button onClick={()=>{setKeyword('');setTone('')}}>清除筛选</Button></Empty>}}/></Card>:
+    <Empty description={query.siteId?'该站点下还没有模型':'还没有模型'}>
+     <p className="muted" style={{maxWidth:460,margin:'0 auto 12px'}}>可能原因：站点尚未开启自动维护与真实探测；上游目录还没有返回模型；或该站点下没有启用的账号/Key。先在「站点与账号」完成连接与探测配置。</p>
+     <Link to="/sites"><Button>前往站点与账号</Button></Link>
+    </Empty>}
+   <MatrixCellDrawer cell={detail} keyInfo={detail?keyInfo.get(detail.tokenId):undefined} onClose={()=>setDetail(null)}/>
+  </>;
 }
 
+// 展开行：这个模型的每把 Key 一张卡片。状态、失败分类、原因与验证时间都在卡面，
+// 协议级探测在抽屉里，卡片宽度不够时自动换行，不挤成一张横向长表。
+function ModelKeyCards({model,cells,keyInfo,siteId,onDetail}:{model:string;cells:ProbeFlowMatrixCell[];keyInfo:Map<number,ProbeFlowKeySummary>;siteId?:number;onDetail:(cell:ProbeFlowMatrixCell)=>void}){
+  const navigate=useNavigate();
+  if(!cells.length)return <Empty description="没有任何 Key 持有这个模型" image={Empty.PRESENTED_IMAGE_SIMPLE}/>;
+  const sorted=[...cells].sort((left,right)=>matrixRank(right)-matrixRank(left));
+  return <div className="probe-key-cards">{sorted.map(cell=>{
+    const info=keyInfo.get(cell.tokenId);const tone=matrixTone(cell.state,cell.failureClass);
+    const reason=cell.errorText||(cell.lastError?probeErrorLabel(cell.lastError,reasonText):'');
+    return <Card key={`${cell.model}:${cell.tokenId}`} size="small" className="probe-key-card"
+      title={<span className="probe-key-card-title"><strong>{info?.tokenName||`Key #${cell.tokenId}`}</strong><span className="muted">{info?.siteName||'未知站点'} / {info?.accountName||'未知账号'}</span></span>}
+      extra={<span className={'probe-matrix-cell '+tone.className}><i className="probe-matrix-dot" style={{background:tone.text}}/>{tone.label}</span>}>
+      <div className="probe-key-card-body">
+        <div><span className="muted">失败分类</span><span>{probeFailureLabel(cell.failureClass)}</span></div>
+        <div><span className="muted">原因</span><span>{reason||<span className="muted">—</span>}</span></div>
+        <div><span className="muted">最近验证</span><span>{probeTimestamp(cell.verifiedAt)}</span></div>
+        <div><span className="muted">计划复审</span><span>{probeTimestamp(cell.dueAt)}</span></div>
+      </div>
+      <Space size={4}>
+        <Button type="link" size="small" onClick={()=>onDetail(cell)}>各协议探测</Button>
+        <Button type="link" size="small" onClick={()=>navigate(probeFlowLink({tab:'timeline',tokenId:cell.tokenId,model,siteId}))}>时间线</Button>
+      </Space>
+    </Card>;
+  })}</div>;
+}
+
+// 聚合到一行时需要「最需要关注的那把 Key」排在前面：人工触发 > 明确受阻 > 失败分类 > 待重试 > 待验证 > 通过。
 const matrixRank=(cell:ProbeFlowMatrixCell)=>{
- const rank:Record<string,number>={manual:7,blocked:6,model:5,account:4,transport:3,retry:2,pending:2,ok:1};
- return rank[matrixTone(cell.state,cell.failureClass).key]||0;
+  const rank:Record<string,number>={manual:7,blocked:6,model:5,account:4,transport:3,retry:2,pending:2,ok:1};
+  return rank[matrixTone(cell.state,cell.failureClass).key]||0;
 };
+
+// 格子详情：矩阵只给「能不能用」，这里给出这把 Key 上该模型每个协议的探测结果。
+function MatrixCellDrawer({cell,keyInfo,onClose}:{cell:ProbeFlowMatrixCell|null;keyInfo?:ProbeFlowKeySummary;onClose:()=>void}){
+  const navigate=useNavigate();
+  const pool=useQuery({queryKey:['model-pool',cell?.tokenId],queryFn:()=>api<ModelPoolStatus>(`/tokens/${cell!.tokenId}/model-pool`),enabled:!!cell});
+  const probes=(pool.data?.probes||[]).filter(probe=>probe.model===cell?.model);
+  const tone=cell?matrixTone(cell.state,cell.failureClass):null;
+  const keyLabel=keyInfo?.tokenName||(cell?`Key #${cell.tokenId}`:'');
+  return <Drawer title={cell?`${cell.model} · ${keyLabel}`:'模型详情'} size="min(920px, 100vw)" open={!!cell} onClose={onClose} destroyOnHidden>
+   {cell&&tone&&<Space orientation="vertical" size={18} style={{width:'100%'}}>
+    <Descriptions size="small" column={{xs:1,sm:2}} items={[
+     {key:'key',label:'站点 / 账号 / Key',children:`${keyInfo?.siteName||'未知站点'} / ${keyInfo?.accountName||'未知账号'} / ${keyLabel}`,span:2},
+     {key:'state',label:'当前状态',children:<span className={'probe-matrix-cell '+tone.className}><i className="probe-matrix-dot" style={{background:tone.text}}/>{tone.label}</span>},
+     {key:'failure',label:'失败分类',children:probeFailureLabel(cell.failureClass)},
+     {key:'reason',label:'原因',children:cell.errorText||(cell.lastError?probeErrorLabel(cell.lastError,reasonText):'—'),span:2},
+     {key:'verified',label:'最近验证',children:probeTimestamp(cell.verifiedAt)},
+     {key:'due',label:'计划复审',children:probeTimestamp(cell.dueAt)},
+    ]}/>
+    <section>
+     <h4 className="obs-section-title">各协议探测（{probes.length}）</h4>
+     {pool.error?<Alert type="error" showIcon title="读取探测记录失败" description={pool.error.message} action={<Button size="small" onClick={()=>pool.refetch()}>重试</Button>}/>:
+      pool.isPending?<Skeleton active paragraph={{rows:4}}/>:
+      probes.length?<Table<ModelPoolProbe> size="small" rowKey={probe=>probe.model+':'+probe.protocol} pagination={false} dataSource={probes} scroll={{x:720}} columns={[
+       {title:'协议',dataIndex:'protocol',width:150,render:(value:string)=>protocolLabel(value)},
+       {title:'通道状态',dataIndex:'routeState',width:170,render:(value:string)=>{const state=poolState(value);return <Tag color={state.color} title={state.detail}>{state.label}</Tag>;}},
+       {title:'最近探测',key:'probe',width:150,render:(_,probe)=><>{probeStatusLabel(probe.status)}<div className="muted">{probeTimestamp(probe.testedAt)}</div></>},
+       {title:'结果 / 用量',key:'result',width:150,render:(_,probe)=><>{probe.httpStatus||'—'} · {probe.durationMs||0} ms<div className="muted">输入 {num(probe.input)} / 输出 {num(probe.output)}</div></>},
+       {title:'有效至',dataIndex:'validUntil',width:150,render:(value:string)=>probeTimestamp(value)},
+       {title:'下次复测',dataIndex:'nextAt',width:150,render:(value:string)=>probeTimestamp(value)},
+       {title:'错误',dataIndex:'errorCode',render:(value:string)=>value?probeErrorLabel(value,reasonText):'—'},
+      ]}/>:<Empty description="这把 Key 还没有该模型的探测记录" image={Empty.PRESENTED_IMAGE_SIMPLE}/>}
+    </section>
+    <Space wrap>
+     <Button type="primary" onClick={()=>navigate(probeFlowLink({tab:'timeline',tokenId:cell.tokenId,model:cell.model,siteId:keyInfo?.siteId}))}>查看时间线</Button>
+     {keyInfo&&<Button onClick={()=>navigate(`/sites?siteId=${keyInfo.siteId}&segment=keys&modelKey=${cell.tokenId}&keyTab=pool`)}>该 Key 的探测配置</Button>}
+    </Space>
+   </Space>}
+  </Drawer>;
+}
 
 function TimelineTab({query,update,active}:{query:ProbeFlowQuery;update:UpdateFilter;active:boolean}){
  const{message}=App.useApp();const navigate=useNavigate();

@@ -142,14 +142,14 @@ export default function Sites() {
   const visibleKeys = (keys.data ?? []).filter(k => (!accountFilter || k.account.id === accountFilter) && matches(k.name + ' ' + k.account.name, k.enabled));
   const keyGroups = (accounts.data ?? []).map(account => ({ account, keys: visibleKeys.filter(k => k.account.id === account.id) })).filter(group => group.keys.length > 0 || !keyFilterActive);
   const keyColumns: TableColumnsType<KeyRow> = [
-    { title: '令牌名称', width: 150, render: (_, k) => <span className="key-name"><span className="key-name-text">{k.name}</span>{k.isDefault && <Tag>默认</Tag>}</span> },
-    { title: '密钥', width: 140, render: (_, k) => k.hasKey
+    { title: '令牌名称', width: 140, render: (_, k) => <span className="key-name"><span className="key-name-text">{k.name}</span>{k.isDefault && <Tag>默认</Tag>}</span> },
+    { title: '密钥', width: 130, render: (_, k) => k.hasKey
       ? <Tooltip title="点击复制完整密钥"><button type="button" className="key-secret" disabled={copySecret.isPending && copySecret.variables === k.id} onClick={() => copySecret.mutate(k.id)}><CopyOutlined />{copySecret.isPending && copySecret.variables === k.id ? '复制中…' : k.secretHint || '已配置'}</button></Tooltip>
       : <span className="muted">未配置</span> },
-    { title: '分组', width: 210, render: (_, k) => k.groupName ? <span className="key-group"><span className="key-group-name" title={k.groupName}>{k.groupName}</span><span className="key-group-tags">{k.groupPlatform && <Tag>{k.groupPlatform}</Tag>}{k.groupRate !== null && <Tag color="blue">×{k.groupRate}</Tag>}</span></span> : <span className="muted">未同步</span> },
+    { title: '分组', width: 270, render: (_, k) => k.groupName ? <span className="key-group"><span className="key-group-name" title={k.groupName}>{k.groupName}</span>{k.groupPlatform && <span className="key-group-platform">{k.groupPlatform}</span>}{k.groupRate !== null && <span className="key-group-rate">×{k.groupRate}</span>}</span> : <span className="muted">未同步</span> },
     { title: '上游状态', width: 92, render: (_, k) => { const state = upstreamState(k.upstreamStatus); return <Tooltip title={k.upstreamSyncedAt ? `上游快照同步于 ${new Date(k.upstreamSyncedAt).toLocaleString()}` : '尚未同步上游账号，状态未知'}><Tag color={state.color}>{state.label}</Tag></Tooltip>; } },
-    { title: '有效期', width: 120, render: (_, k) => <span className="muted">{expiryText(k)}</span> },
-    { title: '额度', width: 120, render: (_, k) => <Tooltip title={k.quota === 0 ? '上游额度 0 表示不限，不是已用完' : k.quota == null ? '尚未同步上游额度' : '已用 / 总额度'}><span className={k.quota == null ? 'muted' : undefined}>{quotaText(k)}</span></Tooltip> },
+    { title: '有效期', width: 110, render: (_, k) => <span className="muted">{expiryText(k)}</span> },
+    { title: '额度', width: 100, render: (_, k) => <Tooltip title={k.quota === 0 ? '上游额度 0 表示不限，不是已用完' : k.quota == null ? '尚未同步上游额度' : '已用 / 总额度'}><span className={k.quota == null ? 'muted' : undefined}>{quotaText(k)}</span></Tooltip> },
     { title: '状态', width: 80, render: (_, k) => <Tooltip title="仅在本系统启用或禁用该 Key 参与调度；不会修改上游站点中的 Key 状态"><Switch checked={k.enabled} loading={toggle.isPending} checkedChildren="启用" unCheckedChildren="禁用" onChange={enabled => toggle.mutate({ path: `/tokens/${k.id}`, enabled })} /></Tooltip> },
     { title: '操作', key: 'ops', fixed: 'right', width: 190, className: 'table-action-cell', render: (_, k) => <Space size={10} wrap={false}><Button type="link" onClick={() => openKey(k,'models')}>模型</Button><Button type="link" onClick={() => openKey(k,'pool')}>维护 / 探测</Button><Button type="link" onClick={() => setKeyEditing(k)}>编辑</Button><Popconfirm title="删除此调用 Key？" description="会先删除上游站点中的该 Key（按站点平台执行），再删除本地记录；仍被路由引用时不允许删除。" okText="删除" cancelText="取消" onConfirm={() => removeKey.mutate(k.id)}><Button type="link" danger disabled={removeKey.isPending}>删除</Button></Popconfirm></Space> },
   ];
@@ -183,7 +183,7 @@ export default function Sites() {
             const isCollapsed = !!collapsed[account.id];
             return <Card key={account.id} size="small" className="key-group-card" title={<Space wrap size={8}><strong>{account.name}</strong>{account.enabled ? <Tag color="green">启用</Tag> : <Tag>已停用</Tag>}<span className="muted">{rows.length} 个 Key · {enabled} 个启用</span>{account.balance != null && <span className="muted">余额 ${account.balance.toFixed(2)}</span>}{account.todayCost != null && <span className="cost-red">今日 -${account.todayCost.toFixed(2)}</span>}</Space>}
               extra={<Space size={4} wrap={false}><Button type="link" size="small" onClick={() => setManagementAccount(account)}>同步与设置</Button><Button type="link" size="small" onClick={() => { form.resetFields(); form.setFieldsValue({ accountId: account.id, isDefault: false }); setCreateKind('key'); }}>添加 Key</Button><Button type="link" size="small" onClick={() => setCollapsed(c => ({ ...c, [account.id]: !c[account.id] }))}>{isCollapsed ? '展开' : '收起'}</Button></Space>}>
-              {!isCollapsed && (rows.length ? <Table<KeyRow> rowKey="id" size="small" loading={keys.isPending} dataSource={rows} pagination={false} scroll={{ x: 1102 }} columns={keyColumns} /> : <Empty description="该账号还没有调用 Key" />)}
+              {!isCollapsed && (rows.length ? <Table<KeyRow> rowKey="id" size="small" loading={keys.isPending} dataSource={rows} pagination={false} scroll={{ x: 1112 }} columns={keyColumns} /> : <Empty description="该账号还没有调用 Key" />)}
             </Card>;
           })}
         </div>}
