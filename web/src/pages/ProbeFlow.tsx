@@ -11,6 +11,7 @@ import {
   probeErrorLabel,probeFailureClassText,probeFailureLabel,probeFlowLink,probeFlowTabs,probeFlowTimelineQuery,probeReasonLabel,probeStateLabel,probeStatusLabel,
   probeStatusText,probeTierLabel,probeTimestamp,rfc3339ToLocalInput,type ProbeFlowQuery,type ProbeFlowTab,
 } from '../probeFlowText';
+import {DecisionTraceDrawer,ObservabilityBudget,ObservabilityChannels,ObservabilityEvents,ObservabilityOverview,type TabProps as ObservabilityTabProps} from './Observability';
 
 type UpdateFilter=(patch:Record<string,string|number|undefined>,tab?:ProbeFlowTab)=>void;
 
@@ -26,6 +27,10 @@ const useNow=()=>{
 
 export default function ProbeFlow(){
  const[params,setParams]=useSearchParams();const query=parseProbeFlowQuery(params);const[help,setHelp]=useState(false);const client=useQueryClient();
+  // 决策链抽屉可以从事件流、渠道时间线或请求列表（?trace=）打开。
+  const[traceRequestId,setTraceRequestId]=useState(query.trace);
+  useEffect(()=>{setTraceRequestId(query.trace)},[query.trace]);
+  const closeTrace=()=>{setTraceRequestId('');if(query.trace)update({trace:''});};
  const update:UpdateFilter=(patch,tab=query.tab)=>{
   const next=new URLSearchParams(params);next.set('tab',tab);
   for(const[key,value]of Object.entries(patch)){if(value===undefined||value==='')next.delete(key);else next.set(key,String(value));}
@@ -33,11 +38,12 @@ export default function ProbeFlow(){
  };
  return <>
   <div className="page-heading"><div><div className="eyebrow">PROBE FLOW</div><h1>探测流程</h1><p>每个 Key 现在在做什么、为什么没在跑、某个模型在某个账号上经历过什么，都在这里。</p></div><Space wrap><Button icon={<InfoCircleOutlined/>} onClick={()=>setHelp(true)}>状态机说明</Button><Button icon={<ReloadOutlined/>} onClick={()=>client.invalidateQueries({queryKey:['probe-flow']})}>刷新</Button></Space></div>
-  <Alert type="info" showIcon title="探测与调度都会留下记录" description="总览看每个 Key 的档位、队列、阻塞与倒计时；矩阵看模型在账号上的状态；时间线把真实探测事件与调度决策按时间合并。筛选条件全部写在地址栏，可分享、刷新不丢。" style={{marginBottom:16}}/>
+  <Alert type="info" showIcon title="探测与调度都会留下记录" description="总览看每个 Key 的档位、队列、阻塞与倒计时；矩阵看模型在账号上的状态；时间线把真实探测事件与调度决策按时间合并。观测总览、事件流、渠道健康与预算来自统一的观测事件流，任何一次决策都能点开看候选与排除原因。筛选条件全部写在地址栏，可分享、刷新不丢。" style={{marginBottom:16}}/>
   <Tabs activeKey={query.tab} destroyOnHidden onChange={key=>update({},key as ProbeFlowTab)} items={probeFlowTabs.map(tab=>({key:tab.key,label:tab.label,children:
-   tab.key==='overview'?<OverviewTab query={query} update={update} active={query.tab==='overview'}/>:tab.key==='matrix'?<MatrixTab query={query} update={update} active={query.tab==='matrix'}/>:<TimelineTab query={query} update={update} active={query.tab==='timeline'}/>
+   tab.key==='overview'?<OverviewTab query={query} update={update} active={query.tab==='overview'}/>:tab.key==='matrix'?<MatrixTab query={query} update={update} active={query.tab==='matrix'}/>:tab.key==='timeline'?<TimelineTab query={query} update={update} active={query.tab==='timeline'}/>:<ObservabilityTab tab={tab.key} query={query} update={update} active={query.tab===tab.key} onTrace={setTraceRequestId}/>
   }))}/>
   <StateMachineDrawer open={help} onClose={()=>setHelp(false)}/>
+   <DecisionTraceDrawer requestId={traceRequestId} onClose={closeTrace}/>
  </>;
 }
 
@@ -207,7 +213,7 @@ function EventDetail({id}:{id:number}){
 }
 
 function StateMachineDrawer({open,onClose}:{open:boolean;onClose:()=>void}){
- return <Drawer title="探测流程状态机" width={640} open={open} onClose={onClose} destroyOnHidden>
+ return <Drawer title="探测流程状态机" size={640} open={open} onClose={onClose} destroyOnHidden>
   <Space orientation="vertical" size={22} style={{width:'100%'}}>
    <section>
     <Typography.Title level={5}>四档优先级（P0 → P4）</Typography.Title>
@@ -255,4 +261,12 @@ function StateMachineDrawer({open,onClose}:{open:boolean;onClose:()=>void}){
    </section>
   </Space>
  </Drawer>;
+}
+
+// 观测四个页签共用一组 props；按页签挑选具体视图。
+function ObservabilityTab({tab,...props}:ObservabilityTabProps&{tab:ProbeFlowTab}){
+  if(tab==='obs-overview')return <ObservabilityOverview {...props}/>;
+  if(tab==='obs-events')return <ObservabilityEvents {...props}/>;
+  if(tab==='obs-channels')return <ObservabilityChannels {...props}/>;
+  return <ObservabilityBudget {...props}/>;
 }

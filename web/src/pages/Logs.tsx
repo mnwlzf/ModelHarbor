@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {useSearchParams} from 'react-router-dom';
+import {Link,useSearchParams} from 'react-router-dom';
 import {Alert,Button,Card,Descriptions,Drawer,Empty,Input,Select,Space,Switch,Table,Tabs,Tag,Timeline,Tooltip,Typography} from 'antd';
 import {ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
@@ -60,6 +60,7 @@ export default function Logs(){
  <Drawer title="请求链路与账号切换" width={1200} open={!!selected} onClose={()=>setSelected(undefined)} destroyOnHidden>
  {detail.error&&<Alert type="error" title={detail.error.message}/>}
  {detail.isPending?<Card loading/>:detail.data&&<Space orientation="vertical" size={24} style={{width:'100%'}}>
+  <Link to={'/probe-flow?tab=obs-events&trace='+encodeURIComponent(detail.data.request.id)}><Button size="small">查看决策链</Button></Link>
  <Descriptions bordered size="small" column={3} items={[
  {key:'id',label:'请求编号',children:<Typography.Text copyable>{detail.data.request.id}</Typography.Text>,span:3},
  {key:'key',label:'分发 Key',children:detail.data.request.keyName},{key:'model',label:'模型 / 协议',children:detail.data.request.model+' / '+detail.data.request.protocol},{key:'status',label:'结果',children:statusTag(detail.data.request.status)},
