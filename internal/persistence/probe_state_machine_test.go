@@ -236,9 +236,9 @@ func TestProtocolEvidenceConfigIsBackfilledOnce(t *testing.T) {
 	}
 }
 
-// An attempt that was planned with an advanced capability must not be recorded
-// after a probe revoked that evidence; the check runs inside the attempt
-// transaction so a concurrent revoke cannot slip through.
+// Capability evidence is a veto, not a gate (§3.8): an attempt whose capability
+// was never proven is recorded, a *current* failure still refuses it, and an
+// expired failure no longer does.
 func TestAttemptEligibilityRechecksCapabilityEvidence(t *testing.T) {
 	s, site, token, now := probeStateStore(t)
 	ctx := context.Background()
@@ -256,8 +256,21 @@ func TestAttemptEligibilityRechecksCapabilityEvidence(t *testing.T) {
 	require.NoError(t, err)
 	request.AttemptCount = 1
 	attempt := domain.ProxyAttempt{RequestID: request.ID, Sequence: 1, SiteID: site, AccountID: route.Channels[0].AccountID, TokenID: token, ChannelID: channelID, UpstreamModel: "m", Protocol: "chat", UpstreamProtocol: "chat", Status: "running", Decision: domain.GatewayDecision{RequiredCapabilities: []string{"basic", "streaming"}}}
+	require.NoError(t, s.RecordAttemptStart(ctx, request, attempt, 0), "missing capability evidence refused the attempt")
+	// A failure that is still current vetoes the attempt.
+	err = s.SaveProtocolEvidence(ctx, token, "m", "chat", "chat", "streaming", "failed", "upstream_request_rejected", "coding_probe", snapshot, now, time.Hour)
+	require.NoError(t, err)
+	request.AttemptCount = 2
+	attempt.Sequence = 2
 	err = s.RecordAttemptStart(ctx, request, attempt, 0)
-	require.True(t, errors.Is(err, ErrAttemptStale), "missing capability evidence admitted: %v", err)
+	require.True(t, errors.Is(err, ErrAttemptStale), "current capability failure admitted: %v", err)
+	// An expired failure is history, not a veto.
+	err = s.SaveProtocolEvidence(ctx, token, "m", "chat", "chat", "reasoning", "failed", "upstream_request_rejected", "coding_probe", snapshot, now.Add(-48*time.Hour), time.Hour)
+	require.NoError(t, err)
+	request.AttemptCount = 3
+	attempt.Sequence = 3
+	attempt.Decision.RequiredCapabilities = []string{"reasoning"}
+	require.NoError(t, s.RecordAttemptStart(ctx, request, attempt, 0), "expired capability failure refused the attempt")
 	err = s.SaveProtocolEvidence(ctx, token, "m", "chat", "chat", "streaming", "passed", "", "coding_probe", snapshot, now, time.Hour)
 	require.NoError(t, err)
 	// An expired cooldown is a "recovery pending" scheduling reason, not a bypass:
@@ -265,13 +278,22 @@ func TestAttemptEligibilityRechecksCapabilityEvidence(t *testing.T) {
 	// out until a probe proves the cooldown cleared.
 	err = s.SetCooldown(ctx, "channel:"+strconv.FormatInt(channelID, 10), "upstream_temporary_failure", now.Add(-time.Minute))
 	require.NoError(t, err)
+	request.AttemptCount = 4
+	attempt.Sequence = 4
+	attempt.Decision.RequiredCapabilities = []string{"basic", "streaming"}
 	err = s.RecordAttemptStart(ctx, request, attempt, 0)
 	require.True(t, errors.Is(err, ErrAttemptStale), "pending recovery admitted business traffic: %v", err)
 	// A still-running cooldown must reject it.
-	request.AttemptCount = 2
-	attempt.Sequence = 2
+	request.AttemptCount = 5
+	attempt.Sequence = 5
 	err = s.SetCooldown(ctx, "channel:"+strconv.FormatInt(channelID, 10), "upstream_temporary_failure", now.Add(time.Minute))
 	require.NoError(t, err)
 	err = s.RecordAttemptStart(ctx, request, attempt, 0)
 	require.True(t, errors.Is(err, ErrAttemptStale), "live cooldown admitted: %v", err)
+	// The all-cooling fallback is the one decision allowed to ignore a cooling
+	// candidate: the planner already recorded why it did.
+	request.AttemptCount = 6
+	attempt.Sequence = 6
+	attempt.Decision.Degraded = true
+	require.NoError(t, s.RecordAttemptStart(ctx, request, attempt, 0), "degraded fallback was refused by its own cooldown")
 }

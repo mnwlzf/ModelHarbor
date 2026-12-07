@@ -36,9 +36,14 @@ func TestPoolProtocolReadyTxAcceptsCustomEndpoints(t *testing.T) {
 	defer tx.Rollback()
 	hashes, err := protocolEndpointHashes(ctx, tx, token)
 	require.NoError(t, err)
-	ready, err := poolProtocolReadyTx(ctx, tx, token, "m1", "chat", hashes, now)
+	ready, err := poolProtocolReady(ctx, tx, token, "m1", "chat", hashes, now, admissionPolicy{Strict: true})
 	require.NoError(t, err)
 	require.True(t, ready, "probe on the custom endpoint not recognised, hashes=%v", hashes)
+	// The balanced policy answers "not cooling" instead, so the same path is
+	// ready even without a usable endpoint hash.
+	ready, err = poolProtocolReady(ctx, tx, token, "m1", "chat", nil, now, admissionPolicy{})
+	require.NoError(t, err)
+	require.True(t, ready, "balanced readiness still required pool evidence")
 }
 
 // Editing a site must clear the recorded endpoint so stale rows get re-probed

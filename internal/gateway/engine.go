@@ -14,7 +14,9 @@ import (
 	"sync"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
+	"modelharbor/internal/observability"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 	protocolpkg "modelharbor/internal/protocol"
@@ -183,6 +185,21 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 	if p.Strategy != "" {
 		strategy = p.Strategy
 	}
+	// The admission policy is read once per planning pass, never per candidate.
+	strict, capabilityWindow, err := e.Store.AdmissionPolicy(ctx)
+	if err != nil {
+		return domain.GatewayDecision{}, err
+	}
+	policy := gatePolicy{strict: strict, softTTL: capabilityWindow}
+	// Per-candidate observability state for the gate.decision event (§2.2). It is
+	// kept beside the decision instead of on the wire so the existing candidate
+	// contract (web/src reasonLabels) keeps its vocabulary.
+	traces := map[int64]candidateTrace{}
+	// healthOnly marks candidates that were excluded by health or capacity: they
+	// are the only ones the all-cooling fallback may admit (§3.7).
+	healthOnly := map[int64]bool{}
+	// lastSuccess feeds the fallback ranking "most recently succeeded first".
+	lastSuccess := map[int64]time.Time{}
 	d := domain.GatewayDecision{RouteID: route.ID, RouteVersion: route.Version, Model: route.Name, Protocol: protocol, Strategy: strategy, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano), Candidates: []domain.GatewayCandidate{}}
 	// Remaining total allowance: expensive candidates that no longer fit must be
 	// filtered while planning, not discovered as ErrBudget after admission. The
@@ -216,9 +233,18 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		s, ok := settings[c.ID]
 		v := domain.GatewayCandidate{Channel: c, Settings: s, TokenSettings: ts, Eligible: true, Reason: "eligible"}
 		var protocolReason string
-		v.UpstreamProtocol, protocolReason, err = e.candidateProtocol(ctx, c, s, protocol, cfg.AllowConversion, request)
+		choice, err := e.planProtocol(ctx, c, s, protocol, cfg.AllowConversion, request, policy)
 		if err != nil {
 			return d, err
+		}
+		v.UpstreamProtocol, protocolReason = choice.upstream, choice.reason
+		if choice.evidence != "" {
+			trace := candidateTrace{state: choice.evidence}
+			if choice.evidence == "unknown" {
+				// Admitted without proof: the new gate semantics, reported as such.
+				trace.contract = reasonUnknownAllowed
+			}
+			traces[c.ID] = trace
 		}
 		v.Conversion = v.UpstreamProtocol != "" && v.UpstreamProtocol != protocol
 		rate := ts.EffectiveRate
@@ -318,6 +344,11 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			if a.Status == "succeeded" {
 				success++
 				total++
+				if at, parseErr := time.Parse(time.RFC3339Nano, a.FinishedAt); parseErr == nil {
+					if previous, seen := lastSuccess[c.ID]; !seen || at.After(previous) {
+						lastSuccess[c.ID] = at
+					}
+				}
 				if a.TTFTMs != nil {
 					ttft += float64(*a.TTFTMs)
 					n++
@@ -363,6 +394,9 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 					if recoveryPending {
 						v.Reason = "upstream_recovery_pending"
 					}
+					// Excluded by health, not by permission, configuration or
+					// quota: the only kind of candidate the fallback may admit.
+					healthOnly[c.ID] = true
 				}
 			}
 		}
@@ -381,6 +415,9 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		keyCap := ts.MaxKeyInflight
 		if v.Reason == "eligible" && ((accountCap > 0 && accountLoad >= accountCap) || (keyCap > 0 && keyLoad >= keyCap)) {
 			v.Reason = "upstream_concurrency_full"
+			// Saturated capacity is a health-like reason: the fallback may hand it
+			// one attempt, a quota or permission denial never is.
+			healthOnly[c.ID] = true
 		}
 		load := 0.0
 		if accountCap > 0 {
@@ -410,7 +447,201 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		v.Eligible = v.Reason == "eligible"
 		d.Candidates = append(d.Candidates, v)
 	}
+	// All-cooling fallback (§3.7): an empty decision is worse than one degraded
+	// attempt. When every candidate was excluded, the healthiest one is admitted
+	// with Degraded=true; only a route with no channel at all still reports
+	// no_candidate. Structural denials (permission, disabled, budget, cost) are
+	// never turned into a fallback.
+	if !anyEligible(d.Candidates) {
+		if index := pickFallback(d.Candidates, healthOnly, lastSuccess); index >= 0 {
+			d.Candidates[index].Eligible = true
+			d.Candidates[index].Reason = reasonAllCoolingFallback
+			d.Degraded = true
+			if e.Logger != nil {
+				e.Logger.Warn("gateway.degraded_fallback", "route_id", d.RouteID, "token_id", d.Candidates[index].Channel.TokenID, "channel_id", d.Candidates[index].Channel.ID, "cooldown_until", d.Candidates[index].CooldownUntil, "excluded_reason", strings.Join(candidateReasons(d.Candidates), ","))
+			}
+		}
+	}
+	e.emitDecision(ctx, d, traces, healthOnly)
 	return d, nil
+}
+
+// Contract reason codes for gate.decision (docs/probe-observability.md §2.2). The
+// internal candidate reasons stay as they are: they are the admin API's
+// vocabulary, while these codes are what the observability read side projects.
+const (
+	reasonEligible           = "eligible"
+	reasonUnknownAllowed     = "unknown_allowed"
+	reasonDegraded           = "degraded"
+	reasonCooldownActive     = "cooldown_active"
+	reasonEvidenceFailed     = "evidence_failed"
+	reasonNoModel            = "no_model"
+	reasonKeyNotAllowed      = "key_not_allowed"
+	reasonRouteDisabled      = "route_disabled"
+	reasonAllCoolingFallback = "all_cooling_fallback"
+)
+
+// candidateTrace is the observability-only verdict of one candidate: the evidence
+// state behind the decision, never part of the API candidate contract.
+type candidateTrace struct {
+	state    string // healthy / unknown / failed
+	contract string // contract reason when the candidate is admitted
+}
+
+func anyEligible(candidates []domain.GatewayCandidate) bool {
+	for _, c := range candidates {
+		if c.Eligible {
+			return true
+		}
+	}
+	return false
+}
+
+// PickFallback chooses the one candidate the all-cooling fallback admits (§3.7):
+// most recently succeeded first, then the route's priority, then the score. Only
+// candidates that were excluded by health or capacity may be chosen; a disabled
+// channel, a key without access or an exhausted budget still fails. -1 means the
+// route has nothing to fall back to and the caller keeps the 503.
+func pickFallback(candidates []domain.GatewayCandidate, healthOnly map[int64]bool, lastSuccess map[int64]time.Time) int {
+	best := -1
+	for i, c := range candidates {
+		if !healthOnly[c.Channel.ID] || c.Eligible {
+			continue
+		}
+		if best < 0 || fallbackBetter(c, candidates[best], lastSuccess) {
+			best = i
+		}
+	}
+	return best
+}
+
+func fallbackBetter(a, b domain.GatewayCandidate, lastSuccess map[int64]time.Time) bool {
+	aAt, aSeen := lastSuccess[a.Channel.ID]
+	bAt, bSeen := lastSuccess[b.Channel.ID]
+	if aSeen != bSeen {
+		return aSeen
+	}
+	if aSeen && !aAt.Equal(bAt) {
+		return aAt.After(bAt)
+	}
+	if a.Channel.Priority != b.Channel.Priority {
+		return a.Channel.Priority < b.Channel.Priority
+	}
+	if a.Score != b.Score {
+		return a.Score > b.Score
+	}
+	return a.Channel.ID < b.Channel.ID
+}
+
+// contractReason maps the planner's internal verdict onto the observability
+// contract's stable reason codes. Unknown internal reasons pass through unchanged
+// so a future reason is visible instead of silently reported as "eligible".
+func contractReason(c domain.GatewayCandidate, trace candidateTrace, healthOnly bool) string {
+	if c.Eligible {
+		if trace.contract == reasonAllCoolingFallback || trace.contract == reasonUnknownAllowed || trace.contract == reasonEligible {
+			return trace.contract
+		}
+		// Admitted, but this path's recent record is poor: eligible and
+		// deliberately down-weighted.
+		if c.Samples > 0 && c.SuccessRate < .9 {
+			return reasonDegraded
+		}
+		return reasonEligible
+	}
+	if healthOnly {
+		return reasonCooldownActive
+	}
+	switch c.Reason {
+	case "model_probe_required", "request_capability_unverified", "request_capability_failed":
+		return reasonEvidenceFailed
+	case "model_not_confirmed", "model_not_available", "model_manually_disabled":
+		return reasonNoModel
+	case "upstream_key_not_allowed", "key_disabled", "downstream_key_disabled":
+		return reasonKeyNotAllowed
+	case "route_disabled", "route_not_allowed", "channel_disabled", "site_disabled", "account_disabled", "site_not_allowed", "account_not_allowed", "already_attempted":
+		return reasonRouteDisabled
+	}
+	return c.Reason
+}
+
+// candidateState reports the health state behind one candidate. Only the outcome
+// the planner actually observed is reported: a cooling candidate is failed, one
+// admitted without proof is unknown, everything else is healthy.
+func candidateState(c domain.GatewayCandidate, trace candidateTrace, healthOnly bool) string {
+	if c.Reason == reasonAllCoolingFallback {
+		return "failed"
+	}
+	if c.Eligible {
+		if trace.state != "" {
+			return trace.state
+		}
+		return "healthy"
+	}
+	if healthOnly || trace.state == "failed" {
+		return "failed"
+	}
+	return "unknown"
+}
+
+func candidateReasons(candidates []domain.GatewayCandidate) []string {
+	out := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		out = append(out, fmt.Sprintf("%d:%s", c.Channel.ID, c.Reason))
+	}
+	return out
+}
+
+// emitDecision publishes the gate.decision event (observability contract §2.2):
+// which candidate was chosen and why every other one was excluded. Emit never
+// blocks and is a no-op without a registered sink, so planning stays independent
+// of observability being configured.
+func (e *Engine) emitDecision(ctx context.Context, d domain.GatewayDecision, traces map[int64]candidateTrace, healthOnly map[int64]bool) {
+	items := make([]map[string]any, 0, len(d.Candidates))
+	for _, c := range d.Candidates {
+		trace := traces[c.Channel.ID]
+		if c.Reason == reasonAllCoolingFallback {
+			trace.contract = reasonAllCoolingFallback
+		}
+		item := map[string]any{
+			"channelId": c.Channel.ID,
+			"tokenId":   c.Channel.TokenID,
+			"eligible":  c.Eligible,
+			"reason":    contractReason(c, trace, healthOnly[c.Channel.ID]),
+			"state":     candidateState(c, trace, healthOnly[c.Channel.ID]),
+		}
+		if c.CooldownUntil != "" {
+			item["cooldownUntil"] = c.CooldownUntil
+		}
+		items = append(items, item)
+	}
+	fields := map[string]any{"routeId": d.RouteID, "routeVersion": d.RouteVersion, "strategy": d.Strategy, "candidates": items}
+	outcome, reason, tokenID := "no_candidate", "", int64(0)
+	// Select is read-only when it does not advance the rotation, so the event can
+	// name the candidate the caller is about to use.
+	if chosen := e.Select(d, false); chosen != nil {
+		trace := traces[chosen.Channel.ID]
+		if chosen.Reason == reasonAllCoolingFallback {
+			trace.contract = reasonAllCoolingFallback
+		}
+		reason = contractReason(*chosen, trace, healthOnly[chosen.Channel.ID])
+		outcome = "chosen"
+		if d.Degraded {
+			outcome = "degraded_fallback"
+		}
+		tokenID = chosen.Channel.TokenID
+		fields["chosen"] = map[string]any{"channelId": chosen.Channel.ID, "tokenId": chosen.Channel.TokenID}
+	}
+	observability.Emit(ctx, observability.Event{
+		Kind:      observability.KindGateDecision,
+		At:        time.Now(),
+		TokenID:   tokenID,
+		Protocol:  d.Protocol,
+		Model:     d.Model,
+		RequestID: diagnostics.RequestID(ctx),
+		Outcome:   outcome,
+		Reason:    reason,
+		Fields:    fields,
+	})
 }
 
 func (e *Engine) Select(d domain.GatewayDecision, advance bool) *domain.GatewayCandidate {

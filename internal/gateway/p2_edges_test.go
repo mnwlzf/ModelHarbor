@@ -42,6 +42,8 @@ func TestRequestToolResultsStopAtAssistantFunctionCall(t *testing.T) {
 func TestCandidateProtocolKeepsNativeReason(t *testing.T) {
 	e, _, route, tokens := setup(t, func(w http.ResponseWriter, r *http.Request) { success(w) }, 1)
 	ctx := context.Background()
+	// gate.policy=strict is the one mode where missing evidence is still a reason
+	// the caller must be told about; the balanced default admits the native path.
 	// Remove the native evidence so the client's own protocol is not ready.
 	_, err := e.Store.DB.ExecContext(ctx, `DELETE FROM protocol_evidence WHERE token_id=? AND client_protocol='chat' AND upstream_protocol='chat'`, tokens[0])
 	require.NoError(t, err)
@@ -49,7 +51,7 @@ func TestCandidateProtocolKeepsNativeReason(t *testing.T) {
 	// A reasoning request cannot be converted to Gemini, so the conversion
 	// candidate fails with a conversion error.
 	prepared := protocolpkg.RequirementPreview("chat", protocolpkg.Requirements{Reasoning: true})
-	_, reason, err := e.candidateProtocol(ctx, route.Channels[0], settings, "chat", true, prepared)
+	_, reason, err := e.candidateProtocol(ctx, route.Channels[0], settings, "chat", true, prepared, gatePolicy{strict: true})
 	require.NoError(t, err)
 	require.Equal(t, "model_probe_required", reason, "conversion failure hid the native reason")
 }

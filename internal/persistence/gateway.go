@@ -43,6 +43,10 @@ func (s *Store) migrateGateway() error {
 		`CREATE TABLE IF NOT EXISTS proxy_attempts(request_id TEXT NOT NULL REFERENCES proxy_requests(id),sequence INTEGER NOT NULL,token_id INTEGER NOT NULL,channel_id INTEGER NOT NULL,status TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(request_id,sequence))`,
 		`CREATE INDEX IF NOT EXISTS proxy_attempts_channel_idx ON proxy_attempts(channel_id)`,
 		`CREATE TABLE IF NOT EXISTS gateway_cooldowns(scope TEXT PRIMARY KEY,until_at TEXT NOT NULL,reason TEXT NOT NULL)`,
+		// Admission policy lives in a key/value row instead of a column so the
+		// default (balanced) is "no row at all" and an operator rollback is a
+		// single delete.
+		`CREATE TABLE IF NOT EXISTS gateway_settings(name TEXT PRIMARY KEY,value TEXT NOT NULL)`,
 	} {
 		if _, err = tx.Exec(q); err != nil {
 			return err
@@ -487,6 +491,134 @@ func (s *Store) AdjustRequestReserve(ctx context.Context, requestID string, delt
 	return err
 }
 
+// Gate policies for the evidence gate (setting `gate.policy`).
+//
+// balanced (default): the redesign semantics — missing or expired evidence is not
+// a reason to refuse traffic, only a live cooldown keeps a candidate out.
+// strict: the pre-redesign semantics — a fresh `passed` row is required before a
+// candidate may be used. It exists so an operator can fall back to the old
+// behaviour without redeploying.
+const (
+	GatePolicyBalanced = "balanced"
+	GatePolicyStrict   = "strict"
+
+	gatePolicySetting = "gate.policy"
+	// softCapabilityTTLSetting (`capability.softTtl`) is how long a *failed*
+	// capability verdict keeps a path out. The redesign demoted capability
+	// evidence from a gate to a veto (§3.8), so one rejection must stop mattering
+	// quickly: a day-long window turned a single 400 into a lost channel. It
+	// applies to every capability — tools, reasoning, streaming and the soft
+	// dimensions (media, hosted search) — so both admission paths share one fuse.
+	softCapabilityTTLSetting = "capability.softTtl"
+)
+
+// admissionPolicy is the resolved `gate.policy` plus the single exemption the
+// all-cooling fallback of the redesign (§3.7) needs. AllowCooling is set only
+// from a decision that was already written with Degraded=true, so a request that
+// planned as a fallback is not refused again by the durable re-check.
+type admissionPolicy struct {
+	Strict       bool
+	AllowCooling bool
+}
+
+// resolveGatePolicy maps the stored value onto the policy. Anything unknown, and
+// the empty string, means balanced: the redesign default must not depend on an
+// operator having written the setting.
+func resolveGatePolicy(raw string) admissionPolicy {
+	return admissionPolicy{Strict: strings.EqualFold(strings.TrimSpace(raw), GatePolicyStrict)}
+}
+
+// resolveSoftCapabilityTTL parses `capability.softTtl`. An absent, malformed or
+// out-of-range value keeps the one-hour default: a typo must not silently extend a
+// fuse to forever.
+func resolveSoftCapabilityTTL(raw string) time.Duration {
+	if strings.TrimSpace(raw) == "" {
+		return SoftCapabilityWindow
+	}
+	window, err := time.ParseDuration(strings.TrimSpace(raw))
+	if err != nil || window <= 0 || window > 7*24*time.Hour {
+		return SoftCapabilityWindow
+	}
+	return window
+}
+
+// admissionSettings reads both admission settings in one statement: an absent row
+// means the default, so a fresh database needs no seed data.
+func admissionSettings(ctx context.Context, db queryRower) (strict bool, capabilityWindow time.Duration, err error) {
+	values := map[string]string{}
+	rows, err := db.QueryContext(ctx, `SELECT name,value FROM gateway_settings WHERE name IN (?,?)`, gatePolicySetting, softCapabilityTTLSetting)
+	if err != nil {
+		return false, 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, value string
+		if err = rows.Scan(&name, &value); err != nil {
+			return false, 0, err
+		}
+		values[name] = value
+	}
+	if err = rows.Err(); err != nil {
+		return false, 0, err
+	}
+	return resolveGatePolicy(values[gatePolicySetting]).Strict, resolveSoftCapabilityTTL(values[softCapabilityTTLSetting]), nil
+}
+
+// AdmissionPolicy returns the planner-side admission settings: whether the
+// pre-redesign evidence gate is on, and how long a failed capability keeps a path
+// out. Read once per planning pass, not once per candidate.
+func (s *Store) AdmissionPolicy(ctx context.Context) (bool, time.Duration, error) {
+	return admissionSettings(ctx, s.DB)
+}
+
+// GatePolicy returns the configured admission policy (balanced/strict).
+func (s *Store) GatePolicy(ctx context.Context) (string, error) {
+	strict, _, err := admissionSettings(ctx, s.DB)
+	if err != nil {
+		return "", err
+	}
+	if strict {
+		return GatePolicyStrict, nil
+	}
+	return GatePolicyBalanced, nil
+}
+
+// SoftCapabilityTTL returns the configured capability fuse window, defaulting to
+// SoftCapabilityWindow (one hour).
+func (s *Store) SoftCapabilityTTL(ctx context.Context) (time.Duration, error) {
+	_, window, err := admissionSettings(ctx, s.DB)
+	return window, err
+}
+
+// SetGatePolicy stores the admission policy. Only the two documented values are
+// accepted; an empty policy restores the default.
+func (s *Store) SetGatePolicy(ctx context.Context, policy string) error {
+	policy = strings.TrimSpace(policy)
+	switch {
+	case policy == "" || strings.EqualFold(policy, GatePolicyBalanced):
+		_, err := s.DB.ExecContext(ctx, `DELETE FROM gateway_settings WHERE name=?`, gatePolicySetting)
+		return err
+	case strings.EqualFold(policy, GatePolicyStrict):
+		_, err := s.DB.ExecContext(ctx, `INSERT INTO gateway_settings(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`, gatePolicySetting, GatePolicyStrict)
+		return err
+	}
+	return fmt.Errorf("unknown gate policy %q", policy)
+}
+
+// SetSoftCapabilityTTL stores the capability fuse window. A non-positive window
+// restores the one-hour default.
+func (s *Store) SetSoftCapabilityTTL(ctx context.Context, window time.Duration) error {
+	if window <= 0 {
+		_, err := s.DB.ExecContext(ctx, `DELETE FROM gateway_settings WHERE name=?`, softCapabilityTTLSetting)
+		return err
+	}
+	if window > 7*24*time.Hour {
+		return fmt.Errorf("capability fuse window out of range: %s", window)
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO gateway_settings(name,value) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value`, softCapabilityTTLSetting, window.String())
+	return err
+}
+
 // automaticRecoveryTx is Store.AutomaticRecovery evaluated inside an open
 // transaction. The planner asks the same question outside the attempt
 // transaction, so the durable record has to answer it from its own snapshot:
@@ -543,6 +675,15 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 	// calls RecordAttemptStart, so re-asking the question inside this transaction
 	// cannot block recovery; with autoProbe disabled the expired cooldown keeps its
 	// old meaning (ordinary scheduling) and the attempt is admitted.
+	// The all-cooling fallback plans with Degraded=true and admits the single
+	// healthiest candidate while every scope is still cooling. Re-reading the
+	// policy from the decision keeps that exemption exactly as wide as the
+	// planner made it: a normal request never carries it.
+	strict, capabilityWindow, policyErr := admissionSettings(ctx, tx)
+	if policyErr != nil {
+		return policyErr
+	}
+	policy := admissionPolicy{Strict: strict, AllowCooling: a.Decision.Degraded}
 	rows, err := tx.QueryContext(ctx, `SELECT scope,until_at FROM gateway_cooldowns WHERE scope IN (?,?,?)`,
 		fmt.Sprintf("account:%d", a.AccountID), fmt.Sprintf("token:%d", a.TokenID), fmt.Sprintf("channel:%d", a.ChannelID))
 	if err != nil {
@@ -557,6 +698,11 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 		}
 		at, parseErr := time.Parse(time.RFC3339Nano, until)
 		if parseErr != nil || now.Before(at) {
+			if policy.AllowCooling {
+				// Degraded fallback: the cooling scope is why this candidate was
+				// chosen, not a reason to refuse it a second time.
+				continue
+			}
 			rows.Close()
 			return ErrAttemptStale
 		}
@@ -567,7 +713,7 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 		return err
 	}
 	rows.Close()
-	if expiredCooldown {
+	if expiredCooldown && !policy.AllowCooling {
 		pending, err := automaticRecoveryTx(ctx, tx, a.TokenID, a.UpstreamModel, a.UpstreamProtocol)
 		if err != nil {
 			return err
@@ -576,20 +722,22 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 			return ErrAttemptStale
 		}
 	}
-	// Capability evidence can change between planning and the durable attempt
-	// (a probe revokes it, the credential or endpoint rotates). Re-check it in
-	// the same transaction that records the attempt.
-	ready, err := modelProtocolReadyTx(ctx, tx, a.TokenID, a.UpstreamModel, a.Protocol, a.UpstreamProtocol, now, autoManaged != 0)
+	// Readiness can change between planning and the durable attempt (a probe
+	// revokes it, the credential or endpoint rotates). Re-check it in the same
+	// transaction that records the attempt. Under the balanced policy this is
+	// "not cooling", so a key with no probe evidence at all is admitted.
+	ready, err := modelProtocolReadyTx(ctx, tx, a.TokenID, a.UpstreamModel, a.Protocol, a.UpstreamProtocol, now, autoManaged != 0, policy)
 	if err != nil {
 		return err
 	}
 	if !ready {
 		return ErrAttemptStale
 	}
-	// The planner also gates advanced capabilities (streaming, tools, reasoning,
-	// continuation) on per-feature evidence. That evidence is read outside this
-	// transaction, so a probe that revokes a capability in between must not let
-	// the request reach the upstream with a capability it can no longer serve.
+	// Advanced capabilities (streaming, tools, reasoning, continuation) used to
+	// require a fresh `passed` verdict. The redesign demotes capability evidence
+	// from a gate to a veto: only a failure that is still current excludes the
+	// attempt, so `unverified` and `expired` are admitted exactly like the
+	// planner does. gate.policy=strict keeps the pre-redesign question.
 	features := attemptCapabilities(a)
 	if len(features) > 0 {
 		snapshot, err := protocolSnapshot(ctx, tx, a.TokenID)
@@ -606,15 +754,22 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 			if err != nil {
 				return err
 			}
-			if evidence.Status != "passed" {
+			if policy.Strict {
+				if evidence.Status != "passed" {
+					return ErrAttemptStale
+				}
+				continue
+			}
+			if EvidenceFailureFresh(evidence, now, capabilityWindow) {
 				return ErrAttemptStale
 			}
 		}
 	}
 	// The planner blocks a soft dimension (media, hosted search) that this exact
-	// chain rejected within the last day. That evidence can also be written between
-	// planning and this record, so the re-check applies the same rule instead of
-	// skipping soft dimensions entirely.
+	// chain rejected inside the capability fuse window. That evidence can also be
+	// written between planning and this record, so the re-check applies the same
+	// rule — and the same configured window — instead of skipping soft dimensions
+	// entirely.
 	if soft := attemptSoftCapabilities(a); len(soft) > 0 {
 		snapshot, err := protocolSnapshot(ctx, tx, a.TokenID)
 		if err != nil {
@@ -625,7 +780,7 @@ func checkAttemptEligible(ctx context.Context, tx *sql.Tx, a domain.ProxyAttempt
 			if err != nil {
 				return err
 			}
-			if evidence.Status == "failed" && softFailureFresh(evidence.TestedAt, now) {
+			if evidence.Status == "failed" && softFailureFresh(evidence.TestedAt, now, capabilityWindow) {
 				return ErrAttemptStale
 			}
 		}
@@ -677,10 +832,12 @@ func attemptCapabilities(a domain.ProxyAttempt) []string {
 	return out
 }
 
-// SoftCapabilityWindow is how long a rejected soft capability (media, hosted
-// search) keeps one chain out of rotation. The planner and the durable attempt
-// re-check must use the same window, so it lives here.
-const SoftCapabilityWindow = 24 * time.Hour
+// SoftCapabilityWindow is the default window of the capability fuse — how long a
+// *failed* capability verdict keeps one chain out of rotation. It is configurable
+// as `capability.softTtl` (default one hour); this constant is what an absent or
+// unusable setting resolves to. The planner and the durable attempt re-check must
+// agree, so both read it from the same setting.
+const SoftCapabilityWindow = time.Hour
 
 // attemptSoftCapabilities returns the soft dimensions the decision required. They
 // are never gated on missing evidence, because the prober deliberately sends text
@@ -695,9 +852,13 @@ func attemptSoftCapabilities(a domain.ProxyAttempt) []string {
 	return out
 }
 
-// softFailureFresh reports whether a failed soft verdict is recent enough to keep
-// blocking. An unparsable timestamp blocks, so a corrupt row fails closed.
-func softFailureFresh(testedAt string, now time.Time) bool {
+// softFailureFresh reports whether a failed verdict is recent enough to keep
+// blocking: the fuse is `window` long. An unparsable timestamp blocks, so a corrupt
+// row fails closed. A missing window falls back to the documented default.
+func softFailureFresh(testedAt string, now time.Time, window time.Duration) bool {
+	if window <= 0 {
+		window = SoftCapabilityWindow
+	}
 	if testedAt == "" {
 		return true
 	}
@@ -705,32 +866,121 @@ func softFailureFresh(testedAt string, now time.Time) bool {
 	if err != nil {
 		return true
 	}
-	return now.Sub(at) < SoftCapabilityWindow
+	return now.Sub(at) < window
 }
 
-// poolProtocolReadyTx is PoolProtocolReady evaluated inside an open transaction.
-// It accepts every endpoint hash the site currently exposes: a site with custom
+// EvidenceFailureFresh reports whether a capability verdict is a failure the
+// admission gate must still honour. The redesign turned capability evidence from
+// a gate into a veto (§3.8): a `passed` row is not required, `unverified` and
+// `expired` are admitted, and only a `failed` verdict that is still current
+// excludes the candidate.
+//
+// "Still current" ends at the earlier of the row's own validity and the fuse
+// window (`capability.softTtl`, default one hour after the failure). Business
+// traffic writes its verdicts with the probe validity (a day), so without the fuse
+// a single 400 would keep a healthy channel out for a day. A row with no readable
+// window is treated as current, so a corrupt record keeps vetoing instead of
+// silently admitting.
+func EvidenceFailureFresh(v domain.ProtocolEvidence, now time.Time, window time.Duration) bool {
+	if v.Status != "failed" {
+		return false
+	}
+	if v.ValidUntil != "" {
+		if until, err := time.Parse(time.RFC3339, v.ValidUntil); err == nil && !now.Before(until) {
+			return false
+		}
+	}
+	return softFailureFresh(v.TestedAt, now, window)
+}
+
+// liveCooldownScopes returns the cooling scopes (account:/token:/channel:) whose
+// until_at is still in the future. Instants are compared in Go because until_at
+// is RFC3339Nano with variable-arity fractions.
+func liveCooldownScopes(ctx context.Context, db queryRower, now time.Time, scopes ...string) (map[string]string, error) {
+	live := map[string]string{}
+	if len(scopes) == 0 {
+		return live, nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT scope,until_at FROM gateway_cooldowns WHERE scope IN (`+placeholders(len(scopes))+`)`, stringsToAny(scopes)...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var scope, until string
+		if err = rows.Scan(&scope, &until); err != nil {
+			return nil, err
+		}
+		at, parseErr := time.Parse(time.RFC3339Nano, until)
+		if parseErr != nil || now.Before(at) {
+			// An unparsable instant fails closed: a corrupt row keeps blocking.
+			live[scope] = until
+		}
+	}
+	return live, rows.Err()
+}
+
+func stringsToAny(values []string) []any {
+	out := make([]any, len(values))
+	for i, v := range values {
+		out[i] = v
+	}
+	return out
+}
+
+// poolProtocolReady answers pool readiness for one (channel, protocol) path.
+//
+// strict: the pre-redesign question — a fresh `passed`/`retry` row, bound to the
+// credential and to an endpoint the site currently exposes, must exist. It
+// accepts every endpoint hash the site currently exposes: a site with custom
 // apiEndpoints probes those URLs, so matching only the primary base URL made every
 // attempt look stale and failed 100% of requests on such sites.
-func poolProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, protocol string, endpoints []string, now time.Time) (bool, error) {
+//
+// balanced: missing evidence is not unavailability, so the only thing that keeps a
+// path out is a cooldown that is still running (account:/token: scope; the caller
+// owns the channel scope and the degraded-fallback exemption).
+func poolProtocolReady(ctx context.Context, db queryRower, token int64, model, protocol string, endpoints []string, now time.Time, policy admissionPolicy) (bool, error) {
+	if token <= 0 || model == "" || protocol == "" {
+		return false, nil
+	}
+	if !policy.Strict {
+		if policy.AllowCooling {
+			return true, nil
+		}
+		var accountID int64
+		if err := db.QueryRowContext(ctx, `SELECT account_id FROM account_tokens WHERE id=?`, token).Scan(&accountID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return false, nil
+			}
+			return false, err
+		}
+		live, err := liveCooldownScopes(ctx, db, now, fmt.Sprintf("account:%d", accountID), fmt.Sprintf("token:%d", token))
+		if err != nil {
+			return false, err
+		}
+		return len(live) == 0, nil
+	}
 	filter, filterArgs := endpointAllowedSQL("x.endpoint", endpoints)
 	args := []any{token, model, protocol, now.Unix()}
 	args = append(args, filterArgs...)
 	var count int
-	err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`+filter, args...).Scan(&count)
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`+filter, args...).Scan(&count)
 	return count > 0, err
 }
 
-// modelProtocolReadyTx mirrors ModelProtocolReady (pool membership for native
-// paths, then basic protocol evidence) without leaving the attempt transaction.
-//
-// An auto-managed channel is owned by the pool, so it must satisfy pool membership
-// here exactly as the planner required it: falling through to basic protocol
-// evidence let a key whose probe was just reset (or failed) still pass on evidence
-// the reset had invalidated.
-func modelProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, client, upstream string, now time.Time, autoManaged bool) (bool, error) {
+// modelProtocolReadyTx mirrors ModelProtocolReady without leaving the attempt
+// transaction. Under `gate.policy=strict` an auto-managed channel must satisfy
+// pool membership here exactly as the planner required it: falling through to
+// basic protocol evidence let a key whose probe was just reset (or failed) still
+// pass on evidence the reset had invalidated. Under the balanced policy an
+// auto-managed channel is owned by the pool but not hostage to it: the absence of
+// a probe row is the new normal (§3.1), so the answer is "not cooling".
+func modelProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, client, upstream string, now time.Time, autoManaged bool, policy admissionPolicy) (bool, error) {
 	if client == "" || upstream == "" || model == "" {
 		return false, nil
+	}
+	if !policy.Strict {
+		return poolProtocolReady(ctx, tx, token, model, upstream, nil, now, policy)
 	}
 	snapshot, err := protocolSnapshot(ctx, tx, token)
 	if err != nil {
@@ -741,7 +991,7 @@ func modelProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, c
 		if hashErr != nil {
 			return false, hashErr
 		}
-		ready, readyErr := poolProtocolReadyTx(ctx, tx, token, model, upstream, endpoints, now)
+		ready, readyErr := poolProtocolReady(ctx, tx, token, model, upstream, endpoints, now, policy)
 		if readyErr != nil || ready {
 			return ready, readyErr
 		}
@@ -754,6 +1004,35 @@ func modelProtocolReadyTx(ctx context.Context, tx *sql.Tx, token int64, model, c
 		return false, err
 	}
 	return evidence.Status == "passed", nil
+}
+
+// StrictProtocolReady is the planner-side strict question: may this candidate be
+// used without relying on the redesign's fail-open default? gate.policy=strict
+// keeps the pre-redesign behaviour of the planner through this method.
+func (s *Store) StrictProtocolReady(ctx context.Context, token int64, model, client, upstream string, autoManaged bool) (bool, error) {
+	if client == "" || upstream == "" || model == "" {
+		return false, nil
+	}
+	now := time.Now()
+	if client == upstream || autoManaged {
+		endpoints, hashErr := protocolEndpointHashes(ctx, s.DB, token)
+		if hashErr != nil {
+			return false, hashErr
+		}
+		ready, err := poolProtocolReady(ctx, s.DB, token, model, upstream, endpoints, now, admissionPolicy{Strict: true})
+		if err != nil || ready {
+			return ready, err
+		}
+		if autoManaged {
+			return false, nil
+		}
+	}
+	snapshot, err := protocolSnapshot(ctx, s.DB, token)
+	if err != nil {
+		return false, err
+	}
+	evidence, err := protocolEvidence(ctx, s.DB, token, model, client, upstream, "basic", snapshot, now)
+	return evidence.Status == "passed", err
 }
 
 // RecordAttemptStart atomically persists the budget reservation, request
@@ -1074,10 +1353,14 @@ type AttemptStat struct {
 	Status        string
 	HTTPStatus    int
 	TTFTMs        *int64
+	// FinishedAt is the attempt's recorded completion instant. The all-cooling
+	// fallback ranks candidates by "most recently succeeded", which only real
+	// attempt history can answer.
+	FinishedAt string
 }
 
 func (s *Store) ChannelHistoryStats(ctx context.Context, id int64) ([]AttemptStat, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT COALESCE(json_extract(data,'$.protocol'),''),COALESCE(json_extract(data,'$.upstreamModel'),''),status,COALESCE(json_extract(data,'$.httpStatus'),0),json_extract(data,'$.ttftMs') FROM proxy_attempts WHERE channel_id=? AND status<>'running' ORDER BY rowid DESC LIMIT 100`, id)
+	rows, err := s.DB.QueryContext(ctx, `SELECT COALESCE(json_extract(data,'$.protocol'),''),COALESCE(json_extract(data,'$.upstreamModel'),''),status,COALESCE(json_extract(data,'$.httpStatus'),0),json_extract(data,'$.ttftMs'),COALESCE(json_extract(data,'$.finishedAt'),'') FROM proxy_attempts WHERE channel_id=? AND status<>'running' ORDER BY rowid DESC LIMIT 100`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -1086,7 +1369,7 @@ func (s *Store) ChannelHistoryStats(ctx context.Context, id int64) ([]AttemptSta
 	for rows.Next() {
 		var v AttemptStat
 		var ttft sql.NullInt64
-		if err = rows.Scan(&v.Protocol, &v.UpstreamModel, &v.Status, &v.HTTPStatus, &ttft); err != nil {
+		if err = rows.Scan(&v.Protocol, &v.UpstreamModel, &v.Status, &v.HTTPStatus, &ttft, &v.FinishedAt); err != nil {
 			return nil, err
 		}
 		if ttft.Valid {

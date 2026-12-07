@@ -109,6 +109,11 @@ type GatewayDecision struct {
 	Strategy             string             `json:"strategy"`
 	CapturedAt           string             `json:"capturedAt"`
 	Candidates           []GatewayCandidate `json:"candidates"`
+	// Degraded marks the all-cooling fallback: no candidate was selectable and the
+	// healthiest excluded one was admitted anyway. The durable attempt re-check
+	// reads it to grant the same candidate the same exemption, and the response
+	// surface reports it as a degraded fallback.
+	Degraded bool `json:"degraded,omitempty"`
 }
 
 type Usage struct {
