@@ -101,6 +101,12 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		return out, err
 	}
 	defer tx.Rollback()
+	// 最近一次真实流量（每个 Key × 模型 × 上游协议一条）。探测证据回答"探针看到了
+	// 什么"，它回答"真实请求看到了什么"，两者允许不一致，卡片两个都要展示。
+	traffic, err := latestTrafficOutcomes(ctx, tx)
+	if err != nil {
+		return out, err
+	}
 	now := time.Now()
 	stamp := func(v int64) string {
 		if v <= 0 {
@@ -283,6 +289,10 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		}
 		p.Model = model
 		p.TestedAt, p.ValidUntil, p.NextAt = stamp(tested), stamp(valid), stamp(next)
+		if t, ok := traffic[trafficKey{token: token, model: model, protocol: p.Protocol}]; ok {
+			p.TrafficAt, p.TrafficHTTPStatus, p.TrafficStatus = t.at, t.http, t.status
+			p.TrafficDurationMs, p.TrafficErrorCode = t.duration, t.reason
+		}
 		var evidence struct {
 			domain.Usage
 			domain.PoolObservation
@@ -475,4 +485,54 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		return out, fmt.Errorf("read model pool overview: %w", err)
 	}
 	return out, nil
+}
+
+// trafficKey / trafficOutcome 描述"这条 Key 的这个模型用这个上游协议最近一次
+// 真实请求"的结果，用来在模型池卡片的"来源与协议详情"里与探测证据并列展示。
+type trafficKey struct {
+	token    int64
+	model    string
+	protocol string
+}
+
+type trafficOutcome struct {
+	at       string
+	http     int
+	status   string
+	duration int64
+	reason   string
+}
+
+// latestTrafficOutcomes 取每个 (Key, 模型, 上游协议) 的最新一次真实尝试。
+//
+// proxy_attempts 把整条尝试存成 JSON（列只有 request_id/sequence/token_id/
+// channel_id/status/data），所以分组与投影都走 json_extract；rowid 自增，
+// MAX(rowid) 就是"最新一次"。
+//
+// 读失败时返回空表而不是错误：观测字段缺失不应让整个模型池页面 500。
+func latestTrafficOutcomes(ctx context.Context, q interface {
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}) (map[trafficKey]trafficOutcome, error) {
+	out := map[trafficKey]trafficOutcome{}
+	rows, err := q.QueryContext(ctx, `SELECT json_extract(a.data,'$.tokenId'),json_extract(a.data,'$.upstreamModel'),json_extract(a.data,'$.upstreamProtocol'),json_extract(a.data,'$.httpStatus'),json_extract(a.data,'$.status'),json_extract(a.data,'$.durationMs'),json_extract(a.data,'$.finishedAt'),json_extract(a.data,'$.reason')
+FROM proxy_attempts a JOIN (SELECT MAX(rowid) AS rid FROM proxy_attempts GROUP BY json_extract(data,'$.tokenId'),json_extract(data,'$.upstreamModel'),json_extract(data,'$.upstreamProtocol')) g ON g.rid=a.rowid`)
+	if err != nil {
+		return out, nil
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var token sql.NullInt64
+		var model, protocol, status, at, reason sql.NullString
+		var http, duration sql.NullInt64
+		if err := rows.Scan(&token, &model, &protocol, &http, &status, &duration, &at, &reason); err != nil {
+			continue
+		}
+		if !token.Valid {
+			continue
+		}
+		out[trafficKey{token: token.Int64, model: model.String, protocol: protocol.String}] = trafficOutcome{
+			at: at.String, http: int(http.Int64), status: status.String, duration: duration.Int64, reason: reason.String,
+		}
+	}
+	return out, rows.Err()
 }

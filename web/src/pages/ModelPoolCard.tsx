@@ -58,7 +58,12 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
      {source.holds?<div className="model-pool-probe-list">{source.protocols.map(p=>{const probe=poolState(p.routeState);return <div className="model-pool-probe" key={p.protocol}>
       <div className="model-pool-probe-title"><strong>{protocolName(p.protocol)}</strong><Tag color={probe.color} title={probe.detail}>{probe.label}</Tag></div>
       <div className="model-pool-probe-caps"><ProtocolCapabilities probe={p}/></div>
-      <dl><div><dt>最近探测</dt><dd>{stamp(p.testedAt)}</dd></div><div><dt>有效至</dt><dd>{stamp(p.validUntil)}</dd></div><div><dt>HTTP / 用时</dt><dd>{p.testedAt?`${p.httpStatus||'—'} / ${p.durationMs} ms`:'—'}</dd></div><div><dt>用量（入 / 出）</dt><dd>{p.testedAt?`${num(p.input)} / ${num(p.output)}`:'—'}</dd></div></dl>
+      <dl><div><dt>最近探测</dt><dd>{stamp(p.testedAt)}</dd></div><div><dt>有效至</dt><dd>{stamp(p.validUntil)}</dd></div><div><dt>探测 HTTP / 用时</dt><dd>{p.testedAt?`${p.httpStatus||'—'} / ${p.durationMs} ms`:'—'}</dd></div>
+       {/* 探测证据只说明探针看到了什么；这一行是真实请求最近一次的状态码，
+           两者可能不一致（探针通过但真实请求 429），必须分开显示。 */}
+       <div><dt>最近流量</dt><dd>{p.trafficAt?`${p.trafficHttpStatus||'—'} / ${p.trafficDurationMs} ms @ ${stamp(p.trafficAt)}`:'暂无流量'}</dd></div>
+       {p.trafficAt&&p.trafficErrorCode&&<div><dt>流量原因</dt><dd>{reasonText(p.trafficErrorCode)}</dd></div>}
+       <div><dt>用量（入 / 出）</dt><dd>{p.testedAt?`${num(p.input)} / ${num(p.output)}`:'—'}</dd></div></dl>
       {p.errorCode&&<p className="pool-probe-error">{reasonText(p.errorCode)}</p>}
      </div>;})}</div>:<p className="model-pool-excluded">{source.available?'此 Key 已手动排除该模型':'此 Key 的上游目录不包含该模型'}，不计入可用 Key 统计。</p>}
     </section>;

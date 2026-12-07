@@ -59,14 +59,23 @@ type ModelPoolProbe struct {
 	ValidUntil string `json:"validUntil"`
 	// DueAt is the planned re-check of this proof: validUntil minus the
 	// revalidation lead time. NextAt also covers retry slots.
-	DueAt         string                `json:"dueAt"`
-	NextAt        string                `json:"nextAt"`
-	ErrorCode     string                `json:"errorCode"`
-	Input         *int64                `json:"input"`
-	Output        *int64                `json:"output"`
-	Capabilities  ModelPoolCapabilities `json:"capabilities"`
-	Compatibility []ProtocolEvidence    `json:"compatibility"`
-	Evidence      []ProtocolEvidence    `json:"evidence"`
+	DueAt     string `json:"dueAt"`
+	NextAt    string `json:"nextAt"`
+	ErrorCode string `json:"errorCode"`
+	// Traffic* describe the most recent real request this (key, model, protocol)
+	// served. The probe fields above answer "what did the prober see"; these
+	// answer "what did live traffic see", and the two are allowed to disagree
+	// (a channel can pass a probe and still 429 the next real request).
+	TrafficAt         string                `json:"trafficAt"`
+	TrafficHTTPStatus int                   `json:"trafficHttpStatus"`
+	TrafficStatus     string                `json:"trafficStatus"`
+	TrafficDurationMs int64                 `json:"trafficDurationMs"`
+	TrafficErrorCode  string                `json:"trafficErrorCode"`
+	Input             *int64                `json:"input"`
+	Output            *int64                `json:"output"`
+	Capabilities      ModelPoolCapabilities `json:"capabilities"`
+	Compatibility     []ProtocolEvidence    `json:"compatibility"`
+	Evidence          []ProtocolEvidence    `json:"evidence"`
 }
 
 // ModelPoolCapabilities deliberately uses separate statuses. A successful
