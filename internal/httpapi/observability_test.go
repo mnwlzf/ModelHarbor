@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -147,8 +148,13 @@ func obsDocumentOf(t *testing.T, raw string) map[string]any {
 	return document
 }
 
-// assertRFC3339 checks the contract's time format for real: RFC3339, local zone,
-// and the expected instant.
+// assertRFC3339 checks the contract's time format for real: RFC3339 with an
+// explicit zone designator, the process zone, and the expected instant.
+//
+// Go spells a UTC instant as "Z" instead of "+00:00", and the deployment runs in
+// UTC (the image sets no TZ), so "Z" is the normal spelling there. Accepting only
+// a numeric offset made every Linux CI run fail while a UTC+8 workstation stayed
+// green.
 func assertRFC3339(t *testing.T, raw string, want time.Time) {
 	t.Helper()
 	stamp, err := time.Parse(time.RFC3339, raw)
@@ -157,7 +163,25 @@ func assertRFC3339(t *testing.T, raw string, want time.Time) {
 	_, wantOffset := want.In(time.Local).Zone()
 	_, gotOffset := stamp.Zone()
 	require.Equal(t, wantOffset, gotOffset, "时间必须使用本地时区: %q", raw)
-	require.Regexp(t, `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$`, raw)
+	require.Regexp(t, `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z)$`, raw)
+}
+
+// TestObservabilityStampsOnUTCServer pins the `at` shape on the zone the
+// deployment actually uses. The process is switched to UTC here because the
+// image runs without TZ: that is the condition that reproduced the CI failure,
+// and it must stay green without depending on the developer's own zone.
+func TestObservabilityStampsOnUTCServer(t *testing.T) {
+	original := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = original })
+
+	h, _, fixture := obsSeedFixture(t)
+	items := obsDocument(t, obsCall(t, h, "/api/v1/admin/observability/events?kind=probe.result"))["items"].([]any)
+	require.NotEmpty(t, items)
+	at, ok := items[0].(map[string]any)["at"].(string)
+	require.True(t, ok, "at 必须是字符串")
+	assertRFC3339(t, at, fixture.at)
+	require.True(t, strings.HasSuffix(at, "Z"), "UTC 进程输出应带 Z 时区标记: %q", at)
 }
 
 // §4.1 聚合指标：逐字段等于契约示例的形状。
