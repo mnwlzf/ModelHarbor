@@ -73,7 +73,7 @@ Compose 默认使用 `ghcr.io/mnwlzf/modelharbor:latest`，只开放本机端口
 
 站点地址由管理员明确配置；当前模型读取允许局域网/本机 HTTP(S) 上游，禁止 URL 内凭证、查询参数、片段和自动重定向。尚未完成公开部署的网络访问策略与管理员防暴力认证，因此此版本仅供受控本机开发试用。
 
-核心网关配置与日志说明见 [使用说明](docs/gateway-usage.md)，最新能力见 [账单补全、协议转换与 Gemini 接入](docs/billing-protocol-update.md)。
+核心网关配置与日志说明见 [使用说明](docs/gateway-usage.md)，最新能力见 [账单补全、协议转换与 Gemini 接入](docs/billing-protocol-update.md)。所有会向上游发请求的逻辑与后台定时任务（含触发方式、端点、超时、预算、失败处理与风险）见 [上游请求与定时任务总账](docs/upstream-request-inventory.md)。
 
 ## 当前限制
 

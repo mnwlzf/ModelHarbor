@@ -126,7 +126,7 @@ $env:MODELHARBOR_ADMIN_TOKEN = (Get-Content .\.tmp\acceptance-data\admin.token -
 | 重启前后一致性 | api + db + cli | `route id`/`version`/通道/`valid_until` 不变；在途请求标为结果未知且不自动重发 | KEY-06 |
 | 上游状态时效 | api | 快照过期时协议状态为 `upstream_status_expired`；同步后消失；`autoSync` 关闭时不自动刷新 | SYNC-05、UP-05 |
 | 网关转发与错误分类 | api | 401/429/5xx 分类、重试边界、流式完成事件、客户端取消释放并发 | PROXY-01～05 |
-| 下游 Key 授权与动态筛选 | api | 未授权拒绝；站点/账号/Key、倍率、预算、并发、冷却取交集 | KEY-02/03、PROXY-06 |
+| 下游 Key 授权与动态筛选 | api | 未授权拒绝；站点/账号/Key 取并集，再与倍率、预算、并发、冷却取交集 | KEY-02/03、PROXY-06 |
 | 金额与日志精确关联 | api + db | `actual_cost` 十进制精确、`billing_pending` 匹配时间、缺失不补 0 | LOG-17、LOG-28 |
 | 前端关键路径 | web | 登录、模型池卡片与详情、调度抽屉草稿提示、窄屏单列、加载/空/错误态 | UI-06、POOL-UI-01 |
 | 交付与运行 | cli | `/healthz` 200、二进制冷启动、数据目录权限、旧库升级 | OPS-04、DEPLOY-ARM-ACCEPT-02 |

@@ -122,7 +122,7 @@ Windows直接运行时可先设置`$env:MODELHARBOR_LOG_LEVEL='DEBUG'`，再将�
 | GET | /requests | page、pageSize（最多 100）、keyId、status、model、switched、from、to |
 | GET | /requests/{id} | 请求及全部尝试 |
 
-下游策略可用 PUT /downstream-keys/{id} 原地修改：密钥、前缀、签发时间、启停/吊销状态与历史请求都保留，无需重新分发。`models` 是模型级授权维度，空数组表示不限模型；非空时只允许名单内的路由名，且与 siteIds/accountIds/tokenIds 取交集。
+下游策略可用 PUT /downstream-keys/{id} 原地修改：密钥、前缀、签发时间、启停/吊销状态与历史请求都保留，无需重新分发。`models` 是模型级授权维度，空数组表示不限模型；非空时只允许名单内的路由名。来源范围由 ID 勾选（`siteIds`/`accountIds`/`tokenIds`）与名字规则（`sourceRules`：`site`/`account`/`token`）共同决定，**同一层级内与跨层级之间都取并集**——勾中的每个节点是一个独立分支，跨站点勾选不会互相排除，名字规则命中的新 Key 也会自动进入授权范围。模型规则、实际倍率窗口、预算、并发与冷却再与这个来源集取交集。
 
 ## 部署与未完成验收
 
