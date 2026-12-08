@@ -10,12 +10,14 @@ import (
 	"math"
 	"net/http"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/tidwall/gjson"
 
+	"modelharbor/internal/catalog"
 	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/jsonsafe"
@@ -1496,7 +1498,42 @@ type listedModel struct {
 // needs one usable path; /v1beta/models passes only "gemini", because a Gemini
 // SDK reads that list as "what generateContent accepts" and must not be handed
 // a chat-only model the gateway would reject with no_eligible_upstream.
+//
+// With a catalog holder wired the per-channel settings come from one in-memory
+// snapshot, and the whole answer is memoised until the catalog version moves
+// (see models_memo.go). Without a holder — or when its build fails — the store
+// answers directly, which keeps this path working before the wiring exists.
 func (e *Engine) visibleModels(ctx context.Context, p domain.KeyPolicy, clients []string) ([]listedModel, error) {
+	if len(clients) == 0 {
+		clients = listingClients
+	}
+	// One snapshot per listing: every channel must be judged against the same
+	// generation of the catalog, and Current must never run per channel.
+	facts := e.facts(ctx)
+	memoKey := ""
+	if facts != nil {
+		if key, ok := visibleModelsMemoKey(e.catalogVersion(facts), clients, p); ok {
+			if listed, hit := e.modelsMemo.get(key); hit {
+				// The slice is shared with the memo: callers only read it.
+				return listed, nil
+			}
+			memoKey = key
+		}
+	}
+	listed, err := e.listVisibleModels(ctx, p, clients, facts)
+	if err != nil {
+		return nil, err
+	}
+	if memoKey != "" {
+		e.modelsMemo.put(memoKey, listed, modelsMemoTTL)
+	}
+	return listed, nil
+}
+
+// listVisibleModels walks the routes in store order and keeps the ones with at
+// least one statically eligible path. The route list is read once per listing,
+// not per model or per channel.
+func (e *Engine) listVisibleModels(ctx context.Context, p domain.KeyPolicy, clients []string, facts *catalog.Facts) ([]listedModel, error) {
 	routes, err := e.Store.Routes(ctx)
 	if err != nil {
 		return nil, err
@@ -1508,9 +1545,9 @@ func (e *Engine) visibleModels(ctx context.Context, p domain.KeyPolicy, clients 
 		}
 		// Visibility only needs one statically eligible protocol path. Running a
 		// full Plan for every dialect multiplied the query count by 4×C.
-		visible, streaming := e.modelVisibility(ctx, p, route, *route.Gateway, clients)
-		if visible {
-			listed = append(listed, listedModel{Name: route.Name, Streaming: streaming})
+		visibility := e.modelVisibility(ctx, p, route, *route.Gateway, clients, facts, false)
+		if visibility.Visible {
+			listed = append(listed, listedModel{Name: route.Name, Streaming: visibility.Streaming})
 		}
 	}
 	return listed, nil
@@ -1574,19 +1611,36 @@ func (e *Engine) geminiModels(w http.ResponseWriter, r *http.Request, p domain.K
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+// modelVisibilityResult is one route's static verdict for a key. Tokens is filled
+// only when the caller asks for it: the listing path stops at the first usable
+// channel and never needs the key identities behind the model.
+type modelVisibilityResult struct {
+	Visible   bool
+	Streaming bool
+	// Tokens lists the upstream keys that passed every static check and reached at
+	// least one of the requested client dialects, de-duplicated and ascending.
+	Tokens []int64
+}
+
 // modelVisibility answers "may this key call this model through one of these
 // client protocols" without loading attempt history, cooldowns, concurrency or
 // site options. It also reports whether any reachable path passed streaming
 // evidence, which is what the Gemini dialect gates streamGenerateContent on.
-func (e *Engine) modelVisibility(ctx context.Context, p domain.KeyPolicy, route domain.Route, cfg domain.RouteGatewaySettings, clients []string) (bool, bool) {
+//
+// facts is the catalog snapshot of the surrounding listing, or nil to read the
+// store directly; either way the settings of one channel are never re-resolved
+// per client dialect.
+func (e *Engine) modelVisibility(ctx context.Context, p domain.KeyPolicy, route domain.Route, cfg domain.RouteGatewaySettings, clients []string, facts *catalog.Facts, wantTokens bool) modelVisibilityResult {
 	if !p.Enabled || p.Revoked || p.ExpiresAt != "" && !fresh(p.ExpiresAt) {
-		return false, false
+		return modelVisibilityResult{}
 	}
 	settings := map[int64]domain.ChannelGatewaySettings{}
 	for _, v := range cfg.Channels {
 		settings[v.ChannelID] = v
 	}
 	visible, streaming := false, false
+	tokens := []int64{}
+	seenToken := map[int64]bool{}
 	for _, c := range route.Channels {
 		if c.Disabled || !c.SiteEnabled || !c.AccountEnabled || !c.TokenEnabled || !c.HasKey || c.ModelDisabled {
 			continue
@@ -1598,7 +1652,7 @@ func (e *Engine) modelVisibility(ctx context.Context, p domain.KeyPolicy, route 
 		if !ok {
 			continue
 		}
-		ts, err := e.Store.TokenGatewaySettings(ctx, c.TokenID)
+		ts, err := e.tokenSettings(ctx, facts, c.TokenID)
 		if err != nil || ts.BillingMode != "balance" || !fresh(ts.ValidUntil) {
 			continue
 		}
@@ -1613,29 +1667,66 @@ func (e *Engine) modelVisibility(ctx context.Context, p domain.KeyPolicy, route 
 				continue
 			}
 		}
-		model, err := e.Store.ModelSetting(ctx, c.TokenID, c.UpstreamModel)
+		model, err := e.modelSetting(ctx, facts, c.TokenID, c.UpstreamModel)
 		if err != nil || !model.Enabled || !model.Available {
 			continue
 		}
 		for _, client := range clients {
-			upstream, _, err := e.candidateProtocol(ctx, c, s, client, cfg.AllowConversion, nil)
+			upstream, _, err := e.candidateProtocolFrom(ctx, facts, c, s, client, cfg.AllowConversion, nil)
 			if err != nil || upstream == "" {
 				continue
 			}
 			visible = true
+			if wantTokens && !seenToken[c.TokenID] {
+				seenToken[c.TokenID] = true
+				tokens = append(tokens, c.TokenID)
+			}
 			if streaming {
 				continue
 			}
-			evidence, err := e.Store.ProtocolEvidence(ctx, c.TokenID, c.UpstreamModel, client, upstream, "streaming")
-			if err == nil && evidence.Status == "passed" {
+			evidence, ok := e.protocolEvidence(ctx, facts, c.TokenID, c.UpstreamModel, client, upstream, "streaming")
+			if ok && evidence.Status == "passed" {
 				streaming = true
 			}
 		}
-		if visible && streaming {
-			return true, true
+		if visible && streaming && !wantTokens {
+			return modelVisibilityResult{Visible: true, Streaming: true}
 		}
 	}
-	return visible, streaming
+	if wantTokens {
+		sort.Slice(tokens, func(i, j int) bool { return tokens[i] < tokens[j] })
+	}
+	return modelVisibilityResult{Visible: visible, Streaming: streaming, Tokens: tokens}
+}
+
+// tokenSettings reads one upstream key's gateway settings from the snapshot when
+// there is one, and from the store otherwise.
+func (e *Engine) tokenSettings(ctx context.Context, facts *catalog.Facts, tokenID int64) (domain.TokenGatewaySettings, error) {
+	if facts != nil {
+		return facts.TokenSettings(ctx, tokenID)
+	}
+	return e.Store.TokenGatewaySettings(ctx, tokenID)
+}
+
+// modelSetting reads one (upstream key, upstream model) switch from the snapshot
+// when there is one, and from the store otherwise.
+func (e *Engine) modelSetting(ctx context.Context, facts *catalog.Facts, tokenID int64, name string) (domain.TokenModel, error) {
+	if facts != nil {
+		return facts.ModelSetting(ctx, tokenID, name)
+	}
+	return e.Store.ModelSetting(ctx, tokenID, name)
+}
+
+// protocolEvidence reports one capability proof plus whether the catalog holds a
+// row for it at all. The snapshot's boolean means "the row exists", not "it
+// passed", so the caller still judges the status; the store fallback reports the
+// same thing (a read error is "no row"), which keeps both paths in step.
+func (e *Engine) protocolEvidence(ctx context.Context, facts *catalog.Facts, tokenID int64, model, client, upstream, feature string) (domain.ProtocolEvidence, bool) {
+	if facts != nil {
+		return facts.Evidence(ctx, catalog.EvidenceKey{TokenID: tokenID, Model: model, Client: client, Upstream: upstream, Feature: feature})
+	}
+	evidence, err := e.Store.ProtocolEvidence(ctx, tokenID, model, client, upstream, feature)
+	return evidence, err == nil
 }
 
 // hasStateReference reports whether a request addresses upstream server-side

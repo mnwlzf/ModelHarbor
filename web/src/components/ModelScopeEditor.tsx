@@ -1,0 +1,114 @@
+import {useMemo,useState} from 'react';
+import {Alert,Button,Segmented,Select,Space,Tag,Tooltip,Typography} from 'antd';
+import type {KeyPreview,ModelCatalog} from '../api';
+import {checkPattern,matchCount,type ModelScope} from '../modelmatch';
+import {catalogNames,diffPreview,evaluateCatalog,evaluateNames,previewReasonText} from '../model-preview';
+import type {SourceSelection} from '../source-tree';
+
+// 模型范围编辑器：mode 二选一 + 允许/排除两行规则 + 本地实时预览。
+// 预览用 /model-catalog 的一份快照在浏览器里算，输入过程中不联网；「用服务端校验」
+// 才会调一次 preview，并把服务端结果覆盖上来（两边数量不一致时以服务端为准）。
+type Props = {
+  catalog?: ModelCatalog;
+  catalogLoading?: boolean;
+  catalogError?: string;
+  // 目录接口不可用时的降级名单：已启用路由的名字。
+  fallbackNames: string[];
+  selection: SourceSelection;
+  value?: ModelScope;
+  onChange?: (next: ModelScope) => void;
+  serverPreview?: KeyPreview | null;
+  previewLoading?: boolean;
+  previewError?: string;
+  onValidate?: () => void;
+  disabled?: boolean;
+};
+
+const EMPTY_SCOPE: ModelScope = {mode: 'all',allow: [],exclude: []};
+
+const PATTERN_HINT = '语法：`*` 匹配任意长度、`?` 匹配一个字符、`re:` 开头按正则解释；规则整串匹配（`deepseek` 不等于 `deepseek-v4-pro`）、大小写不敏感。允许/排除各最多 200 条，每条最多 200 字符。';
+
+export default function ModelScopeEditor({catalog,catalogLoading,catalogError,fallbackNames,selection,value,onChange,serverPreview,previewLoading,previewError,onValidate,disabled}:Props){
+  const scope = value ?? EMPTY_SCOPE;
+  const [showHidden,setShowHidden] = useState(true);
+  const names = useMemo(()=>{
+    const fromCatalog = catalogNames(catalog);
+    return fromCatalog.length>0 ? fromCatalog : fallbackNames;
+  }, [catalog,fallbackNames]);
+  // 目录可用就按来源 + 静态条件算；目录不可用只能按名字判断授权（degraded）。
+  const local = useMemo(()=>catalog ? evaluateCatalog(catalog,selection,scope) : evaluateNames(names,scope),[catalog,selection,scope,names]);
+  const diff = useMemo(()=>diffPreview(local,serverPreview),[local,serverPreview]);
+  const update = (patch: Partial<ModelScope>) => {
+    const next: ModelScope = {mode:patch.mode ?? scope.mode,allow:patch.allow ?? scope.allow ?? [],exclude:patch.exclude ?? scope.exclude ?? []};
+    onChange?.(next);
+  };
+  const visibleNames = serverPreview ? serverPreview.visible.map(model=>model.name) : local.visible.map(model=>model.name);
+  const hiddenReasons = serverPreview ? serverPreview.hidden.map(model=>({name:model.name,reason:model.reason})) : local.hidden.map(model=>({name:model.name,reason:model.reason}));
+  const options = names.map(name=>({value:name,label:name}));
+  return <div className="model-scope">
+    <div className="model-scope-mode">
+      <Segmented disabled={disabled} options={[{value:'all',label:'全部模型'},{value:'allow',label:'仅指定'}]} value={scope.mode} onChange={raw=>update({mode:raw==='allow' ? 'allow' : 'all'})}/>
+      <Typography.Text type="secondary">{scope.mode==='allow'
+        ? '只有命中「允许」规则的模型才会被授权；排除规则始终优先。'
+        : '全部模型，排除规则仍生效（允许规则在「全部模型」下会被忽略）。'}</Typography.Text>
+    </div>
+    {scope.mode==='allow' && <>
+      <label className="model-scope-label">允许（不填 = 一个模型都不授权）</label>
+      <Select mode="tags" allowClear disabled={disabled} value={scope.allow ?? []} options={options} onChange={allow=>update({allow})} placeholder="输入模型名或规则，例如 deepseek-*、re:^qwen-\\d+$" tokenSeparators={[',',' ']}/>
+      <PatternCounts patterns={scope.allow ?? []} names={names} verb="命中"/>
+    </>}
+    <label className="model-scope-label">排除（优先于允许）</label>
+    <Select mode="tags" allowClear disabled={disabled} value={scope.exclude ?? []} options={options} onChange={exclude=>update({exclude})} placeholder="例如 *-preview、*-vision" tokenSeparators={[',',' ']}/>
+    <PatternCounts patterns={scope.exclude ?? []} names={names} verb="排除"/>
+    <Typography.Text type="secondary">{PATTERN_HINT}</Typography.Text>
+    <div className="model-preview">
+      <div className="model-preview-head">
+        <Space size={10} wrap>
+          <strong>可见 {serverPreview ? serverPreview.visible.length : local.count.visible}</strong>
+          <span className="muted">/ 不可见 {serverPreview ? serverPreview.hidden.length : local.count.hidden}（共 {serverPreview ? serverPreview.visible.length + serverPreview.hidden.length : local.count.total} 个模型）</span>
+          <Tag color={serverPreview ? 'green' : 'default'}>{serverPreview ? '服务端结果 v'+serverPreview.version : '本地实时预览'}</Tag>
+        </Space>
+        <Space size={8} wrap>
+          <Button size="small" type={showHidden ? 'primary' : 'default'} onClick={()=>setShowHidden(v=>!v)}>{showHidden ? '收起原因' : '展开原因'}</Button>
+          {onValidate && <Button size="small" loading={previewLoading} disabled={disabled} onClick={onValidate}>用服务端校验</Button>}
+        </Space>
+      </div>
+      <div className="model-preview-list">
+        {visibleNames.length===0 ? <span className="muted">按当前规则和来源，这个 Key 看不到任何模型</span> : visibleNames.map(name=><Tag color="geekblue" key={name}>{name}</Tag>)}
+      </div>
+      {showHidden && hiddenReasons.length>0 && <div className="model-preview-list">
+        {hiddenReasons.map(model=><Tag key={model.name}>{model.name}<span className="muted"> {previewReasonText(model.reason)}</span></Tag>)}
+      </div>}
+      {!serverPreview && !catalog && !catalogLoading && <Alert style={{marginTop:10}} type="info" showIcon title="模型目录接口不可用，这里只按模型规则判断" description={catalogError?'模型目录加载失败（'+catalogError+'），来源可用性与计费状态未参与计算。':'来源可用性与计费状态未参与计算，名单以「已启用路由」为上限。'}/>}
+      {catalogLoading && <Typography.Text type="secondary">正在读取模型目录…</Typography.Text>}
+      {diff?.countMismatch && <Alert style={{marginTop:10}} type="warning" showIcon title={'本地预览（'+diff.localVisible+'）与服务端校验（'+diff.serverVisible+'）数量不一致，以服务端为准'} description={<DiffDetail diff={diff}/>}/>}
+      {diff && !diff.countMismatch && diff.totalMismatch && <Alert style={{marginTop:10}} type="warning" showIcon title="模型目录快照与服务端不一致" description="可见数量一致，但服务端统计的模型总数不同，目录可能刚刷新过；保存前建议再校验一次。"/>}
+      {serverPreview?.warnings?.length ? <Alert style={{marginTop:10}} type="warning" showIcon title="规则提醒" description={serverPreview.warnings.join('；')}/> : null}
+      {previewError && <Alert style={{marginTop:10}} type="warning" showIcon title="服务端校验暂不可用，上面的结果是本地估算" description={previewError}/>}
+    </div>
+  </div>;
+}
+
+function DiffDetail({diff}:{diff:{onlyLocal:string[];onlyServer:string[];reasonChanges:{name:string;local:string;server:string}[]}}){
+  return <div>
+    {diff.onlyLocal.length>0 && <div>只有本地认为可见：{diff.onlyLocal.join('、')}</div>}
+    {diff.onlyServer.length>0 && <div>只有服务端认为可见：{diff.onlyServer.join('、')}</div>}
+    {diff.reasonChanges.map(change=><div key={change.name}>{change.name}：本地「{previewReasonText(change.local)}」→ 服务端「{previewReasonText(change.server)}」</div>)}
+  </div>;
+}
+
+// 每条规则后面跟「命中 N 个」：运营能立刻看出规则是不是写空了。
+function PatternCounts({patterns,names,verb}:{patterns:string[];names:string[];verb:string}){
+  if(patterns.length===0)return null;
+  return <div className="model-scope-patterns">
+    {patterns.map(pattern=>{
+      const problem = checkPattern(pattern);
+      // 单条规则的命中数直接复用它自己的判定，避免「计数」和「授权」两套实现。
+      const matched = problem ? 0 : matchCount({mode:'allow',allow:[pattern]},names);
+      return <Tooltip key={pattern} title={problem || ('匹配 '+matched+' 个模型名称')}>
+        <Tag color={problem || matched===0 ? 'red' : 'default'}>{pattern}<span className="muted"> {problem ? '语法错误' : verb+' '+matched+' 个'}</span></Tag>
+      </Tooltip>;
+    })}
+  </div>;
+}
+

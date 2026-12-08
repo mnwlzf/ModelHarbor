@@ -228,6 +228,7 @@ func (s *Server) editAccountToken(w http.ResponseWriter, r *http.Request) {
 	if synced {
 		s.refreshSnapshotAsync(r.Context(), id)
 	}
+	s.bumpCatalog()
 	write(w, 200, tokenWriteResult(synced))
 }
 
@@ -301,5 +302,6 @@ func (s *Server) deleteAccountToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.refreshAccountAsync(r.Context(), account.ID)
+	s.bumpCatalog()
 	write(w, 200, tokenWriteResult(synced))
 }

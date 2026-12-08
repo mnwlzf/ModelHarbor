@@ -69,8 +69,13 @@ func (s *Server) SyncManagement(ctx context.Context, id int64) (resultErr error)
 			defer failureCancel()
 			_ = s.Store.RecordManagementFailure(failureCtx, id, "sync_failed")
 		}
+		return err
 	}
-	return err
+	// A committed snapshot can add or retire keys, flip their upstream state and
+	// move billing evidence, all of which the catalog caches. This is the single
+	// invalidation point for every sync entry (manual, scheduled and async).
+	s.bumpCatalog()
+	return nil
 }
 
 // RunManagementSync starts no hidden goroutines. Call it once from the process
@@ -144,6 +149,7 @@ func (s *Server) managementState(w http.ResponseWriter, r *http.Request) {
 			s.managementError(w, err)
 			return
 		}
+		s.bumpCatalog()
 	}
 	state, err := s.Store.ManagementState(r.Context(), id)
 	if err != nil {
@@ -269,6 +275,7 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	s.bumpCatalog()
 	write(w, http.StatusOK, map[string]any{"ok": true, "deleted": summary})
 }
 
@@ -306,6 +313,7 @@ func (s *Server) deleteSite(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	s.bumpCatalog()
 	write(w, http.StatusOK, map[string]any{"ok": true, "deleted": summary})
 }
 
@@ -358,6 +366,7 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 				s.accountEditError(w, err)
 				return
 			}
+			s.bumpCatalog()
 			write(w, 200, map[string]bool{"ok": true})
 			return
 		case rotationUnproven:
@@ -367,6 +376,7 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 				s.accountEditError(w, err)
 				return
 			}
+			s.bumpCatalog()
 			write(w, 200, map[string]bool{"ok": true})
 			return
 		case rotationLegacy:
@@ -376,6 +386,7 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 				s.accountEditError(w, err)
 				return
 			}
+			s.bumpCatalog()
 			write(w, 200, map[string]bool{"ok": true})
 			return
 		default:
@@ -384,6 +395,7 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 				s.accountEditError(w, err)
 				return
 			}
+			s.bumpCatalog()
 			write(w, 200, map[string]bool{"ok": true})
 			return
 		}
@@ -392,6 +404,7 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 		s.accountEditError(w, err)
 		return
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]bool{"ok": true})
 }
 
@@ -472,5 +485,6 @@ func (s *Server) editSite(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]bool{"ok": true})
 }

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"modelharbor/internal/catalog"
 	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/observability"
@@ -23,15 +24,35 @@ import (
 )
 
 type Engine struct {
-	Client          *http.Client
-	Logger          *slog.Logger
-	Store           *persistence.Store
+	Client *http.Client
+	Logger *slog.Logger
+	Store  *persistence.Store
+	// Catalog is the in-memory routing snapshot every reader prefers. It may be
+	// nil — before the holder is wired, and in tests that exercise the database
+	// path — in which case each reader falls back to Store unchanged.
+	Catalog         *catalog.Holder
 	mu              sync.Mutex
 	keyInflight     map[int64]int
 	accountInflight map[int64]int
 	tokenInflight   map[int64]int
 	rotation        map[string]int
 	clients         sync.Map
+	modelsMemo      modelsMemo
+}
+
+// facts returns the current catalog snapshot, or nil when there is no holder or
+// its build failed. A nil snapshot is not an error for a reader: it means "read
+// the store instead", which is exactly what this code did before the catalog
+// existed, so a catalog outage can never fail a model listing.
+func (e *Engine) facts(ctx context.Context) *catalog.Facts {
+	if e.Catalog == nil {
+		return nil
+	}
+	facts, err := e.Catalog.Current(ctx)
+	if err != nil || facts == nil {
+		return nil
+	}
+	return facts
 }
 
 type siteClientEntry struct {
@@ -280,7 +301,7 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 		s, ok := settings[c.ID]
 		v := domain.GatewayCandidate{Channel: c, Settings: s, TokenSettings: ts, Eligible: true, Reason: "eligible"}
 		var protocolReason string
-		choice, err := e.planProtocol(ctx, c, s, protocol, cfg.AllowConversion, request, policy)
+		choice, err := e.planProtocol(ctx, nil, c, s, protocol, cfg.AllowConversion, request, policy)
 		if err != nil {
 			return d, err
 		}

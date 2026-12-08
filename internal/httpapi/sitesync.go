@@ -364,6 +364,10 @@ func (s *Server) writeSyncOutcome(w http.ResponseWriter, r *http.Request, refs [
 	ctx, cancel := context.WithTimeout(r.Context(), time.Duration(60+len(refs)*30)*time.Second)
 	defer cancel()
 	results := s.syncAccounts(ctx, refs, confirmBilling)
+	// Billing confirmation and snapshot commits both move catalog facts; each
+	// account's sync already bumps, but the batch can also have confirmed billing
+	// for keys whose snapshot did not change.
+	s.bumpCatalog()
 	succeeded, failed := 0, 0
 	for _, item := range results {
 		if item.OK {

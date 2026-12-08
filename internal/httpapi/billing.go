@@ -59,6 +59,7 @@ func (s *Server) resumeBilling(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]bool{"queued": true})
 }
 func (s *Server) billingOptions(w http.ResponseWriter, r *http.Request) {
@@ -145,5 +146,6 @@ func (s *Server) managementCredential(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]bool{"ok": true})
 }

@@ -147,12 +147,20 @@ type ModelPoolStatus struct {
 // pinning the request to one upstream token. An empty Models list is
 // unrestricted, which keeps policies written before model-level authorization
 // working unchanged.
-func (p KeyPolicy) RouteAllowed(r Route) bool {
+func (p KeyPolicy) RouteAllowed(r Route) bool { return p.AllowsModel(r.Name) }
+
+// AllowsModel reports whether this key may call a model. A stored Scope wins; a
+// policy written before patterns existed falls back to the exact-name list where
+// an empty list still means "unrestricted".
+func (p KeyPolicy) AllowsModel(name string) bool {
+	if p.Scope != nil {
+		return p.Scope.Allows(name)
+	}
 	if len(p.Models) == 0 {
 		return true
 	}
-	for _, name := range p.Models {
-		if name == r.Name {
+	for _, allowed := range p.Models {
+		if allowed == name {
 			return true
 		}
 	}

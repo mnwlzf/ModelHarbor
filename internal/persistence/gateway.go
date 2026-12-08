@@ -19,6 +19,10 @@ var ErrBudget = errors.New("budget exceeded or unknown consumption remains reser
 var ErrKeyDisabled = errors.New("downstream key disabled")
 var ErrRPM = errors.New("downstream key rate limit exceeded")
 
+// ErrKeyVersionConflict reports that a policy update echoed a version the stored
+// key no longer carries: another page (or another operator) saved in between.
+var ErrKeyVersionConflict = errors.New("downstream key policy version changed")
+
 func canonicalRequestTime(raw string) (string, error) {
 	t, err := time.Parse(time.RFC3339Nano, raw)
 	if err != nil {
@@ -40,6 +44,9 @@ func (s *Store) migrateGateway() error {
 		`CREATE TABLE IF NOT EXISTS proxy_requests(id TEXT PRIMARY KEY,key_id INTEGER NOT NULL REFERENCES downstream_keys(id),route_id INTEGER NOT NULL,started_at TEXT NOT NULL,status TEXT NOT NULL,reserved_micro INTEGER NOT NULL DEFAULT 0,settled_micro INTEGER NOT NULL DEFAULT 0,data TEXT NOT NULL)`,
 		`CREATE INDEX IF NOT EXISTS proxy_requests_time_idx ON proxy_requests(started_at DESC,id DESC)`,
 		`CREATE INDEX IF NOT EXISTS proxy_requests_key_time_idx ON proxy_requests(key_id,started_at)`,
+		// The client-key list asks for the last use of every key at once; without
+		// this index that aggregate reads the whole request history.
+		`CREATE INDEX IF NOT EXISTS idx_proxy_requests_key_started ON proxy_requests(key_id,started_at DESC)`,
 		`CREATE TABLE IF NOT EXISTS proxy_attempts(request_id TEXT NOT NULL REFERENCES proxy_requests(id),sequence INTEGER NOT NULL,token_id INTEGER NOT NULL,channel_id INTEGER NOT NULL,status TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(request_id,sequence))`,
 		`CREATE INDEX IF NOT EXISTS proxy_attempts_channel_idx ON proxy_attempts(channel_id)`,
 		`CREATE TABLE IF NOT EXISTS gateway_cooldowns(scope TEXT PRIMARY KEY,until_at TEXT NOT NULL,reason TEXT NOT NULL)`,
@@ -109,6 +116,9 @@ func (s *Store) CreateDownstreamKey(ctx context.Context, p domain.KeyPolicy) (do
 	p.RouteIDs = []int64{}
 	p.FollowModelPool = false
 	p.Models = keyPolicyModels(p.Models)
+	// Every new key starts versioned so the first edit can be guarded; policies
+	// written before the field existed simply keep the stored 0.
+	p.Version = 1
 	p.Prefix = plain[:14]
 	p.Enabled = true
 	p.Revoked = false
@@ -214,6 +224,12 @@ func (s *Store) RotateDownstreamKey(ctx context.Context, id int64) (domain.KeyPo
 // revoked state and the request history are owned by other operations: an
 // operator narrowing a model scope must not be able to re-enable a key, revive
 // a revoked one, or silently rotate the secret its tools are using.
+//
+// p.Version is the version the caller loaded, not a value being written: a
+// non-zero version that no longer matches the stored policy is reported as
+// ErrKeyVersionConflict so two editors cannot silently overwrite each other.
+// Zero keeps the historical last-write-wins behaviour for clients that never
+// learned about versions. The stored version advances on every successful write.
 func (s *Store) UpdateDownstreamKeyPolicy(ctx context.Context, p domain.KeyPolicy) (domain.KeyPolicy, error) {
 	var stored domain.KeyPolicy
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -228,8 +244,14 @@ func (s *Store) UpdateDownstreamKeyPolicy(ctx context.Context, p domain.KeyPolic
 	if err = json.Unmarshal([]byte(raw), &stored); err != nil {
 		return stored, err
 	}
+	if p.Version != 0 && p.Version != stored.Version {
+		return stored, ErrKeyVersionConflict
+	}
 	stored.Name = p.Name
 	stored.Models = keyPolicyModels(p.Models)
+	// Scope replaces the exact-name list when it is present: keeping both would
+	// leave two sources of truth, and KeyPolicy.AllowsModel only reads Scope.
+	stored.Scope = p.Scope
 	stored.SiteIDs = p.SiteIDs
 	stored.AccountIDs = p.AccountIDs
 	stored.TokenIDs = p.TokenIDs
@@ -241,6 +263,7 @@ func (s *Store) UpdateDownstreamKeyPolicy(ctx context.Context, p domain.KeyPolic
 	stored.BudgetMicro = p.BudgetMicro
 	stored.MaxRequestMicro = p.MaxRequestMicro
 	stored.ExpiresAt = p.ExpiresAt
+	stored.Version++
 	// Route identities remain decoded for old clients only; they never grant
 	// access, so an update clears them like creation does.
 	stored.RouteIDs = []int64{}

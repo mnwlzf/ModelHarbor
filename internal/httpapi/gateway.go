@@ -29,12 +29,21 @@ func validRate(v *float64) bool {
 }
 
 // downstreamKeyView is the list row: the policy plus what the operator needs to
-// hand the key out again and to see how much of the budget is taken.
+// hand the key out again and to see how much of the budget is taken. The extra
+// fields answer "where does this key draw from, and what can it actually reach"
+// without one request per key.
 type downstreamKeyView struct {
 	domain.KeyPolicy
-	HasSecret    bool  `json:"hasSecret"`
-	RequestCount int64 `json:"requestCount"`
-	UsedMicro    int64 `json:"usedMicro"`
+	// Version shadows the embedded field so a legacy policy that never advanced
+	// past 0 still reports its version instead of omitting the key.
+	Version           int                `json:"version"`
+	HasSecret         bool               `json:"hasSecret"`
+	RequestCount      int64              `json:"requestCount"`
+	UsedMicro         int64              `json:"usedMicro"`
+	LastUsedAt        string             `json:"lastUsedAt"`
+	VisibleModelCount int                `json:"visibleModelCount"`
+	ModelsSummary     string             `json:"modelsSummary"`
+	SourcesSummary    sourcesSummaryView `json:"sourcesSummary"`
 }
 
 func (s *Server) downstreamKeys(w http.ResponseWriter, r *http.Request) {
@@ -48,10 +57,46 @@ func (s *Server) downstreamKeys(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	// One aggregate for "last used" and one read of the source tree: neither may
+	// become a per-row query, which is what made this list slow.
+	lastUsed, err := s.Store.DownstreamKeyLastUsed(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	sources, err := s.Store.KeySources(r.Context())
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	// Warm the catalog snapshot once, outside the loop: VisibleModels reads the
+	// holder itself, and rebuilding per key would turn the list into a stampede.
+	facts, factsErr := s.catalogFacts(r.Context())
+	if factsErr != nil {
+		s.Logger.Warn("admin.model_catalog_unavailable", "error_class", diagnostics.ErrorClass(factsErr))
+	}
 	items := make([]downstreamKeyView, 0, len(rows))
 	for _, row := range rows {
 		u := usage[row.Policy.ID]
-		items = append(items, downstreamKeyView{KeyPolicy: row.Policy, HasSecret: row.HasSecret, RequestCount: u.RequestCount, UsedMicro: u.UsedMicro})
+		view := downstreamKeyView{
+			KeyPolicy:      row.Policy,
+			Version:        row.Policy.Version,
+			HasSecret:      row.HasSecret,
+			RequestCount:   u.RequestCount,
+			UsedMicro:      u.UsedMicro,
+			LastUsedAt:     lastUsed[row.Policy.ID],
+			ModelsSummary:  modelsSummary(row.Policy),
+			SourcesSummary: summarizeSources(row.Policy, sources),
+		}
+		if facts != nil && s.Gateway != nil {
+			listed, listErr := s.Gateway.VisibleModels(r.Context(), row.Policy, catalogClients)
+			if listErr != nil {
+				s.Logger.Warn("admin.visible_models_failed", "key_id", row.Policy.ID, "error_class", diagnostics.ErrorClass(listErr))
+			} else {
+				view.VisibleModelCount = len(listed)
+			}
+		}
+		items = append(items, view)
 	}
 	write(w, 200, items)
 }
@@ -217,6 +262,36 @@ func (s *Server) keyScopeProblem(r *http.Request, v domain.KeyPolicy) (string, s
 	return "", "", nil
 }
 
+// keyModelAuthorization applies the model authorization of a policy: a scope
+// object when one was posted, otherwise the legacy exact-name list. The two are
+// never stored together — KeyPolicy.AllowsModel reads Scope first, so a leftover
+// list would silently disagree with the patterns that actually decide access.
+//
+// Scope patterns are not required to match an existing route: an operator may
+// prepare `deepseek-*` before the model is discovered, and the preview reports the
+// zero-match case as a warning instead of refusing the save.
+func (s *Server) keyModelAuthorization(r *http.Request, v *domain.KeyPolicy) (string, string, error) {
+	if v.Scope != nil {
+		scope, err := v.Scope.Normalize()
+		if err != nil {
+			return "invalid_scope_models", err.Error(), nil
+		}
+		v.Scope = &scope
+		// Keep the legacy field a decode-compatible empty array, not null.
+		v.Models = []string{}
+		return "", "", nil
+	}
+	models, code, message, err := s.keyModels(r, v.Models)
+	if err != nil {
+		return "", "", err
+	}
+	if code != "" {
+		return code, message, nil
+	}
+	v.Models = models
+	return "", "", nil
+}
+
 func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	var v domain.KeyPolicy
 	if !decode(w, r, &v) {
@@ -242,21 +317,21 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, code, message)
 		return
 	}
-	models, code, message, err := s.keyModels(r, v.Models)
-	if err != nil {
+	if code, message, err := s.keyModelAuthorization(r, &v); err != nil {
 		s.internal(w, err)
 		return
-	}
-	if code != "" {
+	} else if code != "" {
 		problem(w, 400, code, message)
 		return
 	}
-	v.Models = models
 	created, plain, err := s.Store.CreateDownstreamKey(r.Context(), v)
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
+	// A new key changes what a listing may return; drop the catalog snapshot so
+	// the memoized model listing cannot answer with the previous policy set.
+	s.bumpCatalog()
 	w.Header().Set("Cache-Control", "no-store")
 	write(w, 201, map[string]any{"key": created, "secret": plain})
 }
@@ -265,6 +340,11 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 // lifecycle state and request history are untouched, so narrowing a key to a
 // set of models neither forces the downstream tool to be reconfigured nor
 // revives a key the operator disabled.
+//
+// A request that echoes the loaded version is guarded: if another page saved in
+// between, the write is refused with 409 instead of silently discarding the other
+// edit. A request without a version keeps the historical last-write-wins behaviour
+// so older clients (and their tests) continue to work.
 func (s *Server) updateDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
 	if !ok {
@@ -276,7 +356,8 @@ func (s *Server) updateDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	}
 	v.Name = strings.TrimSpace(v.Name)
 	// Identity and lifecycle belong to the stored row: ignore whatever an echoed
-	// form posted back so a stale payload cannot rewrite them.
+	// form posted back so a stale payload cannot rewrite them. Version is kept: it
+	// is the caller's claim about which revision it edited.
 	v.ID, v.Prefix, v.Revoked, v.CreatedAt = 0, "", false, ""
 	if code, message := keyPolicyLimitProblem(v); code != "" {
 		problem(w, 400, code, message)
@@ -291,27 +372,29 @@ func (s *Server) updateDownstreamKey(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, code, message)
 		return
 	}
-	models, code, message, err := s.keyModels(r, v.Models)
-	if err != nil {
+	if code, message, err := s.keyModelAuthorization(r, &v); err != nil {
 		s.internal(w, err)
 		return
-	}
-	if code != "" {
+	} else if code != "" {
 		problem(w, 400, code, message)
 		return
 	}
-	v.Models = models
 	v.ID = id
 	updated, err := s.Store.UpdateDownstreamKeyPolicy(r.Context(), v)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem(w, 404, "key_not_found", "分发 Key 不存在或已删除")
 		return
 	}
+	if errors.Is(err, persistence.ErrKeyVersionConflict) {
+		problem(w, 409, "version_conflict", "这个 Key 已被别人修改，请刷新后重试")
+		return
+	}
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
-	diagnostics.Log(r.Context(), slog.LevelInfo, "admin.downstream_key_updated", "key_id", id, "models", len(updated.Models))
+	s.bumpCatalog()
+	diagnostics.Log(r.Context(), slog.LevelInfo, "admin.downstream_key_updated", "key_id", id, "models", len(updated.Models), "version", updated.Version)
 	write(w, 200, map[string]any{"key": updated})
 }
 func (s *Server) downstreamState(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +421,7 @@ func (s *Server) downstreamState(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]bool{"ok": true})
 }
 func (s *Server) deleteDownstreamKey(w http.ResponseWriter, r *http.Request) {
@@ -353,6 +437,7 @@ func (s *Server) deleteDownstreamKey(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]bool{"ok": true})
 }
 
@@ -414,6 +499,9 @@ func (s *Server) tokenGateway(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
+	// Billing mode and rate are part of a source's visibility, so the snapshot that
+	// caches them must not survive this write.
+	s.bumpCatalog()
 	write(w, 200, v)
 }
 func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
@@ -505,6 +593,7 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 		s.routeWriteError(w, err)
 		return
 	}
+	s.bumpCatalog()
 	v.Version++
 	s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("admin.route_settings_updated", "route_id", id, "version", v.Version, "strategy", v.Strategy, "candidate_count", len(v.Channels), "allow_conversion", v.AllowConversion, "allow_continuation", v.AllowContinuation, "max_context_tokens", v.MaxContextTokens, "max_attempts", v.MaxAttempts, "timeout_seconds", v.TimeoutSeconds)
 	write(w, 200, v)
@@ -864,5 +953,7 @@ func (s *Server) inspectBilling(w http.ResponseWriter, r *http.Request) {
 		problem(w, 502, "billing_inspection_failed", err.Error())
 		return
 	}
+	// A confirmed billing mode and window are part of a source's visibility.
+	s.bumpCatalog()
 	write(w, 200, v)
 }

@@ -19,22 +19,35 @@ test('downstream credentials scope models without re-binding routes or authorizi
  for (const text of [keys, source('pages/RouteRuntimePreview.tsx'), source('api.ts')]) {
   assert.doesNotMatch(text, /routeIds|followModelPool/);
  }
- // 「允许的模型」只把已启用路由的名称当作可选模型（路由名即模型名）；读 /routes 不是路由绑定。
+ // 模型候选来自 /model-catalog；该接口未上线时用已启用路由名做降级清单，读 /routes 不是路由绑定。
+ assert.match(keys, /api<ModelCatalog>\('\/model-catalog'\)/);
  assert.match(keys, /api<Route\[\]>\('\/routes'\)/);
  assert.match(keys, /filter\(r=>r\.enabled\)\.map\(r=>r\.name\)/);
  assert.match(keys, /请求时动态选择上游 Key/);
  assert.match(keys, /所有限制取交集/);
- assert.match(keys, /模型范围留空表示不限模型/);
- // 签发抽屉：models 多选，默认空数组（空数组 = 不限制模型）。
- const control = keys.match(/<Form\.Item[^>]*name="models"[^>]*>.*?<\/Form\.Item>/)?.[0];
- assert.ok(control, 'models form control exists');
- assert.match(control, /<Select mode="multiple"/);
- assert.match(control, /placeholder="留空表示不限制模型"/);
- assert.match(keys, /models:\[\]/);
- // 详情抽屉：有值给 Tag 列表，空值明确说「未限制模型」。
- assert.match(keys, /未限制模型/);
- // 契约：KeyPolicy 带 models:string[]，创建请求原样透传该字段。
+ // 模型范围从「精确名多选」升级成模式化规则：all/allow 二选一 + allow/exclude + 本地实时预览。
+ const editor = source('components/ModelScopeEditor.tsx');
+ assert.match(editor, /全部模型/);
+ assert.match(editor, /仅指定/);
+ assert.match(editor, /排除（优先于允许）/);
+ assert.match(editor, /命中/);
+ assert.match(editor, /本地实时预览/);
+ assert.match(editor, /用服务端校验/);
+ assert.match(editor, /以服务端为准/);
+ assert.match(keys, /<ModelScopeEditor/);
+ assert.match(keys, /本地预览看到/);
+ // 来源选择是三级树：勾父级只落库父级 ID，且能展开成显式 Key 列表。
+ const picker = source('components/SourceTreePicker.tsx');
+ assert.match(picker, /勾站点 = 该站点下所有账号（含以后新增）/);
+ assert.match(picker, /checkedToSelection/);
+ assert.match(picker, /展开为显式列表/);
+ assert.match(keys, /<SourceTreePicker/);
+ // 契约：KeyPolicy 仍带 models:string[]（兼容旧后端），并新增 scope 与 version；
+ // 签发请求同时带上 models（字面量规则的兼容副本）和 scope。
  assert.match(source('api.ts'), /export type KeyPolicy = \{[^}]*models:string\[\]/);
+ assert.match(source('api.ts'), /scope\?:ModelScope\|null/);
+ assert.match(keys, /models:legacyModels\(finalScope\)/);
+ assert.match(keys, /scope:finalScope/);
 });
 
 test('all editable RPM and concurrency controls accept integer zero and explain it', () => {

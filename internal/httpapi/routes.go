@@ -61,6 +61,7 @@ func (s *Server) updateRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("admin.route_updated", "route_id", id, "version", in.Version+1, "strategy", v.Strategy, "enabled", v.Enabled, "candidate_count", len(v.Channels))
+	s.bumpCatalog()
 	write(w, 200, map[string]int64{"id": id, "version": in.Version + 1})
 }
 func (s *Server) changeRouteState(w http.ResponseWriter, r *http.Request) { s.routeState(w, r, false) }
@@ -104,6 +105,7 @@ func (s *Server) routeState(w http.ResponseWriter, r *http.Request, remove bool)
 	} else {
 		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("admin.route_state_changed", "route_id", id, "version", in.Version+1, "enabled", *in.Enabled)
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]int64{"id": id, "version": in.Version + 1})
 }
 

@@ -127,6 +127,9 @@ func (s *Server) connectSessionAccount(w http.ResponseWriter, r *http.Request) {
 		result["sessionMessage"] = state.StatusMessage
 		result["message"] = state.StatusMessage
 	}
+	// The account (and, when initialization ran, its keys) changed the catalog
+	// even if the snapshot sync failed and reported a warning.
+	s.bumpCatalog()
 	write(w, 201, result)
 }
 func (s *Server) accountSession(w http.ResponseWriter, r *http.Request) {

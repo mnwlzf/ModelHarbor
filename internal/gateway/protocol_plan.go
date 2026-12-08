@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"modelharbor/internal/catalog"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	protocolpkg "modelharbor/internal/protocol"
@@ -118,14 +119,28 @@ func evidenceFailureFresh(v domain.ProtocolEvidence, now time.Time, window time.
 // Protocol choice is part of eligibility, not an operation performed after
 // selecting a channel. Unsupported conversions must not hide another valid path.
 func (e *Engine) candidateProtocol(ctx context.Context, c domain.Channel, s domain.ChannelGatewaySettings, client string, allowConversion bool, request *protocolpkg.PreparedRequest, policy ...gatePolicy) (string, string, error) {
-	plan, err := e.planProtocol(ctx, c, s, client, allowConversion, request, policy...)
+	plan, err := e.planProtocol(ctx, nil, c, s, client, allowConversion, request, policy...)
 	return plan.upstream, plan.reason, err
 }
 
-func (e *Engine) planProtocol(ctx context.Context, c domain.Channel, s domain.ChannelGatewaySettings, client string, allowConversion bool, request *protocolpkg.PreparedRequest, policy ...gatePolicy) (protocolPlan, error) {
+// candidateProtocolFrom is candidateProtocol for a caller that already holds a
+// catalog snapshot and has no per-pass gate policy of its own. Passing the
+// snapshot here is what keeps a model listing from reading the admission policy —
+// and the whole holder — once per channel and dialect.
+func (e *Engine) candidateProtocolFrom(ctx context.Context, facts *catalog.Facts, c domain.Channel, s domain.ChannelGatewaySettings, client string, allowConversion bool, request *protocolpkg.PreparedRequest) (string, string, error) {
+	plan, err := e.planProtocol(ctx, facts, c, s, client, allowConversion, request)
+	return plan.upstream, plan.reason, err
+}
+
+func (e *Engine) planProtocol(ctx context.Context, facts *catalog.Facts, c domain.Channel, s domain.ChannelGatewaySettings, client string, allowConversion bool, request *protocolpkg.PreparedRequest, policy ...gatePolicy) (protocolPlan, error) {
 	admission := gatePolicy{}
 	if len(policy) > 0 {
 		admission = policy[0]
+	} else if facts != nil {
+		// The listing already holds a snapshot: its admission policy is the one the
+		// same generation of channels was captured with, so no query is needed.
+		strict, window := facts.Admission()
+		admission = gatePolicy{strict: strict, softTTL: window}
 	} else if strict, window, err := e.Store.AdmissionPolicy(ctx); err != nil {
 		return protocolPlan{}, err
 	} else {

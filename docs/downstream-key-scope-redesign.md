@@ -1,0 +1,115 @@
+# 分发 Key 授权重构（模型范围 / 来源选择 / 实时预览）
+
+状态：实施中（P1 已落地，P2–P4 施工中）
+相关代码：`internal/catalog`、`internal/domain/modelscope.go`、`internal/gateway`、`internal/httpapi`、`web/src`
+
+## 1. 问题
+
+1. 分发 Key 列表只显示名称/状态/限流/额度，看不到来源范围、模型范围、最近使用、创建时间。
+2. 签发弹窗用三个独立多选下拉承载站点/账号/上游 Key，选中后回显是一串扁平标签，来源一多就不可用；选项还是 N+1 拉取。
+3. 模型授权只有精确名多选，既不能按模式授权（`deepseek-*`），也不能排除，且必须命中已存在的路由。
+4. 无法看到"这份政策实际能用哪些模型"，只能保存后去 `/v1/models` 猜。
+5. 性能：`/v1/models` 每次为每个渠道读 token settings / model setting / protocol evidence / admission policy，实测 2 路由 4 渠道时平均 12.6ms、冷启 121ms；目录一变大就是几千条 SQL。
+
+## 2. 判断
+
+- "这个 Key 能用哪些模型" **不存**，是 `route.Enabled ∧ key 模型范围 ∧ 渠道未禁用 ∧ 站点/账号/Key 启用 ∧ 有密钥 ∧ 模型 enabled && available ∧ 协议可承载 ∧ 计费有效` 的实时组合。
+- 这组输入里，**只有最后一步是每次请求必须重算的**；前面的目录状态只在写操作时变。所以正确做法是"目录快照 + 版本号"，而不是"每次重新查库"，更不是"每次问上游"。
+- 上游 `/v1/models` 只在同步/拉目录/探针时调用（`platform.ModelsForSite` → `RefreshTokenModels`），请求路径永不联网；本次改造不改变这一点。
+
+## 3. 设计
+
+```
+写操作(路由/渠道/上游Key/模型开关/站点/账号/Key)
+        │ Bump()
+        ▼
+internal/catalog.Holder ──► Facts（Routes + 读穿 token settings / model settings / evidence / admission）
+        │ 纯内存
+        ├─► /v1/models、/v1beta/models（行为不变，查询量降到 0）
+        ├─► 网关 Plan 的静态过滤
+        ├─► GET  /api/v1/admin/model-catalog（给前端本地求值）
+        └─► POST /api/v1/admin/downstream-keys/preview（草稿政策 → 权威名单）
+```
+
+- **版本号主失效，TTL 兜底**：`Bump()` 后下次读重建；30s TTL 只用于"漏 bump"的收敛。相比纯 TTL（metapi 的 30s/1.5s），写后立即生效。
+- **Facts 是读穿缓存**：`Routes` 在构建时抓取，其余按需读一次并留到下次构建，避免构建期一次扫全表。
+- **前端本地求值**：`model-catalog` 一次拉取（`staleTime` 5 分钟 + 版本比对），之后勾来源、敲模式都在浏览器里算，**零请求**；保存前调一次 `preview` 由服务端裁决，防两端规则漂移。
+
+## 4. 语义
+
+### 4.1 模型范围
+
+```json
+{"mode":"allow","allow":["deepseek-*","re:^qwen-(max|plus)$"],"exclude":["*-preview"]}
+```
+
+- `mode`：`all` | `allow`。
+- 模式语言：默认 glob（`*` 任意串、`?` 单字符），`re:` 前缀走 RE2 正则。
+- **整串锚定**、**大小写不敏感**、**exclude 优先**。
+- 上限：允许/排除各 ≤200 条，每条 ≤200 字符；非法正则 → 400，不会放行。
+- 兼容：`scope` 为 nil 时按旧 `Models` 精确列表判定（空列表 = 不限），已存政策无需迁移。
+
+### 4.2 来源范围
+
+三级数组语义不变：勾站点只写 `siteIds`（含该站点未来新增账号），勾账号只写 `accountIds`，勾 Key 写 `tokenIds`；三者取交集。UI 用树形选择器表达，并提供"展开为显式列表"。
+
+### 4.3 可见性
+
+只看静态条件：Key 启用/未吊销/未过期、路由启用、模型范围允许、渠道未禁用、站点/账号/Key 启用、有密钥、模型 enabled && available、计费 balance 且未过期、倍率区间、协议可承载。**冷却/探测失败不参与可见性**，只作为"健康"提示。
+
+## 5. 接口
+
+| 接口 | 用途 |
+|---|---|
+| `GET /api/v1/admin/model-catalog` | 目录（模型 × 来源 × 静态事实）+ `version`，供前端本地求值 |
+| `POST /api/v1/admin/downstream-keys/preview` | 草稿政策 → `visible` / `hidden`（原因码）/ `warnings` |
+| `GET /api/v1/admin/key-sources` | 扁平来源树 + 每 Key 模型计数，替代 N+1 |
+| `GET /api/v1/admin/downstream-keys` | 增 `version` / `lastUsedAt` / `visibleModelCount` / `modelsSummary` / `sourcesSummary` |
+| `POST` / `PUT /admin/downstream-keys` | 接受 `scope`；PUT 带 `version`，冲突 409 |
+
+原因码：`key_disabled` `key_expired` `route_disabled` `model_disallowed` `no_enabled_source` `model_disabled` `model_unavailable` `billing_invalid` `rate_out_of_range` `protocol_unsupported`。
+
+## 6. 实施顺序
+
+| 阶段 | 内容 | 状态 |
+|---|---|---|
+| P1 | `internal/catalog` + 网关切流 + 记忆化 | 进行中 |
+| P2 | `ModelScope` + 校验 + 预览/目录/来源接口 + 列表字段 + 版本冲突 | 进行中 |
+| P3 | 列表页重构、详情 Tab、编辑入口 | 进行中 |
+| P4 | 树形来源选择器、模式编辑器、本地实时预览 | 进行中 |
+
+## 7. 验收
+
+- `/v1/models`、`/v1beta/models` 输出与改造前逐字节一致（护栏测试）。
+- `/v1/models` 命中快照后 p95 < 2ms（改造前 12.6ms / 冷启 121ms）。
+- 预览与保存后的 `/v1/models` 名单一致；禁用 Key/模型/来源后立即从目录与预览中消失。
+- 前端：打开抽屉 ≤ 2 请求，输入模式 0 请求；`npm run typecheck`、`npm test`、`npm run build` 全绿。
+- Go：`go build ./...`、`go vet ./...`、`go test ./...` 全绿，关键包跑 `-race`。
+
+### 7.1 实测结果（2026-12-08）
+
+| 项 | 结果 |
+|---|---|
+| `go build ./...` / `go vet ./...` | 通过 |
+| `go test -count=1 ./...` | 全绿（gateway 114s、persistence 73s、httpapi 39s） |
+| `gofmt` | 改动文件全部已格式化 |
+| 前端 `typecheck` / `test` / `build` | 0 error / 100 pass / 构建成功 |
+| `/v1/models` 行为对拍 | 新旧二进制对同一 Key 返回 `DeepSeek-V4.1-Flash, Deepseek-V4-Pro`，顺序一致 |
+| `/v1/models` 延迟（15 次） | 旧二进制（2 路由）avg 6.92ms / min 4.74ms；新二进制（22 路由）avg 2.77ms / min 0.87ms |
+| `BenchmarkVisibleModels` | 直读 Store 437µs/op，快照记忆化命中 1.7µs/op（≈258×） |
+| 模型范围实测 | `{"mode":"allow","allow":["*pro*"],"exclude":["*-flash"]}` → `/v1/models` 只剩 `Deepseek-V4-Pro` |
+| 版本冲突实测 | `PUT` 带旧 `version` → `409 {"code":"version_conflict"}`，中文提示与前端文案一致 |
+
+## 7.2 未覆盖（已知边界）
+
+- `go test -race` 在本机不可用（Go 无 cgo），并发安全目前靠代码审查 + 锁边界；有 cgo 的 CI 上应补跑。
+- 严格准入（`admission.strict`）下每个 (channel, client, upstream) 仍有一次 `StrictProtocolReady` 查询；要归零需要给 `catalog.Facts` 增加该事实的读穿缓存。
+- 路由集合：listing 用 `Store.Routes`（实时），`model-catalog`/`hidden` 用快照路由；刚建/刚删路由的极短窗口内两侧可能差一条。
+- 多实例部署下各进程的 `Holder` 独立，跨实例失效延迟为 TTL（30s）；需要时再引入 `catalog_epoch` 表。
+
+
+## 8. 不做的事
+
+- 不把上游 `/v1/models` 拉进请求路径，也不改同步/探针频率。
+- 不改 `/v1/models` 的对外语义与字段。
+- 不在本次引入多实例目录一致性（单进程内 `Holder` 足够；多实例需加 `catalog_epoch` 表，留待后续）。

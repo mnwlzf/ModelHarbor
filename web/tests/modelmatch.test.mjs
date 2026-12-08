@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {checkPattern, matchCount, normalizeScope, policyAllowsModel, scopeAllows, summarizeScope} from '../src/modelmatch.ts';
+
+test('patterns are anchored at both ends, so a bare name never widens to a prefix', () => {
+  const scope = {mode: 'allow', allow: ['deepseek']};
+  assert.equal(scopeAllows(scope, 'deepseek'), true);
+  assert.equal(scopeAllows(scope, 'deepseek-v4-pro'), false, '`deepseek` must not authorize `deepseek-v4-pro`');
+  assert.equal(scopeAllows({mode: 'allow', allow: ['deepseek-v4-pro']}, 'deepseek'), false);
+  // 锚定同样作用于排除规则：排除 `gpt-6` 不会顺手排掉 `gpt-6-mini`。
+  assert.equal(scopeAllows({mode: 'all', exclude: ['gpt-6']}, 'gpt-6-mini'), true);
+  assert.equal(scopeAllows({mode: 'all', exclude: ['gpt-6']}, 'gpt-6'), false);
+});
+
+test('matching is case-insensitive in both glob and regex form', () => {
+  assert.equal(scopeAllows({mode: 'allow', allow: ['DeepSeek-*']}, 'deepseek-v4-pro'), true);
+  assert.equal(scopeAllows({mode: 'allow', allow: ['deepseek-*']}, 'DEEPSEEK-V4-PRO'), true);
+  assert.equal(scopeAllows({mode: 'allow', allow: ['re:^Qwen-\\d+$']}, 'qwen-72'), true);
+});
+
+test('glob `*` matches any run and `?` matches exactly one character', () => {
+  const star = {mode: 'allow', allow: ['deepseek-*']};
+  assert.equal(scopeAllows(star, 'deepseek-v4-pro'), true);
+  assert.equal(scopeAllows(star, 'deepseek-'), true);
+  assert.equal(scopeAllows(star, 'qwen-72'), false);
+  const question = {mode: 'allow', allow: ['gpt-?']};
+  assert.equal(scopeAllows(question, 'gpt-6'), true);
+  assert.equal(scopeAllows(question, 'gpt-66'), false, '`?` is exactly one character');
+  assert.equal(scopeAllows(question, 'gpt-'), false);
+  // 其它字符按字面量转义：`.` 不能当通配符用。
+  assert.equal(scopeAllows({mode: 'allow', allow: ['deepseek.v4']}, 'deepseekxv4'), false);
+  assert.equal(scopeAllows({mode: 'allow', allow: ['deepseek.v4']}, 'deepseek.v4'), true);
+  assert.equal(scopeAllows({mode: 'allow', allow: ['a+b']}, 'a+b'), true);
+  assert.equal(scopeAllows({mode: 'allow', allow: ['a+b']}, 'aab'), false);
+});
+
+test('`re:` prefix switches the rule to a regular expression', () => {
+  assert.equal(scopeAllows({mode: 'allow', allow: ['re:deepseek-(v4|v4-pro)']}, 'deepseek-v4'), true);
+  assert.equal(scopeAllows({mode: 'allow', allow: ['re:deepseek-(v4|v4-pro)']}, 'deepseek-v5'), false);
+  // 正则同样整串锚定：写 `deepseek` 而不是 `^deepseek` 也不会变成前缀匹配。
+  assert.equal(scopeAllows({mode: 'allow', allow: ['re:deepseek']}, 'deepseek-v4-pro'), false);
+  assert.equal(scopeAllows({mode: 'allow', allow: ['re:^qwen-[0-9]{2}$']}, 'qwen-72'), true);
+});
+
+test('exclusions win over allowances in both modes', () => {
+  assert.equal(scopeAllows({mode: 'allow', allow: ['deepseek-*'], exclude: ['*-preview']}, 'deepseek-preview'), false);
+  assert.equal(scopeAllows({mode: 'allow', allow: ['deepseek-*'], exclude: ['*-preview']}, 'deepseek-v4'), true);
+  assert.equal(scopeAllows({mode: 'all', exclude: ['gpt-*']}, 'gpt-6'), false);
+  assert.equal(scopeAllows({mode: 'all', exclude: ['gpt-*']}, 'qwen-72'), true);
+});
+
+test('mode all authorizes everything except exclusions and ignores allow', () => {
+  assert.equal(scopeAllows({mode: 'all'}, 'anything'), true);
+  assert.equal(scopeAllows({mode: 'all', allow: ['nothing-matches']}, 'anything'), true, 'allow is dead weight in all mode');
+  assert.equal(scopeAllows({mode: 'all', allow: [], exclude: []}, 'deepseek-v4-pro'), true);
+});
+
+test('an unknown or missing mode authorizes nothing', () => {
+  assert.equal(scopeAllows({mode: 'some'}, 'deepseek'), false);
+  assert.equal(scopeAllows({mode: ''}, 'deepseek'), false);
+  // 空 scope 表示不限制（老策略没有 scope 时的语义）。
+  assert.equal(scopeAllows(null, 'deepseek'), true);
+  assert.equal(scopeAllows(undefined, 'deepseek'), true);
+});
+
+test('an unparsable regexp never matches, and normalizeScope reports it', () => {
+  assert.equal(scopeAllows({mode: 'allow', allow: ['re:(unclosed']}, 'deepseek'), false);
+  const bad = normalizeScope({mode: 'allow', allow: ['re:(unclosed']});
+  assert.equal(bad.scope, null);
+  assert.match(bad.error ?? '', /无法编译/);
+  // 编译失败只影响那一条，其它规则照常判定。
+  assert.equal(scopeAllows({mode: 'allow', allow: ['re:(unclosed', 'deepseek-*']}, 'deepseek-v4'), true);
+  assert.equal(checkPattern('re:'), '正则规则「re:」缺少表达式');
+  assert.equal(checkPattern('deepseek-*'), undefined);
+});
+
+test('scope normalization trims, de-duplicates, and rejects oversized input', () => {
+  const ok = normalizeScope({mode: ' allow ', allow: [' deepseek-* ', 'deepseek-*', 'qwen-*'], exclude: []});
+  assert.deepEqual(ok.scope, {mode: 'allow', allow: ['deepseek-*', 'qwen-*'], exclude: []});
+  assert.equal(ok.error, undefined);
+  // all 模式下丢弃 allow，存下来的策略要跟实际授权一致。
+  assert.deepEqual(normalizeScope({mode: 'all', allow: ['deepseek-*'], exclude: ['gpt-*']}).scope, {mode: 'all', allow: [], exclude: ['gpt-*']});
+  // 空 scope 等价于全部模型。
+  assert.deepEqual(normalizeScope(null).scope, {mode: 'all', allow: [], exclude: []});
+  // 未知 mode / 缺 mode。
+  assert.match(normalizeScope({mode: 'everything'}).error ?? '', /无效/);
+  assert.match(normalizeScope({}).error ?? '', /缺少 mode/);
+  // 空规则。
+  assert.match(normalizeScope({mode: 'allow', allow: ['  ']}).error ?? '', /不能为空/);
+  // 超过 200 条。
+  const many = Array.from({length: 201}, (_, i) => 'model-' + i);
+  assert.match(normalizeScope({mode: 'allow', allow: many}).error ?? '', /最多 200 条/);
+  assert.equal(normalizeScope({mode: 'allow', allow: many.slice(0, 200)}).error, undefined);
+  // 单条超过 200 字符。
+  const long = 're:' + 'a'.repeat(200);
+  assert.match(normalizeScope({mode: 'allow', allow: [long]}).error ?? '', /超过 200 个字符/);
+  assert.equal(normalizeScope({mode: 'allow', allow: ['a'.repeat(200)]}).error, undefined);
+  // 非数组。
+  assert.match(normalizeScope({mode: 'allow', allow: 'deepseek'}).error ?? '', /字符串数组/);
+});
+
+test('summarizeScope describes the range in operator language', () => {
+  assert.equal(summarizeScope(null), '全部模型');
+  assert.equal(summarizeScope(null, ['deepseek-chat']), '旧版精确模型 1 个：deepseek-chat');
+  assert.equal(summarizeScope({mode: 'all'}), '全部模型');
+  assert.equal(summarizeScope({mode: 'all', exclude: ['gpt-*']}), '全部模型 · 排除 1 条');
+  assert.equal(summarizeScope({mode: 'allow', allow: ['deepseek-*']}), '仅 1 条规则：deepseek-*');
+  assert.equal(summarizeScope({mode: 'allow', allow: ['a', 'b', 'c', 'd']}), '仅 4 条规则：a、b、c 等 4 条');
+  assert.equal(summarizeScope({mode: 'allow', allow: ['a'], exclude: ['b']}), '仅 1 条规则：a · 排除 1 条');
+  assert.equal(summarizeScope({mode: 'allow', allow: []}), '仅指定（没有规则，任何模型都不可见）');
+  assert.equal(summarizeScope({mode: 'weird'}), '未知范围（weird）');
+});
+
+test('matchCount counts the visible names of a scope', () => {
+  const names = ['deepseek-v4-pro', 'deepseek-v4-flash', 'qwen-72', 'gpt-6'];
+  assert.equal(matchCount({mode: 'allow', allow: ['deepseek-*']}, names), 2);
+  assert.equal(matchCount({mode: 'all', exclude: ['deepseek-*']}, names), 2);
+  assert.equal(matchCount(null, names), 4);
+  assert.equal(matchCount({mode: 'allow', allow: ['nothing']}, names), 0);
+});
+
+test('legacy exact-name lists stay readable when no scope was stored', () => {
+  assert.equal(policyAllowsModel({models: []}, 'anything'), true);
+  assert.equal(policyAllowsModel({models: ['deepseek-chat']}, 'deepseek-chat'), true);
+  assert.equal(policyAllowsModel({models: ['deepseek-chat']}, 'deepseek-v4-pro'), false);
+  // scope 一旦存在就压过旧列表（与 Go 的 KeyPolicy.AllowsModel 一致）。
+  assert.equal(policyAllowsModel({models: ['stale'], scope: {mode: 'allow', allow: ['deepseek-*']}}, 'deepseek-v4-pro'), true);
+  assert.equal(policyAllowsModel({models: ['stale'], scope: {mode: 'allow', allow: ['deepseek-*']}}, 'stale'), false);
+});

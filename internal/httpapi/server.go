@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 
+	"modelharbor/internal/catalog"
 	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/gateway"
@@ -40,6 +41,23 @@ type Server struct {
 	Logger    *slog.Logger
 	QQBot     *qqbot.Client
 	syncing   sync.Map
+
+	// catalog is the shared routing snapshot. Admin reads and the gateway hold the
+	// same holder, so one Bump invalidates both, and the gateway never re-reads the
+	// token settings, model switches and protocol evidence on a request path.
+	catalogMu sync.Mutex
+	catalog   *catalog.Holder
+}
+
+// catalogHolder returns the process-wide snapshot holder, creating it on first
+// use. A Server without a store has no catalog to hold.
+func (s *Server) catalogHolder() *catalog.Holder {
+	s.catalogMu.Lock()
+	defer s.catalogMu.Unlock()
+	if s.catalog == nil && s.Store != nil {
+		s.catalog = catalog.NewHolder(s.Store)
+	}
+	return s.catalog
 }
 
 func (s *Server) Handler() http.Handler {
@@ -54,6 +72,11 @@ func (s *Server) Handler() http.Handler {
 	}
 	if s.Gateway.Logger == nil {
 		s.Gateway.Logger = s.Logger
+	}
+	// Hand the gateway the same holder the admin endpoints read, so a write
+	// invalidated once is invalid for both views of the catalog.
+	if holder := s.catalogHolder(); holder != nil {
+		s.Gateway.Catalog = holder
 	}
 	// 观测事件落库（契约 §3）：注册只绑定 Sink 并启动后台批量写入，本身不阻塞、
 	// 不返回错误。队列满时事件被丢弃并计入 observability.Dropped()，由 /summary
@@ -111,6 +134,10 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PUT /tokens/{id}/model-pool", s.modelPool)
 	admin.HandleFunc("GET /routes", s.routes)
 	admin.HandleFunc("GET /model-pools", s.modelPoolOverview)
+	// Catalog reads for the key editor: the whole model/source matrix and the flat
+	// source tree. Both replace per-model and per-key request fan-out.
+	admin.HandleFunc("GET /model-catalog", s.modelCatalog)
+	admin.HandleFunc("GET /key-sources", s.keySources)
 	admin.HandleFunc("POST /routes", s.createRoute)
 	admin.HandleFunc("PUT /routes/{id}", s.updateRoute)
 	admin.HandleFunc("PATCH /routes/{id}", s.changeRouteState)
@@ -126,6 +153,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PUT /accounts/{id}/credential", s.managementCredential)
 	admin.HandleFunc("GET /downstream-keys", s.downstreamKeys)
 	admin.HandleFunc("POST /downstream-keys", s.createDownstreamKey)
+	admin.HandleFunc("POST /downstream-keys/preview", s.previewDownstreamKey)
 	admin.HandleFunc("PUT /downstream-keys/{id}", s.updateDownstreamKey)
 	admin.HandleFunc("GET /downstream-keys/{id}/secret", s.downstreamKeySecret)
 	admin.HandleFunc("POST /downstream-keys/{id}/rotate", s.rotateDownstreamKey)
@@ -252,6 +280,7 @@ func (s *Server) createSite(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
+	s.bumpCatalog()
 	write(w, 201, map[string]int64{"id": id})
 }
 func parseID(w http.ResponseWriter, r *http.Request) (int64, bool) {
@@ -286,6 +315,7 @@ func (s *Server) toggleSite(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]bool{"ok": true})
 }
 
@@ -379,6 +409,7 @@ func (s *Server) createAccount(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
+	s.bumpCatalog()
 	write(w, 201, map[string]int64{"id": id})
 }
 
@@ -406,6 +437,7 @@ func (s *Server) toggleAccount(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]bool{"ok": true})
 }
 
@@ -460,6 +492,7 @@ func (s *Server) createAccountToken(w http.ResponseWriter, r *http.Request) {
 	if probeErr := s.Store.EnableKeyProbing(r.Context(), id); probeErr != nil {
 		s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Warn("admin.key_probe_enable_failed", "token_id", id, "error_class", diagnostics.ErrorClass(probeErr))
 	}
+	s.bumpCatalog()
 	write(w, 201, map[string]int64{"id": id})
 }
 
@@ -488,6 +521,7 @@ func (s *Server) toggleAccountToken(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
+	s.bumpCatalog()
 	write(w, 200, map[string]any{"ok": true, "localOnly": true})
 }
 
@@ -542,6 +576,7 @@ func (s *Server) models(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, e)
 		return
 	}
+	s.bumpCatalog()
 	writeModelCatalog(w, entries)
 }
 
@@ -606,6 +641,7 @@ func (s *Server) toggleModels(w http.ResponseWriter, r *http.Request) {
 		s.modelError(w, err)
 		return
 	}
+	s.bumpCatalog()
 	items, err := s.Store.TokenModels(r.Context(), id)
 	if err != nil {
 		s.modelError(w, err)

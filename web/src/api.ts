@@ -1,9 +1,36 @@
 import {observabilityMock} from './observabilityMock.ts';
+import type {ModelScope} from './modelmatch.ts';
+
+// 模型范围与 Go 的 domain.ModelScope 同构，定义在 modelmatch.ts（纯函数、零依赖，
+// 前端本地预览和 node --test 都要直接用它）。这里只做再导出，避免两套定义漂移。
+export type {ModelScope};
 
 // models 是授权维度之一：空数组表示不限模型，非空时与 siteIds/accountIds/tokenIds 取交集。
-export type KeyPolicy = {id:number;name:string;prefix:string;enabled:boolean;revoked:boolean;expiresAt:string;siteIds:number[];accountIds:number[];tokenIds:number[];models:string[];minRate:number|null;maxRate:number|null;strategy:string;maxRpm:number;maxInflight:number;budgetMicro:number|null;maxRequestMicro:number|null;createdAt:string};
-// 列表行在策略之外附带：密钥是否还能再次查看、已发起请求数、已占用额度（预占 + 已结算）。
-export type DownstreamKey = KeyPolicy & {hasSecret:boolean;requestCount:number;usedMicro:number};
+// scope 是新版的模式化授权（glob / re: 正则），存在时压过 models；version 用于 PUT 乐观锁。
+export type KeyPolicy = {id:number;name:string;prefix:string;enabled:boolean;revoked:boolean;expiresAt:string;siteIds:number[];accountIds:number[];tokenIds:number[];models:string[];scope?:ModelScope|null;version?:number;minRate:number|null;maxRate:number|null;strategy:string;maxRpm:number;maxInflight:number;budgetMicro:number|null;maxRequestMicro:number|null;createdAt:string};
+// 来源摘要：站点 / 账号 / 上游 Key 各多少个。disabled 是可选扩展字段，
+// 缺省时前端用 /key-sources 自行统计停用项。
+export type DownstreamKeySourcesSummary = {sites:number;accounts:number;tokens:number;disabled?:number};
+// 列表行在策略之外附带：密钥是否还能再次查看、已发起请求数、已占用额度（预占 + 已结算），
+// 以及列表展示需要的新字段（都可选，旧后端不返回时按缺省降级）。
+export type DownstreamKey = KeyPolicy & {hasSecret:boolean;requestCount:number;usedMicro:number;version?:number;lastUsedAt?:string;visibleModelCount?:number;modelsSummary?:string;sourcesSummary?:DownstreamKeySourcesSummary};
+
+// —— 模型目录 / 预览 / 来源树（分发 Key 页，契约见任务书） ——
+// 模型目录：一次拉全量，前端按来源选择和模型规则本地实时求值，输入过程中不发请求。
+export type ModelCatalogSource = {tokenId:number;accountId:number;siteId:number;tokenName:string;accountName:string;siteName:string;enabled:boolean;hasKey:boolean;modelEnabled:boolean;modelAvailable:boolean;billingValid:boolean;effectiveRate:number|null;protocols?:string[];streaming?:boolean};
+export type ModelCatalogEntry = {name:string;routeId:number;enabled:boolean;sources?:ModelCatalogSource[]};
+export type ModelCatalog = {version:number;builtAt?:string;models:ModelCatalogEntry[]};
+// 预览：服务端用同一套规则算出可见 / 不可见模型，visible.tokens 是该模型可用的上游 Key。
+export type PreviewVisibleModel = {name:string;routeId:number;tokens?:number[];streaming?:boolean};
+export type PreviewHiddenModel = {name:string;routeId?:number;reason:string};
+export type KeyPreview = {version:number;visible:PreviewVisibleModel[];hidden:PreviewHiddenModel[];warnings?:string[]};
+// 可见数量：本地实时求值和「可见 12 / 不可见 5」都读这个形状。
+export type VisibleModelCount = {visible:number;hidden:number;total:number};
+// 来源树：站点 → 账号 → 上游 Key。
+export type KeySourceToken = {id:number;name:string;enabled:boolean;hasKey:boolean;models?:number;availableModels?:number};
+export type KeySourceAccount = {id:number;name:string;enabled:boolean;tokens?:KeySourceToken[]};
+export type KeySourceSite = {id:number;name:string;enabled:boolean;platform?:string;accounts?:KeySourceAccount[]};
+export type KeySources = {sites:KeySourceSite[]};
 export type TokenGatewaySettings = {billingMode:string;billingSource:string;groupId:string;groupRate:number|null;effectiveRate:number|null;validUntil:string;maxAccountInflight:number;maxKeyInflight:number};
 export type ChannelGatewaySettings = {channelId:number;protocol:string;protocols?:string[];weight:number;inputPriceMicro:number|null;outputPriceMicro:number|null;cacheReadPriceMicro:number|null;cacheWritePriceMicro:number|null;priceValidUntil:string;priceSource:string};
 export type RouteGatewaySettings = {version:number;allowConversion:boolean;allowContinuation?:boolean;maxContextTokens?:number;strategy:string;maxAttempts:number;timeoutSeconds:number;channels:ChannelGatewaySettings[]};
@@ -55,16 +82,37 @@ export type Status = {name:string;version:string;database:string;capabilities:{p
 
 
 export const session = {get:()=>sessionStorage.getItem('modelharbor.admin')||'',set:(v:string)=>sessionStorage.setItem('modelharbor.admin',v),clear:()=>sessionStorage.removeItem('modelharbor.admin')};
+
+// 后端统一错误体：{"error":{"code":"version_conflict","message":"..."}}。
+// 状态码和 code 必须留下来：PUT 分发 Key 的 409 冲突要单独提示「已被别人修改」，
+// 只留 message 会把乐观锁冲突和普通校验失败混成同一条 Toast。
+export class ApiError extends Error {
+  readonly status:number;
+  readonly code:string;
+  constructor(message:string,status:number,code:string){super(message);this.name='ApiError';this.status=status;this.code=code;}
+}
+
+function errorBody(data:unknown):{message:string;code:string}{
+  if(!data||typeof data!=='object')return {message:'',code:''};
+  const body=data as {error?:{message?:unknown;code?:unknown};message?:unknown;code?:unknown};
+  const nested=body.error;
+  if(nested&&typeof nested==='object')return {message:typeof nested.message==='string'?nested.message:'',code:typeof nested.code==='string'?nested.code:''};
+  return {message:typeof body.message==='string'?body.message:'',code:typeof body.code==='string'?body.code:''};
+}
+
+// 乐观锁冲突：409，或错误码里带 version_conflict（route_version_conflict 等变体）。
+export const isVersionConflict=(err:unknown)=>err instanceof ApiError&&(err.status===409||err.code.includes('version_conflict'));
+
 export async function api<T>(path:string,init:RequestInit={}):Promise<T> {
   const res=await fetch(`/api/v1/admin${path}`,{...init,headers:{'Content-Type':'application/json',Authorization:`Bearer ${session.get()}`,...init.headers}});
-  if(!res.ok){const data=await res.json().catch(()=>({}));if(res.status===401){session.clear();window.dispatchEvent(new Event('modelharbor.logout'));}throw new Error(data.error?.message||'请求未完成，请稍后重试');}
+  if(!res.ok){const data:unknown=await res.json().catch(()=>null);const parsed=errorBody(data);if(res.status===401){session.clear();window.dispatchEvent(new Event('modelharbor.logout'));}throw new ApiError(parsed.message||'请求未完成，请稍后重试',res.status,parsed.code);}
   return res.json() as Promise<T>;
 }
 
 // CSV 导出不能被 JSON 解析；错误处理与 api() 保持一致，避免导出时静默失败。
 export async function apiBlob(path:string):Promise<Blob> {
   const res=await fetch(`/api/v1/admin${path}`,{headers:{Authorization:`Bearer ${session.get()}`}});
-  if(!res.ok){const data=await res.json().catch(()=>({}));if(res.status===401){session.clear();window.dispatchEvent(new Event('modelharbor.logout'));}throw new Error(data.error?.message||'导出未完成，请稍后重试');}
+  if(!res.ok){const data:unknown=await res.json().catch(()=>null);const parsed=errorBody(data);if(res.status===401){session.clear();window.dispatchEvent(new Event('modelharbor.logout'));}throw new ApiError(parsed.message||'导出未完成，请稍后重试',res.status,parsed.code);}
   return res.blob();
 }
 

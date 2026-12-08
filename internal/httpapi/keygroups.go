@@ -265,5 +265,10 @@ func (s *Server) createAccountKeysByGroup(w http.ResponseWriter, r *http.Request
 		s.tokenWriteError(w, err)
 		return
 	}
+	if len(createdIDs) > 0 {
+		// Upstream keys were created and imported; the catalog must not keep
+		// advertising the sources it captured before them.
+		s.bumpCatalog()
+	}
 	write(w, 200, result)
 }

@@ -24,10 +24,17 @@ type KeyPolicy struct {
 	BudgetMicro     *int64   `json:"budgetMicro"`
 	MaxRequestMicro *int64   `json:"maxRequestMicro"`
 	CreatedAt       string   `json:"createdAt"`
-	// Models is the model-level allow-list of a client key: the route names the
-	// key may reach. An empty list means unrestricted, which is what every key
+	// Models is the legacy exact-name allow-list of a client key: the route names
+	// the key may reach. An empty list means unrestricted, which is what every key
 	// issued before this scope existed decodes to, so old policies stay valid.
+	// New policies use Scope instead; see KeyPolicy.AllowsModel.
 	Models []string `json:"models"`
+	// Scope is the pattern-based model authorization. When nil the legacy Models
+	// list decides, which keeps every stored policy readable without a migration.
+	Scope *ModelScope `json:"scope,omitempty"`
+	// Version guards a policy against last-write-wins: PUT must echo the version
+	// it read. Zero means "unversioned" for policies written before the field.
+	Version int `json:"version,omitempty"`
 }
 
 type TokenGatewaySettings struct {
