@@ -4,6 +4,7 @@ import { App, Alert, Button, Card, Empty, Form, Input, Modal, Popconfirm, Select
 import { ArrowLeftOutlined, CopyOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, syncErrorText, type Site, type Account, type AccountToken } from '../api';
+import { formatTime } from '../time';
 import ModelPanel from './TokenModels';
 import ModelPool from './ModelPool';
 import TokenGateway from './TokenGateway';
@@ -27,7 +28,7 @@ const quotaText = (key: AccountToken) => {
  if (key.quota == null || key.quota === 0) return key.upstreamSyncedAt ? '不限' : '—';
  return `$${(key.quotaUsed ?? 0).toFixed(2)} / $${key.quota.toFixed(2)}`;
 };
-const expiryText = (key: AccountToken) => key.upstreamExpiresAt ? new Date(key.upstreamExpiresAt).toLocaleString() : key.upstreamSyncedAt ? '长期有效' : '—';
+const expiryText = (key: AccountToken) => key.upstreamExpiresAt ? formatTime(key.upstreamExpiresAt) : key.upstreamSyncedAt ? '长期有效' : '—';
 
 export default function Sites() {
   const [params, setParams] = useSearchParams();
@@ -147,7 +148,7 @@ export default function Sites() {
       ? <Tooltip title="点击复制完整密钥"><button type="button" className="key-secret" disabled={copySecret.isPending && copySecret.variables === k.id} onClick={() => copySecret.mutate(k.id)}><CopyOutlined />{copySecret.isPending && copySecret.variables === k.id ? '复制中…' : k.secretHint || '已配置'}</button></Tooltip>
       : <span className="muted">未配置</span> },
     { title: '分组', width: 270, render: (_, k) => k.groupName ? <span className="key-group"><span className="key-group-name" title={k.groupName}>{k.groupName}</span>{k.groupPlatform && <span className="key-group-platform">{k.groupPlatform}</span>}{k.groupRate !== null && <span className="key-group-rate">×{k.groupRate}</span>}</span> : <span className="muted">未同步</span> },
-    { title: '上游状态', width: 92, render: (_, k) => { const state = upstreamState(k.upstreamStatus); return <Tooltip title={k.upstreamSyncedAt ? `上游快照同步于 ${new Date(k.upstreamSyncedAt).toLocaleString()}` : '尚未同步上游账号，状态未知'}><Tag color={state.color}>{state.label}</Tag></Tooltip>; } },
+    { title: '上游状态', width: 92, render: (_, k) => { const state = upstreamState(k.upstreamStatus); return <Tooltip title={k.upstreamSyncedAt ? `上游快照同步于 ${formatTime(k.upstreamSyncedAt)}` : '尚未同步上游账号，状态未知'}><Tag color={state.color}>{state.label}</Tag></Tooltip>; } },
     { title: '有效期', width: 110, render: (_, k) => <span className="muted">{expiryText(k)}</span> },
     { title: '额度', width: 100, render: (_, k) => <Tooltip title={k.quota === 0 ? '上游额度 0 表示不限，不是已用完' : k.quota == null ? '尚未同步上游额度' : '已用 / 总额度'}><span className={k.quota == null ? 'muted' : undefined}>{quotaText(k)}</span></Tooltip> },
     { title: '状态', width: 80, render: (_, k) => <Tooltip title="仅在本系统启用或禁用该 Key 参与调度；不会修改上游站点中的 Key 状态"><Switch checked={k.enabled} loading={toggle.isPending} checkedChildren="启用" unCheckedChildren="禁用" onChange={enabled => toggle.mutate({ path: `/tokens/${k.id}`, enabled })} /></Tooltip> },

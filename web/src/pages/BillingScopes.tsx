@@ -2,9 +2,9 @@ import {useState} from 'react';
 import {Alert,Space,Table,Tag} from 'antd';
 import {useQuery} from '@tanstack/react-query';
 import {api,type BillingScope,type BillingScopePage} from '../api';
-const at=(v:string)=>v?new Date(v).toLocaleString():'—';
+import {formatTime} from '../time';
 const status:Record<string,string>={scanning:'本轮继续翻页',waiting:'等待下一轮',inactive:'已无活动范围',retrying:'等待重试',boundary_missing:'未找到原检查点'};
-function Position({time,id}:{time:string;id:number}){return id?<span>{at(time)}<div className="muted">日志 ID {id}</div></span>:<span>尚未建立</span>}
+function Position({time,id}:{time:string;id:number}){return id?<span>{formatTime(time)}<div className="muted">日志 ID {id}</div></span>:<span>尚未建立</span>}
 export default function BillingScopes({accountId}:{accountId:number}){
  const[page,setPage]=useState(1);
  const q=useQuery({queryKey:['billing-scopes',accountId,page],queryFn:()=>api<BillingScopePage>('/accounts/'+accountId+'/billing-scopes?page='+page+'&pageSize=20'),refetchInterval:15000});
@@ -18,6 +18,6 @@ export default function BillingScopes({accountId}:{accountId:number}){
  {title:'本轮冻结头部',render:(_,v)=><Position time={v.headAt} id={v.headId}/>},
  {title:'当前已读取位置',render:(_,v)=><Position time={v.tailAt} id={v.tailId}/>},
  {title:'完成轮数',dataIndex:'completedRounds'},
- {title:'任务计划时间',render:(_,v)=><>{at(v.nextAt)}<div className="muted">仍需满足账号/同源访问门</div></>}
+ {title:'任务计划时间',render:(_,v)=><>{formatTime(v.nextAt)}<div className="muted">仍需满足账号/同源访问门</div></>}
  ]}/></Space>;
 }

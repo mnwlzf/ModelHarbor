@@ -5,8 +5,8 @@ import {ArrowRightOutlined,ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
 import {api,type Account,type BillingSyncAccount,type ConsumptionDay,type ConsumptionGroup,type ConsumptionRecord,type ConsumptionRecordPage,type ConsumptionReport,type Site} from '../api';
 import {compactTokens as tokens,coverage,freshnessState,freshnessText,pauseSummary,presetRange,shiftDay,usd,utcToday} from '../consumption';
+import {formatTime} from '../time';
 
-const at=(v:string)=>v?new Date(v).toLocaleString('zh-CN',{hour12:false}):'—';
 const count=(n:number)=>n.toLocaleString('zh-CN');
 const presets=[{value:'today',label:'今日（UTC）'},{value:'yesterday',label:'昨日（UTC）'},{value:'7d',label:'近 7 天'},{value:'30d',label:'近 30 天'},{value:'custom',label:'自定义'}];
 const dayStates:Record<string,[string,string]>= {settled:['已结清','green'],partial:['有待补账','orange'],today:['今日进行中','blue'],empty:['无记录','default']};
@@ -129,7 +129,7 @@ export default function Consumption(){
  <Card title="账单明细" extra={<span className="muted">共 {count(records.data?.total||0)} 条 · 读取只查本地账目</span>}>
   {records.error&&<Alert type="error" showIcon title={records.error.message}/>}
   <Table<ConsumptionRecord> className="request-log-table" size="small" rowKey={v=>v.requestId+':'+v.sequence} loading={records.isPending} dataSource={records.data?.items} scroll={{x:1080}} locale={{emptyText:<Empty description="所选范围暂无上游账单记录；后台每 5 分钟按账号补账一次"/>}} pagination={{current:page,pageSize:20,total:records.data?.total,showSizeChanger:false,showTotal:t=>'共 '+t+' 条',onChange:p=>setPage(p)}} columns={[
-   {title:'时间',width:132,render:(_,v)=><>{v.matchedAt?at(v.matchedAt):<span className="muted">未入账</span>}<div className="muted">{v.day} · UTC</div></>},
+   {title:'时间',width:132,render:(_,v)=><>{v.matchedAt?formatTime(v.matchedAt):<span className="muted">未入账</span>}<div className="muted">{v.day} · UTC</div></>},
    {title:'模型',width:170,render:(_,v)=><span className="log-wrap">{v.model}</span>},
    {title:'站点 / 账号 / Key',width:220,render:(_,v)=><span className="log-wrap">{v.siteName||'站点 #'+v.siteId}<div className="muted">{v.accountName||'账号 #'+v.accountId} · {v.tokenName||'上游 Key #'+v.tokenId}</div><div className="muted">{v.keyName||'分发 Key #'+v.keyId}</div></span>},
    {title:'实际费用',width:120,render:(_,v)=><Tooltip title={v.actualUsd==null?'上游未提供金额':v.actualUsd}><span className="log-numeric">{usd(v.actualUsd)}{v.costSource==='quota_derived'&&<Tag>额度换算</Tag>}</span></Tooltip>},
@@ -158,10 +158,10 @@ function Freshness({data,reason}:{data?:ConsumptionReport;reason?:string}){
  return <Card size="small" className="consumption-freshness">
   <Space wrap size={[26,10]}>
    <Tag color={tone}>{freshnessText(state)}</Tag>
-   <span>最近补账 <b>{at(f.lastMatchedAt)}</b></span>
-   <span>采集心跳 <b>{at(f.lastCollectionAt)}</b></span>
+   <span>最近补账 <b>{formatTime(f.lastMatchedAt)}</b></span>
+   <span>采集心跳 <b>{formatTime(f.lastCollectionAt)}</b></span>
    <span>最久待补账 <b>{pendingFor==null?'—':pendingFor+' 分钟'}</b></span>
-   <span>下次查询 <b>{at(f.nextAttemptAt)}</b></span>
+   <span>下次查询 <b>{formatTime(f.nextAttemptAt)}</b></span>
    <span>目标延迟 <b>≤ {Math.round(f.targetSeconds/60)} 分钟</b></span>
    {f.pausedAccounts>0&&<span className="cost-red">已暂停账号 {f.pausedAccounts}{reason?` · ${reason}`:' · 站点级暂停会停用该站点全部账号'}</span>}
    <Link to="/logs?tab=billing" className="muted">查看采集状态 ↗</Link>

@@ -19,8 +19,15 @@ import (
 	protocolpkg "modelharbor/internal/protocol"
 )
 
+// validUntil reports whether a deadline is a future instant within the next 31
+// days. It accepts the operator forms ("2027-01-01 00:00:00", read as UTC+8) as
+// well as RFC3339, so a form filled in by hand is not rejected for lacking a zone.
 func validUntil(s string) bool {
-	t, e := time.Parse(time.RFC3339, s)
+	normalized, err := NormalizeOperatorTime(s)
+	if err != nil || normalized == "" {
+		return false
+	}
+	t, e := time.Parse(time.RFC3339, normalized)
 	return e == nil && t.After(time.Now()) && t.Before(time.Now().Add(31*24*time.Hour))
 }
 func nonnegative(v *int64) bool { return v == nil || *v >= 0 && *v <= 1000000000000000 }
@@ -151,15 +158,22 @@ const keyPolicyMessage = "请配置名称、非负限流（0 表示无限制）�
 // keyPolicyLimitProblem validates the mutable part of a client-key policy:
 // name, limits, rates, amounts and expiry. Create and update share it so the two
 // entry points cannot drift apart.
-func keyPolicyLimitProblem(v domain.KeyPolicy) (string, string) {
+func keyPolicyLimitProblem(v *domain.KeyPolicy) (string, string) {
 	if v.Name == "" || len(v.Name) > 200 || len(v.RouteIDs) > 1000 || v.MaxRpm < 0 || v.MaxRpm > 100000 || v.MaxInflight < 0 || v.MaxInflight > 1000 || !validRate(v.MinRate) || !validRate(v.MaxRate) || v.MinRate != nil && v.MaxRate != nil && *v.MinRate > *v.MaxRate || !nonnegative(v.BudgetMicro) || !nonnegative(v.MaxRequestMicro) || v.Strategy != "" && !gateway.StrategyValid(v.Strategy) {
 		return "invalid_key_policy", keyPolicyMessage
 	}
 	if v.ExpiresAt != "" {
-		until, e := time.Parse(time.RFC3339, v.ExpiresAt)
+		normalized, err := NormalizeOperatorTime(v.ExpiresAt)
+		if err != nil {
+			return "invalid_expiry", "到期时间无效：请使用 2027-01-01 00:00:00（UTC+8）"
+		}
+		until, e := time.Parse(time.RFC3339, normalized)
 		if e != nil || !until.After(time.Now()) {
 			return "invalid_expiry", "到期时间无效"
 		}
+		// Store the canonical instant: the operator typed a wall clock, the policy
+		// keeps an absolute one.
+		v.ExpiresAt = normalized
 	}
 	return "", ""
 }
@@ -302,7 +316,7 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_key_policy", keyPolicyMessage)
 		return
 	}
-	if code, message := keyPolicyLimitProblem(v); code != "" {
+	if code, message := keyPolicyLimitProblem(&v); code != "" {
 		problem(w, 400, code, message)
 		return
 	}
@@ -359,7 +373,7 @@ func (s *Server) updateDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	// form posted back so a stale payload cannot rewrite them. Version is kept: it
 	// is the caller's claim about which revision it edited.
 	v.ID, v.Prefix, v.Revoked, v.CreatedAt = 0, "", false, ""
-	if code, message := keyPolicyLimitProblem(v); code != "" {
+	if code, message := keyPolicyLimitProblem(&v); code != "" {
 		problem(w, 400, code, message)
 		return
 	}
@@ -489,6 +503,14 @@ func (s *Server) tokenGateway(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &v) {
 		return
 	}
+	// The deadline is typed as a wall clock (UTC+8) or pasted as RFC3339; either
+	// way the stored value is the canonical instant.
+	if normalized, err := NormalizeOperatorTime(v.ValidUntil); err != nil {
+		problem(w, 400, "invalid_billing_settings", err.Error())
+		return
+	} else {
+		v.ValidUntil = normalized
+	}
 	if v.BillingMode != "balance" && v.BillingMode != "subscription" && v.BillingMode != "unknown" || !validRate(v.GroupRate) || !validRate(v.EffectiveRate) || v.MaxAccountInflight < 0 || v.MaxAccountInflight > 1000 || v.MaxKeyInflight < 0 || v.MaxKeyInflight > 1000 || !validUntil(v.ValidUntil) || len(v.GroupID) > 200 || v.BillingMode == "balance" && v.EffectiveRate == nil {
 		problem(w, 400, "invalid_billing_settings", "请设置有效计费类型、倍率、并发限制及未来 30 天内的有效期")
 		return
@@ -569,6 +591,12 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 	seen := map[int64]bool{}
 	for i := range v.Channels {
 		c := &v.Channels[i]
+		if normalized, err := NormalizeOperatorTime(c.PriceValidUntil); err != nil {
+			problem(w, 400, "invalid_channel_settings", err.Error())
+			return
+		} else {
+			c.PriceValidUntil = normalized
+		}
 		protocolsValid := len(c.Protocols) <= 4
 		if len(c.Protocols) == 0 {
 			c.Protocols = []string{c.Protocol}

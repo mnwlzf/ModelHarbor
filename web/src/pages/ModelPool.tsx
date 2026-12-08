@@ -7,11 +7,11 @@ import {api,num,protocolOptions,reasonText,strategies,type ModelPoolConfig,type 
 import ProtocolCapabilities from '../components/ProtocolCapabilities';
 import {poolState} from '../pool-status';
 import {probeFlowLink} from '../probeFlowText';
+import {formatTime} from '../time';
 
 // Same three-state taxonomy as the model cards: 可用 / 未验证 / 受阻. The mapping
 // lives in pool-status so the wording cannot drift between pages again, and an
 // unknown backend key must never surface raw English.
-const stamp=(v:string)=>v?new Date(v).toLocaleString():'—';
 export default function ModelPool({tokenId,onDirtyChange}:{tokenId:number;onDirtyChange?:(dirty:boolean)=>void}){
  const client=useQueryClient();const{message,modal}=App.useApp();const[editing,setEditing]=useState(false);
  const key=['model-pool',tokenId];
@@ -42,8 +42,8 @@ const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/t
    <Descriptions style={{marginTop:16}} size="small" column={2} items={[
     {key:'enabled',label:'自动维护',children:<Tag color={cfg.enabled?'green':'default'}>{cfg.enabled?'已开启':'已关闭'}</Tag>},
     {key:'quota',label:'今日探测',children:`${cfg.todayProbeRequests} / ${cfg.probeDailyLimit}`},
-    {key:'last',label:'最近目录刷新',children:stamp(cfg.lastRefresh)},
-    {key:'next',label:'下次目录刷新',children:stamp(cfg.nextRefresh)},
+    {key:'last',label:'最近目录刷新',children:formatTime(cfg.lastRefresh)},
+    {key:'next',label:'下次目录刷新',children:formatTime(cfg.nextRefresh)},
     {key:'error',label:'最近异常',children:cfg.lastError?reasonText(cfg.lastError):'—'},
    ]}/>
    {!editing?<Button style={{margin:'12px 0'}} onClick={()=>setEdit(true)}>设置自动维护与探测</Button>:<Form key={cfg.version} layout="vertical" initialValues={cfg} onFinish={v=>save.mutate({...cfg,...v,probeProfile:'basic',probeReasoning:false,probeContinuation:false,probeClientProtocols:[]})} style={{marginTop:16}}>
@@ -59,10 +59,10 @@ const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/t
     {title:'协议',dataIndex:'protocol',render:v=>protocolOptions.find(p=>p.value===v)?.label||v},
     {title:'能力证据',width:290,render:(_,v)=><ProtocolCapabilities probe={v} compact/>},
     {title:'通道状态',dataIndex:'routeState',render:v=>{const state=poolState(v);return <Tag color={state.color} title={state.detail}>{state.label}</Tag>;}},
-    {title:'最近探测',render:(_,v)=><>{v.status==='passed'?'通过':v.status==='failed'?'失败':v.status==='retry'?'暂时失败':'待探测'}<div className="muted">{stamp(v.testedAt)}</div></>},
+    {title:'最近探测',render:(_,v)=><>{v.status==='passed'?'通过':v.status==='failed'?'失败':v.status==='retry'?'暂时失败':'待探测'}<div className="muted">{formatTime(v.testedAt)}</div></>},
     {title:'结果 / 用量',render:(_,v)=><>{v.httpStatus||'—'} · {v.durationMs} ms<div className="muted">输入 {num(v.input)} / 输出 {num(v.output)}</div>{v.errorCode&&<div>{reasonText(v.errorCode)}</div>}</>},
-    {title:'有效至',dataIndex:'validUntil',render:stamp},
-   ]} expandable={{expandedRowRender:v=><><ProtocolCapabilities probe={v}/><Descriptions size="small" column={1} items={[{key:'id',label:'上游请求 ID',children:v.upstreamRequestId||'—'},{key:'client',label:'上游关联 ID',children:v.upstreamClientRequestId||'—'},{key:'next',label:'基础对话计划复测',children:stamp(v.nextAt)}]}/></>}}/>
+    {title:'有效至',dataIndex:'validUntil',render:(v:string)=>formatTime(v)},
+   ]} expandable={{expandedRowRender:v=><><ProtocolCapabilities probe={v}/><Descriptions size="small" column={1} items={[{key:'id',label:'上游请求 ID',children:v.upstreamRequestId||'—'},{key:'client',label:'上游关联 ID',children:v.upstreamClientRequestId||'—'},{key:'next',label:'基础对话计划复测',children:formatTime(v.nextAt)}]}/></>}}/>
   </>}
  </Card>;
 }

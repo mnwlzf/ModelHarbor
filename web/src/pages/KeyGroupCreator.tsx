@@ -2,6 +2,7 @@ import { Alert, App, Button, Card, Empty, Input, Modal, Space, Table, Tag, Toolt
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { api } from '../api';
+import { formatTime } from '../time';
 
 type GroupStatus = { groupId: number; name: string; platform: string; status: string; rate: number | null; subscriptionType: string; keyCount: number };
 type Catalog = { groups: GroupStatus[]; requiresSync: boolean; syncedAt: string };
@@ -43,7 +44,7 @@ export default function KeyGroupCreator({ accountId, accountName, onClose, onSav
       <Input addonBefore="名称前缀" placeholder="可选，如 workbuddy" value={prefix} onChange={e => setPrefix(e.target.value)} allowClear style={{ width: 320 }} maxLength={60} />
       <Button size="small" onClick={() => setSelected(missing.map(g => g.groupId))} disabled={!missing.length}>选中全部缺失</Button>
       <Button size="small" onClick={() => setSelected([])} disabled={!selected.length}>清空选择</Button>
-      {catalog.data?.syncedAt && <span className="muted">数据时间：{new Date(catalog.data.syncedAt).toLocaleString()}</span>}
+      {catalog.data?.syncedAt && <span className="muted">数据时间：{formatTime(catalog.data.syncedAt)}</span>}
     </Space>
     <Table<GroupStatus> rowKey="groupId" size="small" loading={catalog.isPending} dataSource={groups} pagination={{ pageSize: 10 }} scroll={{ x: 720 }}
       rowSelection={{ selectedRowKeys: selected, onChange: keys => setSelected(keys.map(Number)), getCheckboxProps: g => ({ disabled: g.keyCount > 0 }) }}

@@ -9,7 +9,8 @@ import {normalizeScope,summarizeScope,type ModelScope} from '../modelmatch';
 import {emptySelection,indexSources,sourceCoverage,type SourceSelection} from '../source-tree';
 import SourceTreePicker,{SourceTreeView} from '../components/SourceTreePicker';
 import ModelScopeEditor from '../components/ModelScopeEditor';
-import {elapsed,statusInfo} from '../log-view';
+import {statusInfo} from '../log-view';
+import {formatDuration,formatTime,inputTime,relativeTime,TIME_PLACEHOLDER,toApiTime} from '../time';
 
 // 额度占用：预算为空表示不限；预算 0 表示拒绝任何消费，两者不能混为一谈。
 function UsageCell({value}:{value:DownstreamKey}){
@@ -32,22 +33,6 @@ function SecretPanel({secret}:{secret:string}){
     <Alert style={{marginTop:12}} type="info" showIcon title="可以随时再次查看" description="完整密钥保存在本机（主密钥加密），在列表的「密钥」或详情里都能再次复制。"/>
   </>;
 }
-
-// 相对时间只给「最近使用」用：精确到分钟以外就没有信息量了，悬浮再给绝对时间。
-function relativeTime(iso?:string):string{
-  if(!iso)return '从未使用';
-  const time=new Date(iso).getTime();
-  if(Number.isNaN(time))return '从未使用';
-  const diff=Date.now()-time;
-  if(diff<0)return new Date(iso).toLocaleString('zh-CN',{hour12:false});
-  if(diff<60000)return '刚刚';
-  if(diff<3600000)return Math.floor(diff/60000)+' 分钟前';
-  if(diff<86400000)return Math.floor(diff/3600000)+' 小时前';
-  if(diff<30*86400000)return Math.floor(diff/86400000)+' 天前';
-  return new Date(iso).toLocaleDateString('zh-CN');
-}
-
-const at=(iso?:string)=>iso?new Date(iso).toLocaleString('zh-CN',{hour12:false}):'—';
 
 function KeyStatusTag({row}:{row:DownstreamKey}){
   if(row.revoked)return <Tag>已吊销</Tag>;
@@ -76,7 +61,7 @@ type EditorSeed={values:EditorValues;source:SourceSelection;scope:ModelScope};
 type KeyPayload={name:string;maxRpm:number;maxInflight:number;budgetMicro:number|null;maxRequestMicro:number|null;expiresAt:string;minRate:number|null;maxRate:number|null;strategy:string;siteIds:number[];accountIds:number[];tokenIds:number[];models:string[];scope:ModelScope};
 
 const seedOf=(row:DownstreamKey|null):EditorSeed=>row
-  ?{values:{name:row.name,maxRpm:row.maxRpm,maxInflight:row.maxInflight,budget:microToUnits(row.budgetMicro),requestBudget:microToUnits(row.maxRequestMicro),expiresAt:row.expiresAt??'',minRate:row.minRate??null,maxRate:row.maxRate??null,strategy:row.strategy??''},source:selectionOf(row),scope:scopeOf(row)}
+  ?{values:{name:row.name,maxRpm:row.maxRpm,maxInflight:row.maxInflight,budget:microToUnits(row.budgetMicro),requestBudget:microToUnits(row.maxRequestMicro),expiresAt:inputTime(row.expiresAt),minRate:row.minRate??null,maxRate:row.maxRate??null,strategy:row.strategy??''},source:selectionOf(row),scope:scopeOf(row)}
   :{values:{name:'',maxRpm:60,maxInflight:4,budget:null,requestBudget:null,expiresAt:'',minRate:null,maxRate:null,strategy:''},source:emptySelection,scope:{mode:'all',allow:[],exclude:[]}};
 
 export default function DownstreamKeys(){
@@ -172,7 +157,15 @@ export default function DownstreamKeys(){
     const normalized=normalizeScope(scope);
     if(normalized.error||!normalized.scope){message.error(normalized.error||'模型范围无效');return;}
     const finalScope=normalized.scope;
-    const body:KeyPayload={name:values.name.trim(),maxRpm:values.maxRpm,maxInflight:values.maxInflight,budgetMicro:unitsToMicro(values.budget),maxRequestMicro:unitsToMicro(values.requestBudget),expiresAt:values.expiresAt||'',minRate:values.minRate??null,maxRate:values.maxRate??null,strategy:values.strategy||'',...source,models:legacyModels(finalScope),scope:finalScope};
+    // 到期时间在表单里是给人看的 `2027-01-01 00:00:00`（UTC+8）：没被改过就原样回传服务端
+    // 返回的值（不改变语义），改过才转成 RFC3339，格式不对就就地报错并阻止提交。
+    const rawExpires=editor.row?.expiresAt??'';
+    const typed=(values.expiresAt??'').trim();
+    let expiresAt=rawExpires;
+    if(typed!==inputTime(rawExpires)||!typed){
+      try{expiresAt=toApiTime(typed);}catch(error){message.error((error as Error).message);return;}
+    }
+    const body:KeyPayload={name:values.name.trim(),maxRpm:values.maxRpm,maxInflight:values.maxInflight,budgetMicro:unitsToMicro(values.budget),maxRequestMicro:unitsToMicro(values.requestBudget),expiresAt,minRate:values.minRate??null,maxRate:values.maxRate??null,strategy:values.strategy||'',...source,models:legacyModels(finalScope),scope:finalScope};
     // 提交前用服务端 preview 覆盖本地结果；接口还没上线时降级为按本地预览保存。
     let serverCount:number|null=null;
     try{
@@ -226,9 +219,9 @@ export default function DownstreamKeys(){
       {title:'RPM · 并发',width:170,render:(_,v)=><span className="muted">RPM：{limitText(v.maxRpm)} · 并发：{limitText(v.maxInflight)}</span>},
       {title:'已用 / 额度',width:210,render:(_,v)=><UsageCell value={v}/>},
       {title:'请求数',width:90,render:(_,v)=><span className="key-last-used">{v.requestCount.toLocaleString()}</span>},
-      {title:'最近使用',width:130,render:(_,v)=><Tooltip title={v.lastUsedAt?at(v.lastUsedAt):'这个 Key 还没有承载过请求'}><span className="key-last-used">{relativeTime(v.lastUsedAt)}</span></Tooltip>},
-      {title:'创建时间',width:170,render:(_,v)=><span className="muted">{at(v.createdAt)}</span>},
-      {title:'到期',width:170,render:(_,v)=>v.expiresAt?<span className="muted">{at(v.expiresAt)}</span>:<span className="muted">无到期</span>},
+      {title:'最近使用',width:130,render:(_,v)=><Tooltip title={v.lastUsedAt?formatTime(v.lastUsedAt):'这个 Key 还没有承载过请求'}><span className="key-last-used">{v.lastUsedAt?relativeTime(v.lastUsedAt):'从未使用'}</span></Tooltip>},
+      {title:'创建时间',width:170,render:(_,v)=><span className="muted">{formatTime(v.createdAt)}</span>},
+      {title:'到期',width:170,render:(_,v)=>v.expiresAt?<span className="muted">{formatTime(v.expiresAt)}</span>:<span className="muted">无到期</span>},
       {title:'操作',key:'ops',fixed:'right',width:230,className:'table-action-cell',render:(_,v)=><Space size={10} wrap={false}><Button type="link" onClick={()=>openSecret(v)}>密钥</Button><Button type="link" onClick={()=>setDetail(v)}>详情</Button><Button type="link" onClick={()=>openEditor(v)}>编辑</Button><Popconfirm title={'删除 '+v.name+'？'} description="删除后不可恢复，该 Key 立即失效；历史请求记录会保留。" okText="删除" cancelText="取消" onConfirm={()=>remove.mutate(v.id)}><Button type="link" danger disabled={remove.isPending}>删除</Button></Popconfirm></Space>},
     ]}/>
     <Drawer title={detail?detail.name+' · 详情':'分发 Key 详情'} open={!!detail} onClose={()=>setDetail(null)} width={720} destroyOnHidden>
@@ -255,9 +248,9 @@ function KeyDetail({detail,sources,sourcesError,catalog,rotateLoading,onSecret,o
       <Descriptions size="small" column={2} bordered items={[
         {key:'prefix',label:'前缀',children:<span className="token-secret-hint">{detail.prefix}…</span>},
         {key:'status',label:'状态',children:<KeyStatusTag row={detail}/>},
-        {key:'created',label:'创建时间',children:at(detail.createdAt)},
-        {key:'expires',label:'到期时间',children:detail.expiresAt?at(detail.expiresAt):'无到期'},
-        {key:'lastUsed',label:'最近使用',children:<Tooltip title={detail.lastUsedAt?at(detail.lastUsedAt):''}>{relativeTime(detail.lastUsedAt)}</Tooltip>},
+        {key:'created',label:'创建时间',children:formatTime(detail.createdAt)},
+        {key:'expires',label:'到期时间',children:detail.expiresAt?formatTime(detail.expiresAt):'无到期'},
+        {key:'lastUsed',label:'最近使用',children:<Tooltip title={detail.lastUsedAt?formatTime(detail.lastUsedAt):''}>{detail.lastUsedAt?relativeTime(detail.lastUsedAt):'从未使用'}</Tooltip>},
         {key:'strategy',label:'调度策略',children:strategies.find(item=>item.value===detail.strategy)?.label||'跟随路由'},
         {key:'rate',label:'实际倍率范围',children:`${detail.minRate??'不限'} ～ ${detail.maxRate??'不限'}`},
         {key:'rpm',label:'每分钟请求上限',children:limitText(detail.maxRpm)},
@@ -320,10 +313,10 @@ function RecentRequests({keyId}:{keyId:number}){
   const logs=useQuery({queryKey:['requests','key',keyId],queryFn:()=>api<RequestPage>('/requests?keyId='+keyId+'&pageSize=10'),retry:false});
   if(logs.error)return <Alert type="error" showIcon title="最近请求加载失败" description={logs.error.message}/>;
   return <Table<ProxyRequest> size="small" rowKey="id" loading={logs.isPending} dataSource={logs.data?.items} pagination={false} locale={{emptyText:<Empty description="这个 Key 还没有请求"/>}} columns={[
-    {title:'开始时间',width:170,render:(_,row)=><span className="muted">{at(row.startedAt)}</span>},
+    {title:'开始时间',width:170,render:(_,row)=><span className="muted">{formatTime(row.startedAt)}</span>},
     {title:'模型',render:(_,row)=><span className="model-id">{row.model}</span>},
     {title:'结果',width:180,render:(_,row)=>{const info=statusInfo(row.status);return <span><Tag color={info.color}>{info.label}</Tag>{row.status!=='succeeded'&&<span className="muted">HTTP {row.httpStatus||'—'}{row.errorCode?' · '+reasonText(row.errorCode):''}</span>}</span>;}},
-    {title:'耗时',width:100,render:(_,row)=><span className="key-last-used">{elapsed(row.durationMs)}</span>},
+    {title:'耗时',width:100,render:(_,row)=><span className="key-last-used">{formatDuration(row.durationMs)}</span>},
   ]}/>;
 }
 
@@ -368,7 +361,7 @@ function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,cat
         <Form.Item label="单请求费用上限（含尝试）" name="requestBudget" extra="填 0 会让每个请求都超限被拒；留空才是不限"><InputNumber min={0} max={1000000000} precision={6} placeholder="留空不限"/></Form.Item>
       </div>
       <div className="form-two">
-        <Form.Item label="到期时间（含时区，选填）" name="expiresAt"><Input placeholder="2027-01-01T00:00:00+08:00"/></Form.Item>
+        <Form.Item label="到期时间（含时区，选填）" name="expiresAt"><Input placeholder={TIME_PLACEHOLDER+'（UTC+8）'}/></Form.Item>
         <Form.Item label="调度策略" name="strategy"><Select options={[{value:'',label:'跟随路由'},...strategies]}/></Form.Item>
       </div>
       <div className="form-two">

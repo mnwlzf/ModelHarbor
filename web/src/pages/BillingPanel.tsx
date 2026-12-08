@@ -3,18 +3,18 @@ import {useState} from 'react';
 import {Alert,App,Button,Form,Input,Modal,Select,Space,Table,Tag} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,num,type UpstreamBilling,type BillingSyncAccount} from '../api';
+import {formatTime} from '../time';
 const labels:Record<string,string>={matched:'已按 ID 对账',pending:'待上游入账',paused:'已暂停',expired:'超出回补期限',detached:'已隔离，保留历史',unmatchable:'缺少关联 ID',not_queued:'等待排队',not_applicable:'无需对账'};
 // 这张表同时供日志页的 BillAmount 使用，漏一个码就会让英文键直接出现在页面上；
 // 与 consumption.ts 的 pauseReason 同义措辞必须一致，避免同一原因两套说法。
 const errors:Record<string,string>={management_identity_changed:'管理身份已更换，旧补账已隔离',account_deleted:'账号已删除，保留历史费用',management_credential_required:'缺少账号管理凭证',upstream_unauthorized:'管理凭证已失效',upstream_forbidden:'上游拒绝访问',upstream_rate_limited:'上游限流，等待冷却',upstream_unavailable:'上游暂不可用',upstream_response_read_failed:'上游日志读取超时或中断，等待退避重试',upstream_response_too_large:'上游日志页超过大小限制，请缩小分页',upstream_invalid_pagination:'分页结果不完整，等待重查',upstream_defense_or_invalid_response:'上游防护或响应格式异常',upstream_client_request_id_missing:'缺少 X-Client-Request-ID，无法精确对账',upstream_request_id_missing:'上游未返回请求 ID',reconciliation_window_expired:'已超过 7 天自动回补期',amount_missing:'上游记录缺少金额',platform_ledger_not_supported:'该平台没有对账台账',invalid_site:'站点地址无效',upstream_invalid_usage_payload:'上游账单格式异常',upstream_invalid_usage_record:'上游账单格式异常',upstream_ignored_date_filter:'上游忽略日期过滤',upstream_invalid_cost:'上游金额字段无效'};
 const usd=(v:string)=>v.includes('.')?v.replace(/0+$/,'').replace(/\.$/,''):v;
-const at=(v:string)=>v?new Date(v).toLocaleString():'—';
 export function BillAmount({billing}:{billing?:UpstreamBilling}){
  if(!billing)return <span>等待排队</span>;
  return <span>{billing.actualCostUsd!=null?'$'+usd(billing.actualCostUsd):<Tag color={billing.status==='matched'?'green':billing.status==='pending'?'blue':billing.status==='paused'||billing.status==='detached'?'orange':'default'}>{labels[billing.status]||billing.status}</Tag>}{billing.costSource==='quota_derived'&&<Tag>额度换算</Tag>}<div className="muted">{billing.reconcileError&&(errors[billing.reconcileError]||billing.reconcileError)}</div></span>;
 }
 export function BillUsage({billing}:{billing:UpstreamBilling}){
- return billing.status==='matched'?<span>普通输入 {num(billing.input)} / 输出 {num(billing.output)} / 缓存读 {num(billing.cacheRead)} / 缓存写 {num(billing.cacheCreation)}<div className="muted">Sub2API 日志实报 · {at(billing.matchedAt)}{billing.listedCostUsd!=null?' · 原价 $'+usd(billing.listedCostUsd):''}</div></span>:<span><BillAmount billing={billing}/>{billing.nextAttemptAt&&<div className="muted">最早下次查询：{at(billing.nextAttemptAt)}</div>}</span>;
+ return billing.status==='matched'?<span>普通输入 {num(billing.input)} / 输出 {num(billing.output)} / 缓存读 {num(billing.cacheRead)} / 缓存写 {num(billing.cacheCreation)}<div className="muted">Sub2API 日志实报 · {formatTime(billing.matchedAt)}{billing.listedCostUsd!=null?' · 原价 $'+usd(billing.listedCostUsd):''}</div></span>:<span><BillAmount billing={billing}/>{billing.nextAttemptAt&&<div className="muted">最早下次查询：{formatTime(billing.nextAttemptAt)}</div>}</span>;
 }
 export default function BillingPanel(){
  const q=useQuery({queryKey:['billing-sync'],queryFn:()=>api<BillingSyncAccount[]>('/billing-sync'),refetchInterval:15000});
@@ -31,10 +31,10 @@ export default function BillingPanel(){
  {title:'待匹配 / 已匹配',render:(_,v)=><>{v.pending} / {v.matched}</>},
  {title:'状态',render:(_,v)=><><Tag color={v.paused?'orange':'green'}>{v.paused?'已暂停':v.scanningScopes?'继续翻页':'等待增量检查'}</Tag>{v.approximateScopes>0&&<Tag color="gold">存在近似覆盖</Tag>}</>},
  {title:'临时缓存',render:(_,v)=><>{v.cacheRecords} 条<div className="muted">最长 24 小时 · 命中清理</div></>},
- {title:'最近检查点',render:(_,v)=>at(v.checkpointAt)},
+ {title:'最近检查点',render:(_,v)=>formatTime(v.checkpointAt)},
  {title:'原因',render:(_,v)=>errors[v.lastError]||v.lastError||'—'},
- {title:'每页条数',render:(_,v)=><Select style={{width:95}} value={v.pageSize} loading={options.isPending} options={[20,50,100].map(value=>({value,label:String(value)}))} onChange={pageSize=>options.mutate({id:v.accountId,pageSize})}/>},{title:'本小时账号 / 站点访问',render:(_,v)=><>{v.accountReads} / 12 · {v.originReads} / 30</>},{title:'上次处理',render:(_,v)=>at(v.lastPageAt)},
- {title:'最早可查询',render:(_,v)=>at(v.nextAllowedAt)},
+ {title:'每页条数',render:(_,v)=><Select style={{width:95}} value={v.pageSize} loading={options.isPending} options={[20,50,100].map(value=>({value,label:String(value)}))} onChange={pageSize=>options.mutate({id:v.accountId,pageSize})}/>},{title:'本小时账号 / 站点访问',render:(_,v)=><>{v.accountReads} / 12 · {v.originReads} / 30</>},{title:'上次处理',render:(_,v)=>formatTime(v.lastPageAt)},
+ {title:'最早可查询',render:(_,v)=>formatTime(v.nextAllowedAt)},
  {title:'操作',render:(_,v)=><Space><Button onClick={()=>{form.resetFields();setSelected(v)}}>管理凭证</Button><Button disabled={!v.paused} loading={resume.isPending} onClick={()=>resume.mutate(v.accountId)}>恢复排队</Button></Space>}
  ]}/>
  <Modal title={selected?.accountName+' · 更新管理凭证'} open={!!selected} onCancel={()=>{form.resetFields();setSelected(undefined)}} onOk={()=>form.submit()} confirmLoading={credential.isPending} destroyOnHidden>

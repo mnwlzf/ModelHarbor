@@ -4,6 +4,7 @@ import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {Link} from 'react-router-dom';
 import {api,money,protocolOptions,strategies,type GatewayCandidate,type GatewayDecision,type KeyPolicy,type Route} from '../api';
 import {DecisionTable} from './RouteGateway';
+import {formatTime} from '../time';
 
 type Preview={decision:GatewayDecision;selected:GatewayCandidate|null};
 export default function RouteRuntimePreview({route,healthRevision=0}:{route:Route;healthRevision?:number}){
@@ -31,7 +32,7 @@ export default function RouteRuntimePreview({route,healthRevision=0}:{route:Rout
    <Alert showIcon type={candidate?'success':'warning'} title={candidate?'预计选择：'+candidate.channel.siteName+' / '+candidate.channel.accountName+' / '+candidate.channel.tokenName:'没有满足条件的候选'} description={candidate?'实际模型 '+candidate.channel.upstreamModel+'；优先级层 '+activeTier+'。模拟选择不保证未来请求的即时健康与容量。':'请查看下表每条候选的排除原因。备用候选也不能突破 Key 的来源、倍率或预算限制。'}/>
    <Descriptions size="small" column={{xs:1,sm:2,lg:4}} items={[{key:'strategy',label:'实际策略',children:strategies.find(v=>v.value===d.strategy)?.label||d.strategy},{key:'version',label:'配置版本',children:'v'+d.routeVersion},{key:'eligible',label:'合格候选',children:d.candidates.filter(c=>c.eligible).length+' / '+d.candidates.length},{key:'cost',label:'预计费用上限',children:candidate?money(candidate.expectedMicro):'—'}]}/>
    <DecisionTable decision={d} selectedId={candidate?.channel.id}/>
-   <span className="muted">预演时间：{new Date(d.capturedAt).toLocaleString()}。修改路由后结果会清除，需要重新预演。</span>
+   <span className="muted">预演时间：{formatTime(d.capturedAt)}。修改路由后结果会清除，需要重新预演。</span>
   </Space>}
  </Card>;
 }

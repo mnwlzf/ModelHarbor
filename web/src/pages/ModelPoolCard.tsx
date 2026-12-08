@@ -5,10 +5,10 @@ import {num,protocolOptions,reasonText,strategies,type PoolModelSummary,type Poo
 import ProtocolCapabilities from '../components/ProtocolCapabilities';
 import {poolModelState,poolState} from '../pool-status';
 import {probeFlowLink,firstBlockedProbe} from '../probeFlowText';
+import {formatTime} from '../time';
 // A source whose site/account rows are gone must read as one natural phrase,
 // never with a dangling separator or placeholder.
 const sourceTitle=(info:PoolSourceSummary|undefined)=>{const names=[info?.siteName,info?.accountName].filter((name):name is string=>!!name);return names.length?names.join(' / '):'来源已删除';};
-const stamp=(v:string)=>v?new Date(v).toLocaleString():'—';
 const protocolName=(p:string)=>protocolOptions.find(v=>v.value===p)?.label||p;
 
 export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedule,id}:{model:PoolModelSummary;sources:Map<number,PoolSourceSummary>;expanded:boolean;onToggle:()=>void;onSchedule:()=>void;id:string}){
@@ -42,7 +42,7 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
    <span className="model-pool-tile-status"><span className="model-pool-ready"><strong>{model.readySources}</strong><em>/ {holderCount}</em><span>Key 可用</span></span><span className="model-pool-ready-note">{holderCount?'（仅统计目录含此模型的 Key）':'（没有 Key 目录含此模型）'}</span><span className="model-pool-meter"><i style={{width:readyPercent+'%'}}/></span></span>
    <span className="model-pool-protocols"><span className="model-pool-row-label">协议</span>{protocols.length?protocols.map(p=><Tag key={p} color="blue">{protocolName(p)} · 基础对话</Tag>):<span className="model-pool-empty">{state.tone==='blocked'?state.label:poolState('probe_required').label}</span>}</span>
    <span className="model-pool-tile-meta"><span><span>来源站点</span><strong title={sites.join('、')}>{sites.join('、')||'—'}</strong></span><span><span>调度策略</span><strong>{strategies.find(s=>s.value===model.strategy)?.label||'待生成'}</strong></span></span>
-   <span className="model-pool-tile-bottom"><span>{last?'最近探测 '+stamp(last):'尚未探测'}</span><span>查看详情 <RightOutlined/></span></span>
+   <span className="model-pool-tile-bottom"><span>{last?'最近探测 '+formatTime(last):'尚未探测'}</span><span>查看详情 <RightOutlined/></span></span>
   </button>
   <div className="model-pool-tile-actions" style={{display:'flex',gap:12,alignItems:'center',padding:'0 18px 14px'}}>
    <Link to={recordLink} className="model-pool-source-link">探测记录<RightOutlined/></Link>
@@ -58,10 +58,10 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
      {source.holds?<div className="model-pool-probe-list">{source.protocols.map(p=>{const probe=poolState(p.routeState);return <div className="model-pool-probe" key={p.protocol}>
       <div className="model-pool-probe-title"><strong>{protocolName(p.protocol)}</strong><Tag color={probe.color} title={probe.detail}>{probe.label}</Tag></div>
       <div className="model-pool-probe-caps"><ProtocolCapabilities probe={p}/></div>
-      <dl><div><dt>最近探测</dt><dd>{stamp(p.testedAt)}</dd></div><div><dt>有效至</dt><dd>{stamp(p.validUntil)}</dd></div><div><dt>探测 HTTP / 用时</dt><dd>{p.testedAt?`${p.httpStatus||'—'} / ${p.durationMs} ms`:'—'}</dd></div>
+      <dl><div><dt>最近探测</dt><dd>{formatTime(p.testedAt)}</dd></div><div><dt>有效至</dt><dd>{formatTime(p.validUntil)}</dd></div><div><dt>探测 HTTP / 用时</dt><dd>{p.testedAt?`${p.httpStatus||'—'} / ${p.durationMs} ms`:'—'}</dd></div>
        {/* 探测证据只说明探针看到了什么；这一行是真实请求最近一次的状态码，
            两者可能不一致（探针通过但真实请求 429），必须分开显示。 */}
-       <div><dt>最近流量</dt><dd>{p.trafficAt?`${p.trafficHttpStatus||'—'} / ${p.trafficDurationMs} ms @ ${stamp(p.trafficAt)}`:'暂无流量'}</dd></div>
+       <div><dt>最近流量</dt><dd>{p.trafficAt?`${p.trafficHttpStatus||'—'} / ${p.trafficDurationMs} ms @ ${formatTime(p.trafficAt)}`:'暂无流量'}</dd></div>
        {p.trafficAt&&p.trafficErrorCode&&<div><dt>流量原因</dt><dd>{reasonText(p.trafficErrorCode)}</dd></div>}
        <div><dt>用量（入 / 出）</dt><dd>{p.testedAt?`${num(p.input)} / ${num(p.output)}`:'—'}</dd></div></dl>
       {p.errorCode&&<p className="pool-probe-error">{reasonText(p.errorCode)}</p>}

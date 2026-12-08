@@ -2,6 +2,7 @@
 // 后端枚举（tier / status / failure_class / reason / decision）都是内部标识，
 // 任何一处都不允许把英文 key 直接渲染到界面上；这里既做正常映射，也做兜底。
 import {poolState} from './pool-status.ts';
+import {formatMinute,formatTime,toApiTime} from './time.ts';
 
 export const probeStatusText: Record<string, string> = {
   passed: '通过',
@@ -558,10 +559,6 @@ export const firstBlockedProbe = (sources: BlockedProbeSource[]): BlockedProbe |
   return undefined;
 };
 
-const pad = (value: number) => String(value).padStart(2, '0');
-
-const clock = (date: Date) => `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-
 // 总览卡片的倒计时；不引入额外依赖，纯函数便于测试。
 export const formatProbeCountdown = (nextActionAt?: string | null, now = Date.now()) => {
   if (!nextActionAt) return '—';
@@ -578,23 +575,25 @@ export const formatProbeCountdown = (nextActionAt?: string | null, now = Date.no
   return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时后`;
 };
 
+// 时间一律由 time.ts 渲染（UTC+8 的 `YYYY-MM-DD HH:mm:ss`），这里只保留页面需要的兜底文案：
+// 空值给「—」，不可解析给「时间待确认」，绝不把 ISO 的 T 或 UTC 时间直接铺到界面上。
 export const probeTimestamp = (value?: string | null) => {
   if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '时间待确认';
-  return `${date.toLocaleDateString('zh-CN')} ${clock(date)}`;
+  if (Number.isNaN(Date.parse(value))) return '时间待确认';
+  return formatTime(value);
 };
 
-// <input type="datetime-local"> 与 RFC3339 之间的转换；只用于时间段筛选。
+// <input type="datetime-local"> 的控件值必须是 `YYYY-MM-DDTHH:mm`（HTML 规范要求，控件值不是
+// 展示文本）：墙上时间按 UTC+8 给出，提交时再由 localInputToRFC3339 还原成 RFC3339。
 export const rfc3339ToLocalInput = (value?: string | null) => {
   if (!value) return '';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const minute = formatMinute(value);
+  return minute ? minute.replace(' ', 'T') : '';
 };
 
 export const localInputToRFC3339 = (value?: string | null) => {
-  if (!value) return '';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '' : date.toISOString();
+  const text = (value ?? '').trim();
+  if (!text) return '';
+  // 控件值不带时区，按 UTC+8 解释；写不进去的输入退回空（等于不限），不抛给界面。
+  try { return toApiTime(text); } catch { return ''; }
 };

@@ -4,14 +4,20 @@ import {Alert,Button,Card,Descriptions,Drawer,Empty,Input,Select,Skeleton,Space,
 import {ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
 import {api,num,protocolOptions,reasonLabels,reasonText,type Account,type AccountToken,type KeyPolicy,type ProxyAttempt,type ProxyRequest,type RequestDetail,type RequestPage,type Site,type SyncJob,type Usage} from '../api';
-import {billingFilterOptions,dateLabel,elapsed,protocolName,protocolPath,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters} from '../log-view';
+import {billingFilterOptions,elapsed,protocolName,protocolPath,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters} from '../log-view';
 import {DecisionTable} from './RouteGateway';
 import BillingPanel,{BillAmount,BillUsage} from './BillingPanel';
+import {EMPTY_TIME,formatClock,formatDate,formatTime} from '../time';
 
 const REFRESH_MS=10000;
 // 筛选条件全部写在 URL 上，刷新和分享链接都能落回同一组条件。
 const FILTER_KEYS=['time','from','to','keyId','status','model','siteId','accountId','tokenId','protocol','stream','billing','errorCode','q','switched'];
-const at=(v?:string)=>v?new Date(v).toLocaleString('zh-CN',{hour12:false}):'—';
+// 时间列第二行的日期同样按 UTC+8 取：同年只写月-日，跨年才带年份（与第一行的时钟同一时区）。
+const dayLabel=(value?:string)=>{
+  const day=formatDate(value);
+  if(day===EMPTY_TIME)return '';
+  return day.slice(0,4)===formatDate(Date.now()).slice(0,4)?day.slice(5):day;
+};
 // 耗时已经按 ms / s 格式化过；只有换算后的写法与原始毫秒不同才补一行原值。
 const msNote=(ms:number)=>{const raw=num(ms)+' ms';return elapsed(ms)===raw?null:<span className="muted"> · {raw}</span>};
 
@@ -98,8 +104,8 @@ function RequestDetailView({detail}:{detail:RequestDetail}){
         {key:'key',label:'分发 Key',children:r.keyName||'—'},
         {key:'model',label:'模型 / 协议',children:<>{r.model} / {protocolName(r.protocol)} · {r.stream?'流式':'非流式'}</>},
         {key:'status',label:'结果',children:<Tooltip title={info.hint}><span><StatusTag status={r.status}/></span></Tooltip>},
-        {key:'started',label:'开始时间',children:at(r.startedAt)},
-        {key:'finished',label:'结束时间',children:r.finishedAt?at(r.finishedAt):<span className="muted">进行中</span>},
+        {key:'started',label:'开始时间',children:formatTime(r.startedAt)},
+        {key:'finished',label:'结束时间',children:r.finishedAt?formatTime(r.finishedAt):<span className="muted">进行中</span>},
         {key:'reason',label:'原因',children:r.errorCode?reasonText(r.errorCode):<span className="muted">无</span>},
       ]}/>
     </Card>
@@ -166,7 +172,7 @@ export default function Logs(){
   const filtered=tags.length>0;
   // 列结构参考同类网关的调用日志：数值列右对齐，每格只放“主值 + 一行补充”。
   const columns:TableColumnsType<ProxyRequest>=[
-    {title:'时间',key:'time',width:84,render:(_,v)=>{const started=new Date(v.startedAt);return <Tooltip title={<><div>{at(v.startedAt)}</div><div>请求编号 {v.id}</div></>}><time className="log-time" dateTime={v.startedAt}>{started.toLocaleTimeString('zh-CN',{hour12:false})}<span className="log-secondary">{dateLabel(started)}</span></time></Tooltip>}},
+    {title:'时间',key:'time',width:84,render:(_,v)=><Tooltip title={<><div>{formatTime(v.startedAt)}</div><div>请求编号 {v.id}</div></>}><time className="log-time" dateTime={v.startedAt}>{formatClock(v.startedAt)}<span className="log-secondary">{dayLabel(v.startedAt)}</span></time></Tooltip>},
     {title:'状态',key:'status',width:84,render:(_,v)=>{const info=statusInfo(v.status);return <Tooltip title={<><div>{info.hint}</div>{v.errorCode&&<div>原因：{reasonText(v.errorCode)}</div>}{v.httpStatus>0&&<div>HTTP {v.httpStatus}</div>}</>}><span><span className="log-status"><i className="log-dot" style={{background:info.dot}}/>{info.label}</span>{v.attemptCount>1?<span className="log-secondary log-switched">切换 {v.attemptCount} 次</span>:v.httpStatus>0?<span className="log-secondary">HTTP {v.httpStatus}</span>:null}</span></Tooltip>}},
     {title:<Tooltip title="调用方使用的下游分发 Key">来源</Tooltip>,key:'source',width:90,render:(_,v)=><span className="log-wrap" title={v.keyName||undefined}>{v.keyName||<span className="log-secondary">未记录</span>}</span>},
     {title:'提供商 / 账号',key:'provider',width:132,render:(_,v)=>v.lastAttempt
