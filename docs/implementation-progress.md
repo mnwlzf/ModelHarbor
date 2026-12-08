@@ -2,6 +2,16 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-08 · 模型级 Key 授权与 5xx 容量安全重试
+
+- **审计证据**：只读查询 live DB，最近 200 个请求（2026-12-07 22:55–23:53 CST）为 169 成功 / 28 `upstream_error` / 2 `outcome_unknown` / 1 `rejected`；28 个错误正好是 21 个 429 + 7 个 502，且 199 个请求只有 1 次尝试。唯一活跃下游 Key 65 的 policy 为 `siteIds=[3] accountIds=[4] tokenIds=[10]`；route 3/4 各有 token 8/10/14 三个 channel，但 token 8/14 被 Key scope 排除。临时 key 71–74 同样单 token 锁 account5/token14 且已删除。结论：429/502 全部单次失败不是重试代码缺失，而是单候选 scope 让已有 `maxAttempts=3` 无法生效。
+- **KEY-10 模型级授权**：`domain.KeyPolicy` 增加 `Models []string`（JSON `models`，空数组=不限）；`RouteAllowed` 改为按 route name 精确匹配；`/v1/models`、请求选路、Responses 续接统一执行。`httpapi` 新增 `PUT /downstream-keys/{id}`，create/update 共用 `keyPolicyLimitProblem`、`normalizeKeyModels`、`keyModels`、`keyScopeProblem`；`persistence.UpdateDownstreamKeyPolicy` 只改可变策略，保留 secret/key_hash/prefix/createdAt/enabled/revoked/deleted_at 与历史。`continuation.go` 补选 `r.name`，避免 models 非空时误拒续接。
+- **PROXY-09 容量 5xx**：新增 `classifyCapacity`，只匹配 `channel busy`/`channels are busy`/`no available channel`/`overloaded`/`over capacity`/`capacity exceeded`/`queue full`；502/503 命中时 `upstream_capacity_limited`、`Retry=true`、`NoCost=true`，按 channel 冷却（上游 Retry-After 优先，否则 5s），重试下一候选；普通 502/503 保持不重放；最终 503 带 `Retry-After`，429 优先透传上游值。裸 `busy`、`rate limit`、`temporarily unavailable`/`try again later` 不做容量判定，避免把已执行错误重放或错记 0 成本。
+- **前端**：`KeyPolicy.models` 类型、签发抽屉“允许的模型”多选（候选=启用 route name）、详情“模型范围”与空值兜底；`key-policy.test.mjs` 保留 routeIds/followModelPool 禁令并新增 models 正向断言。
+- **验证**：`go test -count=1 ./...` 全绿；`go vet ./...` 通过；`web` 的 `tsc --noEmit`、`npm test` 73/73、`npm run build` 通过；`git diff --check` 无空白错误。
+- **快照 E2E**：在 18083 启动 live DB 的 `-snapshot` 副本（`MODELHARBOR_DISABLE_WORKERS=1`，未触 live）。迁移前 Key 65 对 route 4 的候选只有 token 20 eligible；token 19 报 `upstream_key_not_allowed`、token 38 报 `account_not_allowed`。`PUT /downstream-keys/65` 写入 `models=[deepseek-v4-pro,deepseek-v4.1-flash]`、清空 `accountIds/tokenIds` 后，token 19/20/38 全部 eligible，secret 不变；`/v1/models` 返回两个授权模型，收窄到单模型后只返回一个。
+- **未做**：live Key 65 迁移（需重启加载新二进制后执行同一条 PUT）；容量 5xx 的有界等待队列；真实 DSH/Codex/Claude Code E2E 与原生 Messages/Responses 上游证据。工作区改动未提交。
+
 ## 2026-12-06 · 第七轮复审修复（验收脚本与文档）
 
 - `scripts/acceptance/start-isolated.ps1`：`MODELHARBOR_ADMIN_TOKEN` 纳入环境快照与 `finally` 还原。此前只还原 `ADDRESS`/`DATA_DIR`/`DISABLE_WORKERS`，独立运行（不经 `run.ps1`）时会把调用方 shell 里的令牌永久换成一次性令牌，`-Stop` 之后那个值就失效了。

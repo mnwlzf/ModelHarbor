@@ -36,11 +36,13 @@ type RelayResult struct {
 	UpstreamClientID string
 	Usage            domain.Usage
 	// NoCost is the relay's own proof that the upstream explicitly produced
-	// nothing billable: it rejected the request before generating, or it blocked
-	// the prompt at content level. It is deliberately a separate fact from
-	// Committed (which only says the downstream response was already written):
-	// a streaming block is discovered after the 200 + SSE headers went out, so
-	// "not committed" can no longer stand in for "nothing was generated".
+	// nothing billable: it rejected the request before generating, it blocked
+	// the prompt at content level, or its gateway refused the call for lack of
+	// capacity (a 502/503 carrying a capacity hint). It is deliberately a
+	// separate fact from Committed (which only says the downstream response was
+	// already written): a streaming block is discovered after the 200 + SSE
+	// headers went out, so "not committed" can no longer stand in for "nothing
+	// was generated".
 	NoCost bool
 	// Rejection is the capability the upstream's own error body named when it
 	// refused the request body (400/415/422). It is a hint, never a verdict: the
@@ -218,6 +220,17 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 			result.Retry = true
 		case 400, 404, 422:
 			result.Code = "upstream_request_rejected"
+		case 502, 503:
+			// A gateway in front of the model can refuse the call before any
+			// worker picked it up ("Channel busy: waited 1500ms", "queue full").
+			// That refusal provably executed nothing, so it is safe to replay on
+			// another candidate. A 502/503 without such wording may have reached
+			// the model, so it keeps the non-retryable upstream_http_error.
+			if classifyCapacity(rejection) {
+				result.Code = "upstream_capacity_limited"
+				result.Retry = true
+				result.NoCost = true
+			}
 		}
 		result.Rejection = classifyRejection(rejection, response.StatusCode)
 		if seconds, e := strconv.Atoi(response.Header.Get("Retry-After")); e == nil && seconds >= 0 {
@@ -244,7 +257,7 @@ func Relay(ctx context.Context, client *http.Client, w http.ResponseWriter, base
 		if target != protocol {
 			return relayConvertedStream(ctx, w, response, result, target, protocol, publicModel, start)
 		}
-		return relayStream(ctx, w, response, result, protocol, publicModel, start)
+		return relayStream(ctx, w, response, result, protocol, publicModel, clientChatIncludeUsage(ctx, payload), start)
 	}
 	phase = "read_body"
 	body, err := io.ReadAll(io.LimitReader(response.Body, nonStreamBodyMaxBytes+1))
@@ -492,7 +505,7 @@ func streamErrorEvent(protocol, code, message string) string {
 	return wire
 }
 
-func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Response, result RelayResult, protocol, publicModel string, start time.Time) RelayResult {
+func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Response, result RelayResult, protocol, publicModel string, includeUsage bool, start time.Time) RelayResult {
 	result.Status = "stream_interrupted"
 	result.Code = "upstream_stream_incomplete"
 	result.TTFTMs = nil
@@ -517,6 +530,7 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 	contentBlocked := false
 	frames := 0
 	postTerminal := 0
+	chatRoleSent := false
 	limited := false
 	stage := "read"
 	failure := "missing_terminal"
@@ -703,6 +717,9 @@ func relayStream(ctx context.Context, w http.ResponseWriter, response *http.Resp
 			ms := time.Since(start).Milliseconds()
 			result.TTFTMs = &ms
 			diagnostics.Log(ctx, slog.LevelInfo, "gateway.stream_first_event", "ttft_ms", ms)
+		}
+		if protocol == "chat" && len(dataLines) > 0 {
+			lines = normalizeChatEventLines(lines, &chatRoleSent, includeUsage)
 		}
 		wire := strings.Join(lines, "\n") + "\n\n"
 		_ = controller.SetWriteDeadline(time.Now().Add(30 * time.Second))
@@ -975,4 +992,115 @@ func parseUsageObject(object map[string]json.RawMessage, protocol string, previo
 	}
 	_ = typ
 	return previous
+}
+
+// chatIncludeUsage reports whether the client asked for per-chunk usage.
+func chatIncludeUsage(payload map[string]json.RawMessage) bool {
+	raw, ok := payload["stream_options"]
+	if !ok || len(raw) == 0 {
+		return false
+	}
+	var options struct {
+		IncludeUsage bool `json:"include_usage"`
+	}
+	return json.Unmarshal(raw, &options) == nil && options.IncludeUsage
+}
+
+// normalizeChatEventLines rewrites native Chat Completions chunks into the
+// shape strict OpenAI clients expect. Upstream relays in this deployment can
+// emit a role only on the final chunk, an empty-string finish_reason on
+// intermediate chunks and provider-private delta fields; passing those through
+// makes an SDK stop at the first chunk or reject the event entirely.
+func normalizeChatEventLines(lines []string, roleSent *bool, includeUsage bool) []string {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "data:") {
+			out = append(out, line)
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "" || payload == "[DONE]" {
+			out = append(out, line)
+			continue
+		}
+		var event map[string]any
+		if json.Unmarshal([]byte(payload), &event) != nil {
+			out = append(out, line)
+			continue
+		}
+		choices, _ := event["choices"].([]any)
+		final := false
+		for _, rawChoice := range choices {
+			choice, ok := rawChoice.(map[string]any)
+			if !ok {
+				continue
+			}
+			if finish, ok := choice["finish_reason"].(string); ok {
+				if finish == "" {
+					choice["finish_reason"] = nil
+				} else {
+					final = true
+				}
+			} else if choice["finish_reason"] != nil {
+				final = true
+			}
+			delta, ok := choice["delta"].(map[string]any)
+			if !ok {
+				continue
+			}
+			delete(delta, "extra_fields")
+			if raw, exists := delta["function_call"]; exists {
+				if call, ok := raw.(map[string]any); !ok || (chatString(call["name"]) == "" && chatString(call["arguments"]) == "") {
+					delete(delta, "function_call")
+				}
+			}
+			if calls, ok := delta["tool_calls"].([]any); ok && len(calls) == 0 {
+				delete(delta, "tool_calls")
+			}
+			if !*roleSent {
+				if _, exists := delta["role"]; exists {
+					*roleSent = true
+				} else {
+					delta["role"] = "assistant"
+					*roleSent = true
+				}
+			}
+		}
+		if !includeUsage {
+			// The upstream forces include_usage for billing and leaves the
+			// null-valued field on every chunk. A client that did not ask for it
+			// must not see the field before the terminal chunk.
+			if !final {
+				delete(event, "usage")
+			}
+			if len(choices) == 0 {
+				continue
+			}
+		}
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			out = append(out, line)
+			continue
+		}
+		out = append(out, "data: "+string(encoded))
+	}
+	return out
+}
+
+func chatString(value any) string {
+	s, _ := value.(string)
+	return s
+}
+
+type clientChatIncludeUsageKey struct{}
+
+// clientChatIncludeUsage distinguishes the caller's stream_options from the one
+// this gateway injects for upstream billing. Relay sees the attempted payload,
+// which may already contain include_usage=true; the caller's intent is carried
+// on the context by the handler.
+func clientChatIncludeUsage(ctx context.Context, payload map[string]json.RawMessage) bool {
+	if value, ok := ctx.Value(clientChatIncludeUsageKey{}).(bool); ok {
+		return value
+	}
+	return chatIncludeUsage(payload)
 }

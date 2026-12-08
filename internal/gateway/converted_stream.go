@@ -37,8 +37,7 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	translator := protocolpkg.NewStream(from, to, model)
 	// One extra byte is what makes "budget exhausted" distinguishable from "the
 	// stream ended exactly at the budget": N only reaches 0 when the upstream tried
-	// to send more than allowed. Without it a legal stream of exactly the budget was
-	// reported as truncated.
+	// to send more than allowed.
 	limitedReader := &io.LimitedReader{R: response.Body, N: convertedStreamByteBudget + 1}
 	scanner := newSSEScanner(limitedReader)
 	eventType := ""
@@ -52,7 +51,11 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 		}
 		diagnostics.Log(ctx, level, "gateway.stream_finished", "converted", true, "frames", frames, "received_bytes", received, "terminal", translator.Terminal, "read_error", diagnostics.ErrorClass(scanner.Err()), "stage", stage, "diagnostic_code", result.DiagnosticCode, "response_bytes", result.Bytes)
 	}()
+	sequence := 0
 	write := func(lines []string) error {
+		if to == "responses" {
+			lines = addResponsesSequenceNumbers(lines, &sequence)
+		}
 		for _, line := range lines {
 			if result.TTFTMs == nil {
 				v := time.Since(start).Milliseconds()
@@ -178,4 +181,56 @@ func relayConvertedStream(ctx context.Context, w http.ResponseWriter, response *
 	}
 	_ = write([]string{wire})
 	return result
+}
+
+// addResponsesSequenceNumbers stamps every Responses event with the
+// monotonically increasing sequence_number required by the Responses streaming
+// contract. The conversion layer builds semantic events but does not own the
+// wire framing, so the counter lives at the writer.
+func addResponsesSequenceNumbers(lines []string, seq *int) []string {
+	out := make([]string, 0, len(lines))
+	stamp := func(payload string) (string, bool) {
+		payload = strings.TrimSpace(payload)
+		if payload == "" || payload == "[DONE]" {
+			return payload, false
+		}
+		var event map[string]any
+		if json.Unmarshal([]byte(payload), &event) != nil {
+			return payload, false
+		}
+		if existing, ok := event["sequence_number"]; ok {
+			// A converter that already stamped an event owns its own numbering;
+			// keep the counter ahead of it.
+			if n, ok := existing.(float64); ok && int(n) >= *seq {
+				*seq = int(n) + 1
+			}
+			return payload, false
+		}
+		event["sequence_number"] = *seq
+		*seq++
+		encoded, err := json.Marshal(event)
+		if err != nil {
+			return payload, false
+		}
+		return string(encoded), true
+	}
+	for _, frame := range lines {
+		// The converter emits one string per SSE frame ("event: ...\ndata: ..."),
+		// not one string per physical line; walk its embedded data line.
+		if !strings.Contains(frame, "data:") {
+			out = append(out, frame)
+			continue
+		}
+		parts := strings.Split(frame, "\n")
+		for i, line := range parts {
+			if !strings.HasPrefix(line, "data:") {
+				continue
+			}
+			if stamped, changed := stamp(strings.TrimPrefix(line, "data:")); changed {
+				parts[i] = "data: " + stamped
+			}
+		}
+		out = append(out, strings.Join(parts, "\n"))
+	}
+	return out
 }

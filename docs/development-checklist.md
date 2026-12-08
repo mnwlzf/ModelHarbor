@@ -138,13 +138,13 @@ LOG-01～06是通用采集内核；Sub2API补账已有11条真实精确回填。
 上游账号 Key 与下游分发 Key 是两类实体：前者加密保存供向上游调用，后者签发给项目/客户端并以不可逆摘要验证。
 
 - [x] KEY-01 下游 Key 独立数据表与随机生成/摘要查验；完整密钥只创建时显示一次，启停/撤销立即影响新请求。验收：gateway/httpapi 端到端模拟及 API 测试。
-- [x] KEY-02 模型/路由授权，明确空集合语义；管理认证与代理认证彻底分离，禁止授权外 fallback。验收：显式路由集合、来源限制交集、未授权拒绝测试。
+- [x] KEY-02 来源/路由授权，明确空集合语义；管理认证与代理认证彻底分离，禁止授权外 fallback。模型级授权见 KEY-10。验收：来源限制交集、未授权拒绝测试。
 - [x] KEY-03 单进程请求 RPM/并发限制，错误/取消时释放占用；跨进程分布式部署仍未承诺。验收：并发与 RPM 测试。
 - [ ] KEY-04 管理/复制/到期/吊销提示已实现（KEY-07）；按 Key 的请求/Token/USD 消费汇总已由「金额数据」页与 `GET /api/v1/admin/consumption`（含 `keyId`/`tokenId` 过滤）提供，剩余项仅"列表最近使用"。
 - [ ] KEY-05 到期时间和终身额度/单请求额度已实现（KEY-09）；IP限制与日/月配额尚未定案/开发。
 - [x] PROXY-01 打通鉴权 → 模型授权 → 选具体账号 Key → Chat 非流式转发 → 请求日志闭环（本地模拟上游）。验收：`internal/gateway/gateway_test.go`。
 - [x] PROXY-02 Chat/Messages/Responses 同协议 SSE 透传、usage 与完成事件；客户端断开取消上游并释放资源（不做协议转换）。验收：协议流式与取消测试。
-- [x] PROXY-03 1–10 次有界重试；明确 401/403/429 可重选，5xx/网络结果不明/已开始输出不重放。验收：切换、429 同账号冷却和歧义请求测试。
+- [x] PROXY-03 1–10 次有界重试；明确 401/403/429 可重选，5xx/网络结果不明/已开始输出不重放（明确容量/未执行 5xx 例外见 PROXY-09）。验收：切换、429 同账号冷却和歧义请求测试。
 - [x] PROXY-04 首次提交响应头/内容后禁止隐式换上游。验收：不完整 SSE 与下游取消测试。
 - [x] PROXY-05 全程超时、连接池、请求/响应上限、上游读取空闲超时/下游写超时；长请求不受服务端 WriteTimeout 截断。验收：配置边界与流式测试。
 - [x] PROXY-06 下游 `/v1/models` 按下游 Key 路由/协议/来源权限生成可见集合。验收：路由预览计划与实际请求共享候选资格规则。
@@ -158,6 +158,8 @@ LOG-01～06是通用采集内核；Sub2API补账已有11条真实精确回填。
 - [ ] PROTO-07 固定版本Claude Code/Codex/OpenAI真实客户端矩阵待验收；已完成的是4种HTTP入口+真实ds Chat上游，不能替代客户端全功能。
 - [ ] UP-10 Sub2API余额Key身份/分组倍率真实核验已通过（真实ds倍率0.08）；真实订阅Key拒绝样本仍待验收。订阅执行不开发，New API计费确认移出当前范围。
 - [x] KEY-09 Key到期、终身/单请求额度及并发预占、已知结算/未知保留规则已有管理页和gateway测试；不等同日/月配额或上游真实余额结算。
+- [x] KEY-10 分发 Key 增加模型级授权：`KeyPolicy.models` 为空表示不限，非空按 route name 精确匹配；`/v1/models`、网关请求与 Responses 续接统一执行；`PUT /downstream-keys/{id}` 原地更新策略，保留密钥/前缀/签发时间/启停状态与历史。验收：`domain/keypolicy_test.go`、`httpapi/downstream_key_scope_test.go`、`persistence/downstream_policy_test.go`、`gateway/model_scope_test.go`。
+- [x] PROXY-09 5xx 容量错误安全重试：仅 502/503 中明确 `channel busy`/`queue full`/`overloaded` 等容量文案视为未执行，重试下一候选并记 0 成本；普通 5xx 仍不重放；最终 503 带 `Retry-After`（优先上游值，否则 5s）。验收：`gateway/capacity_test.go`。
 - [x] UI-10 调度页面支持每 Key 的协议能力和价格配置、选路解释及候选预演；前端构建通过，视觉交互验收独立保留 UI-06。
 
 ## G. 三协议与客户端兼容
@@ -425,4 +427,13 @@ LOG-01～06是通用采集内核；Sub2API补账已有11条真实精确回填。
 - [x] ACC-03d 一键验收入口：`scripts/acceptance/run.ps1` 串起 lint → 18082 副本 → 用例 → 报告 → 停实例，退出码即判定；`-Layer api,db -SkipIsolated` 只跑只读层。实测 12 例 59 步、退出码 0。
 - [ ] ACC-04 CI 接入 `da lint` 与无浏览器、无真实上游的 `api`/`db` 子集；`live`/`slow`/`restart` 仅手动触发。
 - 验收矩阵与任务对应关系见[验收规范](acceptance.md)第 5 节；规范与首批用例不改变 POOL-LIVE-01、POOL-UI-01、UI-06、LOG-34、SYNC-05 等待验收状态。
+
+## 2026-12-08 模型级 Key 授权与 5xx 容量重试
+
+- 审计近 1 小时 200 个请求：169 成功 / 28 `upstream_error`（21 个请求遇 429 + 7 个遇 502）/ 2 `outcome_unknown` / 1 `rejected`；199 个请求只有 1 次尝试。根因是唯一活跃的 Key 65 三重 scope 锁定 `site3/account4/token10`；route 3/4 虽有 token 8/14 候选，但被 `accountIds`/`tokenIds` 排除，429/502 没有第二个候选可切，已有 failover 代码无法生效。
+- [x] KEY-10 模型级授权与 `PUT /downstream-keys/{id}` 原地更新；`models` 空数组为不限，非空按 route name 精确匹配；create/update 共用名称、来源、限流、倍率、金额与到期校验；密钥、前缀、签发时间、启停/吊销状态和历史请求不被策略更新改写。
+- [x] PROXY-09 容量 5xx 安全重试；只匹配能证明“未执行”的强容量文案，命中时 `NoCost` 释放预占、切下一候选并按 channel 冷却；普通 502/503 仍保持单次失败；429 与容量 503 的最终响应优先透传上游 `Retry-After`。
+- 验证：`go test -count=1 ./...` 全绿；`go vet ./...` 通过；`web` 的 `tsc --noEmit`、`npm test` 73/73、`npm run build` 通过。
+- 快照 E2E（18083，`MODELHARBOR_DISABLE_WORKERS=1`，只读/副本数据，不触 live）：迁移前 Key 65 对 route 4 只有 token 20 一个 eligible 候选，token 19 报 `upstream_key_not_allowed`、token 38 报 `account_not_allowed`；`PUT /downstream-keys/65` 写入 `models=[deepseek-v4-pro,deepseek-v4.1-flash]` 并清空 account/token scope 后，三个候选 token 19/20/38 全部 eligible，secret 未变；`/v1/models` 只列两个授权模型，收窄到单模型后只列一个。
+- 未做：live Key 65 迁移（需先更新二进制并重启，再用同一条 PUT）；容量 5xx 的有界等待队列；真实 DSH/Codex/Claude Code E2E 与原生 Messages/Responses 上游证据。
 

@@ -24,6 +24,10 @@ type KeyPolicy struct {
 	BudgetMicro     *int64   `json:"budgetMicro"`
 	MaxRequestMicro *int64   `json:"maxRequestMicro"`
 	CreatedAt       string   `json:"createdAt"`
+	// Models is the model-level allow-list of a client key: the route names the
+	// key may reach. An empty list means unrestricted, which is what every key
+	// issued before this scope existed decodes to, so old policies stay valid.
+	Models []string `json:"models"`
 }
 
 type TokenGatewaySettings struct {
@@ -80,14 +84,14 @@ type GatewayCandidate struct {
 	// the same site proved it on another key, 0 means unverified. A fresh failure
 	// is never a rank — the planner already applied it as eligibility — so a rank
 	// can only ever reorder candidates that are otherwise equal.
-	ImageRank     int    `json:"imageRank,omitempty"`
-	ExpectedMicro *int64 `json:"expectedMicro"`
-	ReserveMicro  *int64                 `json:"reserveMicro"`
-	SuccessRate   float64                `json:"successRate"`
-	Samples       int                    `json:"samples"`
-	AverageTTFTMs float64                `json:"averageTtftMs"`
-	Inflight      int                    `json:"inflight"`
-	CooldownUntil string                 `json:"cooldownUntil"`
+	ImageRank     int     `json:"imageRank,omitempty"`
+	ExpectedMicro *int64  `json:"expectedMicro"`
+	ReserveMicro  *int64  `json:"reserveMicro"`
+	SuccessRate   float64 `json:"successRate"`
+	Samples       int     `json:"samples"`
+	AverageTTFTMs float64 `json:"averageTtftMs"`
+	Inflight      int     `json:"inflight"`
+	CooldownUntil string  `json:"cooldownUntil"`
 }
 
 type GatewayCooldown struct {

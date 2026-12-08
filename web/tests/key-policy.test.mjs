@@ -13,14 +13,28 @@ test('limit labels distinguish unrestricted, configured, and absent upstream lim
  assert.equal(limitText(undefined), '未提供');
 });
 
-test('downstream credentials no longer reference route binding or pool authorization', () => {
+test('downstream credentials scope models without re-binding routes or authorizing the model pool', () => {
  const keys = source('pages/DownstreamKeys.tsx');
+ // 旧护栏保留：分发 Key 不能回到「绑定 routeIds」或「授权自动模型池」的老设计。
  for (const text of [keys, source('pages/RouteRuntimePreview.tsx'), source('api.ts')]) {
   assert.doesNotMatch(text, /routeIds|followModelPool/);
  }
- assert.doesNotMatch(keys, /api<Route|queryKey:\['routes'\]/);
+ // 「允许的模型」只把已启用路由的名称当作可选模型（路由名即模型名）；读 /routes 不是路由绑定。
+ assert.match(keys, /api<Route\[\]>\('\/routes'\)/);
+ assert.match(keys, /filter\(r=>r\.enabled\)\.map\(r=>r\.name\)/);
  assert.match(keys, /请求时动态选择上游 Key/);
  assert.match(keys, /所有限制取交集/);
+ assert.match(keys, /模型范围留空表示不限模型/);
+ // 签发抽屉：models 多选，默认空数组（空数组 = 不限制模型）。
+ const control = keys.match(/<Form\.Item[^>]*name="models"[^>]*>.*?<\/Form\.Item>/)?.[0];
+ assert.ok(control, 'models form control exists');
+ assert.match(control, /<Select mode="multiple"/);
+ assert.match(control, /placeholder="留空表示不限制模型"/);
+ assert.match(keys, /models:\[\]/);
+ // 详情抽屉：有值给 Tag 列表，空值明确说「未限制模型」。
+ assert.match(keys, /未限制模型/);
+ // 契约：KeyPolicy 带 models:string[]，创建请求原样透传该字段。
+ assert.match(source('api.ts'), /export type KeyPolicy = \{[^}]*models:string\[\]/);
 });
 
 test('all editable RPM and concurrency controls accept integer zero and explain it', () => {

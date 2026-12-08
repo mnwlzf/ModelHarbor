@@ -141,7 +141,20 @@ type ModelPoolStatus struct {
 	Active bool `json:"active"`
 }
 
-// RouteAllowed no longer binds client credentials to route identities. Routes
-// describe model pools; source, rate and budget restrictions are applied to each
-// candidate at request time. Legacy routeIds/followModelPool fields are ignored.
-func (p KeyPolicy) RouteAllowed(r Route) bool { return true }
+// RouteAllowed reports whether a client key may reach a route. Legacy
+// routeIds/followModelPool bindings are still ignored: a key's scope is model
+// names, not route identities, so an operator can grant deepseek access without
+// pinning the request to one upstream token. An empty Models list is
+// unrestricted, which keeps policies written before model-level authorization
+// working unchanged.
+func (p KeyPolicy) RouteAllowed(r Route) bool {
+	if len(p.Models) == 0 {
+		return true
+	}
+	for _, name := range p.Models {
+		if name == r.Name {
+			return true
+		}
+	}
+	return false
+}

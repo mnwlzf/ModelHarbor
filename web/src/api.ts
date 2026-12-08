@@ -1,6 +1,7 @@
 import {observabilityMock} from './observabilityMock.ts';
 
-export type KeyPolicy = {id:number;name:string;prefix:string;enabled:boolean;revoked:boolean;expiresAt:string;siteIds:number[];accountIds:number[];tokenIds:number[];minRate:number|null;maxRate:number|null;strategy:string;maxRpm:number;maxInflight:number;budgetMicro:number|null;maxRequestMicro:number|null;createdAt:string};
+// models 是授权维度之一：空数组表示不限模型，非空时与 siteIds/accountIds/tokenIds 取交集。
+export type KeyPolicy = {id:number;name:string;prefix:string;enabled:boolean;revoked:boolean;expiresAt:string;siteIds:number[];accountIds:number[];tokenIds:number[];models:string[];minRate:number|null;maxRate:number|null;strategy:string;maxRpm:number;maxInflight:number;budgetMicro:number|null;maxRequestMicro:number|null;createdAt:string};
 // 列表行在策略之外附带：密钥是否还能再次查看、已发起请求数、已占用额度（预占 + 已结算）。
 export type DownstreamKey = KeyPolicy & {hasSecret:boolean;requestCount:number;usedMicro:number};
 export type TokenGatewaySettings = {billingMode:string;billingSource:string;groupId:string;groupRate:number|null;effectiveRate:number|null;validUntil:string;maxAccountInflight:number;maxKeyInflight:number};

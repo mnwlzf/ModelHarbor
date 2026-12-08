@@ -35,6 +35,12 @@ const defaultOutputEstimate = 4096
 // restore the balance at any time.
 const billingCooldown = 15 * time.Minute
 
+// capacityCooldown bounds how long a channel that answered a capacity refusal
+// (502/503 naming a busy queue) is skipped before the next candidate gets the
+// call. It is short because the condition is a queue depth, not a broken
+// channel, and an upstream Retry-After always wins when it sends one.
+const capacityCooldown = 5 * time.Second
+
 // clientFacingError translates an internal attempt/request code into the stable
 // code and readable message the downstream client receives. Internal codes stay
 // unchanged in logs, request records and the admin UI; only the wire contract is
@@ -67,6 +73,10 @@ func clientFacingError(code string) (string, string) {
 	case "media_conversion_unsupported":
 		// 我们转不了，不是模型不支持：必须与能力失败区分开。
 		return "media_conversion_unsupported", "该协议组合暂不支持图片转换"
+	case "upstream_capacity_limited":
+		// 上游渠道自己说"排队已满/暂时不可用"，请求根本没执行。客户端能做
+		// 的只有等一会儿再来，所以给出固定的中文说明和 503 + Retry-After。
+		return "upstream_capacity_limited", "上游渠道繁忙，请稍后重试"
 	}
 	return code, code
 }
@@ -316,6 +326,16 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Local reservation estimate only; the upstream payload stays untouched.
 		output = defaultOutputEstimate
 	}
+	if protocol == "chat" && !stream {
+		if raw := payload["stream_options"]; raw != nil && string(raw) != "null" {
+			reject(400, "invalid_stream_options")
+			return
+		}
+	}
+	if protocol == "chat" && chatRejectsRestrictedToolChoice(payload) {
+		reject(400, "invalid_tool_choice")
+		return
+	}
 	// Inline images are forwarded as a model capability (see
 	// requestFeaturesAllowed), but how much of them one request carries is the
 	// caller's responsibility: a body inside the 32 MiB wire cap can still make an
@@ -499,6 +519,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// capabilityUnsupported 记下"被所有渠道拒绝的不可降级能力"（B 表），循环出口
 	// 用它给出明确的 400。
 	capabilityUnsupported := ""
+	// attemptRetryAfter 保存最后一次尝试里上游给出的 Retry-After，让最终失败时
+	// 告诉客户端的等待窗口与网关自己遵守的一致。
+	attemptRetryAfter := time.Duration(0)
 	for sent < maxAttempts {
 		if localRetries >= maxLocal {
 			request.ErrorCode = "candidate_retry_exhausted"
@@ -901,6 +924,7 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			defer release(v)
 			siteClient := e.SiteClientFor(site)
 			relayCtx := diagnostics.Enrich(ctx, "attempt", seq, "site_id", site.ID, "account_id", account.ID, "token_id", token.ID, "channel_id", v.Channel.ID)
+			relayCtx = context.WithValue(relayCtx, clientChatIncludeUsageKey{}, chatIncludeUsage(payload))
 			if prepared.Continuation {
 				observer, cleanup := e.responseObserver(persistence.ResponseBinding{KeyID: policy.ID, RouteID: route.ID, ChannelID: v.Channel.ID, TokenID: token.ID, Model: v.Channel.UpstreamModel, Snapshot: responseSnapshot, BaseURL: base, InputBound: input + output}, relayCtx)
 				defer cleanup()
@@ -1002,6 +1026,17 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				if result.RetryAfter > 0 {
 					until = time.Now().Add(result.RetryAfter)
 				}
+			case result.Code == "upstream_capacity_limited":
+				// The queue that is full belongs to one channel, not to the
+				// account or the key: cooling the channel keeps the retry from
+				// walking straight back into the same busy queue while sibling
+				// accounts stay available. Retry-After wins when it was sent.
+				scope = fmt.Sprintf("channel:%d", v.Channel.ID)
+				delay := result.RetryAfter
+				if delay <= 0 {
+					delay = capacityCooldown
+				}
+				until = time.Now().Add(delay)
 			}
 			if err := e.Store.SetCooldown(logctx, scope, result.Code, until); err != nil {
 				saveErr = err
@@ -1035,6 +1070,9 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		request.HTTPStatus = result.HTTPStatus
 		request.ErrorCode = result.Code
 		request.Usage = result.Usage
+		// The last attempt owns the final error code, so it also owns the wait
+		// the client is told about. Earlier attempts must not leak theirs.
+		attemptRetryAfter = result.RetryAfter
 		if result.Status != "succeeded" {
 			// Persist the same status the client receives, so logs, request
 			// records and responses cannot disagree.
@@ -1126,8 +1164,12 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// gating it on an out-of-range status left budget and continuation codes
 		// with a 503 even though downstreamStatus knows their real status.
 		request.HTTPStatus = downstreamStatus(request.ErrorCode, request.HTTPStatus)
-		if request.HTTPStatus == 429 {
-			w.Header().Set("Retry-After", "30")
+		// The header must be set before reject/proxyError writes the status line:
+		// after that the client can no longer be told when to come back. A
+		// throttled or capacity-blocked client gets the upstream's own window
+		// when it named one, otherwise the same defaults the gateway just used.
+		if delay, ok := downstreamRetryAfter(request.ErrorCode, request.HTTPStatus, attemptRetryAfter); ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(delay.Seconds()))))
 		}
 		reject(request.HTTPStatus, request.ErrorCode)
 		committed = true
@@ -1204,7 +1246,10 @@ func downstreamStatus(code string, upstream int) int {
 		"billing_required":
 		return http.StatusBadGateway
 	case "no_eligible_upstream", "routing_unavailable", "storage_unavailable",
-		"invalid_route_configuration", "attempt_log_unavailable", "request_log_finalize_failed":
+		"invalid_route_configuration", "attempt_log_unavailable", "request_log_finalize_failed",
+		// A capacity refusal is an outage of the channel's queue, not a bad
+		// gateway answer: 503 (with Retry-After) tells the client to come back.
+		"upstream_capacity_limited":
 		return http.StatusServiceUnavailable
 	case "request_deadline_exceeded":
 		// The route's own deadline expired. That is a gateway timeout, not a bad
@@ -1215,6 +1260,27 @@ func downstreamStatus(code string, upstream int) int {
 		return upstream
 	}
 	return http.StatusBadGateway
+}
+
+// downstreamRetryAfter names the wait a failed request advertises through
+// Retry-After. Only answers that ask the client to come back carry it: a 429
+// keeps its 30s default (the upstream's own Retry-After wins when it sent one,
+// because the gateway itself cooled the account for that long), and a capacity
+// refusal advertises the window the busy channel was cooled for.
+func downstreamRetryAfter(code string, status int, upstream time.Duration) (time.Duration, bool) {
+	switch {
+	case status == http.StatusTooManyRequests:
+		if upstream > 0 {
+			return upstream, true
+		}
+		return 30 * time.Second, true
+	case code == "upstream_capacity_limited" && status == http.StatusServiceUnavailable:
+		if upstream > 0 {
+			return upstream, true
+		}
+		return capacityCooldown, true
+	}
+	return 0, false
 }
 
 func candidateDiagnostics(candidates []domain.GatewayCandidate) []map[string]any {
@@ -1632,6 +1698,38 @@ func hasStateReference(raw []byte) bool {
 		if walkContent(item, 0, statePart) {
 			return true
 		}
+	}
+	return false
+}
+
+// chatRejectsRestrictedToolChoice reports the documented thinking-mode limit:
+// required/named tool_choice is not supported while thinking is explicitly
+// enabled. Only explicit thinking is checked, so clients that rely on the
+// provider default are not silently rejected.
+func chatRejectsRestrictedToolChoice(payload map[string]json.RawMessage) bool {
+	var thinking struct {
+		Type string `json:"type"`
+	}
+	if raw := payload["thinking"]; raw != nil {
+		if json.Unmarshal(raw, &thinking) != nil || thinking.Type != "enabled" {
+			return false
+		}
+	} else {
+		return false
+	}
+	raw := payload["tool_choice"]
+	if raw == nil || string(raw) == "null" {
+		return false
+	}
+	var choice any
+	if json.Unmarshal(raw, &choice) != nil {
+		return false
+	}
+	switch value := choice.(type) {
+	case string:
+		return value == "required"
+	case map[string]any:
+		return value["type"] == "function" && value["function"] != nil
 	}
 	return false
 }

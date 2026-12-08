@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"modelharbor/internal/jsonsafe"
 	"strings"
+	"time"
 )
 
 type Stream struct {
 	From, To, Model   string
 	Response          Response
+	CreatedAt         int64
 	started, textOpen bool
 	callIndex         map[string]int
 	outIndex          map[string]int
@@ -26,7 +28,7 @@ type Stream struct {
 }
 
 func NewStream(from, to, model string) *Stream {
-	return &Stream{From: from, To: to, Model: model, Response: Response{ID: "converted", Model: model, Finish: "stop"}, callIndex: map[string]int{}, outIndex: map[string]int{}, stopped: map[int]bool{}}
+	return &Stream{From: from, To: to, Model: model, CreatedAt: time.Now().Unix(), Response: Response{ID: "converted", Model: model, Finish: "stop"}, callIndex: map[string]int{}, outIndex: map[string]int{}, stopped: map[int]bool{}}
 }
 func wire(event string, o any) string {
 	b, _ := json.Marshal(o)
@@ -46,15 +48,21 @@ func (s *Stream) start() []string {
 		return []string{wire("", Obj{"id": r.ID, "object": "chat.completion.chunk", "model": s.Model, "choices": []any{Obj{"index": 0, "delta": Obj{"role": "assistant"}, "finish_reason": nil}}})}
 	case "messages":
 		message := Obj{"id": r.ID, "type": "message", "role": "assistant", "model": s.Model, "content": []any{}, "stop_reason": nil}
-		// Only emit usage once the upstream has reported it. A literal
-		// `"usage": {}` makes strict Anthropic clients reject an otherwise valid
-		// stream; the terminal message_delta carries the counts when they arrive.
-		if u := usage("messages", r); len(u) > 0 {
-			message["usage"] = u
+		// Anthropic clients read usage from message_start; a missing object is a
+		// schema violation even though the terminal message_delta has the real
+		// counts. Start with zero counters and let message_delta replace them.
+		u := usage("messages", r)
+		if len(u) == 0 {
+			u = Obj{"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
 		}
+		message["usage"] = u
 		return []string{wire("message_start", Obj{"type": "message_start", "message": message})}
 	case "responses":
-		return []string{wire("response.created", Obj{"type": "response.created", "response": Obj{"id": r.ID, "object": "response", "model": s.Model, "status": "in_progress", "output": []any{}}})}
+		created := Obj{"id": r.ID, "object": "response", "model": s.Model, "created_at": s.CreatedAt, "status": "in_progress", "output": []any{}}
+		return []string{
+			wire("response.created", Obj{"type": "response.created", "response": created}),
+			wire("response.in_progress", Obj{"type": "response.in_progress", "response": Obj{"id": r.ID, "object": "response", "model": s.Model, "created_at": s.CreatedAt, "status": "in_progress", "output": []any{}}}),
+		}
 	}
 	return nil
 }
@@ -582,6 +590,7 @@ func (s *Stream) End() ([]string, error) {
 			out = append(out, wire("response.function_call_arguments.done", Obj{"type": "response.function_call_arguments.done", "item_id": "fc_" + c.ID, "output_index": idx, "arguments": c.Arguments}), wire("response.output_item.done", Obj{"type": "response.output_item.done", "output_index": idx, "item": item}))
 		}
 		final["output"] = ordered
+		final["created_at"] = s.CreatedAt
 		typ := "response.completed"
 		if r.Finish == "length" || r.Finish == "content_filter" {
 			// Responses has no content_filter status; "completed" would hide a

@@ -71,7 +71,7 @@
 - `GET /api/v1/admin/model-pools?page=1&pageSize=20&search=...`：管理鉴权后的本地聚合视图，含来源摘要、模型总数与选中页的逐来源/协议状态；不返回调用密钥、管理凭证或凭证版本。
 - `GET /api/v1/admin/tokens/{id}/model-pool`：本地配置和最新逐协议证据。
 - `PUT /api/v1/admin/tokens/{id}/model-pool`：带 `version` 保存配置，冲突返回 409。接口本身不联网，由后台遵守预算执行。
-- 下游 Key 不绑定路由；旧 `routeIds` 与 `followModelPool` 字段仅为兼容历史数据保留，不再参与模型授权。
+- 下游 Key 不绑定路由；旧 `routeIds` 与 `followModelPool` 字段仅为兼容历史数据保留，不再参与模型授权。需要限制模型时设置 `models`（route name 列表，空数组表示不限）；它与 siteIds/accountIds/tokenIds、倍率、预算取交集。
 - 路由返回 `managed`，候选返回 `autoManaged` 与 `verifiedProtocols`；协议由成功证据维护，不能用手工调度配置伪造。
 
 自动回归覆盖多 Key/协议隔离、同名冲突、人工排除、下架重现、空目录、错误目录回滚、探测过期、凭证更换、并发同源预占、订阅拒绝、每日限额、配置冲突，以及四协议模拟探测 → 自动建池 → 下游列表 → 请求转发 → 新模型动态授权。真实上游/浏览器点击验收另列清单，不把模拟成功算成线上成功。

@@ -113,6 +113,7 @@ Windows直接运行时可先设置`$env:MODELHARBOR_LOG_LEVEL='DEBUG'`，再将�
 | 方法 | 路径 | 用途 |
 |---|---|---|
 | GET / POST | /downstream-keys | 列表 / 签发（完整密钥仅 POST 返回） |
+| PUT | /downstream-keys/{id} | 更新策略（模型授权 models、来源、倍率、限流、额度、到期） |
 | PATCH | /downstream-keys/{id} | enabled 或 revoke=true |
 | GET / PUT | /tokens/{id}/gateway | 上游 Key 计费类型、倍率、有效期、并发 |
 | POST | /tokens/{id}/inspect-billing | Sub2API 元数据核验，请求 upstreamId |
@@ -121,7 +122,7 @@ Windows直接运行时可先设置`$env:MODELHARBOR_LOG_LEVEL='DEBUG'`，再将�
 | GET | /requests | page、pageSize（最多 100）、keyId、status、model、switched、from、to |
 | GET | /requests/{id} | 请求及全部尝试 |
 
-下游策略修改暂采用签发新 Key 后吊销旧 Key 的流程；现有接口只允许启停/吊销，尚未实现保留同 Key 的政策编辑。
+下游策略可用 PUT /downstream-keys/{id} 原地修改：密钥、前缀、签发时间、启停/吊销状态与历史请求都保留，无需重新分发。`models` 是模型级授权维度，空数组表示不限模型；非空时只允许名单内的路由名，且与 siteIds/accountIds/tokenIds 取交集。
 
 ## 部署与未完成验收
 

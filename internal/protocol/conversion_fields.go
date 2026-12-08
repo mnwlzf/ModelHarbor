@@ -134,9 +134,11 @@ func conversionMessageFields(p string, o Obj) error {
 			case "input_image":
 				err = conversionFields(m, "type", "image_url")
 			case "function_call":
-				err = conversionFields(m, "type", "call_id", "name", "arguments")
+				// Responses clients echo the item id and status back; they are
+				// correlation metadata, not part of the call identity (call_id is).
+				err = conversionFields(m, "type", "id", "status", "call_id", "name", "arguments")
 			case "function_call_output":
-				err = conversionFields(m, "type", "call_id", "output")
+				err = conversionFields(m, "type", "id", "status", "call_id", "output")
 			}
 			if err != nil {
 				return err

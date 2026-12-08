@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type Obj = map[string]any
@@ -1583,7 +1584,7 @@ func EncodeResponse(p string, r Response) (Obj, error) {
 			output = append(output, Obj{"id": fmt.Sprintf("fc_%s_%d", r.ID, i), "type": "function_call", "status": "completed", "call_id": c.ID, "name": c.Name, "arguments": c.Arguments})
 		}
 		status := "completed"
-		o := withUsage(Obj{"id": r.ID, "object": "response", "model": r.Model, "status": status, "output": output}, p, r)
+		o := withUsage(Obj{"id": r.ID, "object": "response", "model": r.Model, "created_at": time.Now().Unix(), "status": status, "output": output}, p, r)
 		if r.Finish == "length" {
 			o["status"] = "incomplete"
 			o["incomplete_details"] = Obj{"reason": "max_output_tokens"}

@@ -108,6 +108,7 @@ func (s *Store) CreateDownstreamKey(ctx context.Context, p domain.KeyPolicy) (do
 	// Client keys select candidates dynamically, never pin route identities.
 	p.RouteIDs = []int64{}
 	p.FollowModelPool = false
+	p.Models = keyPolicyModels(p.Models)
 	p.Prefix = plain[:14]
 	p.Enabled = true
 	p.Revoked = false
@@ -135,6 +136,15 @@ func (s *Store) CreateDownstreamKey(ctx context.Context, p domain.KeyPolicy) (do
 		return p, "", err
 	}
 	return p, plain, tx.Commit()
+}
+
+// keyPolicyModels keeps the stored policy JSON on the string[] contract: a nil
+// slice would marshal as null, and clients read models as a plain array.
+func keyPolicyModels(models []string) []string {
+	if models == nil {
+		return []string{}
+	}
+	return models
 }
 
 // sealDownstreamSecret stores the key so it can be shown again. A store opened
@@ -184,6 +194,7 @@ func (s *Store) RotateDownstreamKey(ctx context.Context, id int64) (domain.KeyPo
 		return p, "", err
 	}
 	p.Prefix = plain[:14]
+	p.Models = keyPolicyModels(p.Models)
 	updated, err := json.Marshal(p)
 	if err != nil {
 		return p, "", err
@@ -196,6 +207,56 @@ func (s *Store) RotateDownstreamKey(ctx context.Context, id int64) (domain.KeyPo
 		return p, "", sql.ErrNoRows
 	}
 	return p, plain, tx.Commit()
+}
+
+// UpdateDownstreamKeyPolicy rewrites only the mutable scope and limit fields of
+// an existing key. The credential, its hash, the created time, the enabled/
+// revoked state and the request history are owned by other operations: an
+// operator narrowing a model scope must not be able to re-enable a key, revive
+// a revoked one, or silently rotate the secret its tools are using.
+func (s *Store) UpdateDownstreamKeyPolicy(ctx context.Context, p domain.KeyPolicy) (domain.KeyPolicy, error) {
+	var stored domain.KeyPolicy
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return stored, err
+	}
+	defer tx.Rollback()
+	var raw string
+	if err = tx.QueryRowContext(ctx, "SELECT policy FROM downstream_keys WHERE id=? AND deleted_at=''", p.ID).Scan(&raw); err != nil {
+		return stored, err
+	}
+	if err = json.Unmarshal([]byte(raw), &stored); err != nil {
+		return stored, err
+	}
+	stored.Name = p.Name
+	stored.Models = keyPolicyModels(p.Models)
+	stored.SiteIDs = p.SiteIDs
+	stored.AccountIDs = p.AccountIDs
+	stored.TokenIDs = p.TokenIDs
+	stored.MinRate = p.MinRate
+	stored.MaxRate = p.MaxRate
+	stored.Strategy = p.Strategy
+	stored.MaxRpm = p.MaxRpm
+	stored.MaxInflight = p.MaxInflight
+	stored.BudgetMicro = p.BudgetMicro
+	stored.MaxRequestMicro = p.MaxRequestMicro
+	stored.ExpiresAt = p.ExpiresAt
+	// Route identities remain decoded for old clients only; they never grant
+	// access, so an update clears them like creation does.
+	stored.RouteIDs = []int64{}
+	stored.FollowModelPool = false
+	updated, err := json.Marshal(stored)
+	if err != nil {
+		return stored, err
+	}
+	res, err := tx.ExecContext(ctx, "UPDATE downstream_keys SET policy=? WHERE id=? AND deleted_at=''", string(updated), p.ID)
+	if err != nil {
+		return stored, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return stored, sql.ErrNoRows
+	}
+	return stored, tx.Commit()
 }
 
 // DownstreamKeyRow is a listed key plus whether its secret can still be shown.
@@ -221,6 +282,7 @@ func (s *Store) DownstreamKeys(ctx context.Context) ([]DownstreamKeyRow, error) 
 		if err = json.Unmarshal([]byte(raw), &p); err != nil {
 			return nil, err
 		}
+		p.Models = keyPolicyModels(p.Models)
 		items = append(items, DownstreamKeyRow{Policy: p, HasSecret: hasSecret})
 	}
 	return items, rows.Err()
@@ -267,6 +329,7 @@ func (s *Store) AuthenticateDownstream(ctx context.Context, key string) (domain.
 		err = json.Unmarshal([]byte(raw), &p)
 	}
 	if err == nil {
+		p.Models = keyPolicyModels(p.Models)
 		err = checkPolicy(p)
 	}
 	return p, err
@@ -297,6 +360,7 @@ func (s *Store) SetDownstreamState(ctx context.Context, id int64, enabled *bool,
 	if err = json.Unmarshal([]byte(raw), &p); err != nil {
 		return err
 	}
+	p.Models = keyPolicyModels(p.Models)
 	if revoke {
 		p.Revoked = true
 		p.Enabled = false

@@ -126,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("PUT /accounts/{id}/credential", s.managementCredential)
 	admin.HandleFunc("GET /downstream-keys", s.downstreamKeys)
 	admin.HandleFunc("POST /downstream-keys", s.createDownstreamKey)
+	admin.HandleFunc("PUT /downstream-keys/{id}", s.updateDownstreamKey)
 	admin.HandleFunc("GET /downstream-keys/{id}/secret", s.downstreamKeySecret)
 	admin.HandleFunc("POST /downstream-keys/{id}/rotate", s.rotateDownstreamKey)
 	admin.HandleFunc("PATCH /downstream-keys/{id}", s.downstreamState)

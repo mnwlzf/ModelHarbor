@@ -27,6 +27,7 @@ func nonnegative(v *int64) bool { return v == nil || *v >= 0 && *v <= 1000000000
 func validRate(v *float64) bool {
 	return v == nil || !math.IsNaN(*v) && !math.IsInf(*v, 0) && *v >= 0 && *v <= 100000
 }
+
 // downstreamKeyView is the list row: the policy plus what the operator needs to
 // hand the key out again and to see how much of the budget is taken.
 type downstreamKeyView struct {
@@ -99,46 +100,99 @@ func (s *Server) rotateDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	write(w, 200, map[string]any{"key": updated, "secret": plain})
 }
-func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
-	var v domain.KeyPolicy
-	if !decode(w, r, &v) {
-		return
-	}
-	v.Name = strings.TrimSpace(v.Name)
-	if v.ID != 0 || v.Prefix != "" || v.Revoked || v.CreatedAt != "" || v.Name == "" || len(v.Name) > 200 || len(v.RouteIDs) > 1000 || v.MaxRpm < 0 || v.MaxRpm > 100000 || v.MaxInflight < 0 || v.MaxInflight > 1000 || !validRate(v.MinRate) || !validRate(v.MaxRate) || v.MinRate != nil && v.MaxRate != nil && *v.MinRate > *v.MaxRate || !nonnegative(v.BudgetMicro) || !nonnegative(v.MaxRequestMicro) || v.Strategy != "" && !gateway.StrategyValid(v.Strategy) {
-		problem(w, 400, "invalid_key_policy", "请配置名称、非负限流（0 表示无限制）和有效的来源/倍率/金额范围")
-		return
+
+const keyPolicyMessage = "请配置名称、非负限流（0 表示无限制）和有效的来源/倍率/金额范围"
+
+// keyPolicyLimitProblem validates the mutable part of a client-key policy:
+// name, limits, rates, amounts and expiry. Create and update share it so the two
+// entry points cannot drift apart.
+func keyPolicyLimitProblem(v domain.KeyPolicy) (string, string) {
+	if v.Name == "" || len(v.Name) > 200 || len(v.RouteIDs) > 1000 || v.MaxRpm < 0 || v.MaxRpm > 100000 || v.MaxInflight < 0 || v.MaxInflight > 1000 || !validRate(v.MinRate) || !validRate(v.MaxRate) || v.MinRate != nil && v.MaxRate != nil && *v.MinRate > *v.MaxRate || !nonnegative(v.BudgetMicro) || !nonnegative(v.MaxRequestMicro) || v.Strategy != "" && !gateway.StrategyValid(v.Strategy) {
+		return "invalid_key_policy", keyPolicyMessage
 	}
 	if v.ExpiresAt != "" {
 		until, e := time.Parse(time.RFC3339, v.ExpiresAt)
 		if e != nil || !until.After(time.Now()) {
-			problem(w, 400, "invalid_expiry", "到期时间无效")
-			return
+			return "invalid_expiry", "到期时间无效"
 		}
 	}
-	// Retain decoding compatibility for older clients, but route bindings no
-	// longer participate in authorization or require existing route records.
-	v.RouteIDs = []int64{}
-	v.FollowModelPool = false
+	return "", ""
+}
+
+// normalizeKeyModels trims and deduplicates an allow-list of model names and
+// bounds it like a token's model list. An empty result means unrestricted.
+func normalizeKeyModels(models []string) ([]string, string, string) {
+	clean := make([]string, 0, len(models))
+	seen := make(map[string]bool, len(models))
+	for _, raw := range models {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return nil, "invalid_models", "模型名称不能为空"
+		}
+		if !domain.ValidModelName(name) {
+			// Echo the rejected value, but never an unbounded one: the body limit
+			// allows far more than a model name.
+			if runes := []rune(name); len(runes) > 64 {
+				name = string(runes[:64]) + "…"
+			}
+			return nil, "invalid_models", "模型名称无效：" + name
+		}
+		if seen[name] {
+			continue
+		}
+		seen[name] = true
+		clean = append(clean, name)
+	}
+	if len(clean) > domain.MaxTokenModels {
+		return nil, "invalid_models", "授权模型过多，一个 Key 最多 1000 个"
+	}
+	return clean, "", ""
+}
+
+// keyModels authorizes the model allow-list of a policy. Every name must belong
+// to an existing route; a route that is currently disabled is accepted so an
+// operator can scope a key before the model it grants goes live.
+func (s *Server) keyModels(r *http.Request, models []string) ([]string, string, string, error) {
+	clean, code, message := normalizeKeyModels(models)
+	if code != "" || len(clean) == 0 {
+		return clean, code, message, nil
+	}
+	routes, err := s.Store.Routes(r.Context())
+	if err != nil {
+		return nil, "", "", err
+	}
+	known := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		known[route.Name] = true
+	}
+	for _, name := range clean {
+		if !known[name] {
+			return nil, "invalid_models", "模型「" + name + "」不存在于任何路由，请先在路由中配置该模型", nil
+		}
+	}
+	return clean, "", "", nil
+}
+
+// keyScopeProblem checks that every site/account/token a policy restricts to
+// exists and appears once. Both entry points use it, so a scope cannot be
+// smuggled in through the one that forgot a rule.
+func (s *Server) keyScopeProblem(r *http.Request, v domain.KeyPolicy) (string, string, error) {
 	sites, err := s.Store.Sites(r.Context())
 	if err != nil {
-		s.internal(w, err)
-		return
+		return "", "", err
 	}
 	siteIDs, accountIDs, tokenIDs := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
 	for _, site := range sites {
 		siteIDs[site.ID] = true
 		accounts, err := s.Store.Accounts(r.Context(), site.ID)
 		if err != nil {
-			s.internal(w, err)
-			return
+			return "", "", err
 		}
 		for _, account := range accounts {
 			accountIDs[account.ID] = true
 			tokens, err := s.Store.AccountTokens(r.Context(), account.ID)
 			if err != nil {
-				s.internal(w, err)
-				return
+				return "", "", err
 			}
 			for _, token := range tokens {
 				tokenIDs[token.ID] = true
@@ -151,17 +205,53 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	}{{v.SiteIDs, siteIDs}, {v.AccountIDs, accountIDs}, {v.TokenIDs, tokenIDs}} {
 		seen := map[int64]bool{}
 		if len(check.ids) > 1000 {
-			problem(w, 400, "invalid_scope", "权限范围过大")
-			return
+			return "invalid_scope", "权限范围过大", nil
 		}
 		for _, id := range check.ids {
 			if !check.valid[id] || seen[id] {
-				problem(w, 400, "invalid_scope", "权限范围包含不存在或重复的记录")
-				return
+				return "invalid_scope", "权限范围包含不存在或重复的记录", nil
 			}
 			seen[id] = true
 		}
 	}
+	return "", "", nil
+}
+
+func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
+	var v domain.KeyPolicy
+	if !decode(w, r, &v) {
+		return
+	}
+	v.Name = strings.TrimSpace(v.Name)
+	if v.ID != 0 || v.Prefix != "" || v.Revoked || v.CreatedAt != "" {
+		problem(w, 400, "invalid_key_policy", keyPolicyMessage)
+		return
+	}
+	if code, message := keyPolicyLimitProblem(v); code != "" {
+		problem(w, 400, code, message)
+		return
+	}
+	// Retain decoding compatibility for older clients, but route bindings no
+	// longer participate in authorization or require existing route records.
+	v.RouteIDs = []int64{}
+	v.FollowModelPool = false
+	if code, message, err := s.keyScopeProblem(r, v); err != nil {
+		s.internal(w, err)
+		return
+	} else if code != "" {
+		problem(w, 400, code, message)
+		return
+	}
+	models, code, message, err := s.keyModels(r, v.Models)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if code != "" {
+		problem(w, 400, code, message)
+		return
+	}
+	v.Models = models
 	created, plain, err := s.Store.CreateDownstreamKey(r.Context(), v)
 	if err != nil {
 		s.internal(w, err)
@@ -169,6 +259,60 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	write(w, 201, map[string]any{"key": created, "secret": plain})
+}
+
+// updateDownstreamKey replaces the policy of an existing key. The credential,
+// lifecycle state and request history are untouched, so narrowing a key to a
+// set of models neither forces the downstream tool to be reconfigured nor
+// revives a key the operator disabled.
+func (s *Server) updateDownstreamKey(w http.ResponseWriter, r *http.Request) {
+	id, ok := parseID(w, r)
+	if !ok {
+		return
+	}
+	var v domain.KeyPolicy
+	if !decode(w, r, &v) {
+		return
+	}
+	v.Name = strings.TrimSpace(v.Name)
+	// Identity and lifecycle belong to the stored row: ignore whatever an echoed
+	// form posted back so a stale payload cannot rewrite them.
+	v.ID, v.Prefix, v.Revoked, v.CreatedAt = 0, "", false, ""
+	if code, message := keyPolicyLimitProblem(v); code != "" {
+		problem(w, 400, code, message)
+		return
+	}
+	v.RouteIDs = []int64{}
+	v.FollowModelPool = false
+	if code, message, err := s.keyScopeProblem(r, v); err != nil {
+		s.internal(w, err)
+		return
+	} else if code != "" {
+		problem(w, 400, code, message)
+		return
+	}
+	models, code, message, err := s.keyModels(r, v.Models)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	if code != "" {
+		problem(w, 400, code, message)
+		return
+	}
+	v.Models = models
+	v.ID = id
+	updated, err := s.Store.UpdateDownstreamKeyPolicy(r.Context(), v)
+	if errors.Is(err, sql.ErrNoRows) {
+		problem(w, 404, "key_not_found", "分发 Key 不存在或已删除")
+		return
+	}
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	diagnostics.Log(r.Context(), slog.LevelInfo, "admin.downstream_key_updated", "key_id", id, "models", len(updated.Models))
+	write(w, 200, map[string]any{"key": updated})
 }
 func (s *Server) downstreamState(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)
@@ -211,6 +355,7 @@ func (s *Server) deleteDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, 200, map[string]bool{"ok": true})
 }
+
 // tokenSecret returns one upstream key for an explicit reveal request. It is
 // never part of a list response, and the response must not be cached: it is the
 // credential itself.

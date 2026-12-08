@@ -240,9 +240,9 @@ func (s *Store) CompleteResponseBinding(ctx context.Context, id string, v Respon
 
 func responseBindingActive(ctx context.Context, db queryRower, v ResponseBinding, now time.Time) error {
 	var active, managed bool
-	var policyRaw string
+	var policyRaw, routeName string
 	var site, account int64
-	err := db.QueryRowContext(ctx, `SELECT r.enabled AND r.deleted_at='' AND c.disabled=0 AND c.retired=0 AND t.enabled AND a.enabled AND s.enabled AND m.enabled AND m.available AND m.manual_disabled=0 AND COALESCE(json_extract(g.settings,'$.allowContinuation'),0)=1,r.managed,k.policy,s.id,a.id FROM route_channels c JOIN routes r ON r.id=c.route_id JOIN account_tokens t ON t.id=c.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id JOIN token_models m ON m.token_id=t.id AND m.name=c.upstream_model JOIN route_gateway_settings g ON g.route_id=r.id JOIN downstream_keys k ON k.id=? AND k.deleted_at='' WHERE c.id=? AND c.route_id=? AND c.token_id=? AND c.upstream_model=?`, v.KeyID, v.ChannelID, v.RouteID, v.TokenID, v.Model).Scan(&active, &managed, &policyRaw, &site, &account)
+	err := db.QueryRowContext(ctx, `SELECT r.enabled AND r.deleted_at='' AND c.disabled=0 AND c.retired=0 AND t.enabled AND a.enabled AND s.enabled AND m.enabled AND m.available AND m.manual_disabled=0 AND COALESCE(json_extract(g.settings,'$.allowContinuation'),0)=1,r.managed,k.policy,s.id,a.id,r.name FROM route_channels c JOIN routes r ON r.id=c.route_id JOIN account_tokens t ON t.id=c.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id JOIN token_models m ON m.token_id=t.id AND m.name=c.upstream_model JOIN route_gateway_settings g ON g.route_id=r.id JOIN downstream_keys k ON k.id=? AND k.deleted_at='' WHERE c.id=? AND c.route_id=? AND c.token_id=? AND c.upstream_model=?`, v.KeyID, v.ChannelID, v.RouteID, v.TokenID, v.Model).Scan(&active, &managed, &policyRaw, &site, &account, &routeName)
 	if err != nil || !active {
 		return ErrContinuation
 	}
@@ -250,7 +250,9 @@ func responseBindingActive(ctx context.Context, db queryRower, v ResponseBinding
 	if json.Unmarshal([]byte(policyRaw), &p) != nil {
 		return ErrContinuation
 	}
-	if !p.Enabled || p.Revoked || !p.RouteAllowed(domain.Route{ID: v.RouteID, Managed: managed}) {
+	// The route name is read here so a model-scoped key is judged against the
+	// model it is resuming, not against an empty identity.
+	if !p.Enabled || p.Revoked || !p.RouteAllowed(domain.Route{ID: v.RouteID, Name: routeName, Managed: managed}) {
 		return ErrContinuation
 	}
 	if p.ExpiresAt != "" {

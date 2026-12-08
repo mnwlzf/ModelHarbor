@@ -2,7 +2,7 @@ import {useState} from 'react';
 import {Alert,App,Button,Descriptions,Drawer,Form,Input,InputNumber,Modal,Popconfirm,Select,Skeleton,Space,Switch,Table,Tag,Tooltip,Typography} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {limitText} from '../limits';
-import {api,strategies,money,type Site,type Account,type AccountToken,type DownstreamKey,type KeyPolicy} from '../api';
+import {api,strategies,money,type Site,type Account,type AccountToken,type DownstreamKey,type KeyPolicy,type Route} from '../api';
 type Source={site:Site;account:Account;token:AccountToken};
 
 // 额度占用：预算为空表示不限；预算 0 表示拒绝任何消费，两者不能混为一谈。
@@ -32,6 +32,8 @@ export default function DownstreamKeys(){
   const[form]=Form.useForm();const{message}=App.useApp();const client=useQueryClient();
   const keys=useQuery({queryKey:['downstream-keys'],queryFn:()=>api<DownstreamKey[]>('/downstream-keys')});
   const sources=useQuery({queryKey:['key-options'],queryFn:async()=>{const result:Source[]=[];for(const site of await api<Site[]>('/sites'))for(const account of await api<Account[]>('/sites/'+site.id+'/accounts'))for(const token of await api<AccountToken[]>('/accounts/'+account.id+'/tokens'))result.push({site,account,token});return result;}});
+  // 可选模型来自已启用的路由：路由名即模型名，停用路由不可授权。这里只读既有 /routes，不新增后端接口。
+  const routes=useQuery({queryKey:['routes'],queryFn:()=>api<Route[]>('/routes')});
   const create=useMutation({mutationFn:(v:Record<string,unknown>)=>api<{key:KeyPolicy;secret:string}>('/downstream-keys',{method:'POST',body:JSON.stringify({...v,budgetMicro:v.budget==null?null:Math.round(Number(v.budget)*1e6),maxRequestMicro:v.requestBudget==null?null:Math.round(Number(v.requestBudget)*1e6),budget:undefined,requestBudget:undefined})}),onSuccess:r=>{setOpen(false);form.resetFields();client.invalidateQueries({queryKey:['downstream-keys']});openSecret({...r.key,hasSecret:true,requestCount:0,usedMicro:0},r.secret);},onError:e=>message.error(e.message)});
   const state=useMutation({mutationFn:({id,...v}:{id:number;enabled?:boolean;revoke?:boolean})=>api('/downstream-keys/'+id,{method:'PATCH',body:JSON.stringify(v)}),onSuccess:()=>client.invalidateQueries({queryKey:['downstream-keys']}),onError:e=>message.error(e.message)});
   const remove=useMutation({mutationFn:(id:number)=>api('/downstream-keys/'+id,{method:'DELETE'}),onSuccess:()=>{client.invalidateQueries({queryKey:['downstream-keys']});setDetail(null);message.success('分发 Key 已删除，历史请求记录保留');},onError:e=>message.error(e.message)});
@@ -48,8 +50,11 @@ export default function DownstreamKeys(){
    return kind==='site'?found.site.name:kind==='account'?found.site.name+' / '+found.account.name:found.site.name+' / '+found.account.name+' / '+found.token.name;
   };
   const scopeCount=(p:KeyPolicy)=>p.siteIds.length+p.accountIds.length+p.tokenIds.length;
+  // 后端尚未返回 models 时按「不限模型」处理，避免详情抽屉整块崩掉。
+  const models=(p:KeyPolicy)=>p.models??[];
+  const modelOptions=[...new Set((routes.data??[]).filter(r=>r.enabled).map(r=>r.name))].sort((a,b)=>a.localeCompare(b)).map(name=>({value:name,label:name}));
   return <><div className="page-heading"><div><div className="eyebrow">CLIENT ACCESS</div><h1>分发 Key</h1><p>为工具或项目签发独立入口，按请求模型动态选择上游 Key，限制来源、实际倍率及消费。</p></div><Button type="primary" onClick={()=>setOpen(true)}>签发 Key</Button></div>
-  <Alert type="info" showIcon title="请求时动态选择上游 Key" description="分发 Key 不绑定模型路由，也无需授权自动模型池。每次请求按模型匹配可用候选，再按站点、账号、上游 Key、实际倍率、预算、冷却和并发等限制动态选择；所有限制取交集。"/>
+  <Alert type="info" showIcon title="请求时动态选择上游 Key" description="分发 Key 不绑定模型路由，也无需授权自动模型池。每次请求按模型匹配可用候选，再按站点、账号、上游 Key、实际倍率、预算、冷却和并发等限制动态选择；所有限制取交集。模型范围同样与来源范围取交集；模型范围留空表示不限模型。"/>
   {(keys.error||sources.error)&&<Alert type="error" title={(keys.error||sources.error)?.message}/>}
   <Table<DownstreamKey> rowKey="id" loading={keys.isPending} dataSource={keys.data} pagination={false} scroll={{x:920}} columns={[
    {title:'名称',render:(_,v)=><><strong>{v.name}</strong><div className="muted token-secret-hint">{v.prefix}…{!v.hasSecret&&<Tag style={{marginLeft:8}}>旧版密钥不可查看</Tag>}</div></>},
@@ -76,6 +81,10 @@ export default function DownstreamKeys(){
     <div style={{marginTop:16}}><strong>来源范围（{scopeCount(detail)} 项，留空表示不限制来源）</strong>
      <div className="model-tags" style={{marginTop:8}}>{detail.siteIds.map(id=><Tag key={'s'+id} color="cyan">站点 {sourceLabel('site',id)}</Tag>)}{detail.accountIds.map(id=><Tag key={'a'+id} color="purple">账号 {sourceLabel('account',id)}</Tag>)}{detail.tokenIds.map(id=><Tag key={'t'+id} color="blue">Key {sourceLabel('token',id)}</Tag>)}{scopeCount(detail)===0&&<span className="muted">未限制来源</span>}</div>
     </div>
+    <div style={{marginTop:16}}><strong>模型范围（{models(detail).length} 项，留空表示不限制模型）</strong>
+     <div className="model-tags" style={{marginTop:8}}>{models(detail).map(name=><Tag key={'m'+name} color="geekblue">{name}</Tag>)}{models(detail).length===0&&<span className="muted">未限制模型</span>}</div>
+     <div className="muted" style={{marginTop:6}}>与来源范围取交集：请求模型必须在此范围内，且所选来源要能提供该模型。</div>
+    </div>
     <Space style={{marginTop:16}} wrap>
      <Button type="primary" onClick={()=>openSecret(detail)}>查看密钥</Button>
      <Popconfirm title={'轮换 '+detail.name+' 的密钥？'} description="旧密钥立即失效，限额、来源范围和历史记录不变；下游需要换成新密钥。" okText="轮换" cancelText="取消" onConfirm={()=>rotate.mutate(detail.id)}><Button danger loading={rotate.isPending}>轮换密钥</Button></Popconfirm>
@@ -83,11 +92,12 @@ export default function DownstreamKeys(){
     <Alert style={{marginTop:16}} type="info" title="说明" description="启用/停用与删除只影响本系统；删除采用保留历史的软删除。完整密钥保存在本机并加密，可随时再次查看；轮换后旧密钥立即失效。"/>
    </>}
   </Drawer>
-  <Drawer title="签发下游 Key" open={open} onClose={()=>setOpen(false)} width={680} destroyOnHidden><Form form={form} layout="vertical" initialValues={{maxRpm:60,maxInflight:4,siteIds:[],accountIds:[],tokenIds:[],strategy:''}} onFinish={v=>create.mutate(v)}>
+  <Drawer title="签发下游 Key" open={open} onClose={()=>setOpen(false)} width={680} destroyOnHidden><Form form={form} layout="vertical" initialValues={{maxRpm:60,maxInflight:4,siteIds:[],accountIds:[],tokenIds:[],models:[],strategy:''}} onFinish={v=>create.mutate(v)}>
   <Form.Item label="项目 / 工具名称" name="name" rules={[{required:true},{max:200}]}><Input placeholder="例如 Claude Code 工作项目"/></Form.Item>
   <Form.Item label="允许的站点" name="siteIds"><Select mode="multiple" allowClear options={options('site')}/></Form.Item>
   <Form.Item label="允许的账号" name="accountIds"><Select mode="multiple" allowClear options={options('account')}/></Form.Item>
   <Form.Item label="允许的上游 Key" name="tokenIds"><Select mode="multiple" allowClear options={sources.data?.map(s=>({value:s.token.id,label:s.site.name+' / '+s.account.name+' / '+s.token.name}))}/></Form.Item>
+  <Form.Item label="允许的模型" name="models" extra={routes.error?'模型列表加载失败（'+routes.error.message+'），留空表示不限制模型':'留空表示不限制模型；与来源范围取交集'}><Select mode="multiple" allowClear loading={routes.isPending} options={modelOptions} placeholder="留空表示不限制模型"/></Form.Item>
   <Form.Item label="调度策略" name="strategy"><Select options={[{value:'',label:'跟随路由'},...strategies]}/></Form.Item>
   <div className="form-two"><Form.Item label="实际倍率下限" name="minRate"><InputNumber min={0} max={100000}/></Form.Item><Form.Item label="实际倍率上限" name="maxRate"><InputNumber min={0} max={100000}/></Form.Item></div>
   <div className="form-two"><Form.Item label="每分钟请求上限（RPM）" name="maxRpm" extra="0 表示无限制" rules={[{required:true}]}><InputNumber min={0} max={100000} precision={0}/></Form.Item><Form.Item label="最大并发" name="maxInflight" extra="0 表示无限制" rules={[{required:true}]}><InputNumber min={0} max={1000} precision={0}/></Form.Item></div>
