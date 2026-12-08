@@ -91,6 +91,9 @@ func buildModelCatalog(ctx context.Context, facts *catalog.Facts) modelCatalogRe
 		Models:  make([]catalogModelView, 0, len(facts.Routes)),
 	}
 	for _, route := range facts.Routes {
+		if !grantableRoute(route) {
+			continue
+		}
 		view := catalogModelView{Name: route.Name, RouteID: route.ID, Enabled: route.Enabled, Sources: make([]catalogSourceView, 0, len(route.Channels))}
 		settings, allowConversion := routeChannelSettings(route)
 		for _, channel := range route.Channels {
@@ -321,12 +324,12 @@ func (s *Server) previewDownstreamKey(w http.ResponseWriter, r *http.Request) {
 		visible[model.RouteID] = true
 	}
 	for _, route := range facts.Routes {
-		if visible[route.ID] {
+		if visible[route.ID] || !grantableRoute(route) {
 			continue
 		}
 		out.Hidden = append(out.Hidden, previewHiddenModel{Name: route.Name, RouteID: route.ID, Reason: s.hiddenReason(r.Context(), facts, draft, route, clients)})
 	}
-	out.Warnings = append(out.Warnings, scopeWarnings(scope, facts.Routes)...)
+	out.Warnings = append(out.Warnings, scopeWarnings(scope, grantableRoutes(facts.Routes))...)
 	write(w, 200, out)
 }
 
@@ -388,6 +391,22 @@ func draftScope(p domain.KeyPolicy) (domain.ModelScope, error) {
 // scopeWarnings reports allow patterns that match no model in the catalog. An
 // operator who typed a pattern and sees an empty result needs to know whether the
 // pattern or the catalog is the problem.
+// grantableRoute reports whether a route can serve a request at all. A route
+// with no channels is a shell left behind by a retired pool: no key can reach it,
+// so listing it would only inflate "this rule matched N models" and bury the real
+// reason a pattern finds nothing usable.
+func grantableRoute(route domain.Route) bool { return len(route.Channels) > 0 }
+
+func grantableRoutes(routes []domain.Route) []domain.Route {
+	out := make([]domain.Route, 0, len(routes))
+	for _, route := range routes {
+		if grantableRoute(route) {
+			out = append(out, route)
+		}
+	}
+	return out
+}
+
 func scopeWarnings(scope domain.ModelScope, routes []domain.Route) []string {
 	warnings := []string{}
 	for _, pattern := range scope.Allow {
