@@ -21,9 +21,9 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
           go-version: '1.27.x'
           cache: true
@@ -32,7 +32,7 @@ jobs:
       - name: Run Go vet
         run: go vet ./...
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: npm
@@ -56,7 +56,7 @@ jobs:
       tag: ${{ steps.image-name.outputs.tag }}
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: Normalize image name
         id: image-name
         shell: bash
@@ -141,7 +141,7 @@ jobs:
     environment: production-arm64
     steps:
       - name: Check out deployment files
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
       - name: Install SSH credentials
         env:
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
