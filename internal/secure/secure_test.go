@@ -3,8 +3,38 @@ package secure
 import (
 	"bytes"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+// A distributed client key must look like the keys other gateways hand out:
+// `sk-` followed by lowercase hex only, so a client that trims, splits or
+// escapes on base64/URL punctuation cannot corrupt it, and two issuances never
+// collide.
+func TestClientKeyUsesStandardSkShape(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 64; i++ {
+		key, err := ClientKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(key, ClientKeyPrefix) {
+			t.Fatalf("key %q does not carry the standard prefix", key)
+		}
+		if len(key) != len(ClientKeyPrefix)+64 {
+			t.Fatalf("key %q is not 32 bytes of hex behind the prefix", key)
+		}
+		for _, r := range key[len(ClientKeyPrefix):] {
+			if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
+				t.Fatalf("key %q contains a non-hex rune %q", key, r)
+			}
+		}
+		if seen[key] {
+			t.Fatalf("client key %q was issued twice", key)
+		}
+		seen[key] = true
+	}
+}
 
 func TestCredentialEncryptionBindsContext(t *testing.T) {
 	v, _ := New(bytes.Repeat([]byte{1}, 32))

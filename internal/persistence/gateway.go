@@ -75,6 +75,11 @@ var ErrKeySecretUnavailable = errors.New("downstream key secret was never stored
 
 func downstreamKeyContext(id int64) string { return fmt.Sprintf("downstream-key:%d", id) }
 
+// keyPrefixLength is how much of a client key the list and the request history
+// show. It is the identity an operator recognises after handing the key out;
+// the secret itself is never stored in clear.
+const keyPrefixLength = 14
+
 // DeleteDownstreamKey retires a client key: it can no longer authenticate and
 // is hidden from the list, while historical requests keep their reference.
 func (s *Store) DeleteDownstreamKey(ctx context.Context, id int64) error {
@@ -108,7 +113,7 @@ func (s *Store) DeleteDownstreamKey(ctx context.Context, id int64) error {
 }
 
 func (s *Store) CreateDownstreamKey(ctx context.Context, p domain.KeyPolicy) (domain.KeyPolicy, string, error) {
-	plain, err := secure.Token("mh_sk_")
+	plain, err := secure.ClientKey()
 	if err != nil {
 		return p, "", err
 	}
@@ -119,7 +124,7 @@ func (s *Store) CreateDownstreamKey(ctx context.Context, p domain.KeyPolicy) (do
 	// Every new key starts versioned so the first edit can be guarded; policies
 	// written before the field existed simply keep the stored 0.
 	p.Version = 1
-	p.Prefix = plain[:14]
+	p.Prefix = plain[:keyPrefixLength]
 	p.Enabled = true
 	p.Revoked = false
 	p.CreatedAt = time.Now().UTC().Format(time.RFC3339Nano)
@@ -183,7 +188,7 @@ func (s *Store) RevealDownstreamKey(ctx context.Context, id int64) (string, erro
 // secret stops authenticating immediately; limits, scope and history stay.
 func (s *Store) RotateDownstreamKey(ctx context.Context, id int64) (domain.KeyPolicy, string, error) {
 	var p domain.KeyPolicy
-	plain, err := secure.Token("mh_sk_")
+	plain, err := secure.ClientKey()
 	if err != nil {
 		return p, "", err
 	}
@@ -203,7 +208,7 @@ func (s *Store) RotateDownstreamKey(ctx context.Context, id int64) (domain.KeyPo
 	if err != nil {
 		return p, "", err
 	}
-	p.Prefix = plain[:14]
+	p.Prefix = plain[:keyPrefixLength]
 	p.Models = keyPolicyModels(p.Models)
 	updated, err := json.Marshal(p)
 	if err != nil {

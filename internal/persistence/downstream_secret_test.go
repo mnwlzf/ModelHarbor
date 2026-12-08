@@ -28,7 +28,8 @@ func TestDownstreamKeySecretCanBeShownAgainAndRotated(t *testing.T) {
 
 	created, plain, err := s.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "工具", MaxRpm: 60, MaxInflight: 4})
 	require.NoError(t, err)
-	require.True(t, strings.HasPrefix(plain, "mh_sk_"))
+	require.True(t, strings.HasPrefix(plain, "sk-"), plain)
+	require.Len(t, plain, len("sk-")+64)
 
 	shown, err := s.RevealDownstreamKey(ctx, created.ID)
 	require.NoError(t, err)

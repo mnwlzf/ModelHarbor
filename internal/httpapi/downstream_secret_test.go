@@ -23,7 +23,10 @@ func TestDownstreamKeySecretCanBeReadAgainAndRotated(t *testing.T) {
 		Secret string           `json:"secret"`
 	}
 	require.NoError(t, json.Unmarshal(created.Body.Bytes(), &issued))
-	require.True(t, strings.HasPrefix(issued.Secret, "mh_sk_"))
+	// The handed-out key is the standard `sk-` shape other gateways issue, so a
+	// client that checks the prefix accepts it without a compatibility shim.
+	require.True(t, strings.HasPrefix(issued.Secret, "sk-"), issued.Secret)
+	require.Len(t, issued.Secret, len("sk-")+64)
 	require.Equal(t, "no-store", created.Header().Get("Cache-Control"))
 
 	shown := call(h, http.MethodGet, "/api/v1/admin/downstream-keys/"+itoa(issued.Key.ID)+"/secret", "", "test-admin-token")
