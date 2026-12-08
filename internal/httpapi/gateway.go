@@ -233,14 +233,23 @@ func (s *Server) keyModels(r *http.Request, models []string) ([]string, string, 
 }
 
 // keyScopeProblem checks that every site/account/token a policy restricts to
-// exists and appears once. Both entry points use it, so a scope cannot be
-// smuggled in through the one that forgot a rule.
-func (s *Server) keyScopeProblem(r *http.Request, v domain.KeyPolicy) (string, string, error) {
+// exists and appears once, normalizes the name rules, and canonicalizes the id
+// lists. Both entry points use it, so a scope cannot be smuggled in through the
+// one that forgot a rule.
+//
+// Canonicalization removes the ids a selected parent already covers: "site A"
+// authorizes every account and key below it, so listing those children again
+// would store a scope that grows stale the moment the site gains a key. The
+// pruning never changes the authorized set — it only keeps the stored policy
+// honest about what it actually grants.
+func (s *Server) keyScopeProblem(r *http.Request, v *domain.KeyPolicy) (string, string, error) {
 	sites, err := s.Store.Sites(r.Context())
 	if err != nil {
 		return "", "", err
 	}
 	siteIDs, accountIDs, tokenIDs := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
+	accountSite := map[int64]int64{}
+	tokenAccount := map[int64]int64{}
 	for _, site := range sites {
 		siteIDs[site.ID] = true
 		accounts, err := s.Store.Accounts(r.Context(), site.ID)
@@ -249,12 +258,14 @@ func (s *Server) keyScopeProblem(r *http.Request, v domain.KeyPolicy) (string, s
 		}
 		for _, account := range accounts {
 			accountIDs[account.ID] = true
+			accountSite[account.ID] = site.ID
 			tokens, err := s.Store.AccountTokens(r.Context(), account.ID)
 			if err != nil {
 				return "", "", err
 			}
 			for _, token := range tokens {
 				tokenIDs[token.ID] = true
+				tokenAccount[token.ID] = account.ID
 			}
 		}
 	}
@@ -273,6 +284,34 @@ func (s *Server) keyScopeProblem(r *http.Request, v domain.KeyPolicy) (string, s
 			seen[id] = true
 		}
 	}
+	rules, err := v.SourceRules.Normalize()
+	if err != nil {
+		return "invalid_scope", err.Error(), nil
+	}
+	v.SourceRules = rules
+	// A selected site covers its accounts and their keys; a selected account
+	// covers its keys.
+	siteSet, accountSet := map[int64]bool{}, map[int64]bool{}
+	for _, id := range v.SiteIDs {
+		siteSet[id] = true
+	}
+	keptAccounts := make([]int64, 0, len(v.AccountIDs))
+	for _, id := range v.AccountIDs {
+		if siteSet[accountSite[id]] {
+			continue
+		}
+		accountSet[id] = true
+		keptAccounts = append(keptAccounts, id)
+	}
+	keptTokens := make([]int64, 0, len(v.TokenIDs))
+	for _, id := range v.TokenIDs {
+		account := tokenAccount[id]
+		if siteSet[accountSite[account]] || accountSet[account] {
+			continue
+		}
+		keptTokens = append(keptTokens, id)
+	}
+	v.AccountIDs, v.TokenIDs = keptAccounts, keptTokens
 	return "", "", nil
 }
 
@@ -324,7 +363,7 @@ func (s *Server) createDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	// longer participate in authorization or require existing route records.
 	v.RouteIDs = []int64{}
 	v.FollowModelPool = false
-	if code, message, err := s.keyScopeProblem(r, v); err != nil {
+	if code, message, err := s.keyScopeProblem(r, &v); err != nil {
 		s.internal(w, err)
 		return
 	} else if code != "" {
@@ -379,7 +418,7 @@ func (s *Server) updateDownstreamKey(w http.ResponseWriter, r *http.Request) {
 	}
 	v.RouteIDs = []int64{}
 	v.FollowModelPool = false
-	if code, message, err := s.keyScopeProblem(r, v); err != nil {
+	if code, message, err := s.keyScopeProblem(r, &v); err != nil {
 		s.internal(w, err)
 		return
 	} else if code != "" {

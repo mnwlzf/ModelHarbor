@@ -21,7 +21,7 @@ func TestUnboundKeyUsesModelCandidatesAndSourceRestrictions(t *testing.T) {
 	d, err := e.Plan(ctx, p, route, *route.Gateway, "chat", 1, 1, nil)
 	require.NoError(t, err)
 	require.False(t, d.Candidates[0].Eligible, "source restrictions not applied: %+v", d.Candidates)
-	require.EqualValues(t, "upstream_key_not_allowed", d.Candidates[0].Reason, "source restrictions not applied: %+v", d.Candidates)
+	require.EqualValues(t, "source_not_allowed", d.Candidates[0].Reason, "source restrictions not applied: %+v", d.Candidates)
 	require.True(t, d.Candidates[1].Eligible, "source restrictions not applied: %+v", d.Candidates)
 	w := invoke(e, secret, "/v1/chat/completions", `{"model":"public","messages":[{"role":"user","content":"hello"}]}`)
 	require.EqualValues(t, 200, w.Code, "unbound request: %d %s", w.Code, w.Body.String())

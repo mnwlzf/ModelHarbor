@@ -260,6 +260,7 @@ func (s *Store) UpdateDownstreamKeyPolicy(ctx context.Context, p domain.KeyPolic
 	stored.SiteIDs = p.SiteIDs
 	stored.AccountIDs = p.AccountIDs
 	stored.TokenIDs = p.TokenIDs
+	stored.SourceRules = p.SourceRules
 	stored.MinRate = p.MinRate
 	stored.MaxRate = p.MaxRate
 	stored.Strategy = p.Strategy

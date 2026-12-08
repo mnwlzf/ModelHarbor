@@ -192,7 +192,7 @@ func TestAuthorizationSubscriptionAndRateIntersect(t *testing.T) {
 	d, err := e.Plan(context.Background(), p, route, cfg, "chat", 10, 10, nil)
 	require.NoError(t, err)
 	require.EqualValues(t, "subscription_not_supported", d.Candidates[0].Reason, "%+v", d)
-	require.EqualValues(t, "upstream_key_not_allowed", d.Candidates[1].Reason, "%+v", d)
+	require.EqualValues(t, "source_not_allowed", d.Candidates[1].Reason, "%+v", d)
 	require.Nil(t, e.Select(d, false), "%+v", d)
 	p.TokenIDs = nil
 	max := 1.5

@@ -4,7 +4,7 @@
 import {scopeAllows} from './modelmatch.ts';
 import type {KeyPreview,ModelCatalog,ModelCatalogEntry,ModelCatalogSource,VisibleModelCount} from './api.ts';
 import type {ModelScope} from './modelmatch.ts';
-import type {SourceSelection} from './source-tree.ts';
+import {selectionMatches,selectionUnrestricted,type SourceSelection} from './source-tree.ts';
 
 // preview 的原因码是固定的（后端契约），中文文案集中在这里，两个地方都用同一套。
 export const previewReasonLabels: Record<string,string> = {
@@ -33,14 +33,12 @@ export type LocalPreview = {
 
 const EMPTY: VisibleModelCount = {visible:0,hidden:0,total:0};
 
-// 来源选择的判定，与网关的 restrictedIDs 一致：三个列表是「同时满足」的关系，
-// 某个列表非空而来源不在其中就被排除；三个都为空表示不限制来源。
-// 注意不是「命中任意一个」——勾了站点又勾了别的站点下的账号会互相排除。
+// 来源选择的判定，与网关的 KeyPolicy.AllowsSource 一致：勾中的每个节点是一个
+// 独立分支，三级之间取并集；名字规则与 ID 勾选也是并集。三个列表都为空且没有
+// 规则 = 不限制来源。不是「同时满足」——勾了站点又勾了别的站点下的账号，两边都生效。
 export function sourceSelected(selection:SourceSelection,source:ModelCatalogSource):boolean {
-  if (selection.siteIds.length > 0 && !selection.siteIds.includes(source.siteId)) return false;
-  if (selection.accountIds.length > 0 && !selection.accountIds.includes(source.accountId)) return false;
-  if (selection.tokenIds.length > 0 && !selection.tokenIds.includes(source.tokenId)) return false;
-  return true;
+  if (selectionUnrestricted(selection)) return true;
+  return selectionMatches(selection,source.siteId,source.accountId,source.tokenId,{siteName:source.siteName,accountName:source.accountName,tokenName:source.tokenName});
 }
 
 const usable = (source:ModelCatalogSource) => source.enabled && source.hasKey && source.modelEnabled && source.modelAvailable && source.billingValid;

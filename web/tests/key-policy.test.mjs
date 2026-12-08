@@ -24,7 +24,7 @@ test('downstream credentials scope models without re-binding routes or authorizi
  assert.match(keys, /api<Route\[\]>\('\/routes'\)/);
  assert.match(keys, /filter\(r=>r\.enabled\)\.map\(r=>r\.name\)/);
  assert.match(keys, /请求时动态选择上游 Key/);
- assert.match(keys, /所有限制取交集/);
+ assert.match(keys, /来源三级之间取并集/);
  // 模型范围从「精确名多选」升级成模式化规则：all/allow 二选一 + allow/exclude + 本地实时预览。
  const editor = source('components/ModelScopeEditor.tsx');
  assert.match(editor, /全部模型/);

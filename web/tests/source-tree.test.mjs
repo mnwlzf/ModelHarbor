@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checkedToSelection, expandSelection, filterSourceTree, indexSources, parseSourceKey, selectionHasSource, selectionIncludes, selectionMatches, sourceCoverage, summaryChips} from '../src/source-tree.ts';
+import {checkedToSelection, expandSelection, filterSourceTree, indexSources, parseSourceKey, ruleHits, selectionHasSource, selectionIncludes, selectionMatches, sourceCoverage, summaryChips} from '../src/source-tree.ts';
 
 // 三级来源树：站点 → 账号 → 上游 Key。第三个站点的账号/Key 是停用态，
 // 用来验证「停用仍可勾选，但要计数并提示」。
@@ -36,9 +36,11 @@ test('cascade checkboxes collapse to the parent that was actually authorized', (
 });
 
 test('expanding parents pins the current child keys only', () => {
-  assert.deepEqual(expandSelection({siteIds: [3], accountIds: [], tokenIds: []}, index), {siteIds: [], accountIds: [], tokenIds: [10, 11, 12]});
-  assert.deepEqual(expandSelection({siteIds: [], accountIds: [8, 4], tokenIds: [12]}, index), {siteIds: [], accountIds: [], tokenIds: [10, 11, 12, 14]});
-  assert.deepEqual(expandSelection({siteIds: [], accountIds: [], tokenIds: [10]}, index), {siteIds: [], accountIds: [], tokenIds: [10]});
+  assert.deepEqual(expandSelection({siteIds: [3], accountIds: [], tokenIds: []}, index), {siteIds: [], accountIds: [], tokenIds: [10, 11, 12], rules: {site: [], account: [], token: []}});
+  assert.deepEqual(expandSelection({siteIds: [], accountIds: [8, 4], tokenIds: [12]}, index), {siteIds: [], accountIds: [], tokenIds: [10, 11, 12, 14], rules: {site: [], account: [], token: []}});
+  assert.deepEqual(expandSelection({siteIds: [], accountIds: [], tokenIds: [10]}, index), {siteIds: [], accountIds: [], tokenIds: [10], rules: {site: [], account: [], token: []}});
+  // 展开只动 ID，名字规则原样保留。
+  assert.deepEqual(expandSelection({siteIds: [3], accountIds: [], tokenIds: [], rules: {token: ['ds*']}}, index).rules, {token: ['ds*']});
 });
 
 test('a selected parent authorizes the whole subtree in read-only views', () => {
@@ -62,17 +64,39 @@ test('coverage counts what the key can actually reach, including disabled items'
   assert.deepEqual(sourceCoverage({siteIds: [], accountIds: [], tokenIds: [999]}, index), {sites: 0, accounts: 0, tokens: 1, disabled: 1});
 });
 
-test('the three source lists intersect, so cross-branch picks cancel out', () => {
+test('the three source levels are a union, so cross-branch picks both work', () => {
   assert.equal(selectionMatches({siteIds: [3], accountIds: [], tokenIds: []}, 3, 4, 10), true);
-  // 站点 3 + 站点 7 下的账号 8：账号也必须落在被允许的站点里，于是互相排除。
-  assert.equal(selectionMatches({siteIds: [3], accountIds: [8], tokenIds: []}, 3, 4, 10), false);
-  assert.equal(selectionHasSource({siteIds: [3], accountIds: [8], tokenIds: []}, index), false);
+  // 站点 3 + 站点 7 下的账号 8：两个独立分支，两边都生效（以前是交集=空）。
+  assert.equal(selectionMatches({siteIds: [3], accountIds: [8], tokenIds: []}, 3, 4, 10), true);
+  assert.equal(selectionMatches({siteIds: [3], accountIds: [8], tokenIds: []}, 7, 8, 14, {siteName: '备用站点', accountName: 'bk', tokenName: 'b1'}), true);
+  assert.equal(selectionHasSource({siteIds: [3], accountIds: [8], tokenIds: []}, index), true);
   assert.equal(selectionHasSource({siteIds: [3], accountIds: [], tokenIds: []}, index), true);
   assert.equal(selectionHasSource({siteIds: [], accountIds: [], tokenIds: [10]}, index), true);
-  // 互相排除的组合覆盖数为 0，选择器要立刻提示，而不是等保存后才发现看不到模型。
-  assert.deepEqual(sourceCoverage({siteIds: [3], accountIds: [8], tokenIds: []}, index), {sites: 0, accounts: 0, tokens: 0, disabled: 0});
+  // 跨分支覆盖数 = 两个分支之和，不再互相抵消：站点 3（2 账号/3 Key，停用 2）+ 账号 8（1 Key）。
+  assert.deepEqual(sourceCoverage({siteIds: [3], accountIds: [8], tokenIds: []}, index), {sites: 2, accounts: 3, tokens: 4, disabled: 2});
   // 空树无从判断，不误报。
   assert.equal(selectionHasSource({siteIds: [3], accountIds: [], tokenIds: []}, indexSources({sites: []})), null);
+});
+
+test('name rules admit sources that did not exist when the policy was written', () => {
+  // Key 名规则：命中即授权，与 ID 勾选取并集。树上 Key 名：ds / ds-backup / o1 / b1。
+  const byKey = {siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['ds*']}};
+  assert.equal(selectionMatches(byKey, 3, 4, 10, {siteName: '自己', accountName: 'zf', tokenName: 'ds'}), true);
+  assert.equal(selectionMatches(byKey, 7, 8, 14, {siteName: '备用站点', accountName: 'bk', tokenName: 'b1'}), false);
+  // 以后新增的 Key 也会被同一条规则命中。
+  assert.equal(selectionMatches(byKey, 9, 90, 900, {siteName: '新站', accountName: '新账号', tokenName: 'ds-v2'}), true);
+  // 正则规则与精确规则同语法：整串锚定，所以前缀要写 `re:^ds-.*`。精确名不做前缀匹配。
+  assert.equal(selectionMatches({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['re:^ds-.*']}}, 3, 4, 11, {tokenName: 'ds-backup'}), true);
+  assert.equal(selectionMatches({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['re:^ds-']}}, 3, 4, 11, {tokenName: 'ds-backup'}), false);
+  assert.equal(selectionMatches({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['ds']}}, 3, 4, 11, {tokenName: 'ds-backup'}), false);
+  // 规则与 ID 并集：规则没命中的，ID 仍可授权。
+  assert.equal(selectionMatches({siteIds: [7], accountIds: [], tokenIds: [], rules: {token: ['ds*']}}, 7, 8, 14, {tokenName: 'b1'}), true);
+  // 规则命中数为 0 时也要能看出来（写错了规则 / 对象还没出现）。
+  const hits = ruleHits({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['ds*', 'nope-*']}}, index);
+  assert.deepEqual(hits.map(hit => [hit.rule, hit.names.length]), [['ds*', 2], ['nope-*', 0]]);
+  // 规则授权的节点在只读视图里显示为已授权。
+  assert.equal(selectionIncludes({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['ds*']}}, index, 'token', 10), true);
+  assert.equal(selectionIncludes({siteIds: [], accountIds: [], tokenIds: [], rules: {site: ['自己']}}, index, 'account', 5), true);
 });
 
 test('summary chips spell out what each authorization covers', () => {

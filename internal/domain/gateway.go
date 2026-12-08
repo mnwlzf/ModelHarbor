@@ -5,25 +5,29 @@ import "strings"
 // All monetary amounts are integer micro-units in the operator's single configured
 // accounting currency. Price fields are final prices, after group/FX conversion.
 type KeyPolicy struct {
-	FollowModelPool bool     `json:"followModelPool"`
-	ID              int64    `json:"id"`
-	Name            string   `json:"name"`
-	Prefix          string   `json:"prefix"`
-	Enabled         bool     `json:"enabled"`
-	Revoked         bool     `json:"revoked"`
-	ExpiresAt       string   `json:"expiresAt"`
-	RouteIDs        []int64  `json:"routeIds"`
-	SiteIDs         []int64  `json:"siteIds"`
-	AccountIDs      []int64  `json:"accountIds"`
-	TokenIDs        []int64  `json:"tokenIds"`
-	MinRate         *float64 `json:"minRate"`
-	MaxRate         *float64 `json:"maxRate"`
-	Strategy        string   `json:"strategy"`
-	MaxRpm          int      `json:"maxRpm"`
-	MaxInflight     int      `json:"maxInflight"`
-	BudgetMicro     *int64   `json:"budgetMicro"`
-	MaxRequestMicro *int64   `json:"maxRequestMicro"`
-	CreatedAt       string   `json:"createdAt"`
+	FollowModelPool bool    `json:"followModelPool"`
+	ID              int64   `json:"id"`
+	Name            string  `json:"name"`
+	Prefix          string  `json:"prefix"`
+	Enabled         bool    `json:"enabled"`
+	Revoked         bool    `json:"revoked"`
+	ExpiresAt       string  `json:"expiresAt"`
+	RouteIDs        []int64 `json:"routeIds"`
+	SiteIDs         []int64 `json:"siteIds"`
+	AccountIDs      []int64 `json:"accountIds"`
+	TokenIDs        []int64 `json:"tokenIds"`
+	// SourceRules admit sources by name (a site / account / upstream-key pattern)
+	// in addition to the id lists above. They are what keeps a newly added key
+	// usable without editing this policy; see KeyPolicy.AllowsSource.
+	SourceRules     SourceRules `json:"sourceRules"`
+	MinRate         *float64    `json:"minRate"`
+	MaxRate         *float64    `json:"maxRate"`
+	Strategy        string      `json:"strategy"`
+	MaxRpm          int         `json:"maxRpm"`
+	MaxInflight     int         `json:"maxInflight"`
+	BudgetMicro     *int64      `json:"budgetMicro"`
+	MaxRequestMicro *int64      `json:"maxRequestMicro"`
+	CreatedAt       string      `json:"createdAt"`
 	// Models is the legacy exact-name allow-list of a client key: the route names
 	// the key may reach. An empty list means unrestricted, which is what every key
 	// issued before this scope existed decodes to, so old policies stay valid.

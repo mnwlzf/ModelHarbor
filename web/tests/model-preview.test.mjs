@@ -50,12 +50,12 @@ test('the source selection narrows tokens, streaming, and the visible list', () 
   const nowhere = evaluateCatalog(catalog, {siteIds: [99], accountIds: [], tokenIds: []}, null);
   assert.deepEqual(nowhere.visible, []);
   assert.equal(reasons(nowhere)['deepseek-v4-pro'], 'no_enabled_source');
-  // 三层是交集：站点 3 + 站点 7 下的账号 8 互相排除，网关也一个都不用。
+  // 三层取并集：站点 3 + 站点 7 下的账号 8 是两个独立分支，两边都生效。
   const crossed = evaluateCatalog(catalog, {siteIds: [3], accountIds: [8], tokenIds: []}, null);
-  assert.deepEqual(crossed.visible, []);
-  assert.equal(reasons(crossed)['deepseek-v4-pro'], 'no_enabled_source');
+  assert.deepEqual(crossed.visible.map(model => model.name), ['deepseek-v4-pro']);
+  assert.deepEqual(crossed.visible[0].tokens, [10, 14]);
   const crossedToken = evaluateCatalog(catalog, {siteIds: [3], accountIds: [], tokenIds: [14]}, null);
-  assert.deepEqual(crossedToken.visible, []);
+  assert.deepEqual(crossedToken.visible[0].tokens, [10, 14]);
 });
 
 test('a missing catalog degrades to name-only evaluation and says so', () => {

@@ -116,7 +116,6 @@ func contains(ids []int64, id int64) bool {
 	}
 	return false
 }
-func restricted(ids []int64, id int64) bool { return len(ids) > 0 && !contains(ids, id) }
 func fresh(until string) bool {
 	v, err := time.Parse(time.RFC3339, until)
 	return err == nil && time.Now().Before(v)
@@ -344,12 +343,8 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			v.Reason = "key_disabled"
 		case c.ModelDisabled:
 			v.Reason = "model_manually_disabled"
-		case restricted(p.SiteIDs, c.SiteID):
-			v.Reason = "site_not_allowed"
-		case restricted(p.AccountIDs, c.AccountID):
-			v.Reason = "account_not_allowed"
-		case restricted(p.TokenIDs, c.TokenID):
-			v.Reason = "upstream_key_not_allowed"
+		case !p.AllowsSource(c.SiteID, c.AccountID, c.TokenID, c.SiteName, c.AccountName, c.TokenName):
+			v.Reason = "source_not_allowed"
 		case ts.BillingMode == "subscription":
 			v.Reason = "subscription_not_supported"
 		case ts.BillingMode != "balance":
@@ -635,7 +630,7 @@ func contractReason(c domain.GatewayCandidate, trace candidateTrace, healthOnly 
 		return reasonEvidenceFailed
 	case "model_not_confirmed", "model_not_available", "model_manually_disabled":
 		return reasonNoModel
-	case "upstream_key_not_allowed", "key_disabled", "downstream_key_disabled":
+	case "upstream_key_not_allowed", "source_not_allowed", "key_disabled", "downstream_key_disabled":
 		return reasonKeyNotAllowed
 	case "route_disabled", "route_not_allowed", "channel_disabled", "site_disabled", "account_disabled", "site_not_allowed", "account_not_allowed", "already_attempted":
 		return reasonRouteDisabled

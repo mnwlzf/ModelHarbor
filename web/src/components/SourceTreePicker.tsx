@@ -1,13 +1,14 @@
 import {useMemo,useState} from 'react';
-import {Alert,Button,Empty,Input,Skeleton,Space,Tag,Tree,Typography} from 'antd';
+import {Alert,Button,Empty,Input,Select,Skeleton,Space,Tag,Typography,Tree} from 'antd';
 import type {TreeDataNode,TreeProps} from 'antd';
-import type {KeySources} from '../api';
-import {checkedToSelection,emptySelection,expandSelection,filterSourceTree,indexSources,selectionHasSource,selectionIncludes,selectionKeys,sourceCoverage,sourceKey,summaryChips,tokenUsable,type SourceIndex,type SourceSelection} from '../source-tree';
+import type {KeySources,SourceRules} from '../api';
+import {checkedToSelection,emptySelection,emptyRules,expandSelection,filterSourceTree,indexSources,ruleHits,rulesOf,selectionHasSource,selectionIncludes,selectionKeys,sourceCoverage,sourceKey,summaryChips,tokenUsable,type SourceIndex,type SourceSelection} from '../source-tree';
 
-// 来源选择器：站点 / 账号 / 上游 Key 三级可勾选树。
-// 关键语义（也是这个组件存在的理由）：勾父级只落库父级 ID —— 勾站点表示「这个站点下
-// 的所有账号，含以后新增的」，而不是把今天的子 Key 逐个钉死。树是级联勾选的（点父级
-// 会连子级一起亮），落库前由 checkedToSelection 把整块勾中的父级折叠回去。
+// 来源选择器：站点 / 账号 / 上游 Key 三级可勾选树 + 名字规则。
+// 关键语义（也是这个组件存在的理由）：
+//   1. 勾父级只落库父级 ID —— 勾站点表示「这个站点下的所有账号，含以后新增的」；
+//   2. 三级之间取并集 —— 勾中的每个节点是一个独立分支，跨分支勾选两边都生效；
+//   3. 名字规则命中即授权 —— 之后新建的站点/账号/Key 不用再来勾一次。
 type PickerProps = {
   sources?: KeySources;
   loading?: boolean;
@@ -29,13 +30,16 @@ export default function SourceTreePicker({sources,loading,error,disabled,value,o
   const defaultExpanded = useMemo(()=>allParentKeys(index),[index]);
   const chips = useMemo(()=>summaryChips(selection,index),[selection,index]);
   const coverage = useMemo(()=>sourceCoverage(selection,index),[selection,index]);
-  // 三项列表是「同时满足」：勾了站点再勾别的站点下的账号，两边会互相排除。
-  const impossible = useMemo(()=>selectionHasSource(selection,index)===false,[selection,index]);
+  const hits = useMemo(()=>ruleHits(selection,index),[selection,index]);
+  // 并集语义下不存在「互相排除」的组合；只在勾中的东西一个都不存在时提醒。
+  const dead = useMemo(()=>selectionHasSource(selection,index)===false,[selection,index]);
+  const rules = rulesOf(selection);
   const update = (next: SourceSelection) => onChange?.(next);
-  // 级联勾选会把父级和全部子级一起报上来，折叠回「真正被整块授权的父级」。
-  const onCheck: TreeProps['onCheck'] = keys => update(checkedToSelection(Array.isArray(keys) ? keys : keys.checked,index));
-  const selectAll = () => update({siteIds:index.sites.map(site=>site.id),accountIds:[],tokenIds:[]});
-  const clear = () => update(emptySelection);
+  const updateRules = (patch: Partial<SourceRules>) => update({...selection,rules:{...rules,...patch}});
+  // 级联勾选会把父级和全部子级一起报上来，折叠回「真正被整块授权的父级」。规则不受影响。
+  const onCheck: TreeProps['onCheck'] = keys => update({...checkedToSelection(Array.isArray(keys) ? keys : keys.checked,index),rules});
+  const selectAll = () => update({...emptySelection,rules});
+  const clear = () => update({...emptySelection,rules:emptyRules});
   const pin = () => update(expandSelection(selection,index));
   const parentCount = selection.siteIds.length + selection.accountIds.length;
   return <div className="source-picker">
@@ -43,7 +47,7 @@ export default function SourceTreePicker({sources,loading,error,disabled,value,o
       <Input allowClear size="small" placeholder="按站点 / 账号 / Key 名称过滤" value={query} onChange={e=>setQuery(e.target.value)} style={{maxWidth:260}}/>
       <Space size={6} wrap>
         <Button size="small" onClick={selectAll} disabled={disabled || index.sites.length===0}>全选站点</Button>
-        <Button size="small" onClick={clear} disabled={disabled || checkedKeys.length===0}>清空</Button>
+        <Button size="small" onClick={clear} disabled={disabled || (checkedKeys.length===0 && hits.length===0)}>清空</Button>
         <Button size="small" onClick={pin} disabled={disabled || parentCount===0} title="把选中的站点/账号换成它们此刻的全部上游 Key，之后新增的 Key 不再自动包含">展开为显式列表</Button>
       </Space>
     </div>
@@ -56,17 +60,39 @@ export default function SourceTreePicker({sources,loading,error,disabled,value,o
           : <div className="source-picker-tree">
               <Tree checkable blockNode selectable={false} disabled={disabled} treeData={treeData} checkedKeys={checkedKeys} onCheck={onCheck} expandedKeys={filtering ? filtered.expandedKeys : (expanded ?? defaultExpanded)} onExpand={keys=>setExpanded(keys.map(String))}/>
             </div>}
-    {!error && !loading && index.sites.length>0 && <div className="source-chips">
-      {chips.length===0
-        ? <Typography.Text type="secondary">未限制来源：所有启用中的上游 Key 都可以承载这些模型</Typography.Text>
-        : chips.map(chip=><Tag key={chip.key} color={chip.disabled ? 'warning' : chip.kind==='site' ? 'cyan' : chip.kind==='account' ? 'purple' : 'blue'}>
-            {chip.text}<span className="muted"> {chip.detail}</span>
-          </Tag>)}
+    {!error && !loading && index.sites.length>0 && <div className="source-rules">
+      <Typography.Text type="secondary">名字规则（可选）：命中即授权。与模型规则同一套语法（精确 / <code>*?</code> 通配 / <code>re:</code> 正则），新出现的站点/账号/Key 自动进来，不用再勾一次。</Typography.Text>
+      <Space orientation="vertical" size={6} style={{width:'100%',marginTop:6}}>
+        <RuleRow label="站点名" disabled={disabled} rules={rules.site ?? []} hits={hits.filter(hit=>hit.kind==='site')} onChange={site=>updateRules({site})}/>
+        <RuleRow label="账号名" disabled={disabled} rules={rules.account ?? []} hits={hits.filter(hit=>hit.kind==='account')} onChange={account=>updateRules({account})}/>
+        <RuleRow label="Key 名" disabled={disabled} rules={rules.token ?? []} hits={hits.filter(hit=>hit.kind==='token')} onChange={token=>updateRules({token})}/>
+      </Space>
     </div>}
-    {!error && impossible && <Alert type="error" showIcon title="这些来源互相排除，请求时一个都用不上" description="站点 / 账号 / 上游 Key 三层是「同时满足」的关系（取交集）。跨分支勾选（比如站点 A + 站点 B 下的账号）会互相排除，请改成同一分支内的选择。"/>}
+    {!error && chips.length===0 && !loading && index.sites.length>0 && <div className="source-chips">
+      <Typography.Text type="secondary">未限制来源：所有启用中的上游 Key 都可以承载这些模型</Typography.Text>
+    </div>}
+    {!error && chips.length>0 && <div className="source-chips">
+      {chips.map(chip=><Tag key={chip.key} color={chip.kind==='rule' ? (chip.disabled ? 'default' : 'gold') : chip.disabled ? 'warning' : chip.kind==='site' ? 'cyan' : chip.kind==='account' ? 'purple' : 'blue'}>
+        {chip.text}<span className="muted"> {chip.detail}</span>
+      </Tag>)}
+    </div>}
+    {!error && dead && <Alert type="warning" showIcon title="勾中的来源目前一个都不存在" description="可能是站点/账号/Key 已被删除。并集语义下不会互相排除，但这样保存后请求时没有候选；请重新选择或改用名字规则。"/>}
     {!error && coverage.disabled>0 && <Alert type="warning" showIcon title={'选中的来源里有 '+coverage.disabled+' 项已停用或缺少密钥'} description="它们仍保留在授权范围内（重新启用后立即恢复），但请求时会被跳过。"/>}
-    <Typography.Text type="secondary" className="source-picker-hint">勾站点 = 该站点下所有账号（含以后新增）；勾账号 = 该账号下所有上游 Key；勾单个 Key = 只授权这一个。停用项仍可勾选，只是当前不会承载请求。</Typography.Text>
+    <Typography.Text type="secondary" className="source-picker-hint">勾站点 = 该站点下所有账号（含以后新增）；勾账号 = 该账号下所有上游 Key；勾单个 Key = 只授权这一个。<b>三级之间取并集</b>：跨站点勾选不会互相排除。停用项仍可勾选，只是当前不会承载请求。</Typography.Text>
   </div>;
+}
+
+// 一条规则行：标签 + tag 输入 + 每条规则当前命中多少。
+function RuleRow({label,disabled,rules,hits,onChange}:{label:string;disabled?:boolean;rules:string[];hits:{rule:string;names:string[]}[];onChange:(next:string[])=>void}){
+  return <Space size={8} align="start" style={{width:'100%'}}>
+    <span className="muted" style={{width:52,display:'inline-block',lineHeight:'24px'}}>{label}</span>
+    <div style={{flex:1}}>
+      <Select mode="tags" allowClear size="small" disabled={disabled} value={rules} onChange={onChange} placeholder="例如 ds-*、re:^sub-、站点二" tokenSeparators={[',',' ']} style={{width:'100%'}}/>
+      {hits.length>0 && <div className="source-rule-hits">{hits.map(hit=><Tag key={hit.rule} color={hit.names.length===0 ? 'default' : 'gold'}>
+        {hit.rule}<span className="muted"> 命中 {hit.names.length}{hit.names.length>0 && hit.names.length<=3 ? '：'+hit.names.join('、') : ''}</span>
+      </Tag>)}</div>}
+    </div>
+  </Space>;
 }
 
 // 只读视图：详情抽屉的「来源」标签页。显示整棵树，并标出哪些节点被授权、哪些已停用。

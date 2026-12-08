@@ -32,31 +32,29 @@ type sourcesSummaryView struct {
 }
 
 // summarizeSources walks one already-read source tree and counts the sites,
-// accounts and keys the policy covers. The site/account/key lists intersect
-// exactly like the gateway's own filter: an empty list means "any".
+// accounts and keys the policy covers. Authorization is the policy's own union
+// rule (KeyPolicy.AllowsSource), so the counter can never disagree with the
+// planner: a key counts when its triple is authorized, an account when it still
+// covers at least one authorized key, a site when it covers one authorized
+// account.
 func summarizeSources(p domain.KeyPolicy, sites []persistence.KeySourceSite) sourcesSummaryView {
 	out := sourcesSummaryView{}
 	for _, site := range sites {
-		if restrictedIDs(p.SiteIDs, site.ID) {
-			continue
-		}
 		siteUsed := false
 		for _, account := range site.Accounts {
-			if restrictedIDs(p.AccountIDs, account.ID) {
-				continue
-			}
-			accountUsed := false
+			tokens := 0
 			for _, token := range account.Tokens {
-				if restrictedIDs(p.TokenIDs, token.ID) {
+				if !p.AllowsSource(site.ID, account.ID, token.ID, site.Name, account.Name, token.Name) {
 					continue
 				}
-				out.Tokens++
-				accountUsed = true
+				tokens++
 			}
-			if accountUsed {
-				out.Accounts++
-				siteUsed = true
+			if tokens == 0 {
+				continue
 			}
+			out.Tokens += tokens
+			out.Accounts++
+			siteUsed = true
 		}
 		if siteUsed {
 			out.Sites++

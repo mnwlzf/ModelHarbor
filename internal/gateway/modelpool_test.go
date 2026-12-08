@@ -136,7 +136,7 @@ func TestModelPoolDynamicGrantStillAppliesSourceRateAndProtocolRestrictions(t *t
 	policy.TokenIDs = []int64{tokens[1]}
 	d, err = e.Plan(ctx, policy, pool, *pool.Gateway, "chat", 1, 1, nil)
 	require.NoError(t, err)
-	require.EqualValues(t, "upstream_key_not_allowed", d.Candidates[0].Reason, "source restriction bypass %v", d)
+	require.EqualValues(t, "source_not_allowed", d.Candidates[0].Reason, "source restriction bypass %v", d)
 	if selected := e.Select(d, false); selected == nil || selected.Channel.TokenID != tokens[1] {
 		require.FailNowf(t, "", "source restriction bypass: selected %+v from %v", selected, candidateDiagnostics(d.Candidates))
 	}

@@ -3,10 +3,10 @@ import {Alert,App,Button,Descriptions,Drawer,Empty,Form,Input,InputNumber,Modal,
 import {ReloadOutlined,SearchOutlined} from '@ant-design/icons';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {limitText} from '../limits';
-import {api,isVersionConflict,money,reasonText,strategies,type DownstreamKey,type KeyPolicy,type KeyPreview,type KeySources,type ModelCatalog,type ProxyRequest,type RequestPage,type Route} from '../api';
+import {api,isVersionConflict,money,reasonText,strategies,type DownstreamKey,type KeyPolicy,type KeyPreview,type KeySources,type ModelCatalog,type ProxyRequest,type RequestPage,type Route,type SourceRules} from '../api';
 import {evaluateCatalog,previewReasonText} from '../model-preview';
 import {normalizeScope,summarizeScope,type ModelScope} from '../modelmatch';
-import {emptySelection,indexSources,sourceCoverage,type SourceSelection} from '../source-tree';
+import {emptyRules,emptySelection,indexSources,selectionPayload,sourceCoverage,type SourceSelection} from '../source-tree';
 import SourceTreePicker,{SourceTreeView} from '../components/SourceTreePicker';
 import ModelScopeEditor from '../components/ModelScopeEditor';
 import {statusInfo} from '../log-view';
@@ -45,7 +45,7 @@ const scopeOf=(row:KeyPolicy):ModelScope=>{
   const models=(row.models??[]).map(name=>name.trim()).filter(Boolean);
   return models.length>0?{mode:'allow',allow:models,exclude:[]}:{mode:'all',allow:[],exclude:[]};
 };
-const selectionOf=(row:{siteIds:number[];accountIds:number[];tokenIds:number[]}):SourceSelection=>({siteIds:row.siteIds,accountIds:row.accountIds,tokenIds:row.tokenIds});
+const selectionOf=(row:{siteIds:number[];accountIds:number[];tokenIds:number[];sourceRules?:SourceRules}):SourceSelection=>({siteIds:row.siteIds,accountIds:row.accountIds,tokenIds:row.tokenIds,rules:row.sourceRules??emptyRules});
 const microToUnits=(value:number|null|undefined)=>value==null?null:Number((value/1e6).toFixed(6));
 const unitsToMicro=(value:number|null|undefined)=>value==null?null:Math.round(Number(value)*1e6);
 
@@ -58,7 +58,7 @@ const legacyModels=(scope:ModelScope):string[]=>
 
 type EditorValues={name:string;maxRpm:number;maxInflight:number;budget:number|null;requestBudget:number|null;expiresAt:string;minRate:number|null;maxRate:number|null;strategy:string};
 type EditorSeed={values:EditorValues;source:SourceSelection;scope:ModelScope};
-type KeyPayload={name:string;maxRpm:number;maxInflight:number;budgetMicro:number|null;maxRequestMicro:number|null;expiresAt:string;minRate:number|null;maxRate:number|null;strategy:string;siteIds:number[];accountIds:number[];tokenIds:number[];models:string[];scope:ModelScope};
+type KeyPayload={name:string;maxRpm:number;maxInflight:number;budgetMicro:number|null;maxRequestMicro:number|null;expiresAt:string;minRate:number|null;maxRate:number|null;strategy:string;siteIds:number[];accountIds:number[];tokenIds:number[];sourceRules:SourceRules;models:string[];scope:ModelScope};
 
 const seedOf=(row:DownstreamKey|null):EditorSeed=>row
   ?{values:{name:row.name,maxRpm:row.maxRpm,maxInflight:row.maxInflight,budget:microToUnits(row.budgetMicro),requestBudget:microToUnits(row.maxRequestMicro),expiresAt:inputTime(row.expiresAt),minRate:row.minRate??null,maxRate:row.maxRate??null,strategy:row.strategy??''},source:selectionOf(row),scope:scopeOf(row)}
@@ -151,7 +151,7 @@ export default function DownstreamKeys(){
   const validateDraft=(source:SourceSelection,scope:ModelScope)=>{
     const normalized=normalizeScope(scope);
     if(normalized.error||!normalized.scope){message.error(normalized.error||'模型范围无效');return;}
-    preview.mutate({...source,scope:normalized.scope});
+    preview.mutate({...selectionPayload(source),scope:normalized.scope});
   };
   const submitEditor=async(values:EditorValues,source:SourceSelection,scope:ModelScope)=>{
     const normalized=normalizeScope(scope);
@@ -165,11 +165,11 @@ export default function DownstreamKeys(){
     if(typed!==inputTime(rawExpires)||!typed){
       try{expiresAt=toApiTime(typed);}catch(error){message.error((error as Error).message);return;}
     }
-    const body:KeyPayload={name:values.name.trim(),maxRpm:values.maxRpm,maxInflight:values.maxInflight,budgetMicro:unitsToMicro(values.budget),maxRequestMicro:unitsToMicro(values.requestBudget),expiresAt,minRate:values.minRate??null,maxRate:values.maxRate??null,strategy:values.strategy||'',...source,models:legacyModels(finalScope),scope:finalScope};
+    const body:KeyPayload={name:values.name.trim(),maxRpm:values.maxRpm,maxInflight:values.maxInflight,budgetMicro:unitsToMicro(values.budget),maxRequestMicro:unitsToMicro(values.requestBudget),expiresAt,minRate:values.minRate??null,maxRate:values.maxRate??null,strategy:values.strategy||'',...selectionPayload(source),models:legacyModels(finalScope),scope:finalScope};
     // 提交前用服务端 preview 覆盖本地结果；接口还没上线时降级为按本地预览保存。
     let serverCount:number|null=null;
     try{
-      const result=await preview.mutateAsync({...source,scope:finalScope});
+      const result=await preview.mutateAsync({...selectionPayload(source),scope:finalScope});
       serverCount=result.visible.length;
     }catch{
       message.warning('服务端校验暂不可用，本次按本地预览保存');
@@ -199,7 +199,7 @@ export default function DownstreamKeys(){
   };
   return <>
     <div className="page-heading"><div><div className="eyebrow">CLIENT ACCESS</div><h1>分发 Key</h1><p>为工具或项目签发独立入口，按请求模型动态选择上游 Key，限制来源、模型范围、实际倍率及消费。</p></div><Button type="primary" onClick={()=>openEditor(null)}>签发 Key</Button></div>
-    <Alert type="info" showIcon title="请求时动态选择上游 Key" description="分发 Key 不绑定模型路由，也无需授权自动模型池。每次请求按模型匹配可用候选，再按站点、账号、上游 Key、实际倍率、预算、冷却和并发等限制动态选择；所有限制取交集。模型范围同样与来源范围取交集：「全部模型」或「仅指定」规则，排除规则始终优先。"/>
+    <Alert type="info" showIcon title="请求时动态选择上游 Key" description="分发 Key 不绑定模型路由，也无需授权自动模型池。每次请求先按站点/账号/上游 Key（勾选 + 名字规则）确定来源范围，再按模型规则、实际倍率、预算、冷却和并发挑出真正能用的候选。来源三级之间取并集，其余限制取交集：「全部模型」或「仅指定」规则，排除规则始终优先。"/>
     {(keys.error||sourcesQuery.error)&&<Alert type="error" title={(keys.error||sourcesQuery.error)?.message}/>}
     <div className="key-toolbar">
       <Space size={10} wrap>
@@ -305,7 +305,7 @@ function KeyModels({row,catalog}:{row:DownstreamKey;catalog?:ModelCatalog}){
       <strong>不可见原因</strong>
       <div className="model-tags">{hidden.length===0?<span className="muted">没有额外被排除的模型</span>:hidden.map(model=><Tag key={model.name}>{model.name}<span className="muted"> {previewReasonText(model.reason)}</span></Tag>)}</div>
     </div>
-    <div className="muted">与来源范围取交集：请求模型必须在这里，且所选来源要能提供该模型。隐藏原因按固定原因码给出（key_disabled、model_disallowed、rate_out_of_range 等）。</div>
+    <div className="muted">与来源范围取交集：请求模型必须在这里，且所选来源要能提供该模型。隐藏原因按固定原因码给出（key_disabled、model_disallowed、source_not_allowed、rate_out_of_range 等）。</div>
   </Space>;
 }
 

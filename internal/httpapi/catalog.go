@@ -292,6 +292,7 @@ func (s *Server) previewDownstreamKey(w http.ResponseWriter, r *http.Request) {
 		SiteIDs:     in.SiteIDs,
 		AccountIDs:  in.AccountIDs,
 		TokenIDs:    in.TokenIDs,
+		SourceRules: in.SourceRules,
 		MinRate:     in.MinRate,
 		MaxRate:     in.MaxRate,
 		MaxRpm:      in.MaxRpm,
@@ -481,7 +482,7 @@ func (s *Server) hiddenReason(ctx context.Context, facts *catalog.Facts, draft d
 // channelStage walks the static eligibility checks of one channel in the order the
 // listing applies them and reports the first one it fails.
 func channelStage(ctx context.Context, facts *catalog.Facts, draft domain.KeyPolicy, channel domain.Channel, setting domain.ChannelGatewaySettings, allowConversion bool, clients []string, now time.Time) channelVerdict {
-	if restrictedIDs(draft.SiteIDs, channel.SiteID) || restrictedIDs(draft.AccountIDs, channel.AccountID) || restrictedIDs(draft.TokenIDs, channel.TokenID) {
+	if !draft.AllowsSource(channel.SiteID, channel.AccountID, channel.TokenID, channel.SiteName, channel.AccountName, channel.TokenName) {
 		return channelVerdict{stage: stageSourceUnusable}
 	}
 	if !channel.SiteEnabled || !channel.AccountEnabled || !channel.TokenEnabled || !channel.HasKey || channel.Disabled {
@@ -505,20 +506,6 @@ func channelStage(ctx context.Context, facts *catalog.Facts, draft domain.KeyPol
 		return channelVerdict{stage: stageProtocolUnsupported, reason: reasonProtocolUnsupported}
 	}
 	return channelVerdict{stage: stageUsable}
-}
-
-// restrictedIDs reports whether a non-empty scope excludes this id, mirroring the
-// gateway's own filter: an empty list is "any", never "none".
-func restrictedIDs(ids []int64, id int64) bool {
-	if len(ids) == 0 {
-		return false
-	}
-	for _, candidate := range ids {
-		if candidate == id {
-			return false
-		}
-	}
-	return true
 }
 
 // rateWithin applies the draft's rate window to a source. A source without a

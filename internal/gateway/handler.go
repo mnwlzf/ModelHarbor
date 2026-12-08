@@ -1645,7 +1645,7 @@ func (e *Engine) modelVisibility(ctx context.Context, p domain.KeyPolicy, route 
 		if c.Disabled || !c.SiteEnabled || !c.AccountEnabled || !c.TokenEnabled || !c.HasKey || c.ModelDisabled {
 			continue
 		}
-		if restricted(p.SiteIDs, c.SiteID) || restricted(p.AccountIDs, c.AccountID) || restricted(p.TokenIDs, c.TokenID) {
+		if !p.AllowsSource(c.SiteID, c.AccountID, c.TokenID, c.SiteName, c.AccountName, c.TokenName) {
 			continue
 		}
 		s, ok := settings[c.ID]
