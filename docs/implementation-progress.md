@@ -2,6 +2,15 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-09 · 上游账单按 Token 类拆分计价
+
+- **口径**：Sub2API usage 行除 `actual_cost` / `total_cost` 外还给出 `input_cost`、`output_cost`、`cache_read_cost`、`cache_creation_cost` 与 `rate_multiplier`。四段之和等于 `total_cost`（标准费用），`total_cost × rate_multiplier` 等于 `actual_cost`（实际计费）。本地记账/预算/预占本轮不参与这套计算，仍是独立账目。
+- **实现**：`domain.Sub2APIUsageRecord` / `UpstreamBilling` 增加四段成本、倍率与 `costCheck`；`platform.FetchSub2APIUsage` 逐项解析（`7.68e-7` 这类指数写法按精确值读入）；`domain.DeriveBillingCost` 在 total 缺失时按四段求和、actual 缺失时按 total×倍率派生（`rate_derived`），并校验两条恒等式，容忍上游 1e-9 级十进制舍入，不一致标 `components_mismatch` / `rate_mismatch`，只报告不改数；分段不全不派生。`persistence` 的缓存、精确匹配、请求级汇总与 `consumption` 聚合（totals/day/维度/记录）都带这组字段，分段在任一行缺失时保持未知，不补 0。
+- **前端**：调用日志尝试卡片与请求详情新增「费用构成」（输入+输出+缓存读+缓存写 = 标准费用，×倍率 = 实际费用，橙色标签解释不一致）；金额数据页新增「费用构成 · USD」卡片、明细与维度表的分段列与倍率列；`rate_derived` 与 `quota_derived` 分别标注。缺失一律显示 `—`。
+- **验证**：`go test ./...` 全绿；用真实账号分页拉取 20 条上游日志行跑生产解析器与恒等式，20/20 `ok`（如 `0.0000240142+0.0000720425=0.0000960566`，`×0.22=0.0000211325`）；`web` 的 `tsc --noEmit`、`npm run build` 通过，`npm test` 114/115（`pool-status.test.mjs` 一条断言与本次改动无关，属既有失败）。
+- **未做**：历史已 matched 的账单行没有四段数据（旧缓存未保存），用户确认暂不回填，页面按未知显示、`costCheck` 为 `incomplete`；本地估算 `cost_micro` 与上游 USD 的换算/冲抵仍未接入。
+- **上线**：备份 `.tmp/restart-backup-20261209-175608`（停进程后复制的 db/wal/shm、master.key、admin.token，逐个校验哈希一致；含旧临时二进制与上一版 `bin/modelharbor.exe`），重编译 `bin/modelharbor.exe` 后以 `127.0.0.1:18080` 重启（PID 135584）。`/healthz` 200，`/`、`/consumption`、`/logs` 200，`/requests` 与 `/consumption` 已返回 `inputCostUsd` 等新字段（历史行为 null），`/billing-sync` 采集心跳正常，日志无报错。
+
 ## 2026-12-08 · 模型级 Key 授权与 5xx 容量安全重试
 
 - **审计证据**：只读查询 live DB，最近 200 个请求（2026-12-07 22:55–23:53 CST）为 169 成功 / 28 `upstream_error` / 2 `outcome_unknown` / 1 `rejected`；28 个错误正好是 21 个 429 + 7 个 502，且 199 个请求只有 1 次尝试。唯一活跃下游 Key 65 的 policy 为 `siteIds=[3] accountIds=[4] tokenIds=[10]`；route 3/4 各有 token 8/10/14 三个 channel，但 token 8/14 被 Key scope 排除。临时 key 71–74 同样单 token 锁 account5/token14 且已删除。结论：429/502 全部单次失败不是重试代码缺失，而是单候选 scope 让已有 `maxAttempts=3` 无法生效。

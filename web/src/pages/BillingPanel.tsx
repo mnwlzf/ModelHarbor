@@ -3,15 +3,37 @@ import {useState} from 'react';
 import {Alert,App,Button,Form,Input,Modal,Select,Space,Table,Tag} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,num,type UpstreamBilling,type BillingSyncAccount} from '../api';
+import {rateText,usdPrecise} from '../consumption';
 import {formatTime} from '../time';
 const labels:Record<string,string>={matched:'已按 ID 对账',pending:'待上游入账',paused:'已暂停',expired:'超出回补期限',detached:'已隔离，保留历史',unmatchable:'缺少关联 ID',not_queued:'等待排队',not_applicable:'无需对账'};
 // 这张表同时供日志页的 BillAmount 使用，漏一个码就会让英文键直接出现在页面上；
 // 与 consumption.ts 的 pauseReason 同义措辞必须一致，避免同一原因两套说法。
 const errors:Record<string,string>={management_identity_changed:'管理身份已更换，旧补账已隔离',account_deleted:'账号已删除，保留历史费用',management_credential_required:'缺少账号管理凭证',upstream_unauthorized:'管理凭证已失效',upstream_forbidden:'上游拒绝访问',upstream_rate_limited:'上游限流，等待冷却',upstream_unavailable:'上游暂不可用',upstream_response_read_failed:'上游日志读取超时或中断，等待退避重试',upstream_response_too_large:'上游日志页超过大小限制，请缩小分页',upstream_invalid_pagination:'分页结果不完整，等待重查',upstream_defense_or_invalid_response:'上游防护或响应格式异常',upstream_client_request_id_missing:'缺少 X-Client-Request-ID，无法精确对账',upstream_request_id_missing:'上游未返回请求 ID',reconciliation_window_expired:'已超过 7 天自动回补期',amount_missing:'上游记录缺少金额',platform_ledger_not_supported:'该平台没有对账台账',invalid_site:'站点地址无效',upstream_invalid_usage_payload:'上游账单格式异常',upstream_invalid_usage_record:'上游账单格式异常',upstream_ignored_date_filter:'上游忽略日期过滤',upstream_invalid_cost:'上游金额字段无效'};
 const usd=(v:string)=>v.includes('.')?v.replace(/0+$/,'').replace(/\.$/,''):v;
+// 上游按输入 / 输出 / 缓存读 / 缓存写分别计价：四段之和才是标准费用，标准费用再乘
+// 该行倍率才是实际计费。缺任何一段就只显示 —，不补 0，也不把四段之和当成已知合计；
+// 对不上时由 costCheck 给出橙色说明，而不是悄悄改掉上游报的金额。
+const costParts=(b:UpstreamBilling)=>[b.inputCostUsd,b.outputCostUsd,b.cacheReadCostUsd,b.cacheCreationCostUsd];
+const costComplete=(b:UpstreamBilling)=>costParts(b).every(v=>v!=null);
+const costLine=(b:UpstreamBilling)=>`输入 ${usdPrecise(b.inputCostUsd)} + 输出 ${usdPrecise(b.outputCostUsd)} + 缓存读 ${usdPrecise(b.cacheReadCostUsd)} + 缓存写 ${usdPrecise(b.cacheCreationCostUsd)}`;
+const costListed=(b:UpstreamBilling)=>(costComplete(b)?'= 标准 ':'分段不全，合计未知 · 上游标准费用 ')+usdPrecise(b.listedCostUsd);
+const costActual=(b:UpstreamBilling)=>`× 倍率 ${rateText(b.rateMultiplier)} = 实际 ${usdPrecise(b.actualCostUsd)}`;
+export function CostBreakdown({billing}:{billing?:UpstreamBilling}){
+ if(!billing)return <span className="muted">上游账单未入账，暂无费用构成</span>;
+ return <span className="log-numeric">
+  {costLine(billing)}
+  <div className="muted">{costListed(billing)} · {costActual(billing)}</div>
+  {billing.costCheck==='components_mismatch'&&<Tag color="orange">构成合计与上游标准费用不一致</Tag>}
+  {billing.costCheck==='rate_mismatch'&&<Tag color="orange">标准费用×倍率与上游实际费用不一致</Tag>}
+ </span>;
+}
+// 金额列在表格里很窄，同一组等式放进原生 title：悬停即可对照构成。
+const costSummary=(b:UpstreamBilling)=>costParts(b).some(v=>v!=null)||b.rateMultiplier!=null
+ ?`费用构成（USD）：${costLine(b)}\n${costListed(b)} · ${costActual(b)}\n— 表示上游没有提供该项，不按 0 计算`
+ :'';
 export function BillAmount({billing}:{billing?:UpstreamBilling}){
  if(!billing)return <span>等待排队</span>;
- return <span>{billing.actualCostUsd!=null?'$'+usd(billing.actualCostUsd):<Tag color={billing.status==='matched'?'green':billing.status==='pending'?'blue':billing.status==='paused'||billing.status==='detached'?'orange':'default'}>{labels[billing.status]||billing.status}</Tag>}{billing.costSource==='quota_derived'&&<Tag>额度换算</Tag>}<div className="muted">{billing.reconcileError&&(errors[billing.reconcileError]||billing.reconcileError)}</div></span>;
+ return <span title={costSummary(billing)||undefined}>{billing.actualCostUsd!=null?'$'+usd(billing.actualCostUsd):<Tag color={billing.status==='matched'?'green':billing.status==='pending'?'blue':billing.status==='paused'||billing.status==='detached'?'orange':'default'}>{labels[billing.status]||billing.status}</Tag>}{billing.costSource==='quota_derived'&&<Tag>额度换算</Tag>}{billing.costSource==='rate_derived'&&<Tag>按倍率派生</Tag>}<div className="muted">{billing.reconcileError&&(errors[billing.reconcileError]||billing.reconcileError)}</div></span>;
 }
 export function BillUsage({billing}:{billing:UpstreamBilling}){
  return billing.status==='matched'?<span>普通输入 {num(billing.input)} / 输出 {num(billing.output)} / 缓存读 {num(billing.cacheRead)} / 缓存写 {num(billing.cacheCreation)}<div className="muted">Sub2API 日志实报 · {formatTime(billing.matchedAt)}{billing.listedCostUsd!=null?' · 原价 $'+usd(billing.listedCostUsd):''}</div></span>:<span><BillAmount billing={billing}/>{billing.nextAttemptAt&&<div className="muted">最早下次查询：{formatTime(billing.nextAttemptAt)}</div>}</span>;

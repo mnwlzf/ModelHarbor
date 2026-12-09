@@ -6,7 +6,7 @@ import {useQuery} from '@tanstack/react-query';
 import {api,num,protocolOptions,reasonLabels,reasonText,type Account,type AccountToken,type KeyPolicy,type ProxyAttempt,type ProxyRequest,type RequestDetail,type RequestPage,type Site,type SyncJob,type Usage} from '../api';
 import {billingFilterOptions,elapsed,protocolName,protocolPath,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters} from '../log-view';
 import {DecisionTable} from './RouteGateway';
-import BillingPanel,{BillAmount,BillUsage} from './BillingPanel';
+import BillingPanel,{BillAmount,BillUsage,CostBreakdown} from './BillingPanel';
 import {EMPTY_TIME,formatClock,formatDate,formatTime} from '../time';
 
 const REFRESH_MS=10000;
@@ -78,6 +78,7 @@ function AttemptCard({attempt,switched}:{attempt:ProxyAttempt;switched:boolean})
       {key:'bytes',label:'已转发',children:num(attempt.responseBytes)+' 字节'},
       {key:'bill',label:'上游账单用量',children:<BillUsage billing={attempt.upstreamBilling}/>,span:'filled'},
       {key:'amount',label:'实际费用（USD）',children:<BillAmount billing={attempt.upstreamBilling}/>,span:'filled'},
+      {key:'costParts',label:'费用构成',children:<CostBreakdown billing={attempt.upstreamBilling}/>,span:'filled'},
       {key:'usage',label:'原响应 Token',children:<UsageView usage={attempt.usage}/>,span:'filled'},
       {key:'billingId',label:<Tooltip title="与上游 usage 记录精确关联所用的 ID">账单关联 ID</Tooltip>,children:attempt.upstreamBilling.requestId||<span className="muted">缺少精确关联依据</span>},
       {key:'upstream',label:<Tooltip title="上游响应头返回的请求标识">上游 X-Request-ID</Tooltip>,children:attempt.upstreamRequestId||<span className="muted">未提供</span>},
@@ -112,6 +113,7 @@ function RequestDetailView({detail}:{detail:RequestDetail}){
     <Card size="small" title="用量与账单">
       <Descriptions size="small" column={{xs:1,sm:2,md:3}} items={[
         {key:'bill',label:'上游实际账单',children:<BillAmount billing={r.upstreamBilling}/>,span:'filled'},
+        {key:'costParts',label:'费用构成',children:<CostBreakdown billing={r.upstreamBilling}/>,span:'filled'},
         {key:'usage',label:'最终尝试响应 Token',children:<UsageView usage={r.usage}/>,span:'filled'},
       ]}/>
     </Card>
@@ -197,6 +199,7 @@ export default function Logs(){
             <li>「花费」只显示上游美元账单：上游未入账时显示补账状态，不用估算值补齐。</li>
             <li>「速度」= 输出 Token ÷ 总耗时（含首字等待），口径与 Sub2API 用量统计一致。</li>
             <li>「用量 / 缓存」里的 — 表示上游没有报告该项，0 表示上游明确报告为零；括号里是缓存命中率 = 缓存读取 ÷（普通输入 + 缓存读取 + 缓存写入）。</li>
+            <li>「费用构成」= 输入 + 输出 + 缓存读 + 缓存写：四段之和是上游标准费用，标准费用 × 倍率才是实际计费。任一段为 — 表示上游没有提供，不会按 0 补齐，也不给出假的合计；对不上时用橙色标签标出，页面不会自动改正上游金额。</li>
           </ul>
         </details>
         <div className="log-filters">

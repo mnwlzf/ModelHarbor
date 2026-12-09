@@ -100,6 +100,12 @@ const consumptionSelect = `SELECT p.day,p.model,p.account_id,p.site_id,
  COALESCE(json_extract(p.billing,'$.costSource'),''),
  COALESCE(json_extract(p.billing,'$.actualCostUsd'),json_extract(p.billing,'$.ActualCostUSD')),
  COALESCE(json_extract(p.billing,'$.listedCostUsd'),json_extract(p.billing,'$.ListedCostUSD')),
+ COALESCE(json_extract(p.billing,'$.inputCostUsd'),json_extract(p.billing,'$.InputCostUSD')),
+ COALESCE(json_extract(p.billing,'$.outputCostUsd'),json_extract(p.billing,'$.OutputCostUSD')),
+ COALESCE(json_extract(p.billing,'$.cacheReadCostUsd'),json_extract(p.billing,'$.CacheReadCostUSD')),
+ COALESCE(json_extract(p.billing,'$.cacheCreationCostUsd'),json_extract(p.billing,'$.CacheCreationCostUSD')),
+ COALESCE(json_extract(p.billing,'$.rateMultiplier'),json_extract(p.billing,'$.RateMultiplier')),
+ COALESCE(json_extract(p.billing,'$.costCheck'),''),
  COALESCE(json_extract(p.billing,'$.quotaUnits'),json_extract(p.billing,'$.QuotaUnits')),
  COALESCE(json_extract(p.billing,'$.input'),json_extract(p.billing,'$.Input')),
  COALESCE(json_extract(p.billing,'$.output'),json_extract(p.billing,'$.Output')),
@@ -147,24 +153,27 @@ func (f ConsumptionFilter) where() (string, []any) {
 }
 
 type consumptionRow struct {
-	actual, listed                          *big.Rat
-	quota                                   *int64
-	input, output, cacheRead, cacheCreation *int64
-	day, model, status, costSource          string
-	matchedAt, requestID                    string
-	siteName, accountName, tokenName        string
-	keyName, keyPrefix                      string
-	siteID, accountID, tokenID, keyID       int64
-	sequence                                int
+	actual, listed                                          *big.Rat
+	inputCost, outputCost, cacheReadCost, cacheCreationCost *big.Rat
+	rate                                                    *big.Rat
+	quota                                                   *int64
+	input, output, cacheRead, cacheCreation                 *int64
+	day, model, status, costSource                          string
+	costCheck, matchedAt, requestID                         string
+	siteName, accountName, tokenName                        string
+	keyName, keyPrefix                                      string
+	siteID, accountID, tokenID, keyID                       int64
+	sequence                                                int
 }
 
 type consumptionAccumulator struct {
-	actual, listed                          *big.Rat
-	quota                                   int64
-	matched, quotaDerived, pending, unknown int
-	notApplicable                           int
-	input, output, cacheRead, cacheCreation int64
-	requests                                map[string]struct{}
+	actual, listed                                          *big.Rat
+	inputCost, outputCost, cacheReadCost, cacheCreationCost *big.Rat
+	quota                                                   int64
+	matched, quotaDerived, pending, unknown                 int
+	notApplicable                                           int
+	input, output, cacheRead, cacheCreation                 int64
+	requests                                                map[string]struct{}
 }
 
 // billable reports whether the row is a settled provider bill. Only a "matched"
@@ -185,6 +194,10 @@ func (a *consumptionAccumulator) apply(row consumptionRow) {
 		a.matched++
 		a.actual = addRat(a.actual, row.actual)
 		a.listed = addRat(a.listed, row.listed)
+		a.inputCost = addRat(a.inputCost, row.inputCost)
+		a.outputCost = addRat(a.outputCost, row.outputCost)
+		a.cacheReadCost = addRat(a.cacheReadCost, row.cacheReadCost)
+		a.cacheCreationCost = addRat(a.cacheCreationCost, row.cacheCreationCost)
 		if row.quota != nil {
 			a.quota += *row.quota
 		}
@@ -298,14 +311,20 @@ func countFrom(v any) *int64 {
 
 func scanConsumptionRow(scan func(...any) error) (consumptionRow, error) {
 	var row consumptionRow
-	var actual, listed, quota, input, output, cacheRead, cacheCreation any
+	var actual, listed, inputCost, outputCost, cacheReadCost, cacheCreationCost, rate any
+	var quota, input, output, cacheRead, cacheCreation any
 	err := scan(&row.day, &row.model, &row.accountID, &row.siteID, &row.tokenID, &row.keyID,
-		&row.status, &row.costSource, &actual, &listed, &quota, &input, &output, &cacheRead, &cacheCreation,
+		&row.status, &row.costSource, &actual, &listed,
+		&inputCost, &outputCost, &cacheReadCost, &cacheCreationCost, &rate, &row.costCheck,
+		&quota, &input, &output, &cacheRead, &cacheCreation,
 		&row.matchedAt, &row.requestID, &row.sequence, &row.siteName, &row.accountName, &row.tokenName, &row.keyName, &row.keyPrefix)
 	if err != nil {
 		return row, err
 	}
 	row.actual, row.listed = decimalFrom(actual), decimalFrom(listed)
+	row.inputCost, row.outputCost = decimalFrom(inputCost), decimalFrom(outputCost)
+	row.cacheReadCost, row.cacheCreationCost = decimalFrom(cacheReadCost), decimalFrom(cacheCreationCost)
+	row.rate = decimalFrom(rate)
 	row.quota, row.input, row.output = countFrom(quota), countFrom(input), countFrom(output)
 	row.cacheRead, row.cacheCreation = countFrom(cacheRead), countFrom(cacheCreation)
 	return row, nil
@@ -405,6 +424,8 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 
 	report.Totals = domain.ConsumptionTotals{
 		ActualUSD: ratText(totals.actual), ListedUSD: ratText(totals.listed),
+		InputCostUSD: ratText(totals.inputCost), OutputCostUSD: ratText(totals.outputCost),
+		CacheReadCostUSD: ratText(totals.cacheReadCost), CacheCreationCostUSD: ratText(totals.cacheCreationCost),
 		Requests: len(totals.requests), Matched: totals.matched, QuotaDerived: totals.quotaDerived,
 		Pending: totals.pending, Unknown: totals.unknown, NotApplicable: totals.notApplicable,
 		Input: totals.input, Output: totals.output, CacheRead: totals.cacheRead, CacheCreation: totals.cacheCreation,
@@ -422,6 +443,8 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 		item := domain.ConsumptionDay{Day: key}
 		if acc := days[key]; acc != nil {
 			item.ActualUSD, item.ListedUSD = ratText(acc.actual), ratText(acc.listed)
+			item.InputCostUSD, item.OutputCostUSD = ratText(acc.inputCost), ratText(acc.outputCost)
+			item.CacheReadCostUSD, item.CacheCreationCostUSD = ratText(acc.cacheReadCost), ratText(acc.cacheCreationCost)
 			item.Requests, item.Matched, item.QuotaDerived = len(dayRequests[key]), acc.matched, acc.quotaDerived
 			item.Pending, item.Unknown, item.NotApplicable = acc.pending, acc.unknown, acc.notApplicable
 			item.Input, item.Output, item.CacheRead, item.CacheCreation = acc.input, acc.output, acc.cacheRead, acc.cacheCreation
@@ -460,6 +483,8 @@ func buildConsumptionGroups(kind string, source map[int64]*consumptionGroup) []d
 		acc := entry.acc
 		item := domain.ConsumptionGroup{Kind: kind, Name: entry.name, Detail: entry.detail,
 			ActualUSD: ratText(acc.actual), ListedUSD: ratText(acc.listed),
+			InputCostUSD: ratText(acc.inputCost), OutputCostUSD: ratText(acc.outputCost),
+			CacheReadCostUSD: ratText(acc.cacheReadCost), CacheCreationCostUSD: ratText(acc.cacheCreationCost),
 			Matched: acc.matched, QuotaDerived: acc.quotaDerived, Pending: acc.pending,
 			Unknown: acc.unknown, NotApplicable: acc.notApplicable,
 			Input: acc.input, Output: acc.output, CacheRead: acc.cacheRead, CacheCreation: acc.cacheCreation}
@@ -489,6 +514,8 @@ func buildModelGroups(source map[string]*consumptionGroup) []domain.ConsumptionG
 		acc := entry.acc
 		out = append(out, domain.ConsumptionGroup{Kind: "model", Name: name,
 			ActualUSD: ratText(acc.actual), ListedUSD: ratText(acc.listed),
+			InputCostUSD: ratText(acc.inputCost), OutputCostUSD: ratText(acc.outputCost),
+			CacheReadCostUSD: ratText(acc.cacheReadCost), CacheCreationCostUSD: ratText(acc.cacheCreationCost),
 			Matched: acc.matched, QuotaDerived: acc.quotaDerived, Pending: acc.pending,
 			Unknown: acc.unknown, NotApplicable: acc.notApplicable,
 			Input: acc.input, Output: acc.output, CacheRead: acc.cacheRead, CacheCreation: acc.cacheCreation})
@@ -646,8 +673,11 @@ func (s *Store) ConsumptionRecords(ctx context.Context, f ConsumptionFilter, now
 		out.Items = append(out.Items, domain.ConsumptionRecord{
 			RequestID: row.requestID, Day: row.day, MatchedAt: row.matchedAt, Model: row.model,
 			SiteName: row.siteName, AccountName: row.accountName, TokenName: row.tokenName, KeyName: row.keyName,
-			Status: row.status, CostSource: row.costSource,
-			ActualUSD: ratText(row.actual), ListedUSD: ratText(row.listed), QuotaUnits: row.quota,
+			Status: row.status, CostSource: row.costSource, CostCheck: row.costCheck,
+			ActualUSD: ratText(row.actual), ListedUSD: ratText(row.listed),
+			InputCostUSD: ratText(row.inputCost), OutputCostUSD: ratText(row.outputCost),
+			CacheReadCostUSD: ratText(row.cacheReadCost), CacheCreationCostUSD: ratText(row.cacheCreationCost),
+			RateMultiplier: ratText(row.rate), QuotaUnits: row.quota,
 			Input: row.input, Output: row.output, CacheRead: row.cacheRead, CacheCreation: row.cacheCreation,
 			SiteID: row.siteID, AccountID: row.accountID, TokenID: row.tokenID, KeyID: row.keyID, Sequence: row.sequence,
 		})

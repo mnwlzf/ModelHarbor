@@ -424,3 +424,64 @@ func TestConsumptionMigrationBackfillsMatchedTime(t *testing.T) {
 	require.NoError(t, s.DB.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name IN ('billing_pending_status_idx','billing_pending_matched_idx')`).Scan(&indexes))
 	require.EqualValues(t, 2, indexes, "status-leading indexes missing: %d", indexes)
 }
+
+// The consumption page is the provider's ledger, so the per class split has to be
+// summed with the same exactness as the totals it decomposes.
+func TestConsumptionReportSumsPerClassCosts(t *testing.T) {
+	s, site, account, token, key := consumptionStore(t)
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	row := consumptionSeed{keyID: key, tokenID: token, accountID: account, siteID: site, queuedAt: now.Add(-48 * time.Hour).Unix()}
+	row.requestID, row.sequence, row.model, row.day, row.status, row.matchedAt = "c1", 1, "gpt-a", "2026-12-01", "matched", now.Unix()
+	row.billing = domain.UpstreamBilling{Status: "matched", CostSource: "actual_cost", CostCheck: domain.CostCheckOK,
+		InputCostUSD: money("0.0000318"), OutputCostUSD: money("0.0022812"),
+		CacheReadCostUSD: money("0.000000768"), CacheCreationCostUSD: money("0"),
+		ListedCostUSD: money("0.002313768"), ActualCostUSD: money("0.0001156884"), RateMultiplier: money("0.05")}
+	seedConsumption(t, s, row)
+
+	filter := ConsumptionFilter{Start: "2026-12-01", End: "2026-12-01"}
+	report, err := s.ConsumptionReport(context.Background(), filter, now)
+	require.NoError(t, err)
+	for _, c := range []struct {
+		name string
+		got  *string
+		want string
+	}{
+		{"actual", report.Totals.ActualUSD, "0.0001156884"},
+		{"listed", report.Totals.ListedUSD, "0.002313768"},
+		{"input", report.Totals.InputCostUSD, "0.0000318"},
+		{"output", report.Totals.OutputCostUSD, "0.0022812"},
+		{"cacheRead", report.Totals.CacheReadCostUSD, "0.000000768"},
+		{"cacheCreation", report.Totals.CacheCreationCostUSD, "0"},
+	} {
+		if c.got == nil || *c.got != c.want {
+			t.Fatalf("%s=%v want %s", c.name, c.got, c.want)
+		}
+	}
+	if report.Days[0].InputCostUSD == nil || *report.Days[0].InputCostUSD != "0.0000318" {
+		t.Fatalf("day=%+v", report.Days[0])
+	}
+	if len(report.Models) != 1 || report.Models[0].OutputCostUSD == nil || *report.Models[0].OutputCostUSD != "0.0022812" {
+		t.Fatalf("models=%+v", report.Models)
+	}
+
+	page, err := s.ConsumptionRecords(context.Background(), filter, now, 1, 10)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	item := page.Items[0]
+	for _, c := range []struct {
+		name string
+		got  *string
+		want string
+	}{
+		{"input", item.InputCostUSD, "0.0000318"},
+		{"output", item.OutputCostUSD, "0.0022812"},
+		{"cacheRead", item.CacheReadCostUSD, "0.000000768"},
+		{"cacheCreation", item.CacheCreationCostUSD, "0"},
+		{"rate", item.RateMultiplier, "0.05"},
+	} {
+		if c.got == nil || *c.got != c.want {
+			t.Fatalf("record %s=%v want %s", c.name, c.got, c.want)
+		}
+	}
+	require.EqualValues(t, domain.CostCheckOK, item.CostCheck)
+}

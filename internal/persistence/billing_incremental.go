@@ -23,14 +23,22 @@ const (
 
 // Cache values deliberately exclude provider payloads, account objects, prompts
 // and credentials. Identity and expiration are indexed columns, not JSON copies.
+// The per class costs and the rate multiplier are kept because they are the only
+// record of how the provider reached its total; a row cached by an older build
+// simply lacks them and stays "incomplete" instead of being rewritten.
 type cachedBillingValues struct {
-	Input         *int64  `json:",omitempty"`
-	Output        *int64  `json:",omitempty"`
-	CacheRead     *int64  `json:",omitempty"`
-	CacheCreation *int64  `json:",omitempty"`
-	ActualCostUSD *string `json:",omitempty"`
-	ListedCostUSD *string `json:",omitempty"`
-	QuotaUnits    *int64  `json:",omitempty"`
+	Input                *int64  `json:",omitempty"`
+	Output               *int64  `json:",omitempty"`
+	CacheRead            *int64  `json:",omitempty"`
+	CacheCreation        *int64  `json:",omitempty"`
+	InputCostUSD         *string `json:",omitempty"`
+	OutputCostUSD        *string `json:",omitempty"`
+	CacheReadCostUSD     *string `json:",omitempty"`
+	CacheCreationCostUSD *string `json:",omitempty"`
+	ActualCostUSD        *string `json:",omitempty"`
+	ListedCostUSD        *string `json:",omitempty"`
+	RateMultiplier       *string `json:",omitempty"`
+	QuotaUnits           *int64  `json:",omitempty"`
 }
 
 func (s *Store) migrateIncrementalBilling() error {
@@ -219,7 +227,13 @@ func cacheBillingRecord(ctx context.Context, tx *sql.Tx, account int64, r domain
 	if !ok || !domain.ValidCorrelationID(client) {
 		return nil
 	}
-	v := cachedBillingValues{r.Input, r.Output, r.CacheRead, r.CacheCreation, r.ActualCostUSD, r.ListedCostUSD, r.QuotaUnits}
+	v := cachedBillingValues{
+		Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheCreation: r.CacheCreation,
+		InputCostUSD: r.InputCostUSD, OutputCostUSD: r.OutputCostUSD,
+		CacheReadCostUSD: r.CacheReadCostUSD, CacheCreationCostUSD: r.CacheCreationCostUSD,
+		ActualCostUSD: r.ActualCostUSD, ListedCostUSD: r.ListedCostUSD,
+		RateMultiplier: r.RateMultiplier, QuotaUnits: r.QuotaUnits,
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -298,7 +312,15 @@ func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *di
 				return err
 			}
 			b := domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", RequestID: v.upstream, MatchedAt: now.UTC().Format(time.RFC3339Nano),
-				Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheCreation: r.CacheCreation, ActualCostUSD: r.ActualCostUSD, ListedCostUSD: r.ListedCostUSD, QuotaUnits: r.QuotaUnits, CostSource: "actual_cost"}
+				Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheCreation: r.CacheCreation,
+				InputCostUSD: r.InputCostUSD, OutputCostUSD: r.OutputCostUSD,
+				CacheReadCostUSD: r.CacheReadCostUSD, CacheCreationCostUSD: r.CacheCreationCostUSD,
+				ActualCostUSD: r.ActualCostUSD, ListedCostUSD: r.ListedCostUSD,
+				RateMultiplier: r.RateMultiplier, QuotaUnits: r.QuotaUnits, CostSource: "actual_cost"}
+			// The provider's own split is the authority: fill a missing total from
+			// the components and a missing charge from total × rate before falling
+			// back to the coarse quota conversion.
+			domain.DeriveBillingCost(&b)
 			if b.ActualCostUSD == nil && r.QuotaUnits != nil {
 				value := new(big.Rat).SetFrac(big.NewInt(*r.QuotaUnits), big.NewInt(500000)).FloatString(12)
 				b.ActualCostUSD, b.CostSource = &value, "quota_derived"

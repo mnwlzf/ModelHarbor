@@ -219,20 +219,31 @@ type ProxyAttempt struct {
 // UpstreamBilling is an exact-ID reconciliation result from the provider's
 // own usage ledger. USD amounts stay decimal strings to preserve source precision.
 type UpstreamBilling struct {
-	Status         string  `json:"status"` // not_applicable, pending, matched, paused, expired
-	Source         string  `json:"source"` // sub2api_usage_log
-	RequestID      string  `json:"requestId"`
-	MatchedAt      string  `json:"matchedAt"`
-	Input          *int64  `json:"input"`
-	Output         *int64  `json:"output"`
-	CacheRead      *int64  `json:"cacheRead"`
-	CacheCreation  *int64  `json:"cacheCreation"`
-	ActualCostUSD  *string `json:"actualCostUsd"`
-	ListedCostUSD  *string `json:"listedCostUsd"`
-	QuotaUnits     *int64  `json:"quotaUnits"`
-	CostSource     string  `json:"costSource"` // actual_cost or quota_derived
-	ReconcileError string  `json:"reconcileError"`
-	NextAttemptAt  string  `json:"nextAttemptAt"`
+	Status        string `json:"status"` // not_applicable, pending, matched, paused, expired
+	Source        string `json:"source"` // sub2api_usage_log
+	RequestID     string `json:"requestId"`
+	MatchedAt     string `json:"matchedAt"`
+	Input         *int64 `json:"input"`
+	Output        *int64 `json:"output"`
+	CacheRead     *int64 `json:"cacheRead"`
+	CacheCreation *int64 `json:"cacheCreation"`
+	// The provider prices each token class separately and multiplies the sum by
+	// the row's rate. Keeping the split lets an operator reconcile a bill instead
+	// of trusting one opaque total.
+	InputCostUSD         *string `json:"inputCostUsd"`
+	OutputCostUSD        *string `json:"outputCostUsd"`
+	CacheReadCostUSD     *string `json:"cacheReadCostUsd"`
+	CacheCreationCostUSD *string `json:"cacheCreationCostUsd"`
+	ActualCostUSD        *string `json:"actualCostUsd"`
+	ListedCostUSD        *string `json:"listedCostUsd"`
+	RateMultiplier       *string `json:"rateMultiplier"`
+	// CostCheck is ok, incomplete, components_mismatch or rate_mismatch; see
+	// DeriveBillingCost.
+	CostCheck      string `json:"costCheck"`
+	QuotaUnits     *int64 `json:"quotaUnits"`
+	CostSource     string `json:"costSource"` // actual_cost, rate_derived or quota_derived
+	ReconcileError string `json:"reconcileError"`
+	NextAttemptAt  string `json:"nextAttemptAt"`
 }
 
 type BillingSyncAccount struct {
@@ -265,10 +276,17 @@ type Sub2APIUsageRecord struct {
 	Output        *int64
 	CacheRead     *int64
 	CacheCreation *int64
-	ActualCostUSD *string
-	ListedCostUSD *string
-	QuotaUnits    *int64
-	RequestTimeMs *int64
+	// Per token class price as the provider charged it, plus the rate it applied
+	// to reach ActualCostUSD from ListedCostUSD.
+	InputCostUSD         *string
+	OutputCostUSD        *string
+	CacheReadCostUSD     *string
+	CacheCreationCostUSD *string
+	ActualCostUSD        *string
+	ListedCostUSD        *string
+	RateMultiplier       *string
+	QuotaUnits           *int64
+	RequestTimeMs        *int64
 }
 
 type RequestDetail struct {

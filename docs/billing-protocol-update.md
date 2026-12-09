@@ -22,7 +22,7 @@
 
 1. 点击“管理凭证”，保存此账号的 Sub2API 登录 Access Token。它与模型调用 Key 不同，不回显完整值。
 2. 点击“恢复排队”。恢复只解除暂停，仍等待已有冷却、账号与站点预算，不会立即集中补查。
-3. 队列分批查询并按 ID 匹配后，“上游实际费用（USD）”显示 actual_cost；尝试详情同时展示普通输入、输出、缓存读/写、原价与匹配时间。
+3. 队列分批查询并按 ID 匹配后，“上游实际费用（USD）”显示 actual_cost；尝试详情同时展示普通输入、输出、缓存读/写、原价与匹配时间，以及输入/输出/缓存读/缓存写四段费用与本次倍率。
 
 截至2026-12-03 22:26，账号2已保存管理凭证，ds新11次请求全部精确回填，费用合计0.0002658572 USD，四项Token字段完整（缓存读写均为0）。旧账号1仍未配置且停用。此前18次测试未保存正确响应关联头，无法精确回填，保持缺少关联ID，不按时间或Token数猜测。
 
@@ -34,10 +34,14 @@
 |---|---|
 | 原响应 Token | 原协议响应或 SSE usage，始终保留，缺失不补 0 |
 | 上游账单用量 | input_tokens / output_tokens / cache_read_tokens / cache_creation_tokens，单独保存 |
+| 上游分段费用 | input_cost / output_cost / cache_read_cost / cache_creation_cost，按 Token 类分别保存为十进制字符串；`7.68e-7` 这类指数写法按精确值解析 |
+| 上游倍率 | rate_multiplier，该行实际应用的分组倍率 |
 | 上游实际费用 | actual_cost，原币种 USD，用十进制字符串保存，支持小于百万分之一美元 |
 | 上游原价 | total_cost，独立参考，不当成实际扣费 |
-| 额度派生费用 | 只有 actual_cost 缺失且日志明确有 quota 时按 500000 单位/USD 换算，标记 quota_derived |
-| 本地估算/预占 | 已有管理员配置的最终 Token 价格，继续使用原记账单位，与 USD 账单分开 |
+| 恒等式校验 | 四段之和 = total_cost；total_cost × rate_multiplier = actual_cost。容忍上游自身的十进制舍入（1e-9 绝对/相对），不一致时标 components_mismatch / rate_mismatch，只报告不改数 |
+| 派生 | total_cost 缺失而四段齐全时按四段求和；actual_cost 缺失而 total_cost 与倍率齐全时按两者相乘，标 rate_derived；分段不全不派生，宁可保持未知 |
+| 额度派生费用 | 只有 actual_cost 缺失（且无法按倍率派生）而日志明确有 quota 时按 500000 单位/USD 换算，标记 quota_derived |
+| 本地估算/预占 | 已有管理员配置的最终 Token 价格，继续使用原记账单位，与 USD 账单分开；本轮不参与上游费用计算 |
 
 匹配键为账号 + 精确 request_id + 模型。Sub2API 普通对话账单 request_id 为 `client:` 加上**上游响应** X-Client-Request-ID，不能使用 X-Request-ID、响应正文 id 或客户端自带的请求头替代。X-Request-ID 单独留作诊断。缺失、重复或非法关联头会标为无法精确匹配，不为这些记录发起账单查询。日志记录以账号 + 上游日志 id 幂等存储，并以唯一关联表阻止同一日志被算给两个尝试。无法唯一关联时保持待匹配，不用时间/耗时猜测。普通响应、SSE、不同客户端协议共用同一补账链路。
 

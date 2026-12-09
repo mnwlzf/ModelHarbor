@@ -31,6 +31,45 @@ export function usd(value:string|null|undefined,max=6):string{
  return '$'+whole+'.00';
 }
 
+// 成本分量动辄是 0.0000318 这一量级，usd() 的 6 位小数会把它们整列压成 $0.000000。
+// 这里按有效数字输出并去掉尾随 0：既保住分量之间的差别，也不伪造上游没有的精度；
+// null / 空串仍然是缺失（上游没给），绝不按 0 显示。
+const trimMantissa=(text:string)=>{
+ const[mantissa,exponent]=text.split('e');
+ const trimmed=mantissa.includes('.')?mantissa.replace(/0+$/,'').replace(/\.$/,''):mantissa;
+ return exponent?trimmed+'e'+exponent:trimmed;
+};
+// 再补齐到两位小数：整美元与其它金额列写法一致（$12.00），不会因为去掉尾随 0
+// 变成 $12 而在同一张表里显得像另一种单位。极小值本身位数更多，不受影响。
+const padCents=(text:string)=>{
+ const[mantissa,exponent]=text.split('e');
+ // 指数形式本身就是极小值，补齐小数位只会更长更难看。
+ if(exponent)return text;
+ const[whole,fraction='']=mantissa.split('.');
+ return fraction.length>=2?mantissa:whole+'.'+(fraction+'00').slice(0,2);
+};
+export function usdPrecise(value:string|null|undefined):string{
+ if(value==null||value.trim()==='')return '—';
+ const amount=Number(value);
+ if(!Number.isFinite(amount))return '—';
+ if(amount===0)return '$0.00';
+ // 8 位有效数字足够区分输入/输出/缓存各自的分量；只有 ≥1e8 才退化成指数形式，
+ // 金额栏里出现科学计数法看起来像渲染错误。
+ const text=Math.abs(amount)>=1e8?amount.toFixed(2):padCents(trimMantissa(amount.toPrecision(8)));
+ return '$'+text;
+}
+
+// 倍率同样是十进制字符串；0.080 与 0.08 是同一个倍率，尾随 0 只是上游的写法。
+export function rateText(value:string|null|undefined):string{
+ if(value==null||value.trim()==='')return '—';
+ return value.trim().replace(/(\.\d*?)0+$/,'$1').replace(/\.$/,'');
+}
+// 表格里统一写成 ×0.08；未知保持 —，不能伪装成 1 倍。
+export function rateLabel(value:string|null|undefined):string{
+ const text=rateText(value);
+ return text==='—'?'—':'×'+text;
+}
+
 // Coverage is the share of provider billable rows that carry a known amount.
 // An unknown or pending row never counts as zero, so an empty scope stays '—'.
 export function coverage(t?:AmountTotals|null):string{

@@ -337,8 +337,13 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 		return nil
 	}
 	sum := new(big.Rat)
+	listedSum := new(big.Rat)
+	listedComplete := true
+	costSums := [4]*big.Rat{}
+	costComplete := [4]bool{true, true, true, true}
+	rate, rateUniform, rateSeen := "", true, false
 	allMatched, anyMatched, allNotApplicable, allExplicitRejection := true, false, true, true
-	quotaDerived, amountMissing := false, false
+	quotaDerived, amountMissing, rateDerived := false, false, false
 	worst := domain.UpstreamBilling{}
 	worstRank := -1
 	rank := func(status string) int {
@@ -385,8 +390,44 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 				}
 				sum.Add(sum, amount)
 			}
+			// The request total is only claimed when every attempt published the
+			// same side of the identity: a partial split must not be reported as a
+			// complete breakdown.
+			if b.ListedCostUSD == nil {
+				listedComplete = false
+			} else if amount, ok := new(big.Rat).SetString(*b.ListedCostUSD); ok {
+				listedSum.Add(listedSum, amount)
+			} else {
+				return fmt.Errorf("invalid ledger decimal")
+			}
+			for i, part := range []*string{b.InputCostUSD, b.OutputCostUSD, b.CacheReadCostUSD, b.CacheCreationCostUSD} {
+				if part == nil {
+					costComplete[i] = false
+					continue
+				}
+				amount, ok := new(big.Rat).SetString(*part)
+				if !ok {
+					return fmt.Errorf("invalid ledger decimal")
+				}
+				if costSums[i] == nil {
+					costSums[i] = new(big.Rat)
+				}
+				costSums[i].Add(costSums[i], amount)
+			}
+			// Attempts can land on different upstream groups, so a shared rate is
+			// only meaningful when every matched attempt reported the same one.
+			if b.RateMultiplier == nil {
+				rateUniform = false
+			} else if !rateSeen {
+				rate, rateSeen = *b.RateMultiplier, true
+			} else if rate != *b.RateMultiplier {
+				rateUniform = false
+			}
 			if b.CostSource == "quota_derived" {
 				quotaDerived = true
+			}
+			if b.CostSource == "rate_derived" {
+				rateDerived = true
 			}
 		case "not_applicable":
 			// An explicit rejection costs nothing; it neither blocks matching nor
@@ -411,12 +452,34 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 	switch {
 	case anyMatched && allMatched:
 		v := sum.FloatString(18)
-		d.Request.Billing = domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: &v, CostSource: "actual_cost"}
+		billing := domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: &v, CostSource: "actual_cost"}
+		if listedComplete {
+			billing.ListedCostUSD = ratText(listedSum)
+		}
+		parts := []**string{&billing.InputCostUSD, &billing.OutputCostUSD, &billing.CacheReadCostUSD, &billing.CacheCreationCostUSD}
+		for i := range parts {
+			if costComplete[i] {
+				*parts[i] = ratText(costSums[i])
+			}
+		}
+		if rateSeen && rateUniform {
+			r := rate
+			billing.RateMultiplier = &r
+		}
+		// Deriving here keeps the request-level row honest about which identity it
+		// could verify, exactly like the per-attempt row it was summed from.
+		domain.DeriveBillingCost(&billing)
 		if quotaDerived {
 			// Any derived amount makes the aggregate derived; calling a mixed
 			// total an upstream actual charge would overstate its precision.
-			d.Request.Billing.CostSource = "quota_derived"
+			billing.CostSource = "quota_derived"
+		} else if rateDerived {
+			// The provider did not send an actual charge for at least one attempt:
+			// the total is its own arithmetic on the published split, not a figure
+			// the ledger printed.
+			billing.CostSource = "rate_derived"
 		}
+		d.Request.Billing = billing
 	case worstRank >= 0:
 		// Report the most severe outstanding state instead of the first attempt's
 		// benign one, so a pending/paused attempt is never hidden.
@@ -429,6 +492,8 @@ func (s *Store) AttachBilling(ctx context.Context, d *domain.RequestDetail) erro
 		d.Request.Billing = domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ReconcileError: "amount_missing"}
 		if quotaDerived {
 			d.Request.Billing.CostSource = "quota_derived"
+		} else if rateDerived {
+			d.Request.Billing.CostSource = "rate_derived"
 		}
 	case allNotApplicable && allExplicitRejection:
 		// Every attempt was an explicit zero-cost rejection from a real ledger row.

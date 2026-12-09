@@ -28,63 +28,75 @@ type ConsumptionWindow struct {
 // unreconcilable attempts are counted separately so a page can show coverage
 // instead of silently reporting a lower spend.
 type ConsumptionTotals struct {
-	ActualUSD     *string `json:"actualUsd"`
-	ListedUSD     *string `json:"listedUsd"`
-	QuotaUnits    *int64  `json:"quotaUnits"`
-	Requests      int     `json:"requests"`
-	Matched       int     `json:"matched"`
-	QuotaDerived  int     `json:"quotaDerived"`
-	Pending       int     `json:"pending"`
-	Unknown       int     `json:"unknown"`
-	NotApplicable int     `json:"notApplicable"`
-	Input         int64   `json:"input"`
-	Output        int64   `json:"output"`
-	CacheRead     int64   `json:"cacheRead"`
-	CacheCreation int64   `json:"cacheCreation"`
+	ActualUSD            *string `json:"actualUsd"`
+	ListedUSD            *string `json:"listedUsd"`
+	InputCostUSD         *string `json:"inputCostUsd"`
+	OutputCostUSD        *string `json:"outputCostUsd"`
+	CacheReadCostUSD     *string `json:"cacheReadCostUsd"`
+	CacheCreationCostUSD *string `json:"cacheCreationCostUsd"`
+	QuotaUnits           *int64  `json:"quotaUnits"`
+	Requests             int     `json:"requests"`
+	Matched              int     `json:"matched"`
+	QuotaDerived         int     `json:"quotaDerived"`
+	Pending              int     `json:"pending"`
+	Unknown              int     `json:"unknown"`
+	NotApplicable        int     `json:"notApplicable"`
+	Input                int64   `json:"input"`
+	Output               int64   `json:"output"`
+	CacheRead            int64   `json:"cacheRead"`
+	CacheCreation        int64   `json:"cacheCreation"`
 }
 
 // ConsumptionDay keeps a row for every day in the window so a trend never
 // invents a zero for a day without a completed sweep.
 type ConsumptionDay struct {
-	Day           string  `json:"day"`
-	ActualUSD     *string `json:"actualUsd"`
-	ListedUSD     *string `json:"listedUsd"`
-	Requests      int     `json:"requests"`
-	Matched       int     `json:"matched"`
-	QuotaDerived  int     `json:"quotaDerived"`
-	Pending       int     `json:"pending"`
-	Unknown       int     `json:"unknown"`
-	NotApplicable int     `json:"notApplicable"`
-	Input         int64   `json:"input"`
-	Output        int64   `json:"output"`
-	CacheRead     int64   `json:"cacheRead"`
-	CacheCreation int64   `json:"cacheCreation"`
-	State         string  `json:"state"` // complete, partial, today, empty
+	Day                  string  `json:"day"`
+	ActualUSD            *string `json:"actualUsd"`
+	ListedUSD            *string `json:"listedUsd"`
+	InputCostUSD         *string `json:"inputCostUsd"`
+	OutputCostUSD        *string `json:"outputCostUsd"`
+	CacheReadCostUSD     *string `json:"cacheReadCostUsd"`
+	CacheCreationCostUSD *string `json:"cacheCreationCostUsd"`
+	Requests             int     `json:"requests"`
+	Matched              int     `json:"matched"`
+	QuotaDerived         int     `json:"quotaDerived"`
+	Pending              int     `json:"pending"`
+	Unknown              int     `json:"unknown"`
+	NotApplicable        int     `json:"notApplicable"`
+	Input                int64   `json:"input"`
+	Output               int64   `json:"output"`
+	CacheRead            int64   `json:"cacheRead"`
+	CacheCreation        int64   `json:"cacheCreation"`
+	State                string  `json:"state"` // complete, partial, today, empty
 }
 
 // ConsumptionGroup is one aggregation dimension. Matched is the number of
 // provider log rows (the billable unit); distinct downstream requests are only
 // reported for the window and day totals to keep aggregation memory bounded.
 type ConsumptionGroup struct {
-	ActualUSD     *string `json:"actualUsd"`
-	ListedUSD     *string `json:"listedUsd"`
-	Kind          string  `json:"kind"`
-	Name          string  `json:"name"`
-	Detail        string  `json:"detail"`
-	ID            int64   `json:"id"`
-	SiteID        int64   `json:"siteId"`
-	AccountID     int64   `json:"accountId"`
-	TokenID       int64   `json:"tokenId"`
-	KeyID         int64   `json:"keyId"`
-	Matched       int     `json:"matched"`
-	QuotaDerived  int     `json:"quotaDerived"`
-	Pending       int     `json:"pending"`
-	Unknown       int     `json:"unknown"`
-	NotApplicable int     `json:"notApplicable"`
-	Input         int64   `json:"input"`
-	Output        int64   `json:"output"`
-	CacheRead     int64   `json:"cacheRead"`
-	CacheCreation int64   `json:"cacheCreation"`
+	ActualUSD            *string `json:"actualUsd"`
+	ListedUSD            *string `json:"listedUsd"`
+	InputCostUSD         *string `json:"inputCostUsd"`
+	OutputCostUSD        *string `json:"outputCostUsd"`
+	CacheReadCostUSD     *string `json:"cacheReadCostUsd"`
+	CacheCreationCostUSD *string `json:"cacheCreationCostUsd"`
+	Kind                 string  `json:"kind"`
+	Name                 string  `json:"name"`
+	Detail               string  `json:"detail"`
+	ID                   int64   `json:"id"`
+	SiteID               int64   `json:"siteId"`
+	AccountID            int64   `json:"accountId"`
+	TokenID              int64   `json:"tokenId"`
+	KeyID                int64   `json:"keyId"`
+	Matched              int     `json:"matched"`
+	QuotaDerived         int     `json:"quotaDerived"`
+	Pending              int     `json:"pending"`
+	Unknown              int     `json:"unknown"`
+	NotApplicable        int     `json:"notApplicable"`
+	Input                int64   `json:"input"`
+	Output               int64   `json:"output"`
+	CacheRead            int64   `json:"cacheRead"`
+	CacheCreation        int64   `json:"cacheCreation"`
 }
 
 // ConsumptionFreshness is read from persisted collection state only; opening
@@ -100,28 +112,34 @@ type ConsumptionFreshness struct {
 }
 
 type ConsumptionRecord struct {
-	ActualUSD     *string `json:"actualUsd"`
-	ListedUSD     *string `json:"listedUsd"`
-	QuotaUnits    *int64  `json:"quotaUnits"`
-	Input         *int64  `json:"input"`
-	Output        *int64  `json:"output"`
-	CacheRead     *int64  `json:"cacheRead"`
-	CacheCreation *int64  `json:"cacheCreation"`
-	RequestID     string  `json:"requestId"`
-	Day           string  `json:"day"`
-	MatchedAt     string  `json:"matchedAt"`
-	Model         string  `json:"model"`
-	SiteName      string  `json:"siteName"`
-	AccountName   string  `json:"accountName"`
-	TokenName     string  `json:"tokenName"`
-	KeyName       string  `json:"keyName"`
-	Status        string  `json:"status"`
-	CostSource    string  `json:"costSource"`
-	SiteID        int64   `json:"siteId"`
-	AccountID     int64   `json:"accountId"`
-	TokenID       int64   `json:"tokenId"`
-	KeyID         int64   `json:"keyId"`
-	Sequence      int     `json:"sequence"`
+	ActualUSD            *string `json:"actualUsd"`
+	ListedUSD            *string `json:"listedUsd"`
+	InputCostUSD         *string `json:"inputCostUsd"`
+	OutputCostUSD        *string `json:"outputCostUsd"`
+	CacheReadCostUSD     *string `json:"cacheReadCostUsd"`
+	CacheCreationCostUSD *string `json:"cacheCreationCostUsd"`
+	RateMultiplier       *string `json:"rateMultiplier"`
+	CostCheck            string  `json:"costCheck"`
+	QuotaUnits           *int64  `json:"quotaUnits"`
+	Input                *int64  `json:"input"`
+	Output               *int64  `json:"output"`
+	CacheRead            *int64  `json:"cacheRead"`
+	CacheCreation        *int64  `json:"cacheCreation"`
+	RequestID            string  `json:"requestId"`
+	Day                  string  `json:"day"`
+	MatchedAt            string  `json:"matchedAt"`
+	Model                string  `json:"model"`
+	SiteName             string  `json:"siteName"`
+	AccountName          string  `json:"accountName"`
+	TokenName            string  `json:"tokenName"`
+	KeyName              string  `json:"keyName"`
+	Status               string  `json:"status"`
+	CostSource           string  `json:"costSource"`
+	SiteID               int64   `json:"siteId"`
+	AccountID            int64   `json:"accountId"`
+	TokenID              int64   `json:"tokenId"`
+	KeyID                int64   `json:"keyId"`
+	Sequence             int     `json:"sequence"`
 }
 
 type ConsumptionRecordPage struct {

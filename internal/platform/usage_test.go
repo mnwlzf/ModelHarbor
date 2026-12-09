@@ -101,3 +101,41 @@ func TestUsageTimeSortAcceptsLowerIDAtLaterTimeAndTiesUseID(t *testing.T) {
 		})
 	}
 }
+
+// The provider prices every token class and multiplies the sum by the row's rate.
+// Those fields are the only record of how a bill was reached, so they must survive
+// parsing — including the exponent form the smallest amounts use (7.68e-7).
+func TestUsagePageReadsPerClassCostsAndRate(t *testing.T) {
+	row := `{"id":828692,"request_id":"client:b220a219","model":"deepseek-v4.1-flash",` +
+		`"created_at":"2026-12-07T15:01:37Z","input_tokens":212,"output_tokens":3802,` +
+		`"cache_read_tokens":256,"cache_creation_tokens":0,"input_cost":0.0000318,` +
+		`"output_cost":0.0022812,"cache_read_cost":7.68e-7,"cache_creation_cost":0,` +
+		`"total_cost":0.002313768,"actual_cost":0.0001156884,"rate_multiplier":0.05}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"page":1,"page_size":20,"total":1,"items":[` + row + `]}}`))
+	}))
+	defer srv.Close()
+	result, err := FetchSub2APIUsage(context.Background(), srv.Client(), srv.URL, "secret", "deepseek-v4.1-flash", "2026-12-07", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := result.Records[0]
+	for _, c := range []struct {
+		name string
+		got  *string
+		want string
+	}{
+		{"input_cost", r.InputCostUSD, "0.0000318"},
+		{"output_cost", r.OutputCostUSD, "0.0022812"},
+		{"cache_read_cost", r.CacheReadCostUSD, "0.000000768"},
+		{"cache_creation_cost", r.CacheCreationCostUSD, "0"},
+		{"total_cost", r.ListedCostUSD, "0.002313768"},
+		{"actual_cost", r.ActualCostUSD, "0.0001156884"},
+		{"rate_multiplier", r.RateMultiplier, "0.05"},
+	} {
+		if c.got == nil || *c.got != c.want {
+			t.Fatalf("%s=%v want %s", c.name, c.got, c.want)
+		}
+	}
+}

@@ -13,7 +13,7 @@
 | `sites` / `accounts` / `account_tokens` / `downstream_keys` | 展示名称；软删除后仍可显示历史行 |
 | `billing_tasks` / `billing_gates` | 采集心跳、下次查询时间与暂停状态（已删除账号留下的门不计入暂停数） |
 
-金额字段为上游 `actual_cost`（实际计费）与 `total_cost`（标准费用），由 `internal/platform/usage.go` 以十进制字符串读入，中途不经过 float。
+金额字段为上游 `actual_cost`（实际计费）与 `total_cost`（标准费用），以及构成标准费用的四段 `input_cost` / `output_cost` / `cache_read_cost` / `cache_creation_cost` 和该行 `rate_multiplier`，由 `internal/platform/usage.go` 以十进制字符串读入，中途不经过 float。
 
 ## 口径
 
@@ -21,6 +21,9 @@
 |---|---|
 | 实际消费 `actualUsd` | 已对账账单的 `actual_cost` 之和；未取到金额时保持未知 |
 | 标准费用 `listedUsd` | 同上账单的 `total_cost` 之和，仅作对照 |
+| 分段费用 `inputCostUsd` 等 | 四段上游计价之和，与标准费用同源；任一行缺该段时保持未知，不补 0 |
+| 倍率 `rateMultiplier` | 该行上游分组倍率；请求级只在所有尝试倍率一致时展示 |
+| 恒等式 | 四段之和 = 标准费用，标准费用 × 倍率 = 实际费用；不一致时行级标 `costCheck`（`components_mismatch` / `rate_mismatch`），金额照原样展示 |
 | 已对账 `matched` | 拿到上游金额的日志行数（一次上游尝试算一行） |
 | 下游请求 `requests` | 上述行去重后的下游请求数 |
 | 待补账 `pending` | 本地已有请求、上游日志尚未入账 |

@@ -181,6 +181,8 @@ func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, managemen
 			if json.Unmarshal(v, &quoted) == nil {
 				s = quoted
 			}
+			// big.Rat accepts plain decimals and JSON exponent form (7.68e-7), so
+			// the provider's smallest amounts keep their exact value.
 			n, ok := new(big.Rat).SetString(s)
 			if !ok || n.Sign() < 0 || len(s) > 100 {
 				return nil, fmt.Errorf("invalid decimal")
@@ -191,11 +193,22 @@ func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, managemen
 			}
 			return &out, nil
 		}
-		if r.ActualCostUSD, err = decimal("actual_cost"); err != nil {
-			return result, &UsageFetchError{Code: "upstream_invalid_cost", Pause: true}
-		}
-		if r.ListedCostUSD, err = decimal("total_cost"); err != nil {
-			return result, &UsageFetchError{Code: "upstream_invalid_cost", Pause: true}
+		for _, field := range []struct {
+			name   string
+			target **string
+		}{
+			{"actual_cost", &r.ActualCostUSD},
+			{"total_cost", &r.ListedCostUSD},
+			{"input_cost", &r.InputCostUSD},
+			{"output_cost", &r.OutputCostUSD},
+			{"cache_read_cost", &r.CacheReadCostUSD},
+			{"cache_creation_cost", &r.CacheCreationCostUSD},
+			{"rate_multiplier", &r.RateMultiplier},
+		} {
+			*field.target, err = decimal(field.name)
+			if err != nil {
+				return result, &UsageFetchError{Code: "upstream_invalid_cost", Pause: true}
+			}
 		}
 		result.Records = append(result.Records, r)
 	}

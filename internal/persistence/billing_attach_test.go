@@ -295,3 +295,71 @@ func TestAttachBillingReportsUnfinishedAttemptOverNotQueued(t *testing.T) {
 	got = detail.Request.Billing.Status
 	require.EqualValues(t, "not_queued", got, "lone not_queued reported as %q", got)
 }
+
+// A provider row can publish the per class split and the rate without printing an
+// actual charge. That is still the provider's own arithmetic, so the bill settles
+// on it and the identity is reported as verified instead of leaving the attempt
+// permanently "amount missing".
+func TestBillingPageDerivesChargeFromSplitAndRate(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	seedIsolationRequest(t, s, account, token, "split-cost", 0)
+	require.NoError(t, s.SeedBillingPending(ctx, now))
+	tasks, err := s.DueBillingTasks(ctx, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	require.Len(t, tasks, 1)
+	record := domain.Sub2APIUsageRecord{ID: 11, RequestID: "client:request-split-cost", Model: "m",
+		CreatedAt:            tasks[0].Day + "T00:00:03Z",
+		InputCostUSD:         money("0.0000318"),
+		OutputCostUSD:        money("0.0022812"),
+		CacheReadCostUSD:     money("0.000000768"),
+		CacheCreationCostUSD: money("0"),
+		ListedCostUSD:        money("0.002313768"),
+		RateMultiplier:       money("0.05"),
+	}
+	require.NoError(t, s.ApplyBillingPage(ctx, tasks[0], []domain.Sub2APIUsageRecord{record}, 1, now))
+
+	b, err := s.AttemptBilling(ctx, "split-cost", 1)
+	require.NoError(t, err)
+	require.EqualValues(t, "rate_derived", b.CostSource)
+	require.NotNil(t, b.ActualCostUSD)
+	require.EqualValues(t, "0.0001156884", *b.ActualCostUSD)
+	require.EqualValues(t, domain.CostCheckOK, b.CostCheck)
+	require.NotNil(t, b.RateMultiplier)
+	require.EqualValues(t, "0.05", *b.RateMultiplier)
+
+	detail, err := s.ProxyRequestDetail(ctx, "split-cost")
+	require.NoError(t, err)
+	got := detail.Request.Billing
+	require.EqualValues(t, "rate_derived", got.CostSource, "request total=%+v", got)
+	require.NotNil(t, got.ActualCostUSD)
+	// Request totals keep the 18 decimal padding the aggregate always used.
+	require.EqualValues(t, "0.000115688400000000", *got.ActualCostUSD)
+	require.NotNil(t, got.ListedCostUSD)
+	require.EqualValues(t, "0.002313768", *got.ListedCostUSD)
+	require.EqualValues(t, domain.CostCheckOK, got.CostCheck)
+}
+
+// A partial split is not a total: the missing class may carry the bulk of the
+// charge, so the attempt must stay amount-missing rather than invent one.
+func TestBillingPageRefusesPartialSplit(t *testing.T) {
+	s, account, _, token := managementStore(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	seedIsolationRequest(t, s, account, token, "partial-cost", 0)
+	require.NoError(t, s.SeedBillingPending(ctx, now))
+	tasks, err := s.DueBillingTasks(ctx, now.Add(2*time.Minute))
+	require.NoError(t, err)
+	require.Len(t, tasks, 1)
+	record := domain.Sub2APIUsageRecord{ID: 12, RequestID: "client:request-partial-cost", Model: "m",
+		CreatedAt:    tasks[0].Day + "T00:00:03Z",
+		InputCostUSD: money("0.5"), RateMultiplier: money("0.05")}
+	require.NoError(t, s.ApplyBillingPage(ctx, tasks[0], []domain.Sub2APIUsageRecord{record}, 1, now))
+	b, err := s.AttemptBilling(ctx, "partial-cost", 1)
+	require.NoError(t, err)
+	require.EqualValues(t, "matched", b.Status)
+	require.Nil(t, b.ActualCostUSD, "partial split invented a charge: %+v", b)
+	require.Nil(t, b.ListedCostUSD)
+	require.EqualValues(t, domain.CostCheckIncomplete, b.CostCheck)
+}
