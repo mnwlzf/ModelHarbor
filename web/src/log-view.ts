@@ -218,6 +218,12 @@ export function rateLimitText(min: number | null | undefined, max: number | null
 export const comparedRate = (settings: {effectiveRate?: number | null; groupRate?: number | null}): number | null =>
   bound(settings.effectiveRate) ?? bound(settings.groupRate);
 
+// 快照里有没有上下限：后端规划时总会写上 rateBounds（min/max 为 null 表示当时没设）；
+// 早于该快照的旧记录整段没有这个字段。前端只能据此区分，不能拿 Key 当前的设置去补，
+// 否则改一次策略就会改写所有历史行。
+export const rateBoundsRecorded = (decision?: {rateBounds?: {min?: number | null; max?: number | null} | null} | null): boolean =>
+  !!decision && decision.rateBounds != null;
+
 type AttemptSource = {siteName: string; accountName: string; tokenName: string; upstreamModel: string};
 
 const sameSource = (channel: Channel, source: AttemptSource) =>

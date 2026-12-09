@@ -268,6 +268,9 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 	// lastSuccess feeds the fallback ranking "most recently succeeded first".
 	lastSuccess := map[int64]time.Time{}
 	d := domain.GatewayDecision{RouteID: route.ID, RouteVersion: route.Version, Model: route.Name, Protocol: protocol, Strategy: strategy, CapturedAt: time.Now().UTC().Format(time.RFC3339Nano), Candidates: []domain.GatewayCandidate{}}
+	// 上下限随决策一起落库：调用日志要按"当时"的口径展示，之后改这把 Key 的策略
+	// 不能改写历史请求的判定依据。
+	d.RateBounds = &domain.RateBounds{Min: p.MinRate, Max: p.MaxRate}
 	// Remaining total allowance: expensive candidates that no longer fit must be
 	// filtered while planning, not discovered as ErrBudget after admission. The
 	// boolean is the sentinel: an over-spent key has a negative remainder, and a

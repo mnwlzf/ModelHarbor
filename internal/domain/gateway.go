@@ -130,11 +130,24 @@ type GatewayDecision struct {
 	Strategy             string             `json:"strategy"`
 	CapturedAt           string             `json:"capturedAt"`
 	Candidates           []GatewayCandidate `json:"candidates"`
+	// RateBounds is the downstream key's effective-rate bounds as they stood when this
+	// decision was made. It is part of the snapshot so that editing the key policy
+	// later can never rewrite what an old request was judged against. The pointer is
+	// always set by the planner (its fields are null when unbounded) and omitted on
+	// records written before this snapshot existed: a reader must be able to tell
+	// "no bounds at the time" from "not recorded", and must never fill the gap from
+	// the key's current settings.
+	RateBounds *RateBounds `json:"rateBounds,omitempty"`
 	// Degraded marks the all-cooling fallback: no candidate was selectable and the
 	// healthiest excluded one was admitted anyway. The durable attempt re-check
 	// reads it to grant the same candidate the same exemption, and the response
 	// surface reports it as a degraded fallback.
 	Degraded bool `json:"degraded,omitempty"`
+}
+
+type RateBounds struct {
+	Min *float64 `json:"min"`
+	Max *float64 `json:"max"`
 }
 
 type Usage struct {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {attemptCandidate,comparedRate,dateLabel,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateLimitState,rateLimitText,rateText,requestQuery,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timeRange,tokenText,usageOf} from '../src/log-view.ts';
+import {attemptCandidate,comparedRate,dateLabel,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBoundsRecorded,rateLimitState,rateLimitText,rateText,requestQuery,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timeRange,tokenText,usageOf} from '../src/log-view.ts';
 
 const page=()=>readFileSync(new URL('../src/pages/Logs.tsx',import.meta.url),'utf8');
 
@@ -177,11 +177,24 @@ test('a detail attempt prefers its own channel id and falls back to names for le
   assert.equal(attemptCandidate(attempt({decision:decision([renamed])})),undefined);
 });
 
-test('the log page shows the group rate next to the key bounds and colours it by verdict',()=>{
+test('bounds are only read from a snapshot that actually recorded them',()=>{
+  assert.equal(rateBoundsRecorded({rateBounds:{min:0.05,max:0.2}}),true);
+  assert.equal(rateBoundsRecorded({rateBounds:{min:null,max:null}}),true,'null bounds mean "none at the time", not "not recorded"');
+  assert.equal(rateBoundsRecorded({rateBounds:{min:0.05,max:null}}),true);
+  assert.equal(rateBoundsRecorded({}),false,'an older record has no rateBounds at all');
+  assert.equal(rateBoundsRecorded({rateBounds:null}),false);
+  assert.equal(rateBoundsRecorded(undefined),false);
+  assert.equal(rateBoundsRecorded(null),false);
+});
+
+test('the log page reads the rate and the bounds from the request snapshot, never from the current key policy',()=>{
   const source=page();
   assert.match(source,/倍率<\/Tooltip>,key:'rate'/);
-  assert.match(source,/candidate=\{lastAttemptCandidate\(v\)\} policy=\{keyById\.get\(v\.keyId\)\}/);
-  assert.match(source,/keyById\.get\(detail\.data\.request\.keyId\)/);
+  assert.match(source,/candidate=\{lastAttemptCandidate\(v\)\} decision=\{v\.decision\} keyName=\{v\.keyName\}/);
+  assert.match(source,/decision=\{attempt\.decision\} keyName=\{keyName\}/);
+  assert.match(source,/keyName=\{detail\.data\.request\.keyName\}/);
+  assert.doesNotMatch(source,/keyById/,'the current key policy must not feed the rate column');
+  assert.match(source,/上下限未记录/);
   assert.match(source,/scroll=\{\{x:1212\}\}/);
   assert.match(source,/log-rate log-numeric/);
 });

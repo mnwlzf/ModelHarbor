@@ -41,7 +41,10 @@ export type GatewayCooldown={scope:string;until:string;reason:string};
 export type CooldownReset={id:number;routeId:number;channelId:number;scope:string;until:string;reason:string;resetAt:string};
 export type RouteHealthResult={decision:GatewayDecision;resets:CooldownReset[]};
 export type GatewayCandidate = {cooldowns?:GatewayCooldown[];conversion?:boolean;pinned?:boolean;upstreamProtocol:string;channel:Channel;settings:ChannelGatewaySettings;tokenSettings:TokenGatewaySettings;eligible:boolean;reason:string;score:number;expectedMicro:number|null;reserveMicro:number|null;successRate:number;samples:number;averageTtftMs:number;inflight:number;cooldownUntil:string};
-export type GatewayDecision = {requiredCapabilities?:string[];routeVersion:number;routeId:number;model:string;protocol:string;strategy:string;capturedAt:string;candidates:GatewayCandidate[]};
+// rateBounds 是这把分发 Key 在请求当时的实际倍率上下限（随决策一起落库），min/max 为 null
+// 表示当时没设。整段缺失表示这条记录早于该快照：前端显示「上下限未记录」，绝不用 Key
+// 当前的设置去补。
+export type GatewayDecision = {requiredCapabilities?:string[];routeVersion:number;routeId:number;model:string;protocol:string;strategy:string;capturedAt:string;candidates:GatewayCandidate[];rateBounds?:{min:number|null;max:number|null}|null};
 // 上游按输入 / 输出 / 缓存读 / 缓存写分段计价：四段之和 = 标准费用（listedCostUsd），
 // 标准费用 × 倍率（rateMultiplier）= 实际计费（actualCostUsd）。金额是十进制字符串，
 // null 表示上游没有提供这一项，页面只能显示为未知，绝不补 0；costCheck 是后端的自检

@@ -1,10 +1,10 @@
-import {useEffect,useMemo,useState} from 'react';
+import {useEffect,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
 import {Alert,Button,Card,Descriptions,Drawer,Empty,Input,Select,Skeleton,Space,Switch,Table,type TableColumnsType,Tabs,Tag,Timeline,Tooltip,Typography} from 'antd';
 import {ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
-import {api,num,protocolOptions,reasonLabels,reasonText,type Account,type AccountToken,type GatewayCandidate,type KeyPolicy,type ProxyAttempt,type ProxyRequest,type RequestDetail,type RequestPage,type Site,type SyncJob,type Usage} from '../api';
-import {attemptCandidate,billingFilterOptions,comparedRate,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateLimitState,rateLimitText,rateNumber,rateText,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters} from '../log-view';
+import {api,num,protocolOptions,reasonLabels,reasonText,type Account,type AccountToken,type GatewayCandidate,type GatewayDecision,type KeyPolicy,type ProxyAttempt,type ProxyRequest,type RequestDetail,type RequestPage,type Site,type SyncJob,type Usage} from '../api';
+import {attemptCandidate,billingFilterOptions,comparedRate,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBoundsRecorded,rateLimitState,rateLimitText,rateNumber,rateText,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters} from '../log-view';
 import {DecisionTable} from './RouteGateway';
 import BillingPanel,{BillAmount,BillUsage,CostBreakdown} from './BillingPanel';
 import {EMPTY_TIME,formatClock,formatDate,formatTime} from '../time';
@@ -47,32 +47,37 @@ function LogUsage({request}:{request:ProxyRequest}){
     :<><span><b className="log-token-arrow">↑</b>{tokenText(usage.input)} <span className="log-token-separator">·</span> <b className="log-token-arrow">↓</b>{tokenText(usage.output)}</span><span className={`log-secondary${cacheShare?' log-good':''}`}>缓存 {tokenText(usage.cacheRead)}{cacheShare?` (${cacheShare})`:''}{usage.cacheWrite?` · 写 ${tokenText(usage.cacheWrite)}`:''}</span></>}</div></Tooltip>;
 }
 
-// 倍率：主值是实际调用上游 Key 的分组倍率；颜色按"倍率是否落在分发 Key 的上下限内"。
-// 上下限都不是必填：两个都没填时不做比较，只显示"不限"；Key 已删除时显示"上下限未知"。
-function RateCell({candidate,policy,missing}:{candidate?:GatewayCandidate;policy?:KeyPolicy;missing:string}){
+// 倍率：主值是实际调用上游 Key 的分组倍率；颜色按"倍率是否落在请求当时的上下限内"。
+// 倍率与上下限都取自请求落库的选路快照：之后改上游倍率或改这把 Key 的上下限，都不会
+// 改写历史行。早于快照字段的旧记录没有上下限，显示「上下限未记录」且不上色。
+function RateCell({candidate,decision,keyName,missing}:{candidate?:GatewayCandidate;decision?:GatewayDecision;keyName?:string;missing:string}){
   if(!candidate)return <span className="log-secondary">{missing}</span>;
   const settings=candidate.tokenSettings;
   // 网关用实际倍率与上下限比较；实际倍率未知（导入的 Key 只带分组倍率）时退回分组倍率，
   // 并在悬浮说明里写明按哪个值比较，避免把"未知"画成"在范围内"。
   const compared=comparedRate(settings);
   const byGroup=settings.effectiveRate==null&&settings.groupRate!=null;
-  const state=rateLimitState(compared,policy?.minRate,policy?.maxRate);
-  const limit=rateLimitText(policy?.minRate,policy?.maxRate);
+  const recorded=rateBoundsRecorded(decision);
+  const min=recorded?decision?.rateBounds?.min??null:null;
+  const max=recorded?decision?.rateBounds?.max??null:null;
+  const state=recorded?rateLimitState(compared,min,max):null;
+  const limit=rateLimitText(min,max);
   const tone=state==='within'?'is-within':state==='below'||state==='above'?'is-out':state==='unknown'?'is-unknown':'';
   const group=rateNumber(settings.groupRate);
   const differs=settings.effectiveRate!=null&&settings.groupRate!=null&&settings.effectiveRate!==settings.groupRate;
-  const verdict=!policy?'上下限未知'
-    :state==='below'?`低于下限 ${rateText(policy.minRate)}`
-    :state==='above'?`高于上限 ${rateText(policy.maxRate)}`
+  const verdict=state==null?'上下限未记录'
+    :state==='below'?`低于下限 ${rateText(min)}`
+    :state==='above'?`高于上限 ${rateText(max)}`
     :state==='unknown'?'倍率未知'
     :limit;
   const which=byGroup?'分组倍率':differs?'实际倍率':'分组倍率';
+  const keyLabel=keyName?`分发 Key「${keyName}」`:'分发 Key';
   return <Tooltip title={<>
     <div>分组倍率 {rateText(settings.groupRate)}{settings.groupId?`（上游分组 #${settings.groupId}）`:''}</div>
     <div>实际倍率 {rateText(settings.effectiveRate)}{byGroup?'（未知，按分组倍率比较）':''}</div>
-    <div>{policy?`分发 Key「${policy.name}」上下限：${limit}`:'分发 Key 已删除，读不到上下限'}</div>
-    <div>{state==='within'?`${which}在上下限内`:state==='below'?`${which}低于下限`:state==='above'?`${which}高于上限`:state==='unlimited'?'未设上下限，不做比较':'倍率未知，无法比较'}</div>
-    <div>网关按实际倍率与上下限比较；上下限取自分发 Key 当前的设置，请求当时的判定以候选排除原因为准。</div>
+    <div>{recorded?`${keyLabel}当时的上下限：${limit}`:'此请求早于上下限快照，未记录当时的上下限'}</div>
+    <div>{state==null?'未记录上下限，不做比较':state==='within'?`${which}在上下限内`:state==='below'?`${which}低于下限`:state==='above'?`${which}高于上限`:state==='unlimited'?'当时未设上下限，不做比较':'倍率未知，无法比较'}</div>
+    <div>倍率与上下限都取自请求当时的选路快照，之后修改上游倍率或这把 Key 的上下限不会改写这一行。</div>
   </>}>
     <span className={`log-rate log-numeric ${tone}`}>
       <span>{group==null?'分组倍率未知':`×${group}`}</span>
@@ -100,7 +105,7 @@ function Collection(){
   </Space>;
 }
 
-function AttemptCard({attempt,switched,policy}:{attempt:ProxyAttempt;switched:boolean;policy?:KeyPolicy}){
+function AttemptCard({attempt,switched,keyName}:{attempt:ProxyAttempt;switched:boolean;keyName?:string}){
   const converted=!!attempt.upstreamProtocol&&attempt.upstreamProtocol!==attempt.protocol;
   return <Card size="small" className="log-attempt-card" title={<Space wrap size={8}><span className="log-attempt-index">第 {attempt.sequence} 次</span><strong>{attempt.siteName||'未知站点'} / {attempt.accountName||'未知账号'} / {attempt.tokenName||'未知 Key'}</strong><StatusTag status={attempt.status}/>{switched&&<Tag color="orange">由上一候选切换</Tag>}</Space>}
     extra={<span className="muted log-numeric">{attempt.status==='running'?'进行中':elapsed(attempt.durationMs)} · HTTP {attempt.httpStatus||'未收到响应'}</span>}>
@@ -111,7 +116,7 @@ function AttemptCard({attempt,switched,policy}:{attempt:ProxyAttempt;switched:bo
       {key:'duration',label:'耗时',children:<span className="log-numeric">{elapsed(attempt.durationMs)}{msNote(attempt.durationMs)}</span>},
       {key:'ttft',label:'首字',children:attempt.ttftMs==null?'未知':<span className="log-numeric">{elapsed(attempt.ttftMs)}{msNote(attempt.ttftMs)}</span>},
       {key:'bytes',label:'已转发',children:num(attempt.responseBytes)+' 字节'},
-      {key:'rate',label:'倍率',children:<RateCell candidate={attemptCandidate(attempt)} policy={policy} missing="选路快照未记录"/>},
+      {key:'rate',label:'倍率',children:<RateCell candidate={attemptCandidate(attempt)} decision={attempt.decision} keyName={keyName} missing="选路快照未记录"/>},
     {key:'bill',label:'上游账单用量',children:<BillUsage billing={attempt.upstreamBilling}/>,span:'filled'},
       {key:'amount',label:'实际费用（USD）',children:<BillAmount billing={attempt.upstreamBilling}/>,span:'filled'},
       {key:'costParts',label:'费用构成',children:<CostBreakdown billing={attempt.upstreamBilling}/>,span:'filled'},
@@ -124,7 +129,7 @@ function AttemptCard({attempt,switched,policy}:{attempt:ProxyAttempt;switched:bo
   </Card>;
 }
 
-function RequestDetailView({detail,policy}:{detail:RequestDetail;policy?:KeyPolicy}){
+function RequestDetailView({detail,keyName}:{detail:RequestDetail;keyName?:string}){
   const r=detail.request;
   const info=statusInfo(r.status);
   return <Space orientation="vertical" size={20} style={{width:'100%'}}>
@@ -157,7 +162,7 @@ function RequestDetailView({detail,policy}:{detail:RequestDetail;policy?:KeyPoli
       <h3 className="log-section-title">上游尝试（{detail.attempts.length} 次）</h3>
       {detail.attempts.length===0
         ?<Alert type="warning" showIcon title="此请求没有发起任何上游尝试" description={r.errorCode?reasonText(r.errorCode):'请求在进入上游之前就已结束。'}/>
-        :<Timeline items={detail.attempts.map((a,i)=>({color:statusInfo(a.status).timeline,content:<AttemptCard attempt={a} switched={i>0} policy={policy}/>}))}/>}
+        :<Timeline items={detail.attempts.map((a,i)=>({color:statusInfo(a.status).timeline,content:<AttemptCard attempt={a} switched={i>0} keyName={keyName}/>}))}/>}
     </section>
     <details className="log-notes"><summary>最后一次选路快照（{r.decision?.candidates?.length||0} 个候选 · {r.decision?.routeVersion?'路由 v'+r.decision.routeVersion:'历史版本未知'}）</summary><DecisionTable decision={r.decision}/></details>
   </Space>;
@@ -184,8 +189,6 @@ export default function Logs(){
   const query=requestQuery(filters,page,pageSize);
   const logs=useQuery({queryKey:['requests',query],queryFn:()=>api<RequestPage>('/requests?'+query),refetchInterval:REFRESH_MS});
   const keys=useQuery({queryKey:['downstream-keys'],queryFn:()=>api<KeyPolicy[]>('/downstream-keys')});
-  // 倍率列要拿分发 Key 的上下限：按 Key 编号索引，Key 已删除时查不到就只显示倍率。
-  const keyById=useMemo(()=>new Map((keys.data??[]).map(key=>[key.id,key])),[keys.data]);
   const sites=useQuery({queryKey:['sites'],queryFn:()=>api<Site[]>('/sites')});
   const accounts=useQuery({queryKey:['site-accounts',filters.siteId],queryFn:()=>api<Account[]>('/sites/'+filters.siteId+'/accounts'),enabled:!!filters.siteId});
   const tokens=useQuery({queryKey:['account-tokens',filters.accountId],queryFn:()=>api<AccountToken[]>('/accounts/'+filters.accountId+'/tokens'),enabled:!!filters.accountId});
@@ -223,7 +226,7 @@ export default function Logs(){
     {title:<Tooltip title="请求从进入到结束的总耗时；首字是最后一次尝试收到第一个响应数据的耗时">耗时</Tooltip>,key:'duration',width:72,align:'right',render:(_,v)=><Tooltip title={'总耗时 '+num(v.durationMs)+' ms'+(v.lastAttempt?.ttftMs!=null?'；最后一次尝试首字 '+num(v.lastAttempt.ttftMs)+' ms':'')}><span className="log-numeric">{v.status==='running'?<span className="log-running">进行中</span>:elapsed(v.durationMs)}{v.lastAttempt?.ttftMs!=null&&<span className="log-secondary log-good">首字 {elapsed(v.lastAttempt.ttftMs)}</span>}</span></Tooltip>},
     {title:<Tooltip title="输出速度与响应方式">速度 / 方式</Tooltip>,key:'speed',width:84,align:'right',render:(_,v)=><LogSpeed request={v}/>},
     {title:'用量 / 缓存',key:'usage',width:140,align:'right',render:(_,v)=><LogUsage request={v}/>},
-    {title:<Tooltip title="实际调用上游 Key 的分组倍率，以及分发 Key 设置的上下限：倍率在范围内为绿色，超出为红色，上下限都没设时不做比较">倍率</Tooltip>,key:'rate',width:104,align:'right',render:(_,v)=><RateCell candidate={lastAttemptCandidate(v)} policy={keyById.get(v.keyId)} missing={v.lastAttempt?'选路快照未记录':'未发起上游尝试'}/>},
+    {title:<Tooltip title="实际调用上游 Key 的分组倍率，以及请求当时这把分发 Key 的上下限：倍率在范围内为绿色，超出为红色，当时没设上下限时不做比较">倍率</Tooltip>,key:'rate',width:104,align:'right',render:(_,v)=><RateCell candidate={lastAttemptCandidate(v)} decision={v.decision} keyName={v.keyName} missing={v.lastAttempt?'选路快照未记录':'未发起上游尝试'}/>},
     {title:<Tooltip title="只显示上游美元账单；上游未入账时显示补账状态">花费</Tooltip>,key:'cost',width:94,align:'right',render:(_,v)=><div className="log-cost"><BillAmount billing={v.upstreamBilling}/></div>},
     {title:'详情',key:'detail',fixed:'right',width:72,render:(_,v)=><Button size="small" type="link" onClick={e=>{e.stopPropagation();setSelected(v.id)}}>查看链路</Button>},
   ];
@@ -239,7 +242,7 @@ export default function Logs(){
             <li>「速度」= 输出 Token ÷ 总耗时（含首字等待），口径与 Sub2API 用量统计一致。</li>
             <li>「用量 / 缓存」里的 — 表示上游没有报告该项，0 表示上游明确报告为零；括号里是缓存命中率 = 缓存读取 ÷（普通输入 + 缓存读取 + 缓存写入）。</li>
             <li>「费用构成」= 输入 + 输出 + 缓存读 + 缓存写：四段之和是上游标准费用，标准费用 × 倍率才是实际计费。任一段为 — 表示上游没有提供，不会按 0 补齐，也不给出假的合计；对不上时用橙色标签标出，页面不会自动改正上游金额。</li>
-            <li>「倍率」是实际调用上游 Key 的分组倍率；颜色按实际倍率（未知时按分组倍率）与分发 Key 的上下限比较，在范围内为绿色，超出为红色，上下限都没设时不做比较。上下限取自分发 Key 当前的设置。</li>
+            <li>「倍率」是实际调用上游 Key 的分组倍率；颜色按实际倍率（未知时按分组倍率）与请求当时的上下限比较，在范围内为绿色，超出为红色，当时没设上下限时不做比较。倍率与上下限都取自请求落库的选路快照，之后修改上游倍率或这把 Key 的上下限不会改写历史行；早于该快照的旧记录显示「上下限未记录」。</li>
           </ul>
         </details>
         <div className="log-filters">
@@ -278,7 +281,7 @@ export default function Logs(){
     ]}/>
     <Drawer title="请求链路与账号切换" size="min(1200px, 100vw)" open={!!selected} onClose={()=>setSelected(undefined)} destroyOnHidden extra={detail.data?<Link to={'/probe-flow?tab=obs-events&trace='+encodeURIComponent(detail.data.request.id)}><Button size="small">查看决策链</Button></Link>:undefined}>
       {detail.error&&<Alert type="error" showIcon title="读取请求链路失败" description={detail.error.message} action={<Button size="small" onClick={()=>detail.refetch()}>重试</Button>} style={{marginBottom:16}}/>}
-      {detail.isPending?<Skeleton active paragraph={{rows:10}}/>:detail.data&&<RequestDetailView detail={detail.data} policy={keyById.get(detail.data.request.keyId)}/>}
+      {detail.isPending?<Skeleton active paragraph={{rows:10}}/>:detail.data&&<RequestDetailView detail={detail.data} keyName={detail.data.request.keyName}/>}
     </Drawer>
   </>;
 }

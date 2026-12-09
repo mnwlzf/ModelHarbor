@@ -206,6 +206,41 @@ func TestAuthorizationSubscriptionAndRateIntersect(t *testing.T) {
 	d, _ = e.Plan(context.Background(), p, route, cfg, "chat", 10, 10, nil)
 	require.EqualValues(t, "effective_rate_unknown", d.Candidates[0].Reason, "group rate incorrectly substitutes effective rate")
 }
+// 日志按"当时"展示上下限：决策快照必须带上这把 Key 当时的上下限，之后改策略不能改写历史。
+func TestPlanSnapshotsKeyRateBounds(t *testing.T) {
+	e, key, route, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { t.Error("unexpected upstream") }, 2)
+	p, _ := e.Store.AuthenticateDownstream(context.Background(), key)
+	cfg, _ := e.Store.RouteGatewaySettings(context.Background(), route)
+	d, err := e.Plan(context.Background(), p, route, cfg, "chat", 10, 10, nil)
+	require.NoError(t, err)
+	require.NotNil(t, d.RateBounds, "the snapshot is always written, even without bounds")
+	require.Nil(t, d.RateBounds.Min)
+	require.Nil(t, d.RateBounds.Max)
+	min, max := 0.5, 1.5
+	p.MinRate, p.MaxRate = &min, &max
+	d, err = e.Plan(context.Background(), p, route, cfg, "chat", 10, 10, nil)
+	require.NoError(t, err)
+	require.Equal(t, &min, d.RateBounds.Min)
+	require.Equal(t, &max, d.RateBounds.Max)
+	raw, err := json.Marshal(d)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"rateBounds":{"min":0.5,"max":1.5}`)
+	// 不设上下限时也要写出来（字段为 null），读取方才能区分"当时没设"和"旧记录没记"。
+	p.MinRate, p.MaxRate = nil, nil
+	d, err = e.Plan(context.Background(), p, route, cfg, "chat", 10, 10, nil)
+	require.NoError(t, err)
+	raw, err = json.Marshal(d)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"rateBounds":{"min":null,"max":null}`)
+	// 早于该快照的记录反序列化后没有这个字段，序列化回去也必须仍然没有：列表接口是
+	// 解码再编码的，字段一旦被补成 null，前端就再也分不出"当时没设"和"旧记录"。
+	var legacy domain.GatewayDecision
+	require.NoError(t, json.Unmarshal([]byte(`{"routeId":1,"candidates":[]}`), &legacy))
+	raw, err = json.Marshal(legacy)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "rateBounds")
+}
+
 func TestNoRetryAfterStreamOutputOrAmbiguousFailure(t *testing.T) {
 	for _, mode := range []string{"stream", "server_error", "invalid_json"} {
 		t.Run(mode, func(t *testing.T) {
