@@ -58,6 +58,11 @@ func reconcileModelPools(ctx context.Context, tx *sql.Tx, now time.Time) error {
 		allowed[token] = set
 		return set, nil
 	}
+	// A candidate exists where the protocol was discovered and the channel is not
+	// currently failed. A pass writes a permanent validity horizon, so the 24-hour
+	// lease no longer takes an idle native Messages/Responses path out of service;
+	// a protocol the upstream does not speak is status='unsupported' and therefore
+	// excluded by the status filter, not by time.
 	rows, err := tx.QueryContext(ctx, `SELECT x.model,x.token_id,x.protocol,x.endpoint,c.config FROM model_pool_probes x
  JOIN model_pool_config c ON c.token_id=x.token_id
  JOIN token_models m ON m.token_id=x.token_id AND m.name=x.model

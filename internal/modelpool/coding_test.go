@@ -100,6 +100,9 @@ func TestCodingProbesAreGatedAndVerifyConvertedToolRoundtrip(t *testing.T) {
 	cfg.Enabled = true
 	cfg.AutoProbe = true
 	cfg.ProbeProfile = "coding"
+	// The fixture upstream serves Chat only; protocol discovery would spend two
+	// extra probes on endpoints it does not offer.
+	cfg.Protocols = []string{"chat"}
 	cfg.ProbeClientProtocols = []string{"messages", "responses"}
 	cfg.ProbeDailyLimit = 30
 	cfg.RefreshMinutes = 1440

@@ -376,6 +376,13 @@ func (w *Worker) challengeProbe(ctx context.Context, job persistence.PoolWork, b
 	if out.Verdict == VerdictError && hardRejection(result.HTTPStatus) {
 		status = "failed"
 	}
+	// A 404/405 on the endpoint itself is not a channel failure: the upstream does
+	// not speak this protocol at all. It is recorded as an unsupported discovery
+	// verdict, which is retried once after the support recheck delay instead of
+	// entering the recovery ladder, and it never pauses the account or the site.
+	if result.HTTPStatus == 404 || result.HTTPStatus == 405 {
+		status = "unsupported"
+	}
 	// The previous evidence status is read before the commit so the migration
 	// event describes a real change instead of this visit's own result.
 	before, _ := w.Store.PoolProbeState(ctx, job.TokenID, job.Model, job.Protocol)
@@ -389,10 +396,16 @@ func (w *Worker) challengeProbe(ctx context.Context, job persistence.PoolWork, b
 		return err
 	}
 	w.emitProbeResult(ctx, job, out, result.Usage, now)
-	w.emitChannelState(ctx, job, out, before, status, now)
 	// One line per probe for the operational log. The prompt is never logged: it
 	// is random arithmetic, but the log stays free of request bodies by contract.
 	diagnostics.Log(ctx, slog.LevelInfo, "model_pool.probe_completed", "status", status, "verdict", string(out.Verdict), "http_status", result.HTTPStatus, "error_code", out.ErrorCode, "ttfb_ms", out.TTFB.Milliseconds(), "duration_ms", out.Duration.Milliseconds(), "truncated", out.Truncated, "input_tokens", tokenCount(result.Usage.Input), "output_tokens", tokenCount(result.Usage.Output), "tier", job.Tier, "recovery", len(job.Recovery) > 0)
+	// An unsupported endpoint says nothing about the channel's health: it must not
+	// migrate the channel state nor enter the failure/recovery ladder. Its own
+	// row schedules the single re-check after the support recheck delay.
+	if status == "unsupported" {
+		return nil
+	}
+	w.emitChannelState(ctx, job, out, before, status, now)
 	if out.Verdict == VerdictFailed || out.Verdict == VerdictError {
 		return w.Store.PoolWorkFailedStatus(ctx, job, out.ErrorCode, result.HTTPStatus, now, result.RetryAfter)
 	}

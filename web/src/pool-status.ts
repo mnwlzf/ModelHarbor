@@ -29,6 +29,7 @@ const reasons: Record<string, PoolReason> = {
   upstream_recovery_pending: { tone: 'unverified', detail: '冷却已结束，等待恢复探测' },
   upstream_cooldown: { tone: 'blocked', detail: '上游冷却中' },
   probe_failed: { tone: 'blocked', detail: '探测失败' },
+  protocol_unsupported: { tone: 'blocked', detail: '上游未提供此协议（30 天后自动重试一次）' },
   name_conflict: { tone: 'blocked', detail: '与已删除路由名称冲突' },
   route_disabled: { tone: 'blocked', detail: '模型入口已停用' },
   source_disabled: { tone: 'blocked', detail: '站点、账号或 Key 已停用' },

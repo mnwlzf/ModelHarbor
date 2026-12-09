@@ -95,10 +95,15 @@ func TestModelPoolMergeLifecycleAndManualIntent(t *testing.T) {
 	poolPass(t, s, one, "shared", "chat", now)
 	got = currentRoute(t, s, r.ID)
 	require.Equal(t, firstID, got.Channels[0].ID, "reappearing identity replaced")
+	// A supported protocol does not expire with age; an upstream that stops
+	// serving it is what removes the candidate. Revoke the discovery verdict and
+	// the route must retire while keeping its identity.
+	_, err = s.DB.Exec(`UPDATE model_pool_probes SET status='unsupported',support_status='unsupported',support_until=?,valid_until=0 WHERE model='shared'`, now.Add(30*24*time.Hour).Unix())
+	require.NoError(t, err)
 	err = s.ReconcileModelPools(ctx, now.Add(25*time.Hour))
 	require.NoError(t, err)
 	if got := currentRoute(t, s, r.ID); len(got.Channels) != 0 || got.ID != r.ID {
-		t.Fatal("expired sources retained or route identity changed", got)
+		t.Fatal("withdrawn sources retained or route identity changed", got)
 	}
 }
 func TestModelPoolStaleWritesAndKeyReplacement(t *testing.T) {
@@ -260,7 +265,7 @@ func TestModelPoolReservationBudgetsAndDefaults(t *testing.T) {
 	err = s.SetPoolConfig(ctx, id, cfg)
 	require.True(t, errors.Is(err, ErrRouteConflict), "stale config accepted", err)
 }
-func TestModelPoolTemporaryFailureRetainsOnlyUnexpiredEvidence(t *testing.T) {
+func TestModelPoolTemporaryFailureKeepsDiscoveredSupport(t *testing.T) {
 	s, _, _, id, _ := modelStore(t)
 	ctx := context.Background()
 	now := time.Now()
@@ -272,6 +277,13 @@ func TestModelPoolTemporaryFailureRetainsOnlyUnexpiredEvidence(t *testing.T) {
 	w.Model, w.Protocol = "a", "chat"
 	err = s.CommitPoolProbe(ctx, w, "retry", "upstream_rate_limited", domain.Usage{}, now.Add(time.Hour))
 	require.NoError(t, err)
+	// A transient retry says the channel hiccuped, not that the protocol is gone:
+	// the discovery verdict survives, and the proof is not extended by the retry.
+	var valid int64
+	var support string
+	require.NoError(t, s.DB.QueryRow(`SELECT valid_until,support_status FROM model_pool_probes WHERE token_id=? AND model='a' AND protocol='chat'`, id).Scan(&valid, &support))
+	require.EqualValues(t, domain.SupportPermanentUntil, valid, "retry extended proof")
+	require.EqualValues(t, domain.SupportSupported, support, "retry revoked discovered support")
 	snapB, snapErr := s.ProtocolSnapshot(ctx, id)
 	require.NoError(t, snapErr)
 	if ready, e := s.PoolProtocolReady(ctx, id, "a", "chat", snapB.Endpoint); e != nil || !ready {
@@ -280,7 +292,13 @@ func TestModelPoolTemporaryFailureRetainsOnlyUnexpiredEvidence(t *testing.T) {
 	err = s.ReconcileModelPools(ctx, now.Add(25*time.Hour))
 	require.NoError(t, err)
 	routes, _ := s.Routes(ctx)
-	require.EqualValues(t, 0, len(routes[0].Channels), "retry extended proof indefinitely")
+	require.EqualValues(t, 1, len(routes[0].Channels), "a transient retry dropped a discovered protocol")
+	// Only an explicit withdrawal removes the candidate.
+	_, err = s.DB.Exec(`UPDATE model_pool_probes SET status='unsupported',support_status='unsupported',support_until=?,valid_until=0 WHERE token_id=? AND model='a' AND protocol='chat'`, now.Add(30*24*time.Hour).Unix(), id)
+	require.NoError(t, err)
+	require.NoError(t, s.ReconcileModelPools(ctx, now.Add(26*time.Hour)))
+	routes, _ = s.Routes(ctx)
+	require.EqualValues(t, 0, len(routes[0].Channels), "withdrawn protocol still routed")
 	err = s.CommitPoolCatalog(ctx, poolJob(t, s, id), []string{"a", "a"}, now)
 	require.True(t, errors.Is(err, ErrInvalidModels), err)
 	model, _ := s.ModelSetting(ctx, id, "a")
@@ -355,8 +373,15 @@ func TestModelPoolOverviewShowsExistingCatalogAndExplainsReadiness(t *testing.T)
 		t.Fatal("existing catalog hidden or incorrectly routed", shared)
 	}
 	for _, src := range shared.Sources {
-		if len(src.Protocols) != 1 || src.Protocols[0].RouteState != "pool_disabled" {
-			t.Fatal("pool not configured reason missing", src)
+		// The default discovery set is the three text protocols, so an unconfigured
+		// pool shows one blocked cell per protocol.
+		if len(src.Protocols) != 3 {
+			t.Fatal("protocol discovery set missing", src)
+		}
+		for _, probed := range src.Protocols {
+			if probed.RouteState != "pool_disabled" {
+				t.Fatal("pool not configured reason missing", probed)
+			}
 		}
 	}
 	page, err := s.ModelPoolOverview(ctx, 1, 20, "shared")
@@ -458,4 +483,47 @@ func TestModelPoolOverviewSeparatesAvailabilityFromRoutingPermissions(t *testing
 	if v.Models[0].State != "blocked" || v.Models[0].Sources[1].Protocols[0].RouteState != "route_disabled" {
 		t.Fatal("disabled route shown usable", v)
 	}
+}
+
+// Protocol discovery is a one-time, permanent verdict per (key, model, protocol):
+// first contact probes every candidate protocol, a pass never expires, and an
+// endpoint the upstream does not serve is remembered for 30 days instead of
+// entering the recovery ladder.
+func TestModelProtocolDiscoveryAndPermanentSupport(t *testing.T) {
+	s, _, _, id, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now()
+	cfg, err := s.PoolConfig(ctx, id)
+	require.NoError(t, err)
+	require.Equal(t, []string{"chat", "messages", "responses"}, cfg.Protocols, "new keys must discover all three text protocols")
+	cfg.Enabled, cfg.AutoProbe = true, true
+	require.NoError(t, s.SetPoolConfig(ctx, id, cfg))
+	require.NoError(t, s.CommitPoolCatalog(ctx, poolJob(t, s, id), []string{"m"}, now))
+	var rows int
+	require.NoError(t, s.DB.QueryRow(`SELECT COUNT(*) FROM model_pool_probes WHERE token_id=? AND model='m'`, id).Scan(&rows))
+	require.EqualValues(t, 3, rows, "catalog did not seed every discovery candidate")
+
+	poolPass(t, s, id, "m", "chat", now)
+	var support string
+	var valid, next int64
+	require.NoError(t, s.DB.QueryRow(`SELECT support_status,valid_until,next_at FROM model_pool_probes WHERE token_id=? AND model='m' AND protocol='chat'`, id).Scan(&support, &valid, &next))
+	require.Equal(t, domain.SupportSupported, support)
+	require.EqualValues(t, domain.SupportPermanentUntil, valid, "a pass must not expire")
+	require.EqualValues(t, domain.SupportPermanentUntil, next, "a pass must not schedule a re-check")
+
+	require.NoError(t, s.MarkProtocolUnsupported(ctx, id, "m", "messages", now))
+	var status string
+	var until int64
+	require.NoError(t, s.DB.QueryRow(`SELECT status,support_until FROM model_pool_probes WHERE token_id=? AND model='m' AND protocol='messages'`, id).Scan(&status, &until))
+	require.Equal(t, "unsupported", status)
+	require.EqualValues(t, now.Add(domain.SupportRecheckDelay).Unix(), until, "unsupported must be retried only after the recheck delay")
+	blocked, err := s.ProtocolUnsupported(ctx, id, "m", "messages", now)
+	require.NoError(t, err)
+	require.True(t, blocked, "the planner veto must see the discovery verdict")
+
+	require.NoError(t, s.ReconcileModelPools(ctx, now))
+	routes, err := s.Routes(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, len(routes))
+	require.Equal(t, []string{"chat"}, routes[0].Gateway.Channels[0].Protocols, "an absent protocol must not stay a candidate")
 }

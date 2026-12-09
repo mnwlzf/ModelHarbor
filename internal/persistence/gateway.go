@@ -1166,6 +1166,10 @@ func poolProtocolReady(ctx context.Context, db queryRower, token int64, model, p
 	args := []any{token, model, protocol, now.Unix()}
 	args = append(args, filterArgs...)
 	var count int
+	// A pass writes a permanent validity horizon, so this question still means
+	// "was this protocol discovered for this credential and endpoint"; an endpoint
+	// the upstream does not serve is status='unsupported' and fails the status
+	// filter instead of waiting out a 24-hour lease.
 	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes x JOIN model_pool_config c ON c.token_id=x.token_id JOIN account_tokens t ON t.id=x.token_id WHERE x.credential=t.credential AND x.token_id=? AND x.model=? AND x.protocol=? AND x.status IN ('passed','retry') AND x.valid_until>? AND json_extract(c.config,'$.enabled')=1 AND EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol)`+filter, args...).Scan(&count)
 	return count > 0, err
 }

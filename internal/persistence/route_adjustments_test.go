@@ -57,10 +57,14 @@ func TestAutomaticRouteAdjustmentsSurviveReconcileAndDelete(t *testing.T) {
 	if got.Channels[0].ID != changed.Channels[0].ID || !got.Channels[0].Disabled || got.Channels[0].Priority != 3 {
 		t.Fatal("recovery lost adjustments", got)
 	}
+	// A discovered protocol keeps its channel until the upstream withdraws it:
+	// support no longer lapses with age, so the test revokes it explicitly.
+	_, err = s.DB.Exec(`UPDATE model_pool_probes SET status='unsupported',support_status='unsupported',support_until=?,valid_until=0 WHERE token_id IN (?,?)`, now.Add(30*24*time.Hour).Unix(), one, two)
+	require.NoError(t, err)
 	err = s.ReconcileModelPools(ctx, now.Add(25*time.Hour))
 	require.NoError(t, err)
 	empty := currentRoute(t, s, r.ID)
-	require.EqualValues(t, 0, len(empty.Channels), "expired pool not empty")
+	require.EqualValues(t, 0, len(empty.Channels), "withdrawn pool not empty")
 	err = s.AdjustRoute(ctx, empty)
 	require.NoError(t, err, "empty automatic pool adjustment rejected", err)
 	got = currentRoute(t, s, r.ID)

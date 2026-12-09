@@ -211,6 +211,17 @@ func isBodyRejection(result RelayResult) bool {
 	return false
 }
 
+// protocolEndpointAbsent reports an upstream that does not serve this protocol at
+// all (404/405 on the endpoint). It is a discovery verdict, not a channel failure:
+// the request itself is safe to repeat on another protocol because the upstream
+// rejected it before doing any work.
+func protocolEndpointAbsent(result RelayResult) bool {
+	if result.Committed {
+		return false
+	}
+	return result.HTTPStatus == 404 || result.HTTPStatus == 405
+}
+
 func (e *Engine) observeBusiness(ctx context.Context, v persistence.BusinessObservation, result RelayResult, durationMs int64) {
 	observation := domain.ProtocolProbeObservation{PoolObservation: domain.PoolObservation{HTTPStatus: result.HTTPStatus, DurationMs: durationMs, UpstreamRequestID: result.UpstreamID, UpstreamClientRequestID: result.UpstreamClientID}, Usage: result.Usage}
 	obsctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)

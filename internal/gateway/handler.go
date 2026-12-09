@@ -1145,6 +1145,21 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
+		// 协议不存在（端点 404/405）既不是渠道故障，也不是客户端错误：同一条渠道换
+		// 一种协议仍可能成功。记下"该协议未提供"，把渠道放回候选池，让下一轮选路
+		// 改用其它协议（原生或转换）继续这次请求。渠道不进冷却，也不进恢复探测
+		// 梯队——不存在的端点没有"恢复"可言，30 天后由普通复审再发现一次即可。
+		if !result.Committed && protocolEndpointAbsent(result) {
+			if markErr := e.Store.MarkProtocolUnsupported(ctx, token.ID, v.Channel.UpstreamModel, v.UpstreamProtocol, time.Now()); markErr != nil && e.Logger != nil {
+				e.Logger.Warn("gateway.protocol_support_write_failed", "request_id", id, "channel_id", v.Channel.ID, "upstream_protocol", v.UpstreamProtocol, "error_class", diagnostics.ErrorClass(markErr))
+			}
+			retryChannel = v.Channel.ID
+			releaseSameChannel(excluded, route, v)
+			if e.Logger != nil {
+				e.Logger.Warn("gateway.protocol_failover", "request_id", id, "route_id", route.ID, "attempt", seq, "channel_id", v.Channel.ID, "upstream_protocol", v.UpstreamProtocol, "upstream_http_status", result.HTTPStatus)
+			}
+			continue
+		}
 		if !result.Retry || result.Committed {
 			break
 		}

@@ -207,8 +207,8 @@ function MatrixCellDrawer({cell,keyInfo,onClose}:{cell:ProbeFlowMatrixCell|null;
        {title:'通道状态',dataIndex:'routeState',width:170,render:(value:string)=>{const state=poolState(value);return <Tag color={state.color} title={state.detail}>{state.label}</Tag>;}},
        {title:'最近探测',key:'probe',width:150,render:(_,probe)=><>{probeStatusLabel(probe.status)}<div className="muted">{probeTimestamp(probe.testedAt)}</div></>},
        {title:'结果 / 用量',key:'result',width:150,render:(_,probe)=><>{probe.httpStatus||'—'} · {probe.durationMs||0} ms<div className="muted">输入 {num(probe.input)} / 输出 {num(probe.output)}</div></>},
-       {title:'有效至',dataIndex:'validUntil',width:150,render:(value:string)=>probeTimestamp(value)},
-       {title:'下次复测',dataIndex:'nextAt',width:150,render:(value:string)=>probeTimestamp(value)},
+       {title:'有效至',dataIndex:'validUntil',width:150,render:(value:string,probe:ModelPoolProbe)=>probe.supportStatus==='supported'?'永久（失败即切换）':probeTimestamp(value)},
+       {title:'下次复测',dataIndex:'nextAt',width:150,render:(value:string,probe:ModelPoolProbe)=>probe.supportStatus==='supported'?'不自动复测':probeTimestamp(value)},
        {title:'错误',dataIndex:'errorCode',render:(value:string)=>value?probeErrorLabel(value,reasonText):'—'},
       ]}/>:<Empty description="这把 Key 还没有该模型的探测记录" image={Empty.PRESENTED_IMAGE_SIMPLE}/>}
     </section>

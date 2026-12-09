@@ -87,6 +87,11 @@ func TestDiscoveryQuotaDoesNotStopRevalidation(t *testing.T) {
 	at = now.Add(coldWarmAge + 6*time.Hour)
 	_, err := s.DB.ExecContext(ctx, `UPDATE model_pool_config SET next_refresh=? WHERE token_id=?`, at.Add(48*time.Hour).Unix(), token)
 	require.NoError(t, err)
+	// A discovered protocol is no longer re-checked periodically, so this test
+	// exercises the revalidation band with transient rows: still in service, but
+	// their retry slot says "verify again".
+	_, err = s.DB.ExecContext(ctx, `UPDATE model_pool_probes SET status='retry',next_at=?,due_at=? WHERE token_id=? AND status='passed'`, now.Unix()-60, now.Unix()-60, token)
+	require.NoError(t, err)
 	revalidated, laterDiscoveries := 0, 0
 	for i := 0; i < 60; i++ {
 		job, ok, err := s.ReservePoolWork(ctx, token, poolTestOrigin, at)

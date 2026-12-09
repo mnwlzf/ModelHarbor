@@ -136,7 +136,13 @@ func (s *Store) migrateModelPool() error {
 	}
 	// Evidence written before config existed matched any endpoint, so a site edit
 	// kept treating an old proof as valid. Backfill it exactly once.
-	return s.migrateProtocolEvidenceConfig()
+	if err = s.migrateProtocolEvidenceConfig(); err != nil {
+		return err
+	}
+	// Protocol support is a discovery verdict that does not expire; see
+	// modelpool_support.go. The migration also opens the historical chat-only
+	// default to Messages and Responses once, so first contact can discover them.
+	return s.migrateProtocolSupport()
 }
 
 const (
@@ -822,9 +828,12 @@ func PoolOrigin(baseURL string) string {
 }
 
 func defaultPoolConfig() domain.ModelPoolConfig {
+	// All three text protocols are discovery candidates: first contact probes each
+	// one, and a protocol that answers becomes permanently supported while the
+	// others are marked unsupported and retried only after the recheck delay.
 	return domain.ModelPoolConfig{Version: 1, RefreshMinutes: 30, ProbeDailyLimit: domain.MinProbeDailySafetyLimit, ProbeValidityHours: 24,
 		ProbeRatePerMinute: domain.DefaultProbeRatePerMinute, DiscoveryDailyLimit: domain.DefaultDiscoveryDailyLimit,
-		Protocols: []string{"chat"}, Strategy: "balanced"}
+		Protocols: []string{"chat", "messages", "responses"}, Strategy: "balanced"}
 }
 func ValidPoolConfig(v domain.ModelPoolConfig) bool {
 	clients := map[string]bool{}
@@ -946,19 +955,20 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 	if err != nil {
 		return v, err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT x.model,x.protocol,x.status,x.tested_at,x.valid_until,x.due_at,x.next_at,x.error_code,x.usage,x.endpoint,
+	rows, err := s.DB.QueryContext(ctx, `SELECT x.model,x.protocol,x.status,x.support_status,x.support_until,x.tested_at,x.valid_until,x.due_at,x.next_at,x.error_code,x.usage,x.endpoint,
  CASE WHEN c.token_id IS NULL OR json_extract(c.config,'$.enabled')<>1 THEN 'pool_disabled'
  WHEN t.enabled<>1 OR a.enabled<>1 OR s.enabled<>1 THEN 'source_disabled'
  WHEN m.enabled<>1 OR m.manual_disabled=1 THEN 'model_disabled' WHEN m.available<>1 THEN 'model_missing'
  WHEN x.credential<>t.credential THEN 'probe_required'
+ WHEN x.support_status='unsupported' THEN 'protocol_unsupported'
  WHEN x.status='failed' THEN 'probe_failed'
- WHEN x.status NOT IN ('passed','retry') OR x.valid_until<=? THEN 'probe_required'
+ WHEN x.status NOT IN ('passed','retry') THEN 'probe_required'
  WHEN NOT EXISTS(SELECT 1 FROM json_each(c.config,'$.protocols') WHERE value=x.protocol) THEN 'protocol_disabled'
  WHEN r.id IS NOT NULL AND (r.managed=0 OR r.deleted_at<>'') THEN 'name_conflict'
  WHEN r.id IS NOT NULL AND r.enabled=0 THEN 'route_disabled' ELSE 'ready' END
  FROM model_pool_probes x JOIN account_tokens t ON t.id=x.token_id JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id JOIN token_models m ON m.token_id=x.token_id AND m.name=x.model
  LEFT JOIN model_pool_config c ON c.token_id=x.token_id LEFT JOIN routes r ON r.name=x.model
- WHERE x.token_id=? ORDER BY x.model,x.protocol LIMIT 4000`, time.Now().Unix(), token)
+ WHERE x.token_id=? ORDER BY x.model,x.protocol LIMIT 4000`, token)
 	if err != nil {
 		return v, err
 	}
@@ -978,11 +988,17 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 	}
 	for rows.Next() {
 		var p domain.ModelPoolProbe
-		var tested, valid, due, next int64
+		var tested, valid, due, next, supportUntil int64
 		var raw, endpoint string
-		if err = rows.Scan(&p.Model, &p.Protocol, &p.Status, &tested, &valid, &due, &next, &p.ErrorCode, &raw, &endpoint, &p.RouteState); err != nil {
+		if err = rows.Scan(&p.Model, &p.Protocol, &p.Status, &p.SupportStatus, &supportUntil, &tested, &valid, &due, &next, &p.ErrorCode, &raw, &endpoint, &p.RouteState); err != nil {
 			return v, err
 		}
+		// A supported protocol has no meaningful expiry: report the instant as the
+		// permanent horizon so the page can render "永久" instead of a 2100 date.
+		if p.SupportStatus == domain.SupportSupported {
+			supportUntil = domain.SupportPermanentUntil
+		}
+		p.SupportUntil = stamp(supportUntil)
 		// A verdict earned against an endpoint the site no longer exposes describes a
 		// target that no longer exists, so it reads as "probe again" and never as
 		// "probe failed": the old endpoint's rejection says nothing about the new one.
@@ -1930,7 +1946,7 @@ func (s *Store) CommitPoolCatalog(ctx context.Context, w PoolWork, names []strin
 	return tx.Commit()
 }
 func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code string, usage domain.Usage, now time.Time, observations ...domain.PoolObservation) error {
-	if status != "passed" && status != "retry" && status != "failed" {
+	if status != "passed" && status != "retry" && status != "failed" && status != "unsupported" {
 		return ErrInvalidModels
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -2001,10 +2017,22 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 		due = next
 	}
 	if status == "passed" {
-		validity := time.Duration(w.Config.ProbeValidityHours) * time.Hour
-		valid = now.Add(validity).Unix()
-		due = now.Add(validity - revalidationLead(w.Config)).Unix()
-		next = due
+		// A passing probe is a discovery result: the protocol works, and it keeps
+		// working until the key, endpoint or configuration changes or a real
+		// request proves it absent. That is why a pass no longer earns a 24-hour
+		// lease with a scheduled re-check: real traffic is the health probe, and
+		// the only scheduled visits left are first contact and recovery.
+		valid = domain.SupportPermanentUntil
+		due = domain.SupportPermanentUntil
+		next = domain.SupportPermanentUntil
+	}
+	if status == "unsupported" {
+		// The endpoint does not exist on this upstream (404/405). That is a
+		// discovery verdict, not a failure: no recovery ladder, no account or site
+		// pause. One re-check is planned after the support recheck delay, which is
+		// how an upstream that later adds the endpoint returns.
+		until := now.Add(domain.SupportRecheckDelay).Unix()
+		valid, due, next = 0, until, until
 	}
 	// due_at always follows next_at. It is the row's "next review" moment for the
 	// pool overview and the probe-flow page, while the scheduler itself only reads
@@ -2073,6 +2101,20 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	query := `UPDATE model_pool_probes SET status=?,tested_at=?,fail_count=CASE WHEN ?='passed' THEN 0 WHEN credential<>? THEN CASE WHEN ?='failed' THEN 1 ELSE 0 END WHEN ?='failed' THEN fail_count+1 ELSE fail_count END,valid_until=CASE WHEN ?='retry' AND credential=? AND valid_until>? AND ` + keepEndpoint + ` THEN valid_until ELSE ? END,due_at=?,next_at=?,error_code=?,usage=?,credential=CASE WHEN ?='retry' AND credential=? AND valid_until>? AND ` + keepEndpoint + ` THEN credential ELSE ? END,endpoint=CASE WHEN ?='retry' AND credential=? AND valid_until>? AND ` + keepEndpoint + ` THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=?`
 	if _, err = tx.ExecContext(ctx, query, setArgs...); err != nil {
 		return err
+	}
+	// Support is remembered separately from health: a pass makes the protocol
+	// permanently supported, while a failed or retried visit only speaks about
+	// health and never revokes a discovered protocol. Keeping this in its own
+	// statement keeps the (already wide) health update readable.
+	if status == "passed" {
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET support_status='supported',support_until=? WHERE token_id=? AND model=? AND protocol=?`, domain.SupportPermanentUntil, w.TokenID, w.Model, w.Protocol); err != nil {
+			return err
+		}
+	}
+	if status == "unsupported" {
+		if _, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET support_status='unsupported',support_until=? WHERE token_id=? AND model=? AND protocol=?`, now.Add(domain.SupportRecheckDelay).Unix(), w.TokenID, w.Model, w.Protocol); err != nil {
+			return err
+		}
 	}
 	// The attempt history is committed with the evidence it explains: a rolled
 	// back probe leaves no event, and a stored probe always leaves one.

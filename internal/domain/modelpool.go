@@ -1,5 +1,7 @@
 package domain
 
+import "time"
+
 type ModelPoolConfig struct {
 	Version   int64 `json:"version"`
 	Enabled   bool  `json:"enabled"`
@@ -49,12 +51,46 @@ const (
 	MinProbeDailySafetyLimit = 48
 )
 
+// Protocol support verdicts. Support answers "does this key+model+endpoint speak
+// this protocol at all"; it is not health, and it is learned once.
+const (
+	SupportSupported   = "supported"
+	SupportUnsupported = "unsupported"
+	SupportUnknown     = "unknown"
+)
+
+const (
+	// SupportPermanentUntil is the instant a supported path stays usable until:
+	// protocol support does not expire. Health is proven by real traffic (the
+	// gateway fails over and records a failure) or by a recovery probe after a
+	// failure, which is the only scheduled probe left.
+	SupportPermanentUntil int64 = 4102444800 // 2100-01-01T00:00:00Z
+	// SupportRecheckHours is how long an "unsupported" verdict (the endpoint does
+	// not exist on this upstream) is trusted before it is retried once. It keeps
+	// an OpenAI-only site from spending a probe per model per day on /v1/messages,
+	// while still discovering an upstream that later adds the endpoint.
+	SupportRecheckHours = 720 // 30 days
+)
+
+// SupportRecheckDelay is SupportRecheckHours as a duration.
+const SupportRecheckDelay = SupportRecheckHours * time.Hour
+
 type ModelPoolProbe struct {
 	PoolObservation
 	RouteState string `json:"routeState"`
 	Model      string `json:"model"`
 	Protocol   string `json:"protocol"`
 	Status     string `json:"status"`
+	// SupportStatus is the discovered protocol support of this (key, model,
+	// protocol) path: "supported", "unsupported" or "unknown". It is deliberately
+	// separate from Status (health): support is learned once and stays valid until
+	// the endpoint, credential or configuration changes, or a real request proves
+	// the protocol absent. A supported path never expires, so no scheduled
+	// revalidation is needed.
+	SupportStatus string `json:"supportStatus"`
+	// SupportUntil is when an unsupported verdict is worth re-discovering. A
+	// supported verdict uses SupportPermanentUntil.
+	SupportUntil string `json:"supportUntil"`
 	TestedAt   string `json:"testedAt"`
 	ValidUntil string `json:"validUntil"`
 	// DueAt is the planned re-check of this proof: validUntil minus the

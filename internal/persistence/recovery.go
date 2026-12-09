@@ -127,6 +127,12 @@ func reserveRecovery(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time
 // model/protocol rejection must never extend an account- or key-level cooldown,
 // because that would take the whole key out of service for an unrelated model.
 func finishRecovery(ctx context.Context, tx *sql.Tx, w PoolWork, status, code string, now time.Time) error {
+	// An absent endpoint is a discovery verdict, not a health observation: it must
+	// not clear cooldowns it did not disprove, and must not extend the ones it
+	// does not concern.
+	if status == "unsupported" {
+		return nil
+	}
 	modelLevel := status != "passed" && modelLevelFailure(code)
 	keyLevel := status != "passed" && keyLevelFailure(code)
 	catalog := status != "passed" && catalogFailure(code)

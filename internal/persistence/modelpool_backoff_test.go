@@ -93,13 +93,14 @@ func TestModelPoolRetryKeepsBaseDelay(t *testing.T) {
 	}
 }
 
-// A passing probe clears the failure history and returns to the validity-based
-// cadence, so one transient outage cannot park a healthy model.
+// A passing probe clears the failure history and makes the protocol permanently
+// supported: no scheduled re-check remains, because real traffic is the health
+// probe and the only scheduled visits left are first contact and recovery.
 func TestModelPoolPassClearsFailureBackoff(t *testing.T) {
 	s, _, _, id, _ := modelStore(t)
 	ctx := context.Background()
 	now := time.Now()
-	cfg := poolSetup(t, s, id, "chat")
+	poolSetup(t, s, id, "chat")
 	err := s.CommitPoolCatalog(ctx, poolJob(t, s, id), []string{"a"}, now)
 	require.NoError(t, err)
 	for i := 0; i < 3; i++ {
@@ -113,18 +114,16 @@ func TestModelPoolPassClearsFailureBackoff(t *testing.T) {
 	err = s.CommitPoolProbe(ctx, job, "passed", "", domain.Usage{}, now)
 	require.NoError(t, err)
 	failures, next, valid, status := probeSchedule(t, s, id, "a", "chat")
-	validity := time.Duration(cfg.ProbeValidityHours) * time.Hour
-	base := now.Truncate(time.Second)
 	if failures != 0 || status != "passed" {
 		t.Fatalf("failure history survived a pass: %d %s", failures, status)
 	}
-	got := time.Unix(valid, 0).Sub(base)
-	require.Equal(t, validity, got, "valid_until %s, want %s", got, validity)
-	got = time.Unix(next, 0).Sub(base)
-	require.Equal(t, validity*2/3, got, "next probe %s, want %s", got, validity*2/3)
+	require.EqualValues(t, domain.SupportPermanentUntil, valid, "a pass must not expire")
+	require.EqualValues(t, domain.SupportPermanentUntil, next, "a pass must not schedule a re-check")
 	var due int64
-	require.NoError(t, s.DB.QueryRow(`SELECT due_at FROM model_pool_probes WHERE token_id=? AND model='a'`, id).Scan(&due))
+	var support string
+	require.NoError(t, s.DB.QueryRow(`SELECT due_at,support_status FROM model_pool_probes WHERE token_id=? AND model='a'`, id).Scan(&due, &support))
 	require.EqualValues(t, next, due, "planned re-check %d, want next_at %d", due, next)
+	require.EqualValues(t, domain.SupportSupported, support, "pass did not record protocol support")
 }
 
 // An operator who re-enables a model must not wait out the parked cadence.

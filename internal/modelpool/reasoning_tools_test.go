@@ -100,6 +100,9 @@ func TestReasoningToolProbesVerifyAllThreeClientChains(t *testing.T) {
 	require.NoError(t, err)
 	cfg.Enabled, cfg.AutoProbe, cfg.ProbeReasoning = true, true, true
 	cfg.ProbeProfile = "coding"
+	// The fixture upstream serves Chat only; protocol discovery would spend two
+	// extra probes on endpoints it does not offer.
+	cfg.Protocols = []string{"chat"}
 	cfg.ProbeClientProtocols = []string{"messages", "responses"}
 	cfg.ProbeDailyLimit = 100
 	cfg.RefreshMinutes = 1440

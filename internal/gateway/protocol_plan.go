@@ -199,6 +199,17 @@ func (e *Engine) planProtocol(ctx context.Context, facts *catalog.Facts, c domai
 				continue
 			}
 		}
+		// Discovery verdict: this key+model+endpoint is known not to speak the
+		// protocol (404/405 from a probe or a real request). The channel rewrite by
+		// reconcile lags behind that verdict, so the planner must not offer the
+		// path in the meantime — this is also what makes an in-request protocol
+		// failover pick a different protocol instead of the same dead one.
+		if unsupported, err := e.Store.ProtocolUnsupported(ctx, c.TokenID, c.UpstreamModel, upstream, time.Now()); err != nil {
+			return protocolPlan{}, err
+		} else if unsupported {
+			fail("protocol_unsupported")
+			continue
+		}
 		// Discovery and manual channel configuration are not probe evidence.
 		// Under gate.policy=strict every key-model path (including manually
 		// configured routes) must still be proven before it may be planned.

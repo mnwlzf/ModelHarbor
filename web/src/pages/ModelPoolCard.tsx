@@ -58,7 +58,7 @@ export default function ModelPoolCard({model,sources,expanded,onToggle,onSchedul
      {source.holds?<div className="model-pool-probe-list">{source.protocols.map(p=>{const probe=poolState(p.routeState);return <div className="model-pool-probe" key={p.protocol}>
       <div className="model-pool-probe-title"><strong>{protocolName(p.protocol)}</strong><Tag color={probe.color} title={probe.detail}>{probe.label}</Tag></div>
       <div className="model-pool-probe-caps"><ProtocolCapabilities probe={p}/></div>
-      <dl><div><dt>最近探测</dt><dd>{formatTime(p.testedAt)}</dd></div><div><dt>有效至</dt><dd>{formatTime(p.validUntil)}</dd></div><div><dt>探测 HTTP / 用时</dt><dd>{p.testedAt?`${p.httpStatus||'—'} / ${p.durationMs} ms`:'—'}</dd></div>
+      <dl><div><dt>最近探测</dt><dd>{formatTime(p.testedAt)}</dd></div><div><dt>有效至</dt><dd>{p.supportStatus==='supported'?'永久（失败即切换）':formatTime(p.validUntil)}</dd></div><div><dt>探测 HTTP / 用时</dt><dd>{p.testedAt?`${p.httpStatus||'—'} / ${p.durationMs} ms`:'—'}</dd></div>
        {/* 探测证据只说明探针看到了什么；这一行是真实请求最近一次的状态码，
            两者可能不一致（探针通过但真实请求 429），必须分开显示。 */}
        <div><dt>最近流量</dt><dd>{p.trafficAt?`${p.trafficHttpStatus||'—'} / ${p.trafficDurationMs} ms @ ${formatTime(p.trafficAt)}`:'暂无流量'}</dd></div>
