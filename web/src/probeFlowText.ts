@@ -370,14 +370,36 @@ export type ProbeFlowTab = 'overview' | 'matrix' | 'timeline' | 'obs-overview' |
 export const observabilityTabs: ProbeFlowTab[] = ['obs-overview', 'obs-events', 'obs-channels', 'obs-budget'];
 
 export const probeFlowTabs: { key: ProbeFlowTab; label: string }[] = [
-  { key: 'overview', label: '总览' },
-  { key: 'matrix', label: '模型 × 账号矩阵' },
+  { key: 'overview', label: 'Key 状态' },
+  { key: 'matrix', label: '模型状态' },
   { key: 'timeline', label: '时间线' },
-  { key: 'obs-overview', label: '观测总览' },
+  { key: 'obs-overview', label: '汇总' },
   { key: 'obs-events', label: '事件流' },
   { key: 'obs-channels', label: '渠道健康' },
   { key: 'obs-budget', label: '预算' },
 ];
+
+// 七个页签原来平铺在一排，「总览」和「观测总览」、「时间线」和「事件流」并排时没人
+// 分得清谁是谁。分成两组：先选"看调度器在做什么"还是"看观测事件流"，再选具体视角。
+export type ProbeFlowGroupKey = 'execute' | 'observe';
+
+export const probeFlowGroups: { key: ProbeFlowGroupKey; label: string; description: string; tabs: ProbeFlowTab[] }[] = [
+  { key: 'execute', label: '探测执行', description: '调度器现在在做什么：每把 Key 在跑哪一档、为什么没在跑、还要等多久，以及某个模型在每把 Key 上验证到哪一步。', tabs: ['overview', 'matrix', 'timeline'] },
+  { key: 'observe', label: '运行观测', description: '同一套观测事件流的四个视角：所选时间窗的汇总、逐条事件、每条渠道（上游 Key × 协议）的健康与冷却、探测预算。', tabs: ['obs-overview', 'obs-events', 'obs-channels', 'obs-budget'] },
+];
+
+export const probeFlowGroupOf = (tab: ProbeFlowTab): ProbeFlowGroupKey => (observabilityTabs.includes(tab) ? 'observe' : 'execute');
+
+// 每个页签回答什么问题；放在页签内容顶部，替掉原来那一大段说明文字。
+export const probeFlowTabHints: Record<ProbeFlowTab, string> = {
+  overview: '每把 Key 一张卡：现在处于什么状态、为什么没在跑、还要等多久，以及今天已经用了多少额度。',
+  matrix: '按模型看：每把含这个模型的 Key 验证到哪一步，哪些可用、哪些受阻；展开一行看每把 Key 的情况。',
+  timeline: '按时间看：真实探测事件与调度决策合并成一条流水，探测事件可展开看请求与响应摘要。',
+  'obs-overview': '所选时间窗内的探测、选路、渠道与预算汇总，点卡片下钻到事件流。',
+  'obs-events': '逐条观测事件（探测结果、选路决策、降级重试），可按类型、结果、Key、请求号筛选。',
+  'obs-channels': '每条渠道（上游 Key × 协议）的健康状态、冷却与最近的状态变化。',
+  'obs-budget': '探测预算：每天的新模型发现额度、每分钟的站点速率，以及被拦截的原因。',
+};
 
 export const probeFlowTab = (value?: string | null): ProbeFlowTab =>
   probeFlowTabs.some(tab => tab.key === value) ? (value as ProbeFlowTab) : 'overview';
@@ -496,17 +518,19 @@ export type MatrixTone = {
   background: string;
   border: string;
   text: string;
+  // 图例与悬浮说明用的一句话：只说这个状态意味着什么，不写排查步骤。
+  hint: string;
 };
 
 const matrixTones: Record<MatrixToneKey, MatrixTone> = {
-  ok: { key: 'ok', label: '通过', color: 'green', className: 'probe-cell-ok', background: '#f6ffed', border: '#b7eb8f', text: '#135200' },
-  account: { key: 'account', label: '账号受限', color: 'gold', className: 'probe-cell-account', background: '#fffbe6', border: '#ffe58f', text: '#874d00' },
-  model: { key: 'model', label: '模型不可用', color: 'red', className: 'probe-cell-model', background: '#fff2f0', border: '#ffccc7', text: '#a8071a' },
-  transport: { key: 'transport', label: '网络异常', color: 'orange', className: 'probe-cell-transport', background: '#fff7e6', border: '#ffd591', text: '#ad4e00' },
-  retry: { key: 'retry', label: '待重试', color: 'purple', className: 'probe-cell-retry', background: '#f9f0ff', border: '#d3adf7', text: '#531dab' },
-  pending: { key: 'pending', label: '待验证', color: 'default', className: 'probe-cell-pending', background: '#fafafa', border: '#d9d9d9', text: '#595959' },
-  manual: { key: 'manual', label: '人工触发中', color: 'blue', className: 'probe-cell-manual', background: '#e6f4ff', border: '#91caff', text: '#003eb3' },
-  blocked: { key: 'blocked', label: '受阻', color: 'red', className: 'probe-cell-blocked', background: '#fff2f0', border: '#ffccc7', text: '#a8071a' },
+  ok: { key: 'ok', label: '通过', color: 'green', className: 'probe-cell-ok', background: '#f6ffed', border: '#b7eb8f', text: '#135200', hint: '至少一个协议已通过探测，可以参与转发' },
+  account: { key: 'account', label: '账号受限', color: 'gold', className: 'probe-cell-account', background: '#fffbe6', border: '#ffe58f', text: '#874d00', hint: '401 凭证 / 402 余额 / 429 限流：只影响这个账号' },
+  model: { key: 'model', label: '模型不可用', color: 'red', className: 'probe-cell-model', background: '#fff2f0', border: '#ffccc7', text: '#a8071a', hint: '403 权限 / 404 不存在 / 400 不支持：只影响这个模型' },
+  transport: { key: 'transport', label: '网络异常', color: 'orange', className: 'probe-cell-transport', background: '#fff7e6', border: '#ffd591', text: '#ad4e00', hint: '超时或连接异常：只影响这个站点，稍后重试' },
+  retry: { key: 'retry', label: '待重试', color: 'purple', className: 'probe-cell-retry', background: '#f9f0ff', border: '#d3adf7', text: '#531dab', hint: '刚失败过，正在退避，到点自动重试' },
+  pending: { key: 'pending', label: '待验证', color: 'default', className: 'probe-cell-pending', background: '#fafafa', border: '#d9d9d9', text: '#595959', hint: '还没有当前凭证上的探测证据，暂不参与转发' },
+  manual: { key: 'manual', label: '人工触发中', color: 'blue', className: 'probe-cell-manual', background: '#e6f4ff', border: '#91caff', text: '#003eb3', hint: '操作员刚触发重新探测，正在排队执行' },
+  blocked: { key: 'blocked', label: '受阻', color: 'red', className: 'probe-cell-blocked', background: '#fff2f0', border: '#ffccc7', text: '#a8071a', hint: '有明确原因阻止它参与转发（冷却、停用或计费失效）' },
 };
 
 // 颜色优先级：人工触发（蓝）> 通过（绿）> 退避重试（紫）> 账号受限（黄）> 模型不可用（红）
@@ -596,4 +620,97 @@ export const localInputToRFC3339 = (value?: string | null) => {
   if (!text) return '';
   // 控件值不带时区，按 UTC+8 解释；写不进去的输入退回空（等于不限），不抛给界面。
   try { return toApiTime(text); } catch { return ''; }
+};
+
+// —— Key 卡片的状态：为什么没在跑，以及该怎么办 ——
+
+export type ProbeRunState = 'stopped' | 'waiting' | 'idle' | 'working';
+
+export const probeRunStateText: Record<ProbeRunState, string> = {
+  stopped: '已停用',
+  waiting: '等待中',
+  idle: '空闲',
+  working: '有待办',
+};
+
+// 原来的卡片把任何 blockedBy 都涂成警示色，连「暂无待办」这种正常空闲也像故障。
+// 按"要不要人管"重新归类：停用类要人去开关；额度、速率、冷却、退避是到点自动继续；
+// 没有原因就是正常空闲，有待办就是正在跑。
+const stoppedReasons = ['disabled', 'pool_disabled', 'probe_disabled'];
+const idleReasons = ['', 'not_due', 'queue_empty'];
+
+export const probeRunState = (blockedBy?: string | null, queueLen = 0): ProbeRunState => {
+  const reason = blockedBy || '';
+  if (stoppedReasons.includes(reason)) return 'stopped';
+  if (!idleReasons.includes(reason)) return 'waiting';
+  return queueLen > 0 ? 'working' : 'idle';
+};
+
+// 每种阻塞对应的下一步。只说该做什么，不重复原因文案。
+export const probeBlockedAdviceText: Record<string, string> = {
+  disabled: '到「站点与账号」启用站点、账号或这把 Key；不需要探测就在调用 Key 上关掉自动维护',
+  pool_disabled: '到调用 Key 的自动维护里打开「自动维护」，否则模型目录与探测都不会更新',
+  probe_disabled: '到调用 Key 的自动维护里打开「真实探测」，否则只同步目录、不验证模型',
+  budget_rate: '同站点每分钟探测次数到上限，排队即可，下一分钟自动继续',
+  budget_discovery: '今天的新模型发现额度已用完，明天（UTC 零点）自动恢复；到期复审与人工触发不受影响',
+  gate_cooldown: '站点刚出现网络异常，冷却结束后自动继续',
+  backoff: '这把 Key 连续失败，正在退避，稍后自动重试',
+  first_pending: '新 Key 的首检还没跑完，先跑完首检再发现新模型；到期复审不受影响',
+  upstream_status: '到「站点与账号」同步账号，刷新上游状态快照',
+  billing: '到调用 Key 的网关设置里核验计费，或先补账',
+  account_unavailable: '上游账号额度不足或被限流，只影响这个账号；换个账号或稍后再试',
+  not_due: '已有有效证据，还没到复审时间，无需处理',
+  queue_empty: '当前没有待探测的模型，无需处理',
+};
+
+export const probeBlockedAdvice = (blockedBy?: string | null) =>
+  (blockedBy ? probeBlockedAdviceText[blockedBy] ?? '原因待确认，可到时间线看最近的调度决策' : '');
+
+// 协议被判定为长期支持时，探测行把 next_at 写成 2100-01-01（domain.SupportPermanentUntil）。
+// 那不是"还要等几十年"，而是"不需要再复审"，不能按倒计时展示。
+export const PROBE_PERMANENT_AT = 4102444800 * 1000;
+
+// 卡片标题行：状态 + 一句话原因 + 该怎么办。调度决策的「暂无待办 / 未到复审时间」来自
+// 决策表，队列长度来自探测表，两者同时出现会自相矛盾（「运行中 · 暂无待办」）；
+// 有待办时以队列为准，不再把空闲原因拼在后面。
+export const probeStateHeadline = (input: { blockedBy?: string | null; blockedByText?: string | null; queueLen?: number; overdueCount?: number }) => {
+  const { blockedBy, blockedByText, queueLen = 0, overdueCount = 0 } = input;
+  const state = probeRunState(blockedBy, queueLen);
+  if (state === 'working') {
+    return {
+      state,
+      title: `有待办 · ${queueLen} 个任务`,
+      advice: overdueCount > 0 ? '这些任务已过计划时间，通常是被额度、速率或冷却压住，条件满足后自动执行' : '调度器会按档位挑这些任务执行',
+    };
+  }
+  return { state, title: `${probeRunStateText[state]}${blockedByText ? ` · ${blockedByText}` : ''}`, advice: probeBlockedAdvice(blockedBy) };
+};
+
+export const probeNextAction = (nextActionAt?: string | null, now = Date.now(), overdueCount = 0) => {
+  // 队列里已经有任务过了计划时间，「下次动作」就是现在，不能再被长期有效的哨兵时间盖住。
+  if (overdueCount > 0) return { text: '已到时间', permanent: false, at: '' };
+  if (!nextActionAt) return { text: '暂无计划', permanent: false, at: '' };
+  const at = Date.parse(nextActionAt);
+  if (Number.isNaN(at)) return { text: '时间待确认', permanent: false, at: '' };
+  if (at >= PROBE_PERMANENT_AT) return { text: '无需复审', permanent: true, at: nextActionAt };
+  return { text: formatProbeCountdown(nextActionAt, now), permanent: false, at: nextActionAt };
+};
+
+// —— 时间线：决策行远多于探测事件，需要能只看其中一类 ——
+
+export type ProbeTimelineKind = 'all' | 'event' | 'decision';
+
+export const probeTimelineKindOf = (item: { kind?: string | null }) => (item.kind === 'decision' ? 'decision' : 'event');
+
+export const probeTimelineCounts = (items: { kind?: string | null; decision?: string | null }[]) => {
+  const counts = { all: items.length, event: 0, decision: 0, skipped: 0 };
+  for (const item of items) {
+    if (probeTimelineKindOf(item) === 'decision') {
+      counts.decision++;
+      if (item.decision === 'skipped') counts.skipped++;
+    } else {
+      counts.event++;
+    }
+  }
+  return counts;
 };

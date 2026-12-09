@@ -5,17 +5,30 @@ import {
   firstBlockedProbe,
   formatProbeCountdown,
   matrixTone,
+  matrixToneList,
+  observabilityTabs,
   parseProbeFlowQuery,
+  probeBlockedAdvice,
   probeErrorLabel,
+  probeFlowGroupOf,
+  probeFlowGroups,
   probeFlowLink,
+  probeFlowTabHints,
+  probeFlowTabs,
   probeFlowText,
   probeFlowTimelineQuery,
   probeMatrixStateText,
+  probeNextAction,
+  probeRunState,
+  probeStateHeadline,
   probeStateLabel,
   probeStateText,
   probeStatusText,
   probeTierText,
+  probeTimelineCounts,
+  probeTimelineKindOf,
 } from '../src/probeFlowText.ts';
+
 import {poolState} from '../src/pool-status.ts';
 import {reasonText} from '../src/api.ts';
 
@@ -293,4 +306,76 @@ test('「为什么不可用」按真实受阻项生成', () => {
   // 没有受阻项时返回 undefined，页面据此不渲染入口。
   assert.equal(firstBlockedProbe([{tokenId: 7, protocols: [ready]}]), undefined);
   assert.equal(firstBlockedProbe([]), undefined);
+});
+
+test('Key 卡片按「要不要人管」分类，正常空闲不再算阻塞', () => {
+  assert.equal(probeRunState('disabled', 4), 'stopped');
+  assert.equal(probeRunState('pool_disabled', 0), 'stopped');
+  assert.equal(probeRunState('probe_disabled', 0), 'stopped');
+  assert.equal(probeRunState('budget_rate', 3), 'waiting');
+  assert.equal(probeRunState('backoff', 0), 'waiting');
+  assert.equal(probeRunState('mystery_code', 0), 'waiting', '未知原因按等待处理，不能当成空闲');
+  assert.equal(probeRunState('queue_empty', 0), 'idle');
+  assert.equal(probeRunState('not_due', 0), 'idle');
+  assert.equal(probeRunState('', 0), 'idle');
+  assert.equal(probeRunState('', 5), 'working');
+  assert.equal(probeRunState(null, 5), 'working');
+  // 有待办时不把决策表里的空闲原因拼在标题后面，避免出现「运行中 · 暂无待办」。
+  assert.deepEqual(probeStateHeadline({ blockedBy: 'queue_empty', blockedByText: '暂无待办', queueLen: 2, overdueCount: 2 }), { state: 'working', title: '有待办 · 2 个任务', advice: '这些任务已过计划时间，通常是被额度、速率或冷却压住，条件满足后自动执行' });
+  assert.deepEqual(probeStateHeadline({ blockedBy: '', queueLen: 3 }), { state: 'working', title: '有待办 · 3 个任务', advice: '调度器会按档位挑这些任务执行' });
+  assert.deepEqual(probeStateHeadline({ blockedBy: 'queue_empty', blockedByText: '暂无待办', queueLen: 0 }), { state: 'idle', title: '空闲 · 暂无待办', advice: '当前没有待探测的模型，无需处理' });
+  assert.deepEqual(probeStateHeadline({ blockedBy: 'budget_rate', blockedByText: '同站点速率上限，已排队', queueLen: 4 }), { state: 'waiting', title: '等待中 · 同站点速率上限，已排队', advice: '同站点每分钟探测次数到上限，排队即可，下一分钟自动继续' });
+  assert.deepEqual(probeStateHeadline({ blockedBy: 'disabled', blockedByText: '站点/账号/Key 已停用', queueLen: 4 }).title, '已停用 · 站点/账号/Key 已停用');
+  // 契约 §2.4 的每个 reason 加上两个开关都要有「怎么办」，且不能把英文 key 带进界面。
+  for (const reason of ['not_due', 'queue_empty', 'budget_discovery', 'budget_rate', 'gate_cooldown', 'backoff', 'first_pending', 'upstream_status', 'billing', 'account_unavailable', 'disabled', 'pool_disabled', 'probe_disabled']) {
+    assert.match(probeBlockedAdvice(reason), /[\u4e00-\u9fa5]/, `${reason} 必须有中文建议`);
+    assert.ok(!probeBlockedAdvice(reason).includes(reason), `${reason} 的建议不能带出英文 key`);
+  }
+  assert.equal(probeBlockedAdvice(''), '');
+  assert.equal(probeBlockedAdvice('mystery_code'), '原因待确认，可到时间线看最近的调度决策');
+});
+
+test('长期有效的协议不显示成几十年的倒计时', () => {
+  const now = Date.parse('2026-12-06T02:40:00+08:00');
+  assert.deepEqual(probeNextAction('2026-12-06T02:42:30+08:00', now), { text: '2 分 30 秒后', permanent: false, at: '2026-12-06T02:42:30+08:00' });
+  // domain.SupportPermanentUntil = 2100-01-01T00:00:00Z，这把 Key 不需要再复审。
+  const permanent = probeNextAction('2100-01-01T08:00:00+08:00', now);
+  assert.equal(permanent.text, '无需复审');
+  assert.equal(permanent.permanent, true);
+  // 队列里已有任务过了计划时间时，「下次动作」是现在，而不是被哨兵时间盖住。
+  assert.deepEqual(probeNextAction('2100-01-01T08:00:00+08:00', now, 4), { text: '已到时间', permanent: false, at: '' });
+  assert.equal(probeNextAction('', now).text, '暂无计划');
+  assert.equal(probeNextAction('not-a-date', now).text, '时间待确认');
+});
+
+test('时间线能按类型分开计数，「已跳过」单独可数', () => {
+  const items = [{ kind: 'decision', decision: 'skipped' }, { kind: 'decision', decision: 'reserved_probe' }, { kind: 'event' }, { kind: '' }];
+  assert.equal(probeTimelineKindOf(items[0]), 'decision');
+  assert.equal(probeTimelineKindOf(items[2]), 'event');
+  assert.equal(probeTimelineKindOf(items[3]), 'event');
+  assert.deepEqual(probeTimelineCounts(items), { all: 4, event: 2, decision: 2, skipped: 1 });
+  assert.deepEqual(probeTimelineCounts([]), { all: 0, event: 0, decision: 0, skipped: 0 });
+});
+
+test('七个页签分成两组，每个页签都有说明', () => {
+  assert.deepEqual(probeFlowGroups.map(group => group.key), ['execute', 'observe']);
+  assert.deepEqual(probeFlowGroups.flatMap(group => group.tabs), probeFlowTabs.map(tab => tab.key), '每个页签恰好属于一组');
+  assert.equal(probeFlowGroupOf('overview'), 'execute');
+  assert.equal(probeFlowGroupOf('matrix'), 'execute');
+  assert.equal(probeFlowGroupOf('timeline'), 'execute');
+  for (const tab of observabilityTabs) assert.equal(probeFlowGroupOf(tab), 'observe');
+  for (const tab of probeFlowTabs) assert.match(probeFlowTabHints[tab.key], /[\u4e00-\u9fa5]/, `${tab.key} 必须有中文说明`);
+  const flow = page('ProbeFlow.tsx');
+  assert.match(flow, /probeFlowTabs\.filter\(/, '页面只展示当前分组的页签');
+  assert.match(flow, /<TabHint tab=\{tab\.key\}\/>/);
+  assert.doesNotMatch(flow, /probeFlowTabs\.map\(/, '不再把七个页签平铺成一排');
+  assert.match(flow, /三步读懂这页/);
+  assert.doesNotMatch(flow, /探测与调度都会留下记录/, '原来的整段深色提示已经换掉');
+});
+
+test('矩阵图例的每个状态都有一句话解释', () => {
+  for (const tone of matrixToneList) assert.match(tone.hint, /[\u4e00-\u9fa5]/, `${tone.key} 必须有中文解释`);
+  const flow = page('ProbeFlow.tsx');
+  assert.match(flow, /pf-legend/);
+  assert.match(flow, /pf-row-muted/);
 });
