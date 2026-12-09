@@ -209,8 +209,8 @@ export default function DownstreamKeys(){
       </Space>
       <Button icon={<ReloadOutlined/>} loading={keys.isFetching} onClick={()=>keys.refetch()}>刷新</Button>
     </div>
-    <Table<DownstreamKey> rowKey="id" loading={keys.isPending} dataSource={filtered} scroll={{x:1560}} locale={{emptyText:<Empty description="还没有分发 Key；签发一个给下游工具使用"/>}} pagination={{current:page,pageSize,total:filtered.length,showSizeChanger:true,pageSizeOptions:['10','20','50'],showTotal:count=>'共 '+count+' 个',onChange:(nextPage,nextSize)=>{setPage(nextSize!==pageSize?1:nextPage);setPageSize(nextSize);}}} columns={[
-      {title:'名称 / 前缀',width:220,render:(_,v)=><><strong>{v.name}</strong><div className="muted token-secret-hint">{v.prefix}…{!v.hasSecret&&<Tag style={{marginLeft:8}}>旧版密钥不可查看</Tag>}</div></>},
+    <Table<DownstreamKey> rowKey="id" loading={keys.isPending} dataSource={filtered} scroll={{x:1560}} locale={{emptyText:<Empty description="还没有分发 Key；签发一个给下游工具使用"/>}} pagination={{current:page,pageSize,total:filtered.length,showSizeChanger:true,pageSizeOptions:['10','20','50','100'],showTotal:count=>'共 '+count+' 个',onChange:(nextPage,nextSize)=>{setPage(nextSize!==pageSize?1:nextPage);setPageSize(nextSize);}}} columns={[
+      {title:'名称 / 前缀',width:220,fixed:'left',render:(_,v)=><><strong>{v.name}</strong><div className="muted token-secret-hint">{v.prefix}…{!v.hasSecret&&<Tag style={{marginLeft:8}}>旧版密钥不可查看</Tag>}</div></>},
       {title:'状态',width:110,render:(_,v)=>v.revoked?<Tag>已吊销</Tag>:<Switch checked={v.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={state.isPending} onChange={enabled=>state.mutate({id:v.id,enabled})}/>},
       {title:'来源',width:210,render:(_,v)=>{const summary=summaryOf(v);const restricted=summary.sites+summary.accounts+summary.tokens>0;return restricted
         ?<span>{summary.sites} 站点 · {summary.accounts} 账号 · {summary.tokens} Key{summary.disabled>0&&<span className="muted"> · {summary.disabled} 停用</span>}</span>
@@ -224,10 +224,10 @@ export default function DownstreamKeys(){
       {title:'到期',width:170,render:(_,v)=>v.expiresAt?<span className="muted">{formatTime(v.expiresAt)}</span>:<span className="muted">无到期</span>},
       {title:'操作',key:'ops',fixed:'right',width:230,className:'table-action-cell',render:(_,v)=><Space size={10} wrap={false}><Button type="link" onClick={()=>openSecret(v)}>密钥</Button><Button type="link" onClick={()=>setDetail(v)}>详情</Button><Button type="link" onClick={()=>openEditor(v)}>编辑</Button><Popconfirm title={'删除 '+v.name+'？'} description="删除后不可恢复，该 Key 立即失效；历史请求记录会保留。" okText="删除" cancelText="取消" onConfirm={()=>remove.mutate(v.id)}><Button type="link" danger disabled={remove.isPending}>删除</Button></Popconfirm></Space>},
     ]}/>
-    <Drawer title={detail?detail.name+' · 详情':'分发 Key 详情'} open={!!detail} onClose={()=>setDetail(null)} width={720} destroyOnHidden>
+    <Drawer title={detail?detail.name+' · 详情':'分发 Key 详情'} open={!!detail} onClose={()=>setDetail(null)} width={820} destroyOnHidden>
       {detail&&<KeyDetail detail={detail} sources={sourcesQuery.data} sourcesError={sourcesError} catalog={catalogQuery.data} rotateLoading={rotate.isPending} onSecret={()=>openSecret(detail)} onRotate={()=>rotate.mutate(detail.id)} onEdit={()=>{setDetail(null);openEditor(detail)}}/>}
     </Drawer>
-    <Drawer title={editor.row?'编辑分发 Key · '+editor.row.name:'签发下游 Key'} open={editor.open} onClose={closeEditor} width={720} destroyOnHidden>
+    <Drawer title={editor.row?'编辑分发 Key · '+editor.row.name:'签发下游 Key'} open={editor.open} onClose={closeEditor} width={920} destroyOnHidden>
       {editor.open&&<KeyEditor key={(editor.row?editor.row.id+':'+(editor.row.version??0):'new')} seed={seedOf(editor.row)} editing={editor.row} sources={sourcesQuery.data} sourcesLoading={sourcesQuery.isPending} sourcesError={sourcesError} catalog={catalogQuery.data} catalogLoading={catalogQuery.isPending} catalogError={catalogQuery.error?.message} fallbackNames={fallbackNames} conflict={conflict} saving={create.isPending||update.isPending} serverPreview={serverPreview} previewLoading={preview.isPending} previewError={previewError} onSubmit={submitEditor} onValidate={validateDraft} onRefreshConflict={refreshAfterConflict}/>}
     </Drawer>
     <Modal title={(secretKey?secretKey.name+' · ':'')+'密钥'} open={!!secretKey} onCancel={closeSecret} footer={<Button type="primary" onClick={closeSecret}>完成</Button>} destroyOnHidden width={560}>

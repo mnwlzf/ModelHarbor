@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {checkedToSelection, expandSelection, filterSourceTree, indexSources, parseSourceKey, ruleHits, selectionHasSource, selectionIncludes, selectionMatches, sourceCoverage, summaryChips} from '../src/source-tree.ts';
+import {addSourceRules, addTokenGrants, checkedToSelection, expandSelection, filterSourceTree, filteredTokenIds, grantGroups, grantOrigin, indexSources, parseRuleDraft, parseSourceKey, ruleHits, ruleLevelSummary, ruleSyntax, selectionHasSource, selectionIncludes, selectionMatches, selectionSets, sourceCoverage, sourceTotals, subtreeGrant, summaryChips} from '../src/source-tree.ts';
 
 // 三级来源树：站点 → 账号 → 上游 Key。第三个站点的账号/Key 是停用态，
 // 用来验证「停用仍可勾选，但要计数并提示」。
@@ -142,3 +142,119 @@ test('tree keys round-trip and never turn garbage into an id', () => {
   assert.equal(parseSourceKey('site:3x'), null);
   assert.equal(parseSourceKey('99'), null);
 });
+
+test('every grant says whether it came from a checkbox or from a name rule', () => {
+  // 勾站点：站点、账号、Key 都是按 ID 授权。
+  const bySite = {siteIds: [3], accountIds: [], tokenIds: []};
+  assert.equal(grantOrigin(bySite, index, 'site', 3), 'id');
+  assert.equal(grantOrigin(bySite, index, 'account', 5), 'id');
+  assert.equal(grantOrigin(bySite, index, 'token', 12), 'id');
+  // 别的站点不受影响。
+  assert.equal(grantOrigin(bySite, index, 'site', 7), 'none');
+  assert.equal(grantOrigin(bySite, index, 'token', 14), 'none');
+  // 规则命中的是「名字」，界面要标成规则，运营才知道取消勾选没用。
+  const byRule = {siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['ds*']}};
+  assert.equal(grantOrigin(byRule, index, 'token', 10), 'rule');
+  assert.equal(grantOrigin(byRule, index, 'account', 4), 'none');
+  assert.equal(grantOrigin(byRule, index, 'token', 14), 'none');
+  // 上级被规则命中时，下级同样算规则授权。
+  assert.equal(grantOrigin({siteIds: [], accountIds: [], tokenIds: [], rules: {site: ['自己']}}, index, 'token', 12), 'rule');
+  // 勾选与规则并存：ID 优先，规则只负责它自己命中的那部分。
+  const both = {siteIds: [7], accountIds: [], tokenIds: [], rules: {token: ['ds*']}};
+  assert.equal(grantOrigin(both, index, 'site', 7), 'id');
+  assert.equal(grantOrigin(both, index, 'token', 14), 'id');
+  assert.equal(grantOrigin(both, index, 'token', 10), 'rule');
+});
+
+test('totals and subtree grants describe how big the tree is and how much of it is granted', () => {
+  assert.deepEqual(sourceTotals(index), {sites: 2, accounts: 3, tokens: 4, disabled: 2});
+  // 折叠着的站点也要能说出「里面挑了几个」。
+  const sets = selectionSets({siteIds: [], accountIds: [], tokenIds: [10, 12]});
+  assert.deepEqual(subtreeGrant(sets, index, 'site', 3), {granted: 2, total: 3});
+  assert.deepEqual(subtreeGrant(sets, index, 'account', 4), {granted: 1, total: 2});
+  assert.deepEqual(subtreeGrant(sets, index, 'site', 7), {granted: 0, total: 1});
+});
+
+test('explicit grants are grouped by site so a long selection stays readable', () => {
+  const selection = {siteIds: [7], accountIds: [8], tokenIds: [10]};
+  const groups = grantGroups(selection, index);
+  assert.deepEqual(groups.map(group => group.siteName), ['备用站点', '自己']);
+  // 账号 8 属于站点 7：同一站点只出现一行，整站授权与账号授权写在一起。
+  const spare = groups.find(group => group.siteName === '备用站点');
+  assert.equal(spare.whole, true);
+  assert.deepEqual(spare.accounts.map(account => account.name), ['bk']);
+  assert.equal(spare.tokenCount, 1);
+  // 单个 Key 落在它自己的站点行里，并带上账号名。
+  const own = groups.find(group => group.siteName === '自己');
+  assert.equal(own.whole, false);
+  assert.deepEqual(own.tokens.map(token => [token.name, token.accountName, token.detail]), [['ds', 'zf', '4 模型']]);
+  // 取消一行只动这个站点：站点本身、它下面的账号与 Key；规则和其他站点原样保留。
+  const removed = spare.remove({...selection, rules: {token: ['ds*']}});
+  assert.deepEqual([removed.siteIds, removed.accountIds, removed.tokenIds], [[], [], [10]]);
+  assert.deepEqual(removed.rules, {token: ['ds*']});
+  // 已删除的来源单独成行，不会混进现有站点。
+  const gone = grantGroups({siteIds: [], accountIds: [], tokenIds: [999]}, index);
+  assert.deepEqual(gone.map(group => [group.missing, group.tokens.map(token => token.detail)]), [[true, ['已不存在']]]);
+  assert.deepEqual(gone[0].remove({siteIds: [], accountIds: [], tokenIds: [999, 10]}).tokenIds, [10]);
+});
+
+test('rule summaries count distinct objects and flag broken syntax', () => {
+  const summary = ruleLevelSummary({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['ds*', 'ds', 're:('], site: ['自己']}}, index);
+  // ds* 命中 ds / ds-backup，ds 命中 ds：去重后仍是 2 个；re:( 编译失败但被接受（它可能等对象出现）。
+  assert.deepEqual(summary.find(level => level.kind === 'token'), {kind: 'token', rules: 3, hits: 2, invalid: 1});
+  assert.deepEqual(summary.find(level => level.kind === 'site'), {kind: 'site', rules: 1, hits: 1, invalid: 0});
+  assert.deepEqual(summary.find(level => level.kind === 'account'), {kind: 'account', rules: 0, hits: 0, invalid: 0});
+});
+
+test('rule drafts split on separators but never on spaces inside a name', () => {
+  assert.deepEqual(parseRuleDraft(' ds-* , re:^sub-\\d+$\n站点 二，站点 二 '), ['ds-*', 're:^sub-\\d+$', '站点 二']);
+  assert.deepEqual(parseRuleDraft('  '), []);
+  assert.equal(ruleSyntax('ds'), 'exact');
+  assert.equal(ruleSyntax('ds-*'), 'glob');
+  assert.equal(ruleSyntax('re:^ds'), 'regex');
+  // 追加：已有的跳过，语法错误的拒绝并说明原因，合法的照常加入。
+  const added = addSourceRules(['ds*'], 'ds*、b1、re:(');
+  assert.deepEqual(added.patterns, ['ds*', 'b1']);
+  assert.deepEqual(added.added, ['b1']);
+  assert.match(added.error, /re:\(/);
+  // 每层上限与后端一致：超过就拒绝，不静默截断。
+  const full = addSourceRules(Array.from({length: 100}, (_, i) => 'k' + i), 'k100');
+  assert.equal(full.patterns.length, 100);
+  assert.match(full.error, /100/);
+});
+
+test('filters narrow a large tree without losing the branches that matter', () => {
+  // 不带任何条件时原样返回同一个数组（界面靠引用判断「没过滤」）。
+  assert.equal(filterSourceTree(sources.sites, '').sites, sources.sites);
+  // 仅可用：停用的账号 5、停用的 Key 11 都不出现。
+  const usable = filterSourceTree(sources.sites, '', {mode: 'usable', index});
+  assert.deepEqual(usable.sites.map(site => site.id), [3, 7]);
+  assert.deepEqual(usable.sites[0].accounts.map(account => account.id), [4]);
+  assert.deepEqual(usable.sites[0].accounts[0].tokens.map(token => token.id), [10]);
+  // 仅已选：整站授权时保留整棵子树；只勾了 Key 时只留那个 Key，并把它的上级展开。
+  const whole = filterSourceTree(sources.sites, '', {mode: 'selected', index, selection: {siteIds: [3], accountIds: [], tokenIds: []}});
+  assert.deepEqual(whole.sites.map(site => site.id), [3]);
+  assert.deepEqual(whole.sites[0].accounts.map(account => account.id), [4, 5]);
+  assert.deepEqual(whole.expandedKeys, ['site:3']);
+  const picked = filterSourceTree(sources.sites, '', {mode: 'selected', index, selection: {siteIds: [], accountIds: [], tokenIds: [12]}});
+  assert.deepEqual(picked.sites[0].accounts.map(account => account.id), [5]);
+  assert.deepEqual(picked.sites[0].accounts[0].tokens.map(token => token.id), [12]);
+  assert.deepEqual(picked.expandedKeys, ['account:5', 'site:3']);
+  // 规则命中的对象也算「已选」。
+  const byRule = filterSourceTree(sources.sites, '', {mode: 'selected', index, selection: {siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['ds*']}}});
+  assert.deepEqual(filteredTokenIds(byRule.sites), [10, 11]);
+  // 搜索与筛选叠加：先按名字，再按可用性。
+  const both = filterSourceTree(sources.sites, 'ds', {mode: 'usable', index});
+  assert.deepEqual(filteredTokenIds(both.sites), [10]);
+});
+
+test('bulk-selecting filtered keys keeps parents collapsed and rules intact', () => {
+  // 「全选筛选出的 Key」把 Key 并进现有勾选；已被整站授权的 Key 不必再单独写。
+  const next = addTokenGrants({siteIds: [3], accountIds: [], tokenIds: [], rules: {site: ['备用*']}}, [10, 14], index);
+  assert.deepEqual([next.siteIds, next.accountIds, next.tokenIds], [[3], [], [14]]);
+  assert.deepEqual(next.rules, {site: ['备用*']});
+  // 账号被整块授权时同理。
+  const underAccount = addTokenGrants({siteIds: [], accountIds: [4], tokenIds: [], rules: {}}, [10], index);
+  assert.deepEqual(underAccount.tokenIds, []);
+});
+

@@ -267,17 +267,50 @@ button.probe-matrix-cell:hover{filter:brightness(.96)}
 .key-form-section{margin-bottom:6px}
 .key-form-section>h3{font-size:13px;font-weight:600;color:#526873;margin:22px 0 14px;padding-left:9px;border-left:3px solid #3aa48f}
 .key-form-section .ant-form-item{margin-bottom:14px}
-.source-picker{display:flex;flex-direction:column;gap:10px}
-.source-picker-toolbar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
-.source-picker-tree{border:1px solid #e6ecf0;border-radius:8px;background:#fbfcfd;padding:8px 10px;max-height:320px;overflow:auto}
-.source-picker-hint{font-size:11px;line-height:1.7;display:block}
-.source-chips{display:flex;flex-wrap:wrap;gap:6px}
-.source-chips .ant-tag{margin:0;white-space:normal}
-.source-chips .muted{font-size:11px;margin-top:0;display:inline}
-.source-tree-title{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px}
-.source-tree-title .ant-tag{margin:0;font-size:10px;line-height:16px;padding-inline:5px}
-.source-tree-title .muted{font-size:11px;margin-top:0}
-.source-tree-title.is-disabled{color:#929daa}
+.source-picker-hint{font-size:11px;line-height:1.7}
+.source-picker-stat{font-size:11px;white-space:nowrap}
+.source-picker-tree.ant-card{border-color:#e6ecf0;background:#fbfcfd}
+.source-picker-tree .ant-empty{margin:18px 0}
+/* 虚拟滚动按固定行高排版：整行定高、名字省略；行高不一致会让滚动位置错位。 */
+.source-tree .ant-tree-treenode{height:28px;align-items:center;padding:0;width:100%}
+.source-tree .ant-tree-node-content-wrapper{height:28px;line-height:28px;min-width:0;flex:1;overflow:hidden}
+.source-tree .ant-tree-checkbox{margin-top:0}
+.source-tree-title{display:flex;align-items:center;gap:6px;height:28px;min-width:0;overflow:hidden;font-size:12px;white-space:nowrap}
+.source-tree-title.is-disabled .source-tree-name{color:#929daa}
+.source-tree-name{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.source-tree-title .ant-tag{margin:0;font-size:10px;line-height:16px;padding-inline:5px;flex:none}
+.source-tree-title .muted{font-size:11px;flex:none}
+.source-tree-partial{flex:none;font-size:10px;line-height:16px;padding:0 5px;border-radius:4px;color:#ad4e00;background:#fff7e6;border:1px solid #ffd591}
+/* 已授权明细：antd List 外加一圈边框，一行一个站点。 */
+.source-grants.ant-list,.source-grants.is-empty{border:1px solid #e6ecf0;border-radius:8px;background:#fff}
+.source-grants.is-empty{padding:8px 12px}
+.source-grants .ant-list-header{padding:8px 12px}
+.source-grants .ant-list-item{padding:8px 12px}
+.source-grants .ant-list-footer{padding:4px 12px}
+.source-grants-summary{font-size:12px}
+.source-grant-site{max-width:220px}
+.source-grant-row.is-missing .source-grant-site{color:#929daa}
+.source-grants .ant-tag{margin:0}
+/* 名字规则：三层各一张 antd Card，规则用 List 行，命中状态用 Badge。 */
+.source-rule-card.ant-card{border-color:#e6ecf0}
+.source-rule-card .ant-card-head{min-height:38px;padding:0 12px}
+.source-rule-card .ant-card-head-title{padding:8px 0;font-size:13px}
+.source-rule-card .ant-card-extra{padding:8px 0}
+.source-rule-card .ant-card-body{padding:10px 12px 12px}
+.source-rule-icon{display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:6px;background:#eef4f1;color:#3d7f6c;font-size:12px}
+.source-rule-hint{display:block;font-size:11px}
+.source-rule-card .ant-list{margin:6px 0 8px}
+.source-rule-item{padding:4px 0}
+.source-rule-item .ant-list-item-content{min-width:0;flex:1}
+.source-rule-item .ant-list-item-action{margin-inline-start:4px}
+.source-rule-pattern{max-width:280px;font-family:Consolas,monospace;font-size:12px}
+.source-rule-syntax{margin:0;flex:none;font-size:10px;line-height:16px;padding-inline:5px}
+.source-rule-item .ant-badge-status-text{font-size:12px;color:#526873}
+.source-rule-item .ant-badge-status-text .muted{margin-top:0}
+.source-rule-item.is-invalid .ant-badge-status-text{color:#d4380d}
+.source-rule-error{display:block;margin-top:6px;font-size:12px}
+.source-rules-intro,.source-rules-syntax{font-size:11px;line-height:1.7}
+.source-rules-syntax code{background:#f3f6f7;padding:1px 4px;border-radius:4px;font-size:11px}
 .model-scope{display:flex;flex-direction:column;gap:10px}
 .model-scope-mode{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .model-scope-mode .ant-typography{font-size:11px;margin:0}
@@ -292,4 +325,4 @@ button.probe-matrix-cell:hover{filter:brightness(.96)}
 .model-preview-list .ant-tag{margin:0;white-space:normal}
 .model-preview-list .muted{font-size:11px;margin-top:0;display:inline}
 .model-preview .ant-alert{margin-bottom:0}
-@media(max-width:760px){.key-toolbar{gap:8px}.source-picker-tree{max-height:260px}}
+@media(max-width:760px){.key-toolbar{gap:8px}.source-picker-stat{white-space:normal}.source-rule-pattern{max-width:180px}}
