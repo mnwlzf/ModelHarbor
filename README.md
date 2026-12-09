@@ -17,6 +17,33 @@
 - 独立 QQ/NapCat 发信渠道：默认关闭，支持账号/好友/群发现与可复用的群聊、私聊纯文本发送接口，不绑定业务通知。见 [NapCat 接入说明](docs/qqbot-napcat.md)。
 - 金额数据页：按模型/站点/账号/上游 Key/分发 Key 汇总上游日志级实际消费与标准费用，展示对账覆盖度、补账新鲜度与逐条账单明细；只读本地账目、不估算、不补 0、不冲抵本地额度。见 [金额数据说明](docs/consumption-report.md)。
 
+## 接口路径与接入方式
+
+网关只注册带 `/v1` 的路径，默认地址 `http://127.0.0.1:18080`。
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/v1/chat/completions` | OpenAI Chat Completions |
+| POST | `/v1/messages` | Anthropic Messages（Claude Code / Anthropic SDK） |
+| POST | `/v1/responses` | OpenAI Responses（默认 `store=false`；会话续接需在路由显式开启） |
+| POST | `/v1beta/models/{model}:generateContent` | Gemini；流式用 `:streamGenerateContent?alt=sse` |
+| GET | `/v1/models`、`/v1beta/models` | 当前下游 Key 可见的模型 |
+
+鉴权用 `Authorization: Bearer sk-…`；`/v1/messages` 同时接受 `x-api-key` + `anthropic-version`，Gemini 接受 `x-goog-api-key`。只有协议协商头（`anthropic-version`、`anthropic-beta`、`openai-beta`）会转发，调用方的其它凭证与 Cookie 不会转发。
+
+**base URL 要和客户端自己拼的后半段对齐**：
+
+| 客户端 | base URL | 它实际请求的路径 |
+|---|---|---|
+| OpenAI SDK / OpenAI 兼容客户端 | `http://host:18080/v1` | `/v1/chat/completions` |
+| Anthropic SDK / Claude Code | `http://host:18080` | `/v1/messages` |
+| Gemini SDK | `http://host:18080` | `/v1beta/models/...` |
+| 自行请求 Responses 的客户端（如 sub2api 的 DeepSeek adaptive 档案） | `http://host:18080/v1` | `/v1/responses` |
+
+不带 `/v1` 的路径（`/responses`、`/messages`）没有注册，会得到 Go 的纯文本 `404 page not found`——这不是模型或 Key 的问题，把客户端的 Responses 地址补成 `/v1` 即可。
+
+`/v1/messages/count_tokens` 暂未实现（返回 404 `unsupported_endpoint`）：Anthropic 客户端会退回本地估算，不影响对话，但 `/context` 与自动压缩阈值可能不准。
+
 ## 运行（Windows）
 
 需要 Node.js 22.12+、Go 1.24+。项目专用 Go 工具链也可放在 `%LOCALAPPDATA%\ModelHarbor\toolchains\go`，无需修改 PATH。
