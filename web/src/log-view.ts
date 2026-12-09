@@ -2,7 +2,7 @@
 // 抽成独立模块是为了能在 `node --test` 里直接验证口径，不依赖浏览器渲染；
 // 这里只做类型引用，运行时不再引入 api.ts，方便测试直接 import。
 
-import type {ProxyRequest, Usage} from './api';
+import type {Channel, GatewayCandidate, ProxyAttempt, ProxyRequest, Usage} from './api';
 
 export type StatusMeta = {label: string; color: string; timeline: string; dot: string; hint: string};
 
@@ -171,4 +171,74 @@ export function requestQuery(filters: LogFilters, page: number, pageSize: number
   if (filters.from) q.set('from', filters.from.toISOString());
   if (filters.to) q.set('to', filters.to.toISOString());
   return q.toString();
+}
+
+// —— 倍率：上游 Key 的分组倍率 × 分发 Key 的实际倍率上下限 ——
+
+export type RateLimitState = 'within' | 'below' | 'above' | 'unlimited' | 'unknown';
+
+const bound = (value: number | null | undefined) => (value == null || !Number.isFinite(value) ? null : value);
+
+// 判定口径与网关一致（internal/gateway/engine.go）：拿实际倍率与分发 Key 的上下限
+// 比较，等于边界算在范围内；上下限都没设就不比较；倍率未知时设了上下限的候选会被
+// 网关排除（effective_rate_unknown），所以它和"在范围内"不是一回事。
+export function rateLimitState(rate: number | null | undefined, min: number | null | undefined, max: number | null | undefined): RateLimitState {
+  const value = bound(rate);
+  const low = bound(min);
+  const high = bound(max);
+  if (value == null) return 'unknown';
+  if (low == null && high == null) return 'unlimited';
+  if (low != null && value < low) return 'below';
+  if (high != null && value > high) return 'above';
+  return 'within';
+}
+
+// 倍率是 0.08 / 1.5 这类小数：最多显示 6 位并去掉尾随 0，不补成 0.080000。
+export function rateNumber(value: number | null | undefined): string | null {
+  const numeric = bound(value);
+  return numeric == null ? null : String(Number(numeric.toFixed(6)));
+}
+
+export const rateText = (value: number | null | undefined) => {
+  const text = rateNumber(value);
+  return text == null ? '—' : '×' + text;
+};
+
+// 上下限都不是必填：两个都没填是"不限"，只填一个就只显示那一边。
+export function rateLimitText(min: number | null | undefined, max: number | null | undefined): string {
+  const low = rateNumber(min);
+  const high = rateNumber(max);
+  if (low == null && high == null) return '不限';
+  if (low != null && high != null) return `×${low} ～ ×${high}`;
+  return low != null ? `下限 ×${low}` : `上限 ×${high}`;
+}
+
+// 拿哪个倍率去和上下限比：网关用实际倍率；导入的 Key 往往只带分组倍率（实际倍率未知），
+// 这时退回分组倍率，页面必须写明按哪个值比较，不能把"未知"当成"在范围内"。
+export const comparedRate = (settings: {effectiveRate?: number | null; groupRate?: number | null}): number | null =>
+  bound(settings.effectiveRate) ?? bound(settings.groupRate);
+
+type AttemptSource = {siteName: string; accountName: string; tokenName: string; upstreamModel: string};
+
+const sameSource = (channel: Channel, source: AttemptSource) =>
+  channel.siteName === source.siteName && channel.accountName === source.accountName &&
+  channel.tokenName === source.tokenName && channel.upstreamModel === source.upstreamModel;
+
+// 列表行只带最后一次尝试的摘要（没有 tokenId / channelId），只能在请求最后一次选路
+// 快照里按站点 / 账号 / Key / 上游模型四元组找对应候选；同一把 Key 挂多个上游模型时
+// 靠 upstreamModel 区分。找不到就不显示倍率，不拿别的候选顶替。
+export function lastAttemptCandidate(request: ProxyRequest): GatewayCandidate | undefined {
+  const attempt = request.lastAttempt;
+  if (!attempt) return undefined;
+  return (request.decision?.candidates ?? []).find(candidate => sameSource(candidate.channel, attempt));
+}
+
+// 详情里的每次尝试带 tokenId 与 channelId：先按 ID 精确匹配（上游后来改名也不影响），
+// 历史记录缺 channelId 或对不上时退回四元组。
+export function attemptCandidate(attempt: ProxyAttempt): GatewayCandidate | undefined {
+  const candidates = attempt.decision?.candidates ?? [];
+  const byId = candidates.find(candidate => candidate.channel.tokenId === attempt.tokenId
+    && (candidate.channel.id == null || candidate.channel.id === attempt.channelId)
+    && (!candidate.channel.upstreamModel || !attempt.upstreamModel || candidate.channel.upstreamModel === attempt.upstreamModel));
+  return byId ?? candidates.find(candidate => sameSource(candidate.channel, attempt));
 }

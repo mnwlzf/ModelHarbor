@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {dateLabel,elapsed,protocolName,protocolPath,requestQuery,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timeRange,tokenText,usageOf} from '../src/log-view.ts';
+import {attemptCandidate,comparedRate,dateLabel,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateLimitState,rateLimitText,rateText,requestQuery,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timeRange,tokenText,usageOf} from '../src/log-view.ts';
 
 const page=()=>readFileSync(new URL('../src/pages/Logs.tsx',import.meta.url),'utf8');
 
@@ -14,6 +14,10 @@ const request=(over={})=>({
   ...over,
 });
 const attempt=(over={})=>({siteName:'site',accountName:'account',tokenName:'token',upstreamModel:'model',upstreamProtocol:'chat',durationMs:2000,ttftMs:null,usage:usage(),upstreamBilling:billing('pending'),...over});
+const channel=(over={})=>({id:11,tokenId:7,siteId:1,accountId:2,siteName:'site',accountName:'account',tokenName:'token',upstreamModel:'model',priority:1,disabled:false,position:0,...over});
+const tokenSettings=(over={})=>({billingMode:'balance',billingSource:'sub2api_key_group',groupId:'80',groupRate:0.08,effectiveRate:0.08,validUntil:'',maxAccountInflight:0,maxKeyInflight:0,...over});
+const candidate=(over={})=>({channel:channel(),upstreamProtocol:'chat',settings:{channelId:11,protocol:'chat',weight:1},tokenSettings:tokenSettings(),eligible:true,reason:'eligible',score:1,expectedMicro:null,reserveMicro:null,successRate:1,samples:0,averageTtftMs:0,inflight:0,cooldownUntil:'',...over});
+const decision=(candidates)=>({routeVersion:1,routeId:1,model:'model',protocol:'chat',strategy:'balanced',capturedAt:'',candidates});
 
 // Every status the backend can filter on must have a Chinese label and an
 // explanation; a raw identifier in the cell or tooltip is what this guards.
@@ -122,6 +126,64 @@ test('time presets are recomputed from now and custom bounds stay local',()=>{
   assert.equal(empty.to,undefined,'empty custom bounds mean unbounded');
   const broken=timeRange('custom',now,'not-a-date');
   assert.equal(broken.from,undefined,'a mistyped bound is ignored, not NaN');
+});
+
+test('the rate verdict follows the gateway rule: boundaries count as within and a missing rate is unknown',()=>{
+  assert.equal(rateLimitState(0.08,0.05,0.2),'within');
+  assert.equal(rateLimitState(0.05,0.05,0.2),'within','the lower bound itself is allowed');
+  assert.equal(rateLimitState(0.2,0.05,0.2),'within','the upper bound itself is allowed');
+  assert.equal(rateLimitState(0.049,0.05,null),'below');
+  assert.equal(rateLimitState(0.201,null,0.2),'above');
+  assert.equal(rateLimitState(0.08,null,null),'unlimited','no bounds means no comparison');
+  assert.equal(rateLimitState(null,0.05,0.2),'unknown');
+  assert.equal(rateLimitState(null,null,null),'unknown');
+  assert.equal(rateLimitState(NaN,0.05,0.2),'unknown');
+});
+
+test('rates render without invented precision and the optional bounds read naturally',()=>{
+  assert.equal(rateText(0.08),'×0.08');
+  assert.equal(rateText(1.5),'×1.5');
+  assert.equal(rateText(0.0800001),'×0.08');
+  assert.equal(rateText(null),'—');
+  assert.equal(rateLimitText(null,null),'不限');
+  assert.equal(rateLimitText(0.05,null),'下限 ×0.05');
+  assert.equal(rateLimitText(null,0.2),'上限 ×0.2');
+  assert.equal(rateLimitText(0.05,0.2),'×0.05 ～ ×0.2');
+});
+
+test('the rate compared against the bounds is the effective one, falling back to the group rate',()=>{
+  assert.equal(comparedRate({effectiveRate:0.05,groupRate:0.08}),0.05,'a discount wins: the gateway compares the effective rate');
+  assert.equal(comparedRate({effectiveRate:null,groupRate:0.05}),0.05,'imported keys only carry the group rate');
+  assert.equal(comparedRate({effectiveRate:null,groupRate:null}),null);
+  assert.equal(comparedRate({}),null);
+});
+
+test('the list row finds the candidate of its last attempt and never substitutes another one',()=>{
+  const chosen=candidate();
+  const other=candidate({channel:channel({id:12,upstreamModel:'other-model'}),tokenSettings:tokenSettings({groupRate:0.5,effectiveRate:0.5})});
+  const row=request({lastAttempt:attempt(),decision:decision([other,chosen])});
+  assert.equal(lastAttemptCandidate(row),chosen,'same key, two upstream models: the upstream model tells them apart');
+  assert.equal(lastAttemptCandidate(request({lastAttempt:attempt({upstreamModel:'missing'}),decision:decision([other,chosen])})),undefined);
+  assert.equal(lastAttemptCandidate(request({decision:decision([chosen])})),undefined,'no upstream attempt means no rate');
+  assert.equal(lastAttemptCandidate(request({lastAttempt:attempt()})),undefined,'no decision snapshot means no rate');
+});
+
+test('a detail attempt prefers its own channel id and falls back to names for legacy rows',()=>{
+  const renamed=candidate({channel:channel({id:11,tokenId:7,siteName:'renamed site'})});
+  const other=candidate({channel:channel({id:12,tokenId:7,siteName:'renamed site',upstreamModel:'other'})});
+  assert.equal(attemptCandidate(attempt({tokenId:7,channelId:11,decision:decision([other,renamed])})),renamed,'ids win over names that changed after the request');
+  const legacy=candidate({channel:channel({id:undefined,tokenId:7})});
+  assert.equal(attemptCandidate(attempt({tokenId:7,channelId:11,decision:decision([legacy])})),legacy);
+  assert.equal(attemptCandidate(attempt({decision:decision([renamed])})),undefined);
+});
+
+test('the log page shows the group rate next to the key bounds and colours it by verdict',()=>{
+  const source=page();
+  assert.match(source,/倍率<\/Tooltip>,key:'rate'/);
+  assert.match(source,/candidate=\{lastAttemptCandidate\(v\)\} policy=\{keyById\.get\(v\.keyId\)\}/);
+  assert.match(source,/keyById\.get\(detail\.data\.request\.keyId\)/);
+  assert.match(source,/scroll=\{\{x:1212\}\}/);
+  assert.match(source,/log-rate log-numeric/);
 });
 
 test('the request query carries only the filters that are set',()=>{
