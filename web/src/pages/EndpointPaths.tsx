@@ -16,9 +16,9 @@ const endpoints = [
 export default function EndpointPaths() {
   return (
     <Card
+      className="endpoint-paths"
       title="接口路径"
       extra={<Tag color="blue">只注册带 /v1 的路径</Tag>}
-      style={{ marginTop: 24 }}
     >
       <div className="endpoint-list">
         {endpoints.map(v => (
