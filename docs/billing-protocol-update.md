@@ -80,6 +80,8 @@ Sub2API input_tokens 是其账单中的普通输入，缓存列独立保存；�
 
 ## 协议能力与限制
 
+2026-12-09 修订：协议支持改为“首次发现、永久有效”，见[协议发现与永久支持](protocol-capability-routing.md#协议发现与永久支持2026-12-09-修订)。下文关于 24 小时有效期、旧路由默认关闭转换与逐协议复审的描述已被该节替代。
+
 路由“调度、协议与价格”中可显式打开“允许跨协议转换”，旧路由默认关闭。通道协议仍表示其已验证的真实上游能力；优先同协议，仅在无直接匹配且开关打开时使用所选候选的可用协议转换。
 
 支持：系统指令、文本、多轮消息、普通输入/输出、函数声明、函数选择、tool_use/tool_result、function_call/function_call_output、Gemini functionCall/functionResponse、工具调用 ID、JSON 参数增量、基础结束原因及各协议 usage。

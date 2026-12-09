@@ -177,6 +177,9 @@ LOG-01～06是通用采集内核；Sub2API补账已有11条真实精确回填。
 
 - [ ] PROTO-21 图片/文件、服务端工具、结构化输出、并行工具及签名/加密思考分别设计能力证据并验收；保留受限Gemini能力。
 - [x] PROTO-22 明文思考＋工具生成/回传两阶段探测与三客户端协议转换回归通过，原生/转换链逐项门禁，页面展示reasoning_tools；生成阶段不能提前通过。固定测试上下文按Key加密、最多8KiB/30分钟，完成即清理；不扩大签名/加密思考支持，真实模型仍见PROTO-13b。
+- [x] PROTO-23 协议发现与永久支持：新 Key 与升级后的旧 Key 默认勾选 chat/messages/responses，每个模型首次接触逐协议探测；通过即永久有效（`valid_until` 写到 2100 年、不再排复审），404/405 记 `support_status=unsupported` 并在 30 天后重试一次，不进恢复梯队、不冷却渠道。schema 迁移 `model_pool_support_v1` 一次性回填并放开旧 chat-only 默认。验收：`TestModelProtocolDiscoveryAndPermanentSupport`、`TestModelPoolPassClearsFailureBackoff`、`TestModelPoolTemporaryFailureKeepsDiscoveredSupport`。
+- [x] PROTO-24 请求内协议故障转移：上游对某协议返回 404/405 时记为未提供，同一渠道换其它协议（原生↔转换）继续本次请求；下一次请求直接选可用协议，不再重复 404。仅"确定未执行"的响应触发切换，5xx/超时/断流不重放。验收：`TestMissingProtocolEndpointFailsOverToConversion`（消息客户端 → messages 404 → chat 转换 200，随后请求直达 chat）。
+- [ ] PROTO-25 真实站点上的协议发现实测：确认一把 Sub2API Key 的 messages/responses 端点是否可用、30 天重试是否按预期、真实流量触发的协议降级是否与页面一致；本轮只有本地模拟证据。
 
 - [x] PROTO-01 独立internal/protocol转换/流/校验模块和文本/函数工具/usage/终止fixture已实现，32个网关普通/流式组合回归通过。
 - [x] PROTO-02 Messages文本/函数工具非流式、content block与SSE事件转换已实现且测试；真实HTTP入口转Chat已验收，不代表真实Anthropic原生上游完整验收。
