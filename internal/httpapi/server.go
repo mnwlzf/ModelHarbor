@@ -94,6 +94,10 @@ func (s *Server) Handler() http.Handler {
 	})
 	admin := http.NewServeMux()
 	admin.HandleFunc("GET /status", s.status)
+	// 全局策略与后台任务：前者是本进程唯一「改了影响全站」的开关，后者只读展示循环状态。
+	admin.HandleFunc("GET /settings/gateway", s.gatewaySettings)
+	admin.HandleFunc("PUT /settings/gateway", s.gatewaySettings)
+	admin.HandleFunc("GET /scheduler", s.schedulerStatus)
 	admin.HandleFunc("GET /qqbot", s.qqBotStatus)
 	admin.HandleFunc("POST /qqbot/discover", s.discoverQQBot)
 	admin.HandleFunc("GET /sites", s.sites)

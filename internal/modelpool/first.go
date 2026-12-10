@@ -7,6 +7,7 @@ import (
 
 	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/persistence"
+	"modelharbor/internal/scheduler"
 )
 
 // RunFirst owns a separate bounded first-discovery lane. It never sleeps on the
@@ -17,7 +18,8 @@ func (w *Worker) RunFirst(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
-		if err := w.TickFirst(ctx, time.Now()); err != nil && ctx.Err() == nil {
+		// 只做观测：Track 记录这一次 tick 的结果，执行顺序与错误处理保持原样。
+		if err := scheduler.Track("pool.first", time.Second, func() error { return w.TickFirst(ctx, time.Now()) }); err != nil && ctx.Err() == nil {
 			w.Logger.Warn("model_pool.first_tick_failed", "error_class", diagnostics.ErrorClass(err))
 		}
 		select {

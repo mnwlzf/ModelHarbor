@@ -9,6 +9,7 @@ import (
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
+	"modelharbor/internal/scheduler"
 	"time"
 )
 
@@ -256,7 +257,14 @@ func (m *Manager) PatchSession(ctx context.Context, id int64, refresh *string, e
 	return m.Store.PatchSessionCAS(ctx, id, access, state.RefreshToken, profile.ID, refresh, expiry, clear)
 }
 func (m *Manager) Run(ctx context.Context) {
-	m.RefreshDue(ctx)
+	// 启动先跑一次（避免等满一个周期），之后每分钟一次；Track 只记录结果，不改节奏。
+	tick := func() {
+		_ = scheduler.Track("credential.refresh", time.Minute, func() error {
+			m.RefreshDue(ctx)
+			return nil
+		})
+	}
+	tick()
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
@@ -264,7 +272,7 @@ func (m *Manager) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			m.RefreshDue(ctx)
+			tick()
 		}
 	}
 }

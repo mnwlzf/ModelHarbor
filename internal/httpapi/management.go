@@ -15,6 +15,7 @@ import (
 	"modelharbor/internal/managementauth"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
+	"modelharbor/internal/scheduler"
 )
 
 var errSyncBusy = errors.New("account sync already running")
@@ -88,38 +89,48 @@ func (s *Server) RunManagementSync(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			sites, err := s.Store.Sites(ctx)
-			if err != nil {
-				continue
-			}
-			for _, site := range sites {
-				if !site.Enabled || site.Platform != "sub2api" {
-					continue
-				}
-				accounts, err := s.Store.Accounts(ctx, site.ID)
-				if err != nil {
-					continue
-				}
-				for _, account := range accounts {
-					if ctx.Err() != nil {
-						return
-					}
-					if !account.Enabled || !account.HasManagementToken {
-						continue
-					}
-					state, err := s.Store.ManagementState(ctx, account.ID)
-					if err != nil || !state.Settings.AutoSync {
-						continue
-					}
-					last, _ := time.Parse(time.RFC3339Nano, state.LastAttemptAt)
-					if !last.IsZero() && time.Since(last) < time.Duration(state.Settings.IntervalMinutes)*time.Minute {
-						continue
-					}
-					_ = s.SyncManagement(ctx, account.ID)
-				}
+			// 只做观测：Track 记录这一次 tick 的结果；tick 内部单账号失败仍各自处理。
+			if err := scheduler.Track("management.sync", time.Minute, func() error { return s.syncDue(ctx) }); err != nil && ctx.Err() != nil {
+				return
 			}
 		}
 	}
+}
+
+// syncDue 是一次 tick 的扫描体：找出 autoSync 且已到期的账号并逐个同步。
+// 只有「列站点」这类整体失败才作为错误返回，单个账号的失败不影响其它账号。
+func (s *Server) syncDue(ctx context.Context) error {
+	sites, err := s.Store.Sites(ctx)
+	if err != nil {
+		return err
+	}
+	for _, site := range sites {
+		if !site.Enabled || site.Platform != "sub2api" {
+			continue
+		}
+		accounts, err := s.Store.Accounts(ctx, site.ID)
+		if err != nil {
+			continue
+		}
+		for _, account := range accounts {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if !account.Enabled || !account.HasManagementToken {
+				continue
+			}
+			state, err := s.Store.ManagementState(ctx, account.ID)
+			if err != nil || !state.Settings.AutoSync {
+				continue
+			}
+			last, _ := time.Parse(time.RFC3339Nano, state.LastAttemptAt)
+			if !last.IsZero() && time.Since(last) < time.Duration(state.Settings.IntervalMinutes)*time.Minute {
+				continue
+			}
+			_ = s.SyncManagement(ctx, account.ID)
+		}
+	}
+	return nil
 }
 
 func (s *Server) managementState(w http.ResponseWriter, r *http.Request) {

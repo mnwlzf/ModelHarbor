@@ -15,6 +15,7 @@ import (
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
+	"modelharbor/internal/scheduler"
 )
 
 // maxConcurrentProbes bounds how many channel challenges one worker runs at the
@@ -68,7 +69,8 @@ func (w *Worker) Run(ctx context.Context) {
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
-		if err := w.Tick(ctx, time.Now()); err != nil && ctx.Err() == nil {
+		// 只做观测：Track 记录这一次 tick 的结果，先跑后睡的顺序不变。
+		if err := scheduler.Track("pool.maintain", 15*time.Second, func() error { return w.Tick(ctx, time.Now()) }); err != nil && ctx.Err() == nil {
 			w.Logger.Warn("model_pool.tick_failed", "error_class", "storage_error")
 		}
 		select {

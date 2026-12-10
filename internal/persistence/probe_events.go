@@ -303,6 +303,12 @@ func (s *Store) probeRetention() ProbeRetention {
 	return r
 }
 
+// ProbeRetentionPolicy 返回当前生效的探测历史保留策略（已填默认值），供管理端展示。
+// 只读视图：写入仍只走 SetProbeRetention，管理端不能绕过启动配置改变清理语义。
+func (s *Store) ProbeRetentionPolicy() ProbeRetention {
+	return s.probeRetention()
+}
+
 // MaybePruneProbeHistory is the maintenance entry point: it prunes only when the
 // configured interval has elapsed, so the 15-second tick does not delete on
 // every pass. The attempt time is stamped before the delete runs, so a broken

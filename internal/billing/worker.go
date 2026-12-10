@@ -14,6 +14,7 @@ import (
 	"modelharbor/internal/managementauth"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
+	"modelharbor/internal/scheduler"
 	"net/http"
 	"sync"
 	"time"
@@ -39,7 +40,9 @@ func (w *Worker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			if err := w.Tick(ctx, now); err != nil && ctx.Err() == nil && w.Logger != nil {
+			// 只做观测：Track 记录这一次 tick 的结果，执行顺序与错误处理保持原样。
+			err := scheduler.Track("billing.reconcile", 10*time.Second, func() error { return w.Tick(ctx, now) })
+			if err != nil && ctx.Err() == nil && w.Logger != nil {
 				w.Logger.Error("billing.tick_failed", "error_class", diagnostics.ErrorClass(err))
 			}
 		}
