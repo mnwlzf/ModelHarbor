@@ -24,7 +24,7 @@ acceptance/
 | `api/routes-keys` | api | `/routes`、`/downstream-keys` 返回数组 |
 | `db/schema` | db | 四张表齐全；托管路由必有通道行 |
 | `web/login` | web | 登录 → 运行概览 → 退出回登录页 |
-| `web/model-pool-cards` | web | 分母说明、`Key 可用`、详情“含/不含”分组 |
+| `web/model-pool-cards` | web | 可达 / 不可达页签、可用 Key 口径、详情“含/不含”分组、不可达原因 |
 | `web/empty-state` | web | 搜索无结果 → “没有匹配的模型” |
 | `web/narrow` | web | 390px 下侧栏折叠、模型池仍可读 |
 

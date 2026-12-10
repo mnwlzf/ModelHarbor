@@ -1,4 +1,4 @@
-name: 模型池卡片分母口径与“不含此模型”分组
+name: 模型池矩阵分母口径、详情分组与“不可达”页签
 project: modelharbor
 suite: web
 layer: web
@@ -27,41 +27,63 @@ steps:
       role: heading
       name: 模型池与路由
       timeout_ms: 10000
-  # 卡片分母的口径必须写在界面上，不能让读者以为分母是全部 Key。
+  # 主页面只放“至少一把 Key 可达”的模型；没有任何 Key 可达的模型在单独的页签里。
   - browser.read:
-      css: ".model-pool-ready-note"
+      css: ".pool-tab-label"
       nth: 0
       timeout_ms: 10000
     expect:
       - path: $.text
-        equals: （仅统计目录含此模型的 Key）
+        contains: 可达模型
   - browser.read:
-      css: ".model-pool-ready"
-      nth: 0
+      css: ".pool-tab-label"
+      nth: 1
+      timeout_ms: 10000
     expect:
       - path: $.text
-        contains: Key 可用
-  # 打开第一张卡片的详情：含此模型的 Key 与不含的 Key 必须分开统计。
+        contains: 不可达模型
+  # 分母的口径必须写在界面上：可用数只除以含此模型的 Key。
+  - browser.read:
+      css: ".pool-reach"
+      nth: 0
+      timeout_ms: 10000
+    expect:
+      - path: $.text
+        contains: 可用
+  # 展开第一行：每把 Key 一行、按站点分组，含此模型的 Key 与不含的 Key 分开统计。
   - browser.click:
-      css: ".model-pool-tile-toggle"
+      css: ".pool-model-toggle"
       nth: 0
   - browser.wait:
-      css: ".model-pool-excluded"
+      css: ".pool-detail-table"
       timeout_ms: 10000
   - browser.read:
-      css: ".model-pool-detail-toolbar span"
+      css: ".pool-detail-head span"
       nth: 0
     expect:
       - path: $.text
         contains: 把 Key 含此模型
-      - path: $.text
-        contains: 不计入可用统计
   - browser.read:
-      css: ".model-pool-excluded"
+      css: ".pool-detail-excluded"
       nth: 0
       timeout_ms: 10000
     expect:
       - path: $.text
-        contains: 不计入可用 Key 统计
-  - browser.press:
-      key: Escape
+        contains: 不计入可用 Key
+  # Key 很多时主表按站点汇总，点一下才展开 Key 列。
+  - browser.click:
+      css: ".pool-matrix-bar .ant-segmented-item"
+      nth: 0
+  - browser.wait:
+      css: ".pool-site-cell"
+      timeout_ms: 10000
+  # 不可达页签：每一行都要直接写明原因，而不是让人点开才知道。
+  - browser.click:
+      css: ".pool-tabs .ant-tabs-tab"
+      nth: 1
+  - browser.wait:
+      css: ".pool-model-reasons"
+      timeout_ms: 10000
+  - browser.wait:
+      css: ".pool-reason"
+      timeout_ms: 10000

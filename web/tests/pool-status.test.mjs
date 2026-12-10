@@ -62,20 +62,21 @@ test('subscription and unverified billing modes are blocked, not merely unverifi
  assert.match(api,/billing_mode_unverified:'计费类型未核验'/);
 });
 
-test('a blocked model card never falls back to the probe-required wording',()=>{
- const card=page('ModelPoolCard.tsx');
- assert.match(card,/state\.tone==='blocked'\?state\.label:poolState\('probe_required'\)\.label/,'a model blocked by e.g. disabled sites must show its own reason');
+test('a blocked key never falls back to the probe-required wording',()=>{
+  // The matrix cell and the detail table must both render the concrete reason;
+  // pool-matrix.test.mjs covers the behaviour, this guards the wiring.
+  const detail=page('ModelPoolDetail.tsx');
+  assert.match(detail,/poolState\(probe\.routeState\)/,'protocol state must go through the shared taxonomy');
+  assert.doesNotMatch(detail,/reasonText\(probe\.routeState\)/);
 });
 
-test('the three pool pages read the shared taxonomy and keep no private wording',()=>{
- const card=page('ModelPoolCard.tsx');const pool=page('ModelPool.tsx');const routing=page('Routing.tsx');
- for(const [name,text] of [['ModelPoolCard',card],['ModelPool',pool],['Routing',routing]]){
-  assert.match(text,/from '\.\.\/pool-status'/,`${name} imports the shared taxonomy`);
- }
- assert.doesNotMatch(card,/sourceStates|blockedStates|probeTagColor|有可用通道|待验证|无来源/);
- assert.doesNotMatch(card,/reasonText\(p\.routeState\)/,'protocol state must go through poolState');
- assert.doesNotMatch(pool,/const states:Record<string,string>/,'the private label map must be gone');
- assert.doesNotMatch(pool,/states\[v\]\|\|reasonText\(v\)/,'an unknown state must not fall back to the raw key');
- assert.match(routing,/poolTones/);
- assert.match(routing,/\[\x27ready\x27,\x27unverified\x27,\x27blocked\x27\]/,'the routing legend lists the three states');
+test('the pool pages read the shared taxonomy and keep no private wording',()=>{
+  const detail=page('ModelPoolDetail.tsx');const matrix=page('ModelPoolMatrix.tsx');const pool=page('ModelPool.tsx');const routing=page('Routing.tsx');
+  for(const [name,text] of [['ModelPoolDetail',detail],['ModelPoolMatrix',matrix],['ModelPool',pool]]){
+   assert.match(text,/from '\.\.\/pool-status(\.ts)?'/,`${name} imports the shared taxonomy`);
+  }
+  assert.doesNotMatch(matrix,/sourceStates|blockedStates|probeTagColor|有可用通道|待验证|无来源/);
+  assert.doesNotMatch(pool,/const states:Record<string,string>/,'the private label map must be gone');
+  assert.doesNotMatch(pool,/states\[v\]\|\|reasonText\(v\)/,'an unknown state must not fall back to the raw key');
+  assert.match(routing,/matrixLegend/,'the routing legend comes from the matrix taxonomy');
 });

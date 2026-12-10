@@ -207,17 +207,17 @@ test('三个反向入口都指向探测流程的深链接', () => {
   // 关闭真实探测时重置只会清空证据，按钮必须禁用。
   assert.match(pool, /!cfg\.autoProbe\?'真实探测未开启'/);
 
-  const card = page('ModelPoolCard.tsx');
+  const card = page('ModelPoolDetail.tsx');
   assert.match(card, /探测记录/);
   assert.match(card, /为什么不可用/);
   // 「为什么不可用」不再写死 holders[0]+status=failed：入口必须由真正受阻的
   // 来源与协议生成，只有 probe_failed 才附带 status=failed。
   assert.match(card, /firstBlockedProbe\(holders\)/);
   // 只有 probe_failed 才带 model：其它阻塞没有模型事件，带上会把 decisions 过滤掉。
-  assert.match(card, /model:blocked\.status==='failed'\?model\.name:undefined/);
-  assert.match(card, /state\.tone==='blocked'&&blockedLink/);
+  assert.match(card, /model:\s*blocked\.status === 'failed'\s*\?\s*model\.name\s*:\s*undefined/);
+  assert.match(card, /blockedLink &&/);
   assert.doesNotMatch(card, /holders\[0\]\?\.tokenId;[\s\S]{0,160}status:'failed'/);
-  assert.match(card, /probeFlowLink\(\{tab:'timeline',tokenId:source\.tokenId,model:model\.name\}\)/);
+  assert.match(card, /probeFlowLink\(\{\s*tab:\s*'timeline',\s*tokenId:\s*source\.tokenId,\s*model:\s*model\.name\s*\}\)/);
 
   const routing = page('Routing.tsx');
   assert.match(routing, /查看探测/);

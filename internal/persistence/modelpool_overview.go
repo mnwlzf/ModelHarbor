@@ -54,13 +54,41 @@ type PoolModelSummary struct {
 	Sources       []PoolSourceModel `json:"sources"`
 }
 type PoolOverview struct {
-	Sources       []PoolSourceSummary `json:"sources"`
-	Models        []PoolModelSummary  `json:"models"`
-	Total         int                 `json:"total"`
-	ManagedModels int                 `json:"managedModels"`
-	Page          int                 `json:"page"`
-	PageSize      int                 `json:"pageSize"`
+	Sources []PoolSourceSummary `json:"sources"`
+	Models  []PoolModelSummary  `json:"models"`
+	// Total counts the models of the requested reach under the same search, so
+	// the page can paginate the tab it is showing.
+	Total int `json:"total"`
+	// Reachable / Unreachable split every catalog model by whether at least one
+	// key can serve it right now. They always describe the whole search result,
+	// whichever reach the page asked for, so both tabs can show their own count.
+	Reachable     int `json:"reachable"`
+	Unreachable   int `json:"unreachable"`
+	ManagedModels int `json:"managedModels"`
+	Page          int `json:"page"`
+	PageSize      int `json:"pageSize"`
 }
+
+// Reach selects which models a page may list. The split is decided by
+// ReadySources, which only exists after the per-protocol verdicts below, so it
+// cannot be expressed as a WHERE clause on the catalog.
+const (
+	// PoolReachAll lists every model some usable key's catalog still carries.
+	PoolReachAll = "all"
+	// PoolReachReady lists only models at least one key can reach.
+	PoolReachReady = "ready"
+	// PoolReachUnreachable lists only models no key can reach right now.
+	PoolReachUnreachable = "unreachable"
+)
+
+func ValidPoolReach(reach string) bool {
+	return reach == PoolReachAll || reach == PoolReachReady || reach == PoolReachUnreachable
+}
+
+// poolNameChunk bounds the IN list of the evidence query. Loading every
+// candidate name at once (the reach split needs all of them) must not trip
+// SQLite's bound-parameter budget on a large catalog.
+const poolNameChunk = 400
 
 // Overview reads local state in one snapshot. Only selected model names load
 // detailed evidence; visiting this page never contacts an upstream service.
@@ -92,8 +120,27 @@ func (s *Store) ReachableModels(ctx context.Context) (map[string]bool, error) {
 }
 
 func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search string) (PoolOverview, error) {
+	return s.ModelPoolOverviewReach(ctx, PoolOverviewQuery{Page: page, Size: size, Search: search, Reach: PoolReachAll})
+}
+
+// PoolOverviewQuery selects one page of the overview.
+type PoolOverviewQuery struct {
+	Page   int
+	Size   int
+	Search string
+	Reach  string
+	// SiteID keeps only the models a key of that site lists, so a page about one
+	// site can be paged correctly. 0 means every site.
+	SiteID int64
+}
+
+// ModelPoolOverviewReach pages one reach of the overview. An unknown reach is
+// rejected instead of silently falling back to "all": a typo must not put
+// unreachable models back on the main tab.
+func (s *Store) ModelPoolOverviewReach(ctx context.Context, q PoolOverviewQuery) (PoolOverview, error) {
+	page, size, search, reach := q.Page, q.Size, q.Search, q.Reach
 	out := PoolOverview{Sources: []PoolSourceSummary{}, Models: []PoolModelSummary{}, Page: page, PageSize: size}
-	if page < 1 || page > 1000000 || size < 1 || size > 50 || len(search) > 200 {
+	if page < 1 || page > 1000000 || size < 1 || size > 50 || len(search) > 200 || q.SiteID < 0 || !ValidPoolReach(reach) {
 		return out, ErrInvalidModels
 	}
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
@@ -163,26 +210,38 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		}
 		out.Sources[i].RuntimeReason = reason
 	}
-	// A model belongs on this page only when at least one key's catalog still
+	// A model belongs on the main page only when at least one key's catalog still
 	// carries it and that key can actually be used: token enabled with a
 	// credential, account and site enabled, model enabled/available and not
 	// manually excluded. A leftover route or a retired channel is not a source —
 	// it would render as "0 / 0 Key 可用（没有 Key 目录含此模型）", which is exactly
 	// the noise this filter removes. Non-text models are excluded as well: they are
 	// never probed or routed, so they can never be served.
+	//
+	// The unreachable tab asks a wider question — "which models can nobody
+	// reach?" — so it starts from every model a catalog still lists, even when
+	// the key is disabled, has no credential or excluded the model. A model that
+	// vanished from the main tab must be explainable, not gone. Models the
+	// upstream dropped (available=0) stay out of both tabs: they are history.
+	usable := `m.enabled=1 AND m.manual_disabled=0 AND t.enabled=1 AND t.credential<>'' AND a.enabled=1 AND s.enabled=1`
+	if reach == PoolReachUnreachable {
+		usable = `1=1`
+	}
+	siteClause := ``
+	nameArgs := []any{search}
+	if q.SiteID > 0 {
+		siteClause = ` AND s.id=?`
+		nameArgs = []any{q.SiteID, search}
+	}
 	names := `WITH reachable AS (
 	SELECT DISTINCT m.name AS name
 	FROM token_models m
 	JOIN account_tokens t ON t.id=m.token_id
 	JOIN accounts a ON a.id=t.account_id
 	JOIN sites s ON s.id=a.site_id
-	WHERE m.enabled=1 AND m.available=1 AND m.manual_disabled=0
-	  AND t.enabled=1 AND t.credential<>'' AND a.enabled=1 AND s.enabled=1
+	WHERE m.available=1 AND ` + usable + siteClause + `
 	  AND ` + modelModalityClause("m.name") + `
 ), names AS (SELECT name FROM reachable) `
-	if err = tx.QueryRowContext(ctx, names+`SELECT COUNT(*) FROM names WHERE instr(lower(name),lower(?))>0`, search).Scan(&out.Total); err != nil {
-		return out, err
-	}
 	// Managed models are the routes that still have at least one servable channel;
 	// a route whose candidates all lost their catalog row must not be counted.
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routes r WHERE r.managed=1 AND r.deleted_at='' AND EXISTS(
@@ -198,14 +257,16 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 	)`).Scan(&out.ManagedModels); err != nil {
 		return out, err
 	}
-	rows, err = tx.QueryContext(ctx, names+`SELECT n.name,COALESCE(r.id,0),COALESCE(r.managed,0),COALESCE(r.enabled,0),COALESCE(r.deleted_at,''),COALESCE(r.version,0),COALESCE(NULLIF(r.scheduling_strategy,''),r.strategy,'') FROM names n LEFT JOIN routes r ON r.name=n.name WHERE instr(lower(n.name),lower(?))>0 ORDER BY n.name LIMIT ? OFFSET ?`, search, size, (page-1)*size)
+	// Every candidate name is loaded, not just the requested page: whether a model
+	// is reachable is only known after the per-protocol verdicts below, so the
+	// reach split and both tab counts must be computed before the page is cut.
+	rows, err = tx.QueryContext(ctx, names+`SELECT n.name,COALESCE(r.id,0),COALESCE(r.managed,0),COALESCE(r.enabled,0),COALESCE(r.deleted_at,''),COALESCE(r.version,0),COALESCE(NULLIF(r.scheduling_strategy,''),r.strategy,'') FROM names n LEFT JOIN routes r ON r.name=n.name WHERE instr(lower(n.name),lower(?))>0 ORDER BY n.name`, nameArgs...)
 	if err != nil {
 		return out, err
 	}
 	index := map[string]int{}
 	conflicts := map[string]bool{}
 	args := []any{}
-	marks := []string{}
 	for rows.Next() {
 		var m PoolModelSummary
 		var managed bool
@@ -225,7 +286,6 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		index[m.Name] = len(out.Models)
 		out.Models = append(out.Models, m)
 		args = append(args, m.Name)
-		marks = append(marks, "?")
 	}
 	err = rows.Err()
 	rows.Close()
@@ -235,12 +295,8 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 	if len(args) == 0 {
 		return out, tx.Commit()
 	}
-	query := `SELECT m.name,m.token_id,m.enabled,m.available,COALESCE(p.protocol,''),COALESCE(p.status,'pending'),COALESCE(p.tested_at,0),COALESCE(p.valid_until,0),COALESCE(p.next_at,0),COALESCE(p.error_code,''),COALESCE(p.usage,'{}'),COALESCE(p.credential=t.credential,0),COALESCE(p.endpoint,''),EXISTS(SELECT 1 FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE r.managed=1 AND r.deleted_at='' AND r.name=m.name AND rc.token_id=m.token_id AND rc.upstream_model=m.name AND rc.auto_managed=1 AND rc.retired=0 AND rc.disabled=0)
- FROM token_models m JOIN account_tokens t ON t.id=m.token_id LEFT JOIN model_pool_probes p ON p.token_id=m.token_id AND p.model=m.name WHERE m.name IN (` + strings.Join(marks, ",") + `) ORDER BY m.name,m.token_id,p.protocol`
-	rows, err = tx.QueryContext(ctx, query, args...)
-	if err != nil {
-		return out, err
-	}
+	const evidenceQuery = `SELECT m.name,m.token_id,m.enabled,m.available,COALESCE(p.protocol,''),COALESCE(p.status,'pending'),COALESCE(p.tested_at,0),COALESCE(p.valid_until,0),COALESCE(p.next_at,0),COALESCE(p.error_code,''),COALESCE(p.usage,'{}'),COALESCE(p.credential=t.credential,0),COALESCE(p.endpoint,''),EXISTS(SELECT 1 FROM route_channels rc JOIN routes r ON r.id=rc.route_id WHERE r.managed=1 AND r.deleted_at='' AND r.name=m.name AND rc.token_id=m.token_id AND rc.upstream_model=m.name AND rc.auto_managed=1 AND rc.retired=0 AND rc.disabled=0)
+ FROM token_models m JOIN account_tokens t ON t.id=m.token_id LEFT JOIN model_pool_probes p ON p.token_id=m.token_id AND p.model=m.name WHERE m.name IN (`
 	allowedEndpoints := map[int64]map[string]bool{}
 	allowedFor := func(token int64) (map[string]bool, error) {
 		if set, ok := allowedEndpoints[token]; ok {
@@ -257,92 +313,113 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 		allowedEndpoints[token] = set
 		return set, nil
 	}
-	for rows.Next() {
-		var model string
-		var token int64
-		var enabled, available, current, joined bool
-		var p domain.ModelPoolProbe
-		var tested, valid, next int64
-		var raw, endpoint string
-		if err = rows.Scan(&model, &token, &enabled, &available, &p.Protocol, &p.Status, &tested, &valid, &next, &p.ErrorCode, &raw, &current, &endpoint, &joined); err != nil {
-			rows.Close()
+	// Names are read in chunks so a large catalog cannot exceed SQLite's
+	// bound-parameter budget; each chunk is a whole set of model names, so the
+	// rows of one (model, key) stay contiguous and the grouping below holds.
+	for start := 0; start < len(args); start += poolNameChunk {
+		chunk := args[start:min(start+poolNameChunk, len(args))]
+		rows, err = tx.QueryContext(ctx, evidenceQuery+strings.Repeat("?,", len(chunk)-1)+"?) ORDER BY m.name,m.token_id,p.protocol", chunk...)
+		if err != nil {
 			return out, err
 		}
-		set, e := allowedFor(token)
-		if e != nil {
-			rows.Close()
-			return out, e
+		for rows.Next() {
+			var model string
+			var token int64
+			var enabled, available, current, joined bool
+			var p domain.ModelPoolProbe
+			var tested, valid, next int64
+			var raw, endpoint string
+			if err = rows.Scan(&model, &token, &enabled, &available, &p.Protocol, &p.Status, &tested, &valid, &next, &p.ErrorCode, &raw, &current, &endpoint, &joined); err != nil {
+				rows.Close()
+				return out, err
+			}
+			set, e := allowedFor(token)
+			if e != nil {
+				rows.Close()
+				return out, e
+			}
+			// A probe recorded against a different endpoint proves nothing about the
+			// current target, but the source itself still exists: dropping the row here
+			// made the card claim "没有 Key 目录含此模型" for keys that do hold it.
+			endpointCurrent := set[endpoint]
+			m := &out.Models[index[model]]
+			list := m.Sources
+			if len(list) == 0 || list[len(list)-1].TokenID != token {
+				m.Sources = append(list, PoolSourceModel{TokenID: token, Enabled: enabled, Available: available, Protocols: []domain.ModelPoolProbe{}})
+			}
+			src := out.Sources[sourceIndex[token]]
+			cfg := configs[token]
+			if p.Protocol == "" {
+				continue
+			}
+			p.Model = model
+			p.TestedAt, p.ValidUntil, p.NextAt = stamp(tested), stamp(valid), stamp(next)
+			if t, ok := traffic[trafficKey{token: token, model: model, protocol: p.Protocol}]; ok {
+				p.TrafficAt, p.TrafficHTTPStatus, p.TrafficStatus = t.at, t.http, t.status
+				p.TrafficDurationMs, p.TrafficErrorCode = t.duration, t.reason
+			}
+			var evidence struct {
+				domain.Usage
+				domain.PoolObservation
+			}
+			if err = json.Unmarshal([]byte(raw), &evidence); err != nil {
+				rows.Close()
+				return out, err
+			}
+			p.Input, p.Output = evidence.Input, evidence.Output
+			p.PoolObservation = evidence.PoolObservation
+			switch {
+			case !src.Active || !src.HasKey:
+				p.RouteState = "source_disabled"
+			case !enabled:
+				p.RouteState = "model_disabled"
+			case !available:
+				p.RouteState = "model_missing"
+			case !cfg.Enabled:
+				p.RouteState = "pool_disabled"
+			case !slices.Contains(cfg.Protocols, p.Protocol):
+				p.RouteState = "protocol_disabled"
+			case conflicts[model]:
+				p.RouteState = "name_conflict"
+			case !endpointCurrent || !current:
+				// A verdict earned against a different credential or endpoint describes a
+				// target that no longer exists, so it must read as "probe again" instead of
+				// "probe failed": the previous failure may have been the old address.
+				p.RouteState = "probe_required"
+			case p.Status == "failed":
+				p.RouteState = "probe_failed"
+			case valid <= now.Unix() || p.Status != "passed" && p.Status != "retry":
+				p.RouteState = "probe_required"
+			case !m.RouteEnabled && m.RouteID > 0:
+				p.RouteState = "route_disabled"
+			case !src.BillingReady:
+				p.RouteState = "billing_required"
+			case !joined:
+				p.RouteState = "awaiting_join"
+			default:
+				p.RouteState = "ready"
+			}
+			n := len(m.Sources) - 1
+			m.Sources[n].Protocols = append(m.Sources[n].Protocols, p)
 		}
-		// A probe recorded against a different endpoint proves nothing about the
-		// current target, but the source itself still exists: dropping the row here
-		// made the card claim "没有 Key 目录含此模型" for keys that do hold it.
-		endpointCurrent := set[endpoint]
-		m := &out.Models[index[model]]
-		list := m.Sources
-		if len(list) == 0 || list[len(list)-1].TokenID != token {
-			m.Sources = append(list, PoolSourceModel{TokenID: token, Enabled: enabled, Available: available, Protocols: []domain.ModelPoolProbe{}})
-		}
-		src := out.Sources[sourceIndex[token]]
-		cfg := configs[token]
-		if p.Protocol == "" {
-			continue
-		}
-		p.Model = model
-		p.TestedAt, p.ValidUntil, p.NextAt = stamp(tested), stamp(valid), stamp(next)
-		if t, ok := traffic[trafficKey{token: token, model: model, protocol: p.Protocol}]; ok {
-			p.TrafficAt, p.TrafficHTTPStatus, p.TrafficStatus = t.at, t.http, t.status
-			p.TrafficDurationMs, p.TrafficErrorCode = t.duration, t.reason
-		}
-		var evidence struct {
-			domain.Usage
-			domain.PoolObservation
-		}
-		if err = json.Unmarshal([]byte(raw), &evidence); err != nil {
-			rows.Close()
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
 			return out, err
 		}
-		p.Input, p.Output = evidence.Input, evidence.Output
-		p.PoolObservation = evidence.PoolObservation
-		switch {
-		case !src.Active || !src.HasKey:
-			p.RouteState = "source_disabled"
-		case !enabled:
-			p.RouteState = "model_disabled"
-		case !available:
-			p.RouteState = "model_missing"
-		case !cfg.Enabled:
-			p.RouteState = "pool_disabled"
-		case !slices.Contains(cfg.Protocols, p.Protocol):
-			p.RouteState = "protocol_disabled"
-		case conflicts[model]:
-			p.RouteState = "name_conflict"
-		case !endpointCurrent || !current:
-			// A verdict earned against a different credential or endpoint describes a
-			// target that no longer exists, so it must read as "probe again" instead of
-			// "probe failed": the previous failure may have been the old address.
-			p.RouteState = "probe_required"
-		case p.Status == "failed":
-			p.RouteState = "probe_failed"
-		case valid <= now.Unix() || p.Status != "passed" && p.Status != "retry":
-			p.RouteState = "probe_required"
-		case !m.RouteEnabled && m.RouteID > 0:
-			p.RouteState = "route_disabled"
-		case !src.BillingReady:
-			p.RouteState = "billing_required"
-		case !joined:
-			p.RouteState = "awaiting_join"
-		default:
-			p.RouteState = "ready"
-		}
-		n := len(m.Sources) - 1
-		m.Sources[n].Protocols = append(m.Sources[n].Protocols, p)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return out, err
 	}
 	views := map[int64]evidenceView{}
+	// Cooldowns depend on the key and the model, never on the protocol, so one
+	// lookup per (key, model) answers every protocol row of that pair.
+	type recoveryKey struct {
+		token int64
+		model string
+	}
+	type recoveryState struct {
+		scopes  []domain.GatewayCooldown
+		blocked bool
+	}
+	recoveries := map[recoveryKey]recoveryState{}
 	modelNames := make([]string, len(out.Models))
 	for i, m := range out.Models {
 		modelNames[i] = m.Name
@@ -418,13 +495,19 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 				case src.RuntimeReason != "":
 					source.Protocols[k].RouteState = src.RuntimeReason
 				case source.Protocols[k].RouteState == "ready":
-					scopes, blocked, e := recoveryScopes(ctx, tx, PoolWork{TokenID: source.TokenID, Model: m.Name}, now)
-					if e != nil {
-						return out, e
+					key := recoveryKey{token: source.TokenID, model: m.Name}
+					state, loaded := recoveries[key]
+					if !loaded {
+						scopes, blocked, e := recoveryScopes(ctx, tx, PoolWork{TokenID: source.TokenID, Model: m.Name}, now)
+						if e != nil {
+							return out, e
+						}
+						state = recoveryState{scopes: scopes, blocked: blocked}
+						recoveries[key] = state
 					}
-					if blocked {
+					if state.blocked {
 						source.Protocols[k].RouteState = "upstream_cooldown"
-					} else if cfg.Enabled && cfg.AutoProbe && len(scopes) > 0 {
+					} else if cfg.Enabled && cfg.AutoProbe && len(state.scopes) > 0 {
 						source.Protocols[k].RouteState = "upstream_recovery_pending"
 					}
 				}
@@ -481,6 +564,34 @@ func (s *Store) ModelPoolOverview(ctx context.Context, page, size int, search st
 			m.State = "retired"
 		}
 	}
+	// The reach split is the page's whole point: a model at least one key can
+	// serve belongs on the main tab, and everything else moves to the
+	// unreachable tab. Both counts describe the full search result so the tabs
+	// can show their own total whichever one is open.
+	for i := range out.Models {
+		if out.Models[i].ReadySources > 0 {
+			out.Reachable++
+		} else {
+			out.Unreachable++
+		}
+	}
+	if reach != PoolReachAll {
+		selected := make([]PoolModelSummary, 0, len(out.Models))
+		for _, m := range out.Models {
+			if (reach == PoolReachReady) == (m.ReadySources > 0) {
+				selected = append(selected, m)
+			}
+		}
+		out.Models = selected
+	}
+	out.Total = len(out.Models)
+	// Paging happens after the split, so a page never mixes reachable models
+	// with unreachable ones and every page is full.
+	page1 := []PoolModelSummary{}
+	if offset := (page - 1) * size; offset < len(out.Models) {
+		page1 = out.Models[offset:min(offset+size, len(out.Models))]
+	}
+	out.Models = page1
 	if err = tx.Commit(); err != nil {
 		return out, fmt.Errorf("read model pool overview: %w", err)
 	}

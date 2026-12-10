@@ -35,12 +35,12 @@ steps:
       name: 模型池与路由
       timeout_ms: 10000
   - browser.read:
-      css: ".model-pool-ready-note"
+      css: ".pool-reach"
       nth: 0
       timeout_ms: 10000
     expect:
       - path: $.text
-        equals: （仅统计目录含此模型的 Key）
-  # 卡片网格仍然渲染（横向不重叠由人工视觉验收补充，浏览器步骤读不到布局尺寸）。
+        contains: 可用
+  # 矩阵仍然渲染（横向不重叠由人工视觉验收补充，浏览器步骤读不到布局尺寸）。
   - browser.wait:
-      css: ".model-pool-card-grid"
+      css: ".pool-matrix"

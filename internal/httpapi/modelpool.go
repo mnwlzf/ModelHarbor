@@ -28,7 +28,28 @@ func (s *Server) modelPoolOverview(w http.ResponseWriter, r *http.Request) {
 		problem(w, 400, "invalid_search", "模型搜索条件过长")
 		return
 	}
-	overview, err := s.Store.ModelPoolOverview(r.Context(), page, size, search)
+	// reach splits the overview into the models at least one key can reach and
+	// the ones no key can reach; an unknown value is rejected so a typo cannot
+	// put unreachable models back on the main tab.
+	reach := r.URL.Query().Get("reach")
+	if reach == "" {
+		reach = persistence.PoolReachAll
+	}
+	if !persistence.ValidPoolReach(reach) {
+		problem(w, 400, "invalid_reach", "可达筛选无效（只能是 ready、unreachable 或 all）")
+		return
+	}
+	// siteId narrows the page to one site's keys; it is a positive id or absent.
+	var siteID int64
+	if raw := r.URL.Query().Get("siteId"); raw != "" {
+		v, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || v < 1 {
+			problem(w, 400, "invalid_site", "站点筛选无效")
+			return
+		}
+		siteID = v
+	}
+	overview, err := s.Store.ModelPoolOverviewReach(r.Context(), persistence.PoolOverviewQuery{Page: page, Size: size, Search: search, Reach: reach, SiteID: siteID})
 	if err != nil {
 		s.internal(w, err)
 		return

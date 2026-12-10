@@ -18,13 +18,14 @@ test('candidate replacement, deletion, duplication and invalid priorities are re
 });
 test('empty automatic pools remain maintainable',()=>assert.deepEqual(managedRouteUpdate({...route,channels:[]},[]).channels,[]));
 test('model pool key count only counts keys that carry the model',()=>{
-  const card=readFileSync(new URL('../src/pages/ModelPoolCard.tsx',import.meta.url),'utf8');
+  const matrix=readFileSync(new URL('../src/pages/ModelPoolMatrix.tsx',import.meta.url),'utf8');
+  const detail=readFileSync(new URL('../src/pages/ModelPoolDetail.tsx',import.meta.url),'utf8');
   // "N / M Key 可用" must divide by the keys that hold the model, never by every
   // source row the model ever had.
-  assert.match(card,/const holderCount=model\.holderSources/);
-  assert.match(card,/<em>\/ \{holderCount\}<\/em>/);
-  assert.doesNotMatch(card,/model\.readySources\/model\.sources\.length/);
-  assert.match(card,/is-excluded/);
+  assert.match(matrix,/const reach\s*=\s*modelReach\(model\)/);
+  assert.match(matrix,/<em>\/ \{reach\.holders\}<\/em>/);
+  assert.doesNotMatch(matrix,/readySources\/model\.sources\.length/);
+  assert.match(detail,/is-excluded/);
   const api=readFileSync(new URL('../src/api.ts',import.meta.url),'utf8');
   assert.match(api,/holderSources:number/);
   assert.match(api,/holds:boolean/);
