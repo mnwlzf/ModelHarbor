@@ -99,7 +99,9 @@ export default function DownstreamKeys(){
   },[keys.data,search,statusFilter]);
 
   const preview=useMutation({
-    mutationFn:(draft:{siteIds:number[];accountIds:number[];tokenIds:number[];scope:ModelScope})=>api<KeyPreview>('/downstream-keys/preview',{method:'POST',body:JSON.stringify(draft)}),
+    // 实际倍率必须一起提交：/v1/models 会按倍率窗口过滤，漏掉这两个字段时预览会把
+    // 「倍率未确认 / 超上限」的模型算成可见，和真实目录正好相反。
+    mutationFn:(draft:{siteIds:number[];accountIds:number[];tokenIds:number[];scope:ModelScope;minRate:number|null;maxRate:number|null})=>api<KeyPreview>('/downstream-keys/preview',{method:'POST',body:JSON.stringify(draft)}),
     onSuccess:result=>{
       setServerPreview(result);setPreviewError('');
       // 目录版本变了说明服务端刚重建过目录：本地快照立即失效，避免继续按旧名单预览。
@@ -148,10 +150,10 @@ export default function DownstreamKeys(){
     setEditor({open:true,row:fresh});setConflict(false);setServerPreview(null);setPreviewError('');
     message.success('已重新拉取最新内容，请核对后再次保存');
   };
-  const validateDraft=(source:SourceSelection,scope:ModelScope)=>{
+  const validateDraft=(source:SourceSelection,scope:ModelScope,minRate:number|null,maxRate:number|null)=>{
     const normalized=normalizeScope(scope);
     if(normalized.error||!normalized.scope){message.error(normalized.error||'模型范围无效');return;}
-    preview.mutate({...selectionPayload(source),scope:normalized.scope});
+    preview.mutate({...selectionPayload(source),scope:normalized.scope,minRate:minRate??null,maxRate:maxRate??null});
   };
   const submitEditor=async(values:EditorValues,source:SourceSelection,scope:ModelScope)=>{
     const normalized=normalizeScope(scope);
@@ -169,7 +171,7 @@ export default function DownstreamKeys(){
     // 提交前用服务端 preview 覆盖本地结果；接口还没上线时降级为按本地预览保存。
     let serverCount:number|null=null;
     try{
-      const result=await preview.mutateAsync({...selectionPayload(source),scope:finalScope});
+      const result=await preview.mutateAsync({...selectionPayload(source),scope:finalScope,minRate:values.minRate??null,maxRate:values.maxRate??null});
       serverCount=result.visible.length;
     }catch{
       message.warning('服务端校验暂不可用，本次按本地预览保存');
@@ -282,8 +284,8 @@ function KeyModels({row,catalog}:{row:DownstreamKey;catalog?:ModelCatalog}){
   const selection=selectionOf(row);
   const scope=scopeOf(row);
   const preview=useQuery({
-    queryKey:['key-preview',row.id,row.version??0,JSON.stringify(selection),scope.mode,(scope.allow??[]).join('|'),(scope.exclude??[]).join('|')],
-    queryFn:()=>api<KeyPreview>('/downstream-keys/preview',{method:'POST',body:JSON.stringify({...selection,scope})}),
+    queryKey:['key-preview',row.id,row.version??0,JSON.stringify(selection),scope.mode,(scope.allow??[]).join('|'),(scope.exclude??[]).join('|'),row.minRate??'',row.maxRate??''],
+    queryFn:()=>api<KeyPreview>('/downstream-keys/preview',{method:'POST',body:JSON.stringify({...selection,scope,minRate:row.minRate??null,maxRate:row.maxRate??null})}),
     retry:false,
   });
   const local=catalog?evaluateCatalog(catalog,selection,scope):null;
@@ -338,7 +340,7 @@ type EditorProps={
   previewLoading:boolean;
   previewError:string;
   onSubmit:(values:EditorValues,source:SourceSelection,scope:ModelScope)=>void;
-  onValidate:(source:SourceSelection,scope:ModelScope)=>void;
+  onValidate:(source:SourceSelection,scope:ModelScope,minRate:number|null,maxRate:number|null)=>void;
   onRefreshConflict:()=>void;
 };
 
@@ -365,8 +367,8 @@ function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,cat
         <Form.Item label="调度策略" name="strategy"><Select options={[{value:'',label:'跟随路由'},...strategies]}/></Form.Item>
       </div>
       <div className="form-two">
-        <Form.Item label="实际倍率下限" name="minRate"><InputNumber min={0} max={100000}/></Form.Item>
-        <Form.Item label="实际倍率上限" name="maxRate"><InputNumber min={0} max={100000}/></Form.Item>
+        <Form.Item label="实际倍率下限" name="minRate" extra="留空不限；填了范围就要求上游 Key 的实际倍率已确认（未确认按超范围处理）"><InputNumber min={0} max={100000}/></Form.Item>
+        <Form.Item label="实际倍率上限" name="maxRate" extra="留空不限；填了范围就要求上游 Key 的实际倍率已确认（未确认按超范围处理）"><InputNumber min={0} max={100000}/></Form.Item>
       </div>
     </section>
     <section className="key-form-section">
@@ -375,7 +377,7 @@ function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,cat
     </section>
     <section className="key-form-section">
       <h3>3 · 模型范围</h3>
-      <ModelScopeEditor catalog={catalog} catalogLoading={catalogLoading} catalogError={catalogError} fallbackNames={fallbackNames} selection={source} value={scope} onChange={setScope} serverPreview={serverPreview} previewLoading={previewLoading} previewError={previewError} onValidate={()=>onValidate(source,scope)}/>
+      <ModelScopeEditor catalog={catalog} catalogLoading={catalogLoading} catalogError={catalogError} fallbackNames={fallbackNames} selection={source} value={scope} onChange={setScope} serverPreview={serverPreview} previewLoading={previewLoading} previewError={previewError} onValidate={()=>onValidate(source,scope,form.getFieldValue('minRate')??null,form.getFieldValue('maxRate')??null)}/>
     </section>
     <Alert type="warning" title="费用以上游实报为准" description="图片、音频、文件等输入媒体会原样转发给上游，是否支持由上游决定；要求图片或音频输出的请求暂不支持，付费服务端工具需要单独开启。费用在补账后按上游实报结算。"/>
     <Button block type="primary" htmlType="submit" loading={saving} disabled={conflict} style={{marginTop:20}}>{editing?'保存修改':'签发 Key'}</Button>
