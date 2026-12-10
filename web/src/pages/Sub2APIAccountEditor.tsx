@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Alert, App, Button, Checkbox, Descriptions, Form, Input, InputNumber, Modal, Space, Typography } from 'antd';
 import { useMutation } from '@tanstack/react-query';
 import { api, type Site } from '../api';
+import { refreshTokenHelp } from '../credential-help';
 
 type Values = {name?:string;accessToken:string;refreshToken?:string;tokenExpiresAt?:number|null;skipModelFetch:boolean};
 type Profile = {id:number;username:string;balance:number|null;status:string};
@@ -35,7 +36,7 @@ export default function Sub2APIAccountEditor({site,onClose,onSaved}:{site:Site;o
    {verifyError&&<Alert type="error" showIcon title="Token 验证失败" description={verifyError}/>}
    {!valid&&!verifyError&&<Alert type="info" showIcon title="填写后点击底部“验证 Token”" description="验证成功后可添加，接口仅读取用户资料。"/>}
    </section><section className="session-connect-column"><h3>托管续期 <Typography.Text type="secondary">可选</Typography.Text></h3>
-   <Form.Item name="refreshToken" label="Refresh Token" extra={<span>可在已登录的上游站点浏览器控制台执行 <Typography.Text code>localStorage.getItem('refresh_token')</Typography.Text> 获取。刷新凭证加密保存，不回显。</span>} rules={[{max:8192}]}><Input.Password placeholder="留空则不托管自动续期" autoComplete="new-password"/></Form.Item>
+   <Form.Item name="refreshToken" label="Refresh Token" extra={refreshTokenHelp} rules={[{max:8192}]}><Input.Password placeholder="留空则不托管自动续期" autoComplete="new-password"/></Form.Item>
    <Form.Item name="tokenExpiresAt" label="到期时间（可选，毫秒时间戳）" extra="留空也可；首次续期成功后自动补齐。"><InputNumber min={1} max={253402300799000} precision={0} style={{width:'100%'}} placeholder="例如 1796300000000"/></Form.Item>
    <Form.Item name="skipModelFetch" valuePropName="checked"><Checkbox disabled={connect.isPending}>跳过本次快速首检（仍验证 Session，并导入 Key 与余额资料）</Checkbox></Form.Item>
    {skip&&<Alert type="warning" showIcon title="本次仍验证凭证、同步账号/消费/分组并导入 Key" description="跳过本次独立首次检测队列，不跳过认证；已开启的常规自动维护仍按计划执行，后续也可在 Key 模型管理中手动刷新。" style={{marginBottom:16}}/>}

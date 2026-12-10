@@ -323,8 +323,10 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Name        string  `json:"name"`
-		AccessToken *string `json:"accessToken"`
+		Name           string  `json:"name"`
+		AccessToken    *string `json:"accessToken"`
+		RefreshToken   *string `json:"refreshToken"`
+		TokenExpiresAt *int64  `json:"tokenExpiresAt"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -339,66 +341,29 @@ func (s *Server) editAccount(w http.ResponseWriter, r *http.Request) {
 		// through let a whitespace-only credential bypass both the length check
 		// and the identity comparison.
 		credential := strings.TrimSpace(*in.AccessToken)
-		if credential == "" || len(credential) > 8192 || strings.ContainsAny(credential, "\r\n") {
-			problem(w, 400, "invalid_account", "名称或管理凭证无效")
+		// Upstream issues the access token and its refresh token together, so the
+		// page submits them together; a refresh token alone belongs to the session
+		// endpoint, which verifies the stored credential before binding it.
+		refresh := ""
+		if in.RefreshToken != nil {
+			refresh = strings.TrimSpace(*in.RefreshToken)
+		}
+		if credential == "" || len(credential) > 8192 || strings.ContainsAny(credential, "\r\n") || refresh != "" && !platform.ValidSessionSecret(refresh) || in.TokenExpiresAt != nil && (*in.TokenExpiresAt <= 0 || *in.TokenExpiresAt > 253402300799000) {
+			problem(w, 400, "invalid_account", "名称、管理凭证、Refresh Token 或毫秒过期时间无效")
 			return
 		}
-		rotation, verified, err := s.ensureCredentialIdentity(r.Context(), id, credential)
+		outcome, err := s.replaceAccountCredential(r.Context(), id, in.Name, credential, refresh, in.TokenExpiresAt)
 		if err != nil {
-			if errors.Is(err, persistence.ErrManagementIdentity) {
-				problem(w, http.StatusConflict, "management_identity_mismatch", "新凭证属于另一个上游用户，请先删除该账号下已有的调用 Key 或改用原账号凭证")
-				return
-			}
-			if errors.Is(err, persistence.ErrSessionAccountDuplicate) {
-				problem(w, http.StatusConflict, "duplicate_session_account", "同站点已存在绑定此上游用户的账号，不能重复接入")
-				return
-			}
-			s.managementError(w, err)
+			s.credentialEditError(w, err)
 			return
 		}
-		switch rotation {
-		case rotationRenew:
-			// Verified same upstream user: a renewed credential keeps the
-			// snapshot, sessions, upstream ids and billing metadata intact. The
-			// verified credential is the CAS baseline, so a rotation that raced
-			// this check is reported as a conflict instead of being overwritten.
-			if err = s.Store.RenewAccountCredential(r.Context(), id, in.Name, credential, verified, nil); err != nil {
-				s.accountEditError(w, err)
-				return
-			}
-			s.bumpCatalog()
-			write(w, 200, map[string]bool{"ok": true})
-			return
-		case rotationUnproven:
-			// The credential could not be tied to the bound user, so it may only
-			// replace an account that has no upstream keys to inherit.
-			if err = s.Store.UpdateAccountDetails(r.Context(), id, in.Name, &credential); err != nil {
-				s.accountEditError(w, err)
-				return
-			}
-			s.bumpCatalog()
-			write(w, 200, map[string]bool{"ok": true})
-			return
-		case rotationLegacy:
-			// A platform without an upstream identity: keep the historical
-			// reset path, in one transaction with the rename.
-			if err = s.Store.ResetAccountCredential(r.Context(), id, in.Name, credential); err != nil {
-				s.accountEditError(w, err)
-				return
-			}
-			s.bumpCatalog()
-			write(w, 200, map[string]bool{"ok": true})
-			return
-		default:
-			// The same secret is being written back: only the name may change.
-			if err = s.Store.UpdateAccountDetails(r.Context(), id, in.Name, nil); err != nil {
-				s.accountEditError(w, err)
-				return
-			}
-			s.bumpCatalog()
-			write(w, 200, map[string]bool{"ok": true})
-			return
-		}
+		s.bumpCatalog()
+		write(w, 200, map[string]any{"ok": true, "refreshToken": outcome})
+		return
+	}
+	if in.RefreshToken != nil && strings.TrimSpace(*in.RefreshToken) != "" {
+		problem(w, 400, "invalid_account", "整套凭证需同时提供 Access Token；仅补录 Refresh Token 请在「托管续期」中保存")
+		return
 	}
 	if err := s.Store.UpdateAccountDetails(r.Context(), id, in.Name, nil); err != nil {
 		s.accountEditError(w, err)

@@ -406,3 +406,13 @@ button.probe-matrix-cell:hover{filter:brightness(.96)}
 .pf-row-muted .ant-tag{opacity:.75}
 @media(max-width:900px){.pf-guide-steps{grid-template-columns:1fr}.pf-stats{grid-template-columns:1fr}.pf-key-grid{grid-template-columns:1fr}}
 @media(max-width:700px){.pf-toolbar .ant-segmented{max-width:100%;overflow-x:auto}.pf-key-metrics{grid-template-columns:1fr}}
+
+/* 同步与设置：账号概况与同步入口固定在最上面（凭证、续期、只读快照依次往下），
+   按钮不可用时由 Tooltip 说明原因，标题行不因为标签多而挤掉按钮。 */
+.account-sync-head{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:12px 16px;background:#f8fafb;border:1px solid #e6ecf0;border-radius:12px}
+.account-sync-head-main{display:flex;flex-direction:column;gap:6px;min-width:0}
+.account-sync-head .ant-tag{margin:0}
+.account-sync-head .muted{margin-top:0;font-size:12px}
+/* 凭证整套更新：获取方式等说明保持小字，两个输入框并排，窄屏自动叠成一行。 */
+.account-credential-form .ant-form-item-extra{font-size:12px;line-height:1.6}
+@media(max-width:700px){.account-sync-head{align-items:flex-start;flex-direction:column;gap:10px;padding:12px 14px}}

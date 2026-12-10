@@ -280,22 +280,50 @@ func (s *Store) setAccountCredential(ctx context.Context, id int64, name string,
 	return tx.Commit()
 }
 
+// RenewedSession is the refresh half of a renewed credential set. Upstream
+// issues an access token and its refresh token together, so an operator who
+// replaces one of them holds both: writing only the access token would leave a
+// refresh token that belongs to the previous credential (the next background
+// refresh would overwrite the fresh access token with an older session), while
+// a refresh token stored without a verified identity could never be used.
+type RenewedSession struct {
+	// UpstreamUserID is the identity the renewed access token verified as. A
+	// refresh token is only stored together with it, because the background
+	// refresh refuses to run on an unbound session.
+	UpstreamUserID int64
+	// RefreshToken belongs to the new access token. Empty drops the stored one
+	// whenever the access token itself rotates.
+	RefreshToken string
+	// ExpiresAt is the expiry proven for the new access token; nil clears it.
+	ExpiresAt *int64
+}
+
 // RenewAccountCredential replaces the management credential of an account whose
-// upstream user is already verified as unchanged (a re-issued JWT, for example).
-// Only the secret and the name move: the management snapshot, the session row,
-// the upstream ids stored on keys and every billing association stay attached to
+// upstream user is already verified as unchanged (a re-issued JWT, for example)
+// and drops the refresh token that belonged to the previous credential.
+// Callers that hold the whole credential set use RenewAccountCredentialSet.
+func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, credential, verified string, expiresAt *int64) error {
+	return s.RenewAccountCredentialSet(ctx, id, name, credential, verified, RenewedSession{ExpiresAt: expiresAt})
+}
+
+// RenewAccountCredentialSet replaces the management credential of an account
+// whose upstream user is already verified as unchanged (a re-issued JWT, for
+// example) and writes the refresh token that belongs to it in the same
+// transaction. Only the secrets and the name move: the management snapshot, the
+// upstream ids stored on keys and every billing association stay attached to
 // the same identity. The management epoch is deliberately not bumped, so
 // reconciliation queued under this identity is not detached by a renewal.
 //
 // verified is the credential the caller verified against the upstream before
 // calling. It is used as the CAS condition inside the transaction: a renewal
 // decided on a secret that another writer already replaced must fail instead of
-// overwriting that write. expiresAt is the access-token expiry proven by this
-// renewal; nil clears the old value rather than keeping an expiry that has
-// already passed.
-func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, credential, verified string, expiresAt *int64) error {
+// overwriting that write.
+func (s *Store) RenewAccountCredentialSet(ctx context.Context, id int64, name, credential, verified string, session RenewedSession) error {
 	if credential == "" || len(credential) > 8192 || strings.ContainsAny(credential, "\r\n\x00") {
 		return errors.New("invalid management credential")
+	}
+	if session.RefreshToken != "" && (session.UpstreamUserID <= 0 || len(session.RefreshToken) > 8192 || strings.TrimSpace(session.RefreshToken) != session.RefreshToken || strings.ContainsAny(session.RefreshToken, "\r\n\x00")) {
+		return errors.New("invalid refresh credential")
 	}
 	unlock, err := s.LockAccount(ctx, id)
 	if err != nil {
@@ -337,6 +365,34 @@ func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, cred
 			return err
 		}
 		rotated = true
+	}
+	switch {
+	case session.RefreshToken != "":
+		// The whole set arrives together, so the new refresh token is bound to the
+		// identity the new access token just proved. A management-only account has
+		// no session row yet; it gets one here, because a refresh token that is not
+		// bound to an upstream user is never used.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO account_sessions(account_id,site_id) SELECT a.id,a.site_id FROM accounts a WHERE a.id=? ON CONFLICT(account_id) DO NOTHING`, id); err != nil {
+			return err
+		}
+		var bound sql.NullInt64
+		if err = tx.QueryRowContext(ctx, `SELECT upstream_user_id FROM account_sessions WHERE account_id=?`, id).Scan(&bound); err != nil {
+			return err
+		}
+		if bound.Valid && bound.Int64 != session.UpstreamUserID {
+			return ErrManagementIdentity
+		}
+		if err = ensureUniqueBinding(ctx, tx, id, session.UpstreamUserID); err != nil {
+			return err
+		}
+		refreshCipher, sealErr := s.Vault.Seal(session.RefreshToken, fmt.Sprintf("account-refresh:%d", id))
+		if sealErr != nil {
+			return sealErr
+		}
+		if _, err = tx.ExecContext(ctx, `UPDATE account_sessions SET refresh=?,upstream_user_id=?,site_id=(SELECT a.site_id FROM accounts a WHERE a.id=account_sessions.account_id) WHERE account_id=?`, refreshCipher, session.UpstreamUserID, id); err != nil {
+			return sessionWriteError(err)
+		}
+	case rotated:
 		// The stored refresh token belongs to the previous credential. Keeping it
 		// would let the next refresh overwrite the fresh access token.
 		if _, err = tx.ExecContext(ctx, `UPDATE account_sessions SET refresh='' WHERE account_id=?`, id); err != nil {
@@ -353,8 +409,8 @@ func (s *Store) RenewAccountCredential(ctx context.Context, id int64, name, cred
 	if _, err = tx.ExecContext(ctx, `UPDATE account_sessions SET metadata=? WHERE account_id=?`, sessionSuccessMetadata(), id); err != nil {
 		return err
 	}
-	if expiresAt != nil {
-		if _, err = tx.ExecContext(ctx, `UPDATE account_sessions SET expires_at=? WHERE account_id=?`, *expiresAt, id); err != nil {
+	if session.ExpiresAt != nil {
+		if _, err = tx.ExecContext(ctx, `UPDATE account_sessions SET expires_at=? WHERE account_id=?`, *session.ExpiresAt, id); err != nil {
 			return err
 		}
 	} else {

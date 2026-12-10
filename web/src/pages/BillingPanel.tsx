@@ -3,6 +3,7 @@ import {useState} from 'react';
 import {Alert,App,Button,Form,Input,Modal,Select,Space,Table,Tag} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,num,type UpstreamBilling,type BillingSyncAccount} from '../api';
+import {refreshTokenHelp} from '../credential-help';
 import {billingUnmatchableText,billingZeroUsage,rateText,usdPrecise} from '../consumption';
 import {formatTime} from '../time';
 const labels:Record<string,string>={matched:'已按 ID 对账',pending:'待上游入账',paused:'已暂停',expired:'超出回补期限',detached:'已隔离，保留历史',unmatchable:'无法对账',not_queued:'等待排队',not_applicable:'无需对账'};
@@ -47,7 +48,7 @@ export default function BillingPanel(){
  const[selected,setSelected]=useState<BillingSyncAccount>();const[form]=Form.useForm();const{message}=App.useApp();const client=useQueryClient();
  const options=useMutation({mutationFn:({id,pageSize}:{id:number;pageSize:number})=>api('/accounts/'+id+'/billing-options',{method:'PUT',body:JSON.stringify({pageSize})}),onSuccess:()=>{client.invalidateQueries({queryKey:['billing-sync']});message.success('分页大小已保存，预算与冷却保持生效');},onError:e=>message.error(e.message)});
  const resume=useMutation({mutationFn:(id:number)=>api('/accounts/'+id+'/billing-resume',{method:'POST',body:'{}'}),onSuccess:()=>{client.invalidateQueries({queryKey:['billing-sync']});message.success('已恢复排队；冷却与请求预算仍生效');},onError:e=>message.error(e.message)});
- const credential=useMutation({mutationFn:(v:{accessToken:string})=>api('/accounts/'+selected!.accountId+'/credential',{method:'PUT',body:JSON.stringify(v)}),onSuccess:()=>{form.resetFields();setSelected(undefined);message.success('管理凭证已换绑，旧补账已隔离；请到账号管理重新同步并核验 Key');client.invalidateQueries({queryKey:['billing-sync']});},onError:e=>message.error(e.message)});
+ const credential=useMutation({mutationFn:(v:{accessToken:string;refreshToken?:string})=>api<{ok:boolean;refreshToken?:string}>('/accounts/'+selected!.accountId+'/credential',{method:'PUT',body:JSON.stringify({accessToken:v.accessToken.trim(),refreshToken:v.refreshToken?.trim()||undefined})}),onSuccess:result=>{form.resetFields();setSelected(undefined);message.success(result.refreshToken==='stored'?'整套凭证已更新，托管续期继续；请到账号管理重新同步并核验 Key':result.refreshToken==='unchanged'?'Access Token 与已保存的一致，没有改动':'Access Token 已更新；未填 Refresh Token，托管续期已停用；请到账号管理重新同步并核验 Key');client.invalidateQueries({queryKey:['billing-sync']});},onError:e=>message.error(e.message)});
  return <Space orientation="vertical" size={16} style={{width:'100%'}}>
  <Alert type="info" showIcon title="低频增量采集，不重复调用模型" description="每5分钟启动一轮，轮内按时间和ID倒序逐页采集；时间、ID同时命中上轮检查点才结束。默认每页20条（可选50/100），页间至少1分钟加抖动，账号12次/小时、同源30次/小时。命中缓存后删除，最多保存24小时。展开账号查看每个模型/日期的页码和检查点；刷新本页只读本地状态。"/>
  <Alert type="warning" showIcon title="防护与错误会停止或延后采集" description="401/403/防护页暂停；429 遵守 Retry-After 且至少冷却 15 分钟。手动恢复不清空预算与冷却。美元实际费用暂不直接冲抵本地记账单位的额度。"/>
@@ -63,7 +64,7 @@ export default function BillingPanel(){
  {title:'最早可查询',render:(_,v)=>formatTime(v.nextAllowedAt)},
  {title:'操作',render:(_,v)=><Space><Button onClick={()=>{form.resetFields();setSelected(v)}}>管理凭证</Button><Button disabled={!v.paused} loading={resume.isPending} onClick={()=>resume.mutate(v.accountId)}>恢复排队</Button></Space>}
  ]}/>
- <Modal title={selected?.accountName+' · 更新管理凭证'} open={!!selected} onCancel={()=>{form.resetFields();setSelected(undefined)}} onOk={()=>form.submit()} confirmLoading={credential.isPending} destroyOnHidden>
- <Form form={form} layout="vertical" onFinish={v=>credential.mutate(v)}><Alert type="info" title="此处是账号登录 Access Token，不是模型调用 Key" description="手工更换凭证会清除旧上游 Key 映射与计费确认，隔离未完成补账；已匹配费用保留。更新后请到账号管理重新同步并核验计费，保存后不回显凭证。"/><Form.Item name="accessToken" label="账号管理 Access Token" rules={[{required:true},{max:8192}]}><Input.Password autoComplete="new-password"/></Form.Item></Form></Modal>
+ <Modal title={selected?.accountName+' · 更新整套管理凭证'} open={!!selected} onCancel={()=>{form.resetFields();setSelected(undefined)}} onOk={()=>form.submit()} confirmLoading={credential.isPending} destroyOnHidden>
+ <Form form={form} layout="vertical" onFinish={v=>credential.mutate(v)}><Alert type="info" title="此处是账号登录凭证，不是模型调用 Key" description="上游签发的是一整套凭证：Access Token 与 Refresh Token 一起填写、一次提交；未填 Refresh Token 会清掉旧值，托管续期随之失效。验证为同一上游用户时按续期处理，保留同步快照与计费核验；无法验证时按换绑处理，清除旧上游 Key 映射与计费确认并隔离未完成补账，已匹配费用保留。更新后请到账号管理重新同步并核验计费，保存后不回显凭证。"/><Form.Item name="accessToken" label="账号管理 Access Token" rules={[{required:true},{max:8192}]}><Input.Password autoComplete="new-password"/></Form.Item><Form.Item name="refreshToken" label="配套 Refresh Token（建议一起填写）" extra={refreshTokenHelp} rules={[{max:8192}]}><Input.Password autoComplete="new-password"/></Form.Item></Form></Modal>
  </Space>;
 }

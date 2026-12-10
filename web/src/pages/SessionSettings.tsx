@@ -1,6 +1,7 @@
 import { Alert, App, Button, Card, Descriptions, Form, Input, InputNumber, Popconfirm, Space, Tag, Typography } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '../api';
+import { refreshTokenHelp } from '../credential-help';
 import { formatTime } from '../time';
 
 export type SessionState = {hasRefreshToken:boolean;tokenExpiresAt:number|null;upstreamUserId:number|null;status:string;statusMessage:string;lastRefreshAt?:string;lastRefreshAttemptAt?:string;lastRefreshError?:string;refreshRetryAt?:number|null;refreshFailCount?:number;accessState?:string};
@@ -30,7 +31,7 @@ export default function SessionSettings({accountId}:{accountId:number}){
    ]}/>
    {state.lastRefreshError&&<Alert type="warning" showIcon title="最近续期未成功" description="请确认 Refresh Token 是否仍有效。旧凭证未被覆盖；如果当前 Access Token 仍可用会继续使用。退避期间不会高频重复请求。" style={{margin:'12px 0'}}/>}
    <Form form={form} layout="vertical" onFinish={v=>save.mutate({refreshToken:v.refreshToken?.trim()||undefined,tokenExpiresAt:v.tokenExpiresAt??undefined})} disabled={busy}>
-    <Form.Item name="refreshToken" label={state.hasRefreshToken?'替换 Refresh Token（留空保留已保存的凭证）':'补录 Refresh Token（可选）'} rules={[{max:8192}]}><Input.Password autoComplete="new-password" placeholder="仅填写新的 refresh_token，不回显已保存值"/></Form.Item>
+    <Form.Item name="refreshToken" label={state.hasRefreshToken?'只替换 Refresh Token（Access Token 不变，留空保留已保存的）':'补录 Refresh Token（可选）'} extra={refreshTokenHelp} rules={[{max:8192}]}><Input.Password autoComplete="new-password" placeholder="仅填写新的 refresh_token，不回显已保存值"/></Form.Item>
     <Form.Item name="tokenExpiresAt" label="Access Token 到期时间（可选，毫秒时间戳）" extra="留空保留已有到期时间；首次未填写时会在首次续期成功后自动补齐。"><InputNumber min={1} max={253402300799000} precision={0} style={{width:'100%'}}/></Form.Item>
     <Space wrap><Button htmlType="submit" loading={save.isPending}>保存续期配置</Button><Button loading={refresh.isPending} disabled={!state.hasRefreshToken||busy||state.status==='refresh_backoff'||state.status==='unbound'} onClick={()=>refresh.mutate()}>立即尝试续期</Button>{state.hasRefreshToken&&<Popconfirm title="关闭托管续期？" description="仅删除 Refresh Token，保留当前 Access Token；过期后需要手动更新。" onConfirm={()=>save.mutate({clearRefreshToken:true})}><Button danger disabled={busy}>关闭托管续期</Button></Popconfirm>}</Space>
    </Form>

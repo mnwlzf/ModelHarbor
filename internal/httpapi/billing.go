@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"modelharbor/internal/persistence"
+	"modelharbor/internal/platform"
 )
 
 func (s *Server) billingScopes(w http.ResponseWriter, r *http.Request) {
@@ -89,63 +90,40 @@ func (s *Server) managementCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		AccessToken string `json:"accessToken"`
+		AccessToken    string `json:"accessToken"`
+		RefreshToken   string `json:"refreshToken"`
+		TokenExpiresAt *int64 `json:"tokenExpiresAt"`
 	}
 	if !decode(w, r, &in) {
 		return
 	}
 	in.AccessToken = strings.TrimSpace(in.AccessToken)
-	if len(in.AccessToken) < 1 || len(in.AccessToken) > 8192 || strings.ContainsAny(in.AccessToken, "\r\n") {
+	in.RefreshToken = strings.TrimSpace(in.RefreshToken)
+	if len(in.AccessToken) < 1 || len(in.AccessToken) > 8192 || strings.ContainsAny(in.AccessToken, "\r\n") || in.RefreshToken != "" && !platform.ValidSessionSecret(in.RefreshToken) || in.TokenExpiresAt != nil && (*in.TokenExpiresAt <= 0 || *in.TokenExpiresAt > 253402300799000) {
 		problem(w, 400, "invalid_credential", "请填写有效的账号管理凭证")
 		return
 	}
-	rotation, verified, err := s.ensureCredentialIdentity(r.Context(), id, in.AccessToken)
-	if err != nil {
+	// The access token and its refresh token are one set upstream, so they are
+	// written together; rotating the access token alone drops the old refresh
+	// token and stops managed renewal.
+	outcome, err := s.replaceAccountCredential(r.Context(), id, "", in.AccessToken, in.RefreshToken, in.TokenExpiresAt)
+	if err != nil && !s.credentialSetError(w, err) {
 		switch {
-		case errors.Is(err, persistence.ErrManagementIdentity):
-			problem(w, http.StatusConflict, "management_identity_mismatch", "新凭证属于另一个上游用户，请先删除该账号下已有的调用 Key 或改用原账号凭证")
-		case errors.Is(err, persistence.ErrSessionAccountDuplicate):
-			problem(w, http.StatusConflict, "duplicate_session_account", "同站点已存在绑定此上游用户的账号，不能重复接入")
 		case errors.Is(err, sql.ErrNoRows):
 			problem(w, 404, "account_not_found", "账号不存在")
+		case errors.Is(err, persistence.ErrAccountHasKeys):
+			problem(w, http.StatusConflict, "account_has_keys", "账号下已有调用 Key，不能直接更换上游身份；请用原身份凭证续期，或先删除该账号下的调用 Key")
+		case errors.Is(err, persistence.ErrManagementChanged):
+			// The upstream verification and the write are not one transaction: another
+			// writer replaced the credential in between, so nothing was written.
+			problem(w, http.StatusConflict, "management_credential_changed", "管理凭证在验证期间已被更新，请重新提交")
 		default:
 			s.internal(w, err)
 		}
-		return
-	}
-	switch rotation {
-	case rotationRenew:
-		// The verified credential is the CAS baseline: a rotation that happened
-		// after the upstream check must surface as a conflict, not be overwritten.
-		// A pasted credential carries no expiry, so the stale one is cleared.
-		err = s.Store.RenewAccountCredential(r.Context(), id, "", in.AccessToken, verified, nil)
-	case rotationUnproven:
-		// Not proven to be the same upstream user: only an account with nothing
-		// to inherit may apply it.
-		err = s.Store.UpdateAccountDetails(r.Context(), id, "", &in.AccessToken)
-	case rotationLegacy:
-		err = s.Store.SetAccountManagementCredential(r.Context(), id, in.AccessToken)
-	default:
-		// Writing back the current secret is a no-op.
-	}
-	if errors.Is(err, sql.ErrNoRows) {
-		problem(w, 404, "account_not_found", "账号不存在")
-		return
-	}
-	if errors.Is(err, persistence.ErrAccountHasKeys) {
-		problem(w, http.StatusConflict, "account_has_keys", "账号下已有调用 Key，不能直接更换上游身份；请用原身份凭证续期，或先删除该账号下的调用 Key")
-		return
-	}
-	if errors.Is(err, persistence.ErrManagementChanged) {
-		// The upstream verification and the write are not one transaction: another
-		// writer replaced the credential in between, so nothing was written.
-		problem(w, http.StatusConflict, "management_credential_changed", "管理凭证在验证期间已被更新，请重新提交")
-		return
 	}
 	if err != nil {
-		s.internal(w, err)
 		return
 	}
 	s.bumpCatalog()
-	write(w, 200, map[string]bool{"ok": true})
+	write(w, 200, map[string]any{"ok": true, "refreshToken": outcome})
 }

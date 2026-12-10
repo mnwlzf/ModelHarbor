@@ -4,7 +4,7 @@
 
 2026-12-04范围修订：当前只开发和验收Sub2API余额型上游；New API、One API及订阅执行不在当前计划。本文保留最初管理同步切片说明，后续实现与剩余任务以[开发任务清单](development-checklist.md)为准。
 
-Sub2API 用户账号管理同步已提供。站点详情的“账号管理”列表点击“同步与设置”，填写/轮换管理 Access Token 后手动同步；可选择后台定时同步（默认关闭，5–1440 分钟，默认 30 分钟）。服务每分钟检查到期账号，同一账号手动和后台不会并发执行；失败按所设间隔重试，不立即循环重试。只在进程运行期间执行，无操作系统计划任务或全局环境改动。
+Sub2API 用户账号管理同步已提供。站点详情的“账号管理”列表点击“同步与设置”，整套更新管理凭证（Access Token 与配套 Refresh Token 一起提交）后手动同步；可选择后台定时同步（默认关闭，5–1440 分钟，默认 30 分钟）。服务每分钟检查到期账号，同一账号手动和后台不会并发执行；失败按所设间隔重试，不立即循环重试。只在进程运行期间执行，无操作系统计划任务或全局环境改动。
 
 账号对应 Sub2API 的用户 User，不是管理员后台资源池 `/admin/accounts`。管理 JWT 与调用 Key 独立加密保存，更新管理凭证清空旧快照并重新绑定身份；同一凭证返回不同用户 ID 会拒绝写入。
 
@@ -25,7 +25,7 @@ Sub2API 用户账号管理同步已提供。站点详情的“账号管理”列
 ## 可编辑设置
 
 - 本地站点名称；根地址只允许在无账号时更改，避免凭证误发新来源。
-- 本地账号名称、管理凭证轮换、备注、自动同步开关和周期。
+- 本地账号名称、管理凭证整套更新（Access Token + 配套 Refresh Token，未填 Refresh Token 时清除旧值并停用托管续期）、备注、自动同步开关和周期。
 - 原有每 Key 模型开关、人工计费确认及本地并发限制仍独立。
 
 快照本身保持只读。已有名称、配额、到期等显式写回功能在写入前核实完整调用密钥身份；已有Key改分组、IP与滚动金额窗口写入仍未实现。开启「后台定时同步」时状态有效期为同步周期两倍、最短15分钟最长24小时；关闭后台同步（手动同步）时快照没有刷新来源，按手动有效期 30 天保持可用（仍受 Key 自身到期时间封顶），否则每次手动同步一小时后整池会静默变成 `billing_required`／`upstream_status_expired` 并返回 503。不将快照并发/余额解释成上游真实预占或跨设备配额精确执行。
@@ -38,7 +38,7 @@ Sub2API 用户账号管理同步已提供。站点详情的“账号管理”列
 
 - `GET/PUT /api/v1/admin/accounts/{id}/management`：读取状态/快照或保存 `{autoSync,intervalMinutes,notes}`。
 - `POST /api/v1/admin/accounts/{id}/sync`：执行单账号同步。
-- `PUT /api/v1/admin/accounts/{id}`：`{name,accessToken?}`，空/省略凭证不清除已有密文。
+- `PUT /api/v1/admin/accounts/{id}`：`{name,accessToken?,refreshToken?,tokenExpiresAt?}`，空/省略凭证不清除已有密文；带 `accessToken` 时可同时带配套 `refreshToken`，响应 `refreshToken` 回报 `stored`/`cleared`/`unchanged`。
 - `PUT /api/v1/admin/sites/{id}`：`{name,baseUrl}`。
 
 均沿用管理员 Bearer 鉴权与 no-store 响应。
