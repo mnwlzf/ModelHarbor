@@ -968,7 +968,7 @@ func (s *Server) billingWindowFor(ctx context.Context, accountID, tokenID, upstr
 	if err != nil {
 		return window, expires
 	}
-	window = persistence.BillingWindowFor(state.Settings.IntervalMinutes, state.Settings.AutoSync)
+	window = persistence.BillingWindowFor(state.Settings.IntervalMinutes)
 	if state.Snapshot == nil {
 		return window, expires
 	}

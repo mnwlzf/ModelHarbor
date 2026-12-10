@@ -16,7 +16,7 @@ func TestUpstreamStatusFreshnessAndIndependentRestrictions(t *testing.T) {
 	ctx, now := context.Background(), time.Now()
 	// These cases exercise the bounded-age rule of a background-refreshed
 	// account; the manual-sync policy has its own test below.
-	_, err := s.DB.Exec(`INSERT INTO account_management(account_id,settings) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`, account, `{"autoSync":true,"intervalMinutes":30,"notes":""}`)
+	_, err := s.DB.Exec(`INSERT INTO account_management(account_id,settings) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`, account, `{"intervalMinutes":30,"notes":""}`)
 	require.NoError(t, err)
 	quota, used, balance := 2.0, 1.0, 10.0
 	group := int64(8)
@@ -89,7 +89,7 @@ func TestUpstreamStatusKeepsManualSnapshotUsable(t *testing.T) {
 
 	// The manual window is still bounded: a snapshot nobody touched for longer
 	// than the manual window must surface as stale.
-	base.SyncedAt = now.Add(-manualBillingWindow - time.Hour).Format(time.RFC3339)
+	base.SyncedAt = now.Add(-25 * time.Hour).Format(time.RFC3339)
 	raw, err = json.Marshal(base)
 	require.NoError(t, err)
 	_, err = s.DB.Exec(`UPDATE account_management SET snapshot=? WHERE account_id=?`, string(raw), account)

@@ -20,7 +20,7 @@ func TestBillingPolicyFallsBackToConservativeHour(t *testing.T) {
 	ctx := context.Background()
 
 	// No policy row at all is a policy ("manual, 30 minutes"), not a fault.
-	require.Equal(t, manualBillingWindow, s.BillingConfirmWindow(ctx, token), "an account without a policy row lost its manual window")
+	require.Equal(t, time.Hour, s.BillingConfirmWindow(ctx, token), "an account without a policy row uses the default interval")
 
 	// Corrupt settings are unreadable: the answer must be the safe hour.
 	_, err := s.DB.Exec(`INSERT INTO account_management(account_id,settings) VALUES(?,'not json') ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`, account)
@@ -28,7 +28,7 @@ func TestBillingPolicyFallsBackToConservativeHour(t *testing.T) {
 	require.Equal(t, time.Hour, s.BillingConfirmWindow(ctx, token), "an unreadable policy produced a month-long trust window")
 
 	// A readable policy follows the cadence again.
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 120}))
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 120}))
 	require.Equal(t, 4*time.Hour, s.BillingConfirmWindow(ctx, token))
 }
 
@@ -82,7 +82,7 @@ func TestApplyBillingInspectionRejectsStaleEvidence(t *testing.T) {
 }
 
 // The trust window follows the account's sync policy, so a policy edit belongs to the
-// guard too: switching autoSync while an inspection was in flight had already
+// guard too: changing the sync interval while an inspection was in flight had already
 // rescheduled every window, and the inspection then stored a window derived from the
 // policy that no longer applied.
 func TestApplyBillingInspectionRejectsChangedSyncPolicy(t *testing.T) {
@@ -93,7 +93,7 @@ func TestApplyBillingInspectionRejectsChangedSyncPolicy(t *testing.T) {
 	rate := 0.5
 	next := domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_key_group", EffectiveRate: &rate, GroupRate: &rate, GroupID: "80", ValidUntil: time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
 
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 30}))
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 30}))
 	_, err = s.ApplyBillingInspection(ctx, token, next, guard)
 	require.True(t, errors.Is(err, ErrBillingInspectionStale), "evidence derived from the old sync policy was stored: %v", err)
 

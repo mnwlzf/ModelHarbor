@@ -90,7 +90,7 @@ func TestManagementMigrationFromV4(t *testing.T) {
 		t.Fatalf("version=%d err=%v", version, err)
 	}
 	state, err := reopened.ManagementState(context.Background(), a)
-	if err != nil || state.Settings.IntervalMinutes != 30 || state.Settings.AutoSync || state.Snapshot != nil {
+	if err != nil || state.Settings.IntervalMinutes != domain.DefaultManagementIntervalMinutes || state.Snapshot != nil {
 		t.Fatalf("state=%+v err=%v", state, err)
 	}
 }
@@ -313,7 +313,7 @@ func TestManagementSnapshotRejectsCredentialRaceAndDoesNotPersistSecrets(t *test
 func TestManagementSettingsAndImportNameCollisions(t *testing.T) {
 	s, id, management, existing := managementStore(t)
 	ctx := context.Background()
-	settings := domain.ManagementSettings{AutoSync: true, IntervalMinutes: 45, Notes: "local notes"}
+	settings := domain.ManagementSettings{IntervalMinutes: 45, Notes: "local notes"}
 	err := s.SetManagementSettings(ctx, id, settings)
 	require.NoError(t, err)
 	snap := domain.ManagementSnapshot{Profile: domain.ManagementProfile{ID: 11}, Keys: []domain.ManagementKey{{ID: 1, Name: "manually named", Secret: "new-collision-key"}, {ID: 2, Name: "manually named", Secret: "other-collision-key"}, {ID: 3, Name: "duplicate remote secret", Secret: "new-collision-key"}}}
@@ -367,8 +367,8 @@ func TestSetManagementSettingsReschedulesBillingWindow(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
 	rate := 0.5
-	// The account starts with background sync, so the short window is the baseline.
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 30}))
+	// 自动同步始终开启：窗口只由间隔决定，30 分钟间隔对应 1 小时窗口。
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 30}))
 	require.NoError(t, s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_key_group", EffectiveRate: &rate, GroupRate: &rate, GroupID: "80", ValidUntil: now.Add(time.Hour).UTC().Format(time.RFC3339), MaxAccountInflight: 2, MaxKeyInflight: 2}))
 
 	manual, err := s.CreateAccountToken(ctx, account, "manual", "manual-key", false)
@@ -380,16 +380,16 @@ func TestSetManagementSettingsReschedulesBillingWindow(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.SetTokenGatewaySettings(ctx, unverified, domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "unverified"}))
 	// A reschedule is anchored on the snapshot that backs the confirmation, so the
-	// account needs a fresh one; without it nothing may be extended at all (see
-	// TestRescheduleAccountBillingWindowsKeepsStaleEvidenceExpired).
+	// account needs a fresh one; without it nothing may be extended at all.
 	setSyncEvidence(t, s, account, now, domain.ManagementKey{ID: 1, LocalTokenID: token, Status: "active"})
 
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 30, Notes: "no background refresh"}))
+	// 改间隔必须重算：2 小时间隔 → 4 小时窗口。
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 120, Notes: "slower cadence"}))
 	got, err := s.TokenGatewaySettings(ctx, token)
 	require.NoError(t, err)
 	until, err := time.Parse(time.RFC3339, got.ValidUntil)
 	require.NoError(t, err)
-	require.WithinDuration(t, time.Now().Add(manualBillingWindow), until, time.Minute, "autoSync off kept the short window: %s", got.ValidUntil)
+	require.WithinDuration(t, time.Now().Add(4*time.Hour), until, time.Minute, "a slower cadence kept the old window: %s", got.ValidUntil)
 	require.Equal(t, "sub2api_key_group", got.BillingSource, "rescheduling changed the source: %+v", got)
 	require.NotNil(t, got.EffectiveRate, "rescheduling dropped the verified rate: %+v", got)
 
@@ -400,26 +400,16 @@ func TestSetManagementSettingsReschedulesBillingWindow(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, "", unverifiedGot.ValidUntil, "a key without evidence gained a window")
 
-	// Turning background sync back on must shorten the window to the cadence.
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 120}))
-	got, err = s.TokenGatewaySettings(ctx, token)
-	require.NoError(t, err)
-	until, err = time.Parse(time.RFC3339, got.ValidUntil)
-	require.NoError(t, err)
-	require.WithinDuration(t, time.Now().Add(4*time.Hour), until, time.Minute, "autoSync on kept the long manual window: %s", got.ValidUntil)
-
-	// Changing only the interval is the same policy edit: a two-hour cadence with a
-	// four-hour window (or a one-day interval with a two-day one) is a mismatch that
-	// used to survive until somebody toggled autoSync.
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 1440}))
+	// 一天的间隔被日上限压住，不会变成两天。
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 1440}))
 	got, err = s.TokenGatewaySettings(ctx, token)
 	require.NoError(t, err)
 	until, err = time.Parse(time.RFC3339, got.ValidUntil)
 	require.NoError(t, err)
 	require.WithinDuration(t, time.Now().Add(maxAutoBillingWindow), until, time.Minute, "an interval change kept the old window, or the daily cap is missing: %s", got.ValidUntil)
 
-	// Saving the same policy (a note edit) must not extend anything.
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 1440, Notes: "note"}))
+	// 只改备注不得延长任何窗口。
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 1440, Notes: "note"}))
 	again, err := s.TokenGatewaySettings(ctx, token)
 	require.NoError(t, err)
 	require.Equal(t, got.ValidUntil, again.ValidUntil, "a notes-only save extended the confirmation")
@@ -434,13 +424,13 @@ func TestRescheduleAccountBillingWindowsKeepsStaleEvidenceExpired(t *testing.T) 
 	ctx := context.Background()
 	now := time.Now()
 	rate := 0.5
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 30}))
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 30}))
 	expired := now.Add(-time.Minute).UTC().Format(time.RFC3339)
 	require.NoError(t, s.SetTokenGatewaySettings(ctx, token, domain.TokenGatewaySettings{BillingMode: "balance", BillingSource: "sub2api_management_import", EffectiveRate: &rate, GroupRate: &rate, GroupID: "80", ValidUntil: expired, MaxAccountInflight: 2, MaxKeyInflight: 2}))
 
 	// No snapshot at all (a credential change clears it): switching the policy off
 	// must not invent a month of trust.
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: false, IntervalMinutes: 30}))
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 30}))
 	got, err := s.TokenGatewaySettings(ctx, token)
 	require.NoError(t, err)
 	require.Equal(t, expired, got.ValidUntil, "a key without a snapshot was renewed for a month")
@@ -449,7 +439,7 @@ func TestRescheduleAccountBillingWindowsKeepsStaleEvidenceExpired(t *testing.T) 
 	// recomputed window has already passed, so the key stays expired instead of
 	// being revived by the switch.
 	setSyncEvidence(t, s, account, now.Add(-40*24*time.Hour), domain.ManagementKey{ID: 1, LocalTokenID: token, Status: "active"})
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: true, IntervalMinutes: 30}))
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 120}))
 	got, err = s.TokenGatewaySettings(ctx, token)
 	require.NoError(t, err)
 	until, err := time.Parse(time.RFC3339, got.ValidUntil)
@@ -459,7 +449,7 @@ func TestRescheduleAccountBillingWindowsKeepsStaleEvidenceExpired(t *testing.T) 
 	// The upstream key's own expiry caps the rescheduled window too.
 	expiry := now.Add(2 * time.Hour).UTC().Truncate(time.Second)
 	setSyncEvidence(t, s, account, now, domain.ManagementKey{ID: 1, LocalTokenID: token, Status: "active", ExpiresAt: expiry.Format(time.RFC3339)})
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: false, IntervalMinutes: 30}))
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 120}))
 	got, err = s.TokenGatewaySettings(ctx, token)
 	require.NoError(t, err)
 	until, err = time.Parse(time.RFC3339, got.ValidUntil)

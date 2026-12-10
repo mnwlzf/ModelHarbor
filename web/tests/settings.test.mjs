@@ -126,6 +126,19 @@ test('every background task explains what it does, what it serves and what stops
   assert.match(settings,/停掉会怎样/);
 });
 
+test('account auto sync has no on/off switch, only an interval',()=>{
+  // 自动同步始终开启：没有快照就取不到余额/Key/倍率，网关也就无法判断能不能选路。
+  // 页面因此只保留间隔，并写明默认值与抖动。
+  const page=source('features/upstream/AccountManagement.tsx');
+  assert.doesNotMatch(page,/name="autoSync"/,'不得再有自动同步开关');
+  assert.doesNotMatch(page,/Switch/,'开关控件必须移除');
+  assert.match(page,/name="intervalMinutes"/);
+  assert.match(page,/默认 15 分钟/);
+  assert.match(page,/5 分钟抖动/);
+  assert.match(page,/自动同步始终开启/);
+  assert.match(page,/type Settings = \{intervalMinutes:number;notes:string\}/);
+});
+
 test('the tab state lives in the query string, not in local state alone',()=>{
   assert.match(settings,/useSearchParams/);
   assert.match(settings,/query\.set\('tab',key\)/);

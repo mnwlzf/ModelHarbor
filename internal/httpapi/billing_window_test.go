@@ -91,10 +91,11 @@ func TestBillingWindowForUsesPolicyAndKeyExpiry(t *testing.T) {
 	require.True(t, at.Equal(expires), "key expiry not read from the snapshot: %v != %v", at, expires)
 
 	// The exported policy helper is the single source of truth, including its clamp.
-	require.Equal(t, time.Hour, persistence.BillingWindowFor(30, true))
-	require.Equal(t, 4*time.Hour, persistence.BillingWindowFor(120, true))
-	require.Equal(t, 30*24*time.Hour, persistence.BillingWindowFor(30, false))
-	require.Equal(t, time.Hour, persistence.BillingWindowFor(-1, true))
+	require.Equal(t, time.Hour, persistence.BillingWindowFor(30))
+	require.Equal(t, 4*time.Hour, persistence.BillingWindowFor(120))
+	// 自动同步始终开启：不存在 30 天的人工窗口，间隔 30 分钟就是 1 小时。
+	require.Equal(t, time.Hour, persistence.BillingWindowFor(30))
+	require.Equal(t, time.Hour, persistence.BillingWindowFor(-1))
 }
 
 // An expiry the snapshot reports but cannot be read is not "no expiry": dropping it

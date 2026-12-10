@@ -1,8 +1,17 @@
 package domain
 
+// DefaultManagementIntervalMinutes 是账号管理同步的默认间隔。
+//
+// 自动同步不再是一个开关：没有上游快照就取不到余额、Key 状态与分组倍率，
+// 网关也就无法判断一把 Key 能不能参与选路。所以「同步」是接入的一部分，
+// 操作员能调的只有间隔。
+const DefaultManagementIntervalMinutes = 15
+
 // ManagementSettings are local collection preferences, never upstream user permissions.
+//
+// AutoSync 已移除：历史数据里残留的 autoSync 字段会被 JSON 解码忽略，
+// 调度与计费都不再读取它（见 docs/management-sync.md）。
 type ManagementSettings struct {
-	AutoSync        bool   `json:"autoSync"`
 	IntervalMinutes int    `json:"intervalMinutes"`
 	Notes           string `json:"notes"`
 }

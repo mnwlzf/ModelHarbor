@@ -124,7 +124,7 @@ $env:MODELHARBOR_ADMIN_TOKEN = (Get-Content .\.tmp\acceptance-data\admin.token -
 | 模型池分母口径 | api | `holderSources` 只含“目录仍列出且未被排除”的 Key；`readySources ≤ holderSources`；被排除/下架/未收录的 Key 不计数 | POOL-08、POOL-UI-01 |
 | 自动入口生成/撤销/复活 | api + db | 探测通过后 `/model-pools` 出现 `routeId`；证据过期后 `route_channels.retired=1` 且 `/routes` 隐藏；重新通过后同一 ID 复活 | ROUTE-08、POOL-06 |
 | 重启前后一致性 | api + db + cli | `route id`/`version`/通道/`valid_until` 不变；在途请求标为结果未知且不自动重发 | KEY-06 |
-| 上游状态时效 | api | 快照过期时协议状态为 `upstream_status_expired`；同步后消失；`autoSync` 关闭时不自动刷新 | SYNC-05、UP-05 |
+| 上游状态时效 | api | 快照过期时协议状态为 `upstream_status_expired`；同步后消失；超过「间隔两倍（15 分钟–24 小时）」后自动判过期 | SYNC-05、UP-05 |
 | 网关转发与错误分类 | api | 401/429/5xx 分类、重试边界、流式完成事件、客户端取消释放并发 | PROXY-01～05 |
 | 下游 Key 授权与动态筛选 | api | 未授权拒绝；站点/账号/Key 取并集，再与倍率、预算、并发、冷却取交集 | KEY-02/03、PROXY-06 |
 | 金额与日志精确关联 | api + db | `actual_cost` 十进制精确、`billing_pending` 匹配时间、缺失不补 0 | LOG-17、LOG-28 |

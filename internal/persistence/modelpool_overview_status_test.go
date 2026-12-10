@@ -33,7 +33,7 @@ func TestOverviewDoesNotDisguiseStaleProbeAsVerified(t *testing.T) {
 		Source:   "sub2api-management",
 	})
 	require.NoError(t, err)
-	_, err = s.DB.Exec(`INSERT INTO account_management(account_id,snapshot,settings) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot,settings=excluded.settings`, account, string(snapshot), `{"autoSync":false,"intervalMinutes":30,"notes":""}`)
+	_, err = s.DB.Exec(`INSERT INTO account_management(account_id,snapshot,settings) VALUES(?,?,?) ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot,settings=excluded.settings`, account, string(snapshot), `{"intervalMinutes":30,"notes":""}`)
 	require.NoError(t, err)
 	view := func() (string, string, string) {
 		t.Helper()

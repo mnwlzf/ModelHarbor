@@ -1393,17 +1393,14 @@ func probeFlowUpstreamReason(token, upstreamID int64, platform, raw, settings st
 	if json.Unmarshal([]byte(raw), &snap) != nil || json.Unmarshal([]byte(settings), &cfg) != nil {
 		return "upstream_status_unverified"
 	}
-	// persistence.manualBillingWindow: a manually synced account has no refresh,
-	// so the snapshot stays authoritative for 30 days.
-	ttl := 30 * 24 * time.Hour
-	if cfg.AutoSync {
-		ttl = time.Duration(cfg.IntervalMinutes*2) * time.Minute
-		if ttl < 15*time.Minute {
-			ttl = 15 * time.Minute
-		}
-		if ttl > 24*time.Hour {
-			ttl = 24 * time.Hour
-		}
+	// 自动同步始终开启：快照有效期跟着同步周期走（至少 15 分钟、最多一天），
+	// 同步停摆就必须表现为过期，而不是让旧快照一直给路由背书。
+	ttl := time.Duration(cfg.IntervalMinutes*2) * time.Minute
+	if ttl < 15*time.Minute {
+		ttl = 15 * time.Minute
+	}
+	if ttl > 24*time.Hour {
+		ttl = 24 * time.Hour
 	}
 	at, e := time.Parse(time.RFC3339Nano, snap.SyncedAt)
 	if e != nil || at.After(now.Add(time.Minute)) || !now.Before(at.Add(ttl)) {

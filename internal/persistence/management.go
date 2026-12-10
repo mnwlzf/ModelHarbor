@@ -62,7 +62,7 @@ func (s *Store) migrateManagement() error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS account_management(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,settings TEXT NOT NULL DEFAULT '{"autoSync":false,"intervalMinutes":30,"notes":""}',snapshot TEXT NOT NULL DEFAULT '',last_attempt_at TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT '')`); err != nil {
+	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS account_management(account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,settings TEXT NOT NULL DEFAULT '{"intervalMinutes":15,"notes":""}',snapshot TEXT NOT NULL DEFAULT '',last_attempt_at TEXT NOT NULL DEFAULT '',last_error TEXT NOT NULL DEFAULT '')`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -94,7 +94,7 @@ func (s *Store) AccountConnection(ctx context.Context, id int64) (domain.Site, d
 }
 
 func (s *Store) ManagementState(ctx context.Context, id int64) (domain.ManagementState, error) {
-	state := domain.ManagementState{Settings: domain.ManagementSettings{IntervalMinutes: 30}}
+	state := domain.ManagementState{Settings: domain.ManagementSettings{IntervalMinutes: domain.DefaultManagementIntervalMinutes}}
 	var exists int
 	if err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM accounts WHERE id=?`, id).Scan(&exists); err != nil {
 		return state, err
@@ -120,7 +120,9 @@ func (s *Store) ManagementState(ctx context.Context, id int64) (domain.Managemen
 }
 
 func (s *Store) SetManagementSettings(ctx context.Context, id int64, settings domain.ManagementSettings) error {
-	if settings.IntervalMinutes < 1 || settings.IntervalMinutes > 10080 || len(settings.Notes) > 10000 {
+	// 间隔范围与接口层保持一致（5–1440）：两处各写一套范围时，界面能存、存储层却拒绝，
+	// 或者反过来，都会变成「保存成功但没生效」。
+	if settings.IntervalMinutes < 5 || settings.IntervalMinutes > 1440 || len(settings.Notes) > 10000 {
 		return errors.New("invalid management settings")
 	}
 	raw, err := json.Marshal(settings)
@@ -135,12 +137,12 @@ func (s *Store) SetManagementSettings(ctx context.Context, id int64, settings do
 	// The previous value decides whether the sync policy actually changed. A policy
 	// edit needs the billing windows rewritten; saving notes alone must not extend a
 	// confirmation the operator never re-verified.
-	previous := domain.ManagementSettings{IntervalMinutes: 30}
+	previous := domain.ManagementSettings{IntervalMinutes: domain.DefaultManagementIntervalMinutes}
 	var previousRaw string
 	switch err = tx.QueryRowContext(ctx, `SELECT settings FROM account_management WHERE account_id=?`, id).Scan(&previousRaw); {
 	case err == nil:
 		if json.Unmarshal([]byte(previousRaw), &previous) != nil {
-			previous = domain.ManagementSettings{IntervalMinutes: 30}
+			previous = domain.ManagementSettings{IntervalMinutes: domain.DefaultManagementIntervalMinutes}
 		}
 	case errors.Is(err, sql.ErrNoRows):
 	default:
@@ -149,14 +151,10 @@ func (s *Store) SetManagementSettings(ctx context.Context, id int64, settings do
 	if _, err = tx.ExecContext(ctx, `INSERT INTO account_management(account_id,settings) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`, id, string(raw)); err != nil {
 		return err
 	}
-	// The window a sync-derived confirmation may live follows the sync policy, and
-	// the cadence is part of that policy: a two-hour interval with a one-hour window
-	// (or a seven-day interval with a fourteen-day one) is the same regression as a
-	// stale autoSync toggle. Rewriting both in the same transaction keeps "auto sync
-	// off" from expiring every key an hour after the switch and keeps a changed
-	// interval from leaving the old window behind.
-	if previous.AutoSync != settings.AutoSync || previous.IntervalMinutes != settings.IntervalMinutes {
-		if err = rescheduleAccountBillingWindows(ctx, tx, id, settings.IntervalMinutes, settings.AutoSync, time.Now()); err != nil {
+	// 自动同步始终开启，所以只有间隔是策略：改了间隔就要重算由同步推导出的计费有效期，
+	// 否则一把 Key 会继续按旧间隔的窗口被信任。
+	if previous.IntervalMinutes != settings.IntervalMinutes {
+		if err = rescheduleAccountBillingWindows(ctx, tx, id, settings.IntervalMinutes, time.Now()); err != nil {
 			return err
 		}
 	}

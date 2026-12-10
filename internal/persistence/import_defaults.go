@@ -12,11 +12,9 @@ import (
 	"modelharbor/internal/domain"
 )
 
-// manualBillingWindow bounds a sync-derived confirmation on an account without
-// background sync. It is long on purpose: the operator asked for manual sync,
-// and a short window turned "no background refresh" into an hourly outage of the
-// whole pool. The next manual sync, credential change or probe error still
-// invalidates it.
+// manualBillingWindow 已废弃：自动同步不再是开关，所有账号都按同步周期推导信任窗口，
+// 不再存在 30 天的人工窗口。常量保留只为让历史测试与旧引用继续编译，新代码不得引用
+// （见 docs/management-sync.md）。
 const manualBillingWindow = 30 * 24 * time.Hour
 
 // initializeImportedKeyDefaults is only for newly imported, secret-bearing keys
@@ -66,8 +64,8 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_config(token_id,version,config) VALUES(?,?,?) ON CONFLICT(token_id) DO NOTHING`, tokenID, cfg.Version, string(raw)); err != nil {
 		return err
 	}
-	intervalMinutes, autoSync := billingPolicy(ctx, tx, tokenID)
-	billing := importedKeyBilling(key, snapshot, now, intervalMinutes, autoSync)
+	intervalMinutes := billingPolicy(ctx, tx, tokenID)
+	billing := importedKeyBilling(key, snapshot, now, intervalMinutes)
 	raw, err = json.Marshal(billing)
 	if err != nil {
 		return err
@@ -119,8 +117,8 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 			return nil
 		}
 	}
-	intervalMinutes, autoSync := billingPolicy(ctx, tx, tokenID)
-	next := importedKeyBilling(key, snapshot, now, intervalMinutes, autoSync)
+	intervalMinutes := billingPolicy(ctx, tx, tokenID)
+	next := importedKeyBilling(key, snapshot, now, intervalMinutes)
 	if exists {
 		// Preserve operator concurrency limits, including an explicit 0 (unlimited).
 		next.MaxAccountInflight, next.MaxKeyInflight = current.MaxAccountInflight, current.MaxKeyInflight
@@ -297,48 +295,40 @@ func enforceProbeExclusion(ctx context.Context, tx *sql.Tx, tokenID int64, key d
 // stalled sync stayed "confirmed" long after its snapshot was stale.
 const maxAutoBillingWindow = 24 * time.Hour
 
-// accountBillingPolicy reads the account's background sync policy for one token.
-// ok is false when the policy exists but cannot be read. Callers must then use the
-// conservative hour: an unreadable policy used to look exactly like "the operator
-// turned background sync off" and granted the month-long manual window, keeping a
-// key confirmed long after its evidence was gone.
-func accountBillingPolicy(ctx context.Context, tx *sql.Tx, tokenID int64) (intervalMinutes int, autoSync bool, ok bool) {
+// accountBillingPolicy reads the account's sync interval for one token.
+// ok is false when the policy exists but cannot be read; callers then fall back to
+// the conservative hour instead of trusting stale evidence.
+func accountBillingPolicy(ctx context.Context, tx *sql.Tx, tokenID int64) (intervalMinutes int, ok bool) {
 	var settings string
 	err := tx.QueryRowContext(ctx, `SELECT m.settings FROM account_tokens t JOIN account_management m ON m.account_id=t.account_id WHERE t.id=?`, tokenID).Scan(&settings)
 	if errors.Is(err, sql.ErrNoRows) {
-		// No row means the account was never configured; ManagementState reports
-		// that same state as "manual, 30 minutes", so it is a policy, not a fault.
-		return 0, false, true
+		// 没有策略行说明账号还没配过：按默认间隔算窗口，而不是当成「不自动同步」。
+		return domain.DefaultManagementIntervalMinutes, true
 	}
 	if err != nil {
-		return 0, false, false
+		return 0, false
 	}
 	var cfg domain.ManagementSettings
 	if json.Unmarshal([]byte(settings), &cfg) != nil || cfg.IntervalMinutes < 0 || cfg.IntervalMinutes > 24*60 {
-		return 0, false, false
+		return 0, false
 	}
-	return cfg.IntervalMinutes, cfg.AutoSync, true
+	return cfg.IntervalMinutes, true
 }
 
 // billingPolicy is accountBillingPolicy for the import path: an unreadable policy
-// becomes "background sync on, no interval", i.e. the one-hour window, instead of
-// the manual month.
-func billingPolicy(ctx context.Context, tx *sql.Tx, tokenID int64) (intervalMinutes int, autoSync bool) {
-	intervalMinutes, autoSync, ok := accountBillingPolicy(ctx, tx, tokenID)
+// becomes the default interval, i.e. the one-hour window.
+func billingPolicy(ctx context.Context, tx *sql.Tx, tokenID int64) (intervalMinutes int) {
+	intervalMinutes, ok := accountBillingPolicy(ctx, tx, tokenID)
 	if !ok {
-		return 0, true
+		return domain.DefaultManagementIntervalMinutes
 	}
-	return intervalMinutes, autoSync
+	return intervalMinutes
 }
 
-// billingWindow decides how long a sync- or inspection-derived confirmation may
-// be trusted. A background-refreshed account covers at least two sync intervals;
-// an account synced only by the operator keeps the long manual window, because a
-// short one turned every healthy key into "billing_required" between syncs.
-func billingWindow(intervalMinutes int, autoSync bool) time.Duration {
-	if !autoSync {
-		return manualBillingWindow
-	}
+// billingWindow decides how long a sync- or inspection-derived confirmation may be
+// trusted. 自动同步始终开启，窗口只由间隔决定：至少覆盖两个同步周期，但不短于
+// 一小时（否则一次慢同步就让整池变成 billing_required），最长一天。
+func billingWindow(intervalMinutes int) time.Duration {
 	window := time.Hour
 	if intervalMinutes > 0 {
 		if doubled := time.Duration(intervalMinutes) * 2 * time.Minute; doubled > window {
@@ -351,19 +341,18 @@ func billingWindow(intervalMinutes int, autoSync bool) time.Duration {
 	return window
 }
 
-// BillingWindowFor exposes billingWindow to callers outside this package, with
-// the sanity clamp an inspection needs: a policy that cannot be read, or that
-// yields an implausible duration, falls back to the conservative one hour instead
-// of a month-long trust.
-func BillingWindowFor(intervalMinutes int, autoSync bool) time.Duration {
-	window := billingWindow(intervalMinutes, autoSync)
-	if window < time.Hour || window > manualBillingWindow {
+// BillingWindowFor exposes billingWindow to callers outside this package, with the
+// sanity clamp an inspection needs: a policy that cannot be read, or that yields an
+// implausible duration, falls back to the conservative one hour.
+func BillingWindowFor(intervalMinutes int) time.Duration {
+	window := billingWindow(intervalMinutes)
+	if window < time.Hour || window > maxAutoBillingWindow {
 		return time.Hour
 	}
 	return window
 }
 
-func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time, intervalMinutes int, autoSync bool) domain.TokenGatewaySettings {
+func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnapshot, now time.Time, intervalMinutes int) domain.TokenGatewaySettings {
 	// 0 means "no cap" for both fields, matching the documented operator
 	// semantics; an import must not silently limit concurrency to 2.
 	v := domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "sub2api_management_import", MaxAccountInflight: 0, MaxKeyInflight: 0}
@@ -375,7 +364,7 @@ func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnap
 	// syncs. A manually synced account has no background refresh: a one-hour
 	// window used to turn every healthy key into "billing_required" an hour after
 	// each manual sync, which surfaced as a whole-pool 503.
-	until := now.Add(billingWindow(intervalMinutes, autoSync))
+	until := now.Add(billingWindow(intervalMinutes))
 	if key.ExpiresAt != "" {
 		expires, err := time.Parse(time.RFC3339, key.ExpiresAt)
 		if err != nil || !now.Before(expires) {
@@ -420,7 +409,7 @@ func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnap
 // rescheduleAccountBillingWindows recomputes the trust window of every
 // sync-derived key of one account after its background-sync policy changed.
 //
-// Without this, switching autoSync off kept the one-hour window: the whole pool
+// 自动同步始终开启，窗口只由间隔决定：改间隔必须重算，否则一把 Key 会继续按旧
 // dropped to "billing_required" an hour later and stayed dark until somebody
 // pressed sync by hand. Switching it on has the mirror problem: the long manual
 // window would outlive a stalled background sync. Operator-owned ("manual")
@@ -437,7 +426,7 @@ func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnap
 // rescheduled at all. A sync never deletes the local row of a key that disappeared
 // upstream, so renewing it re-authorized a key the provider had already revoked;
 // its old window is left to lapse instead.
-func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID int64, intervalMinutes int, autoSync bool, now time.Time) error {
+func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID int64, intervalMinutes int, now time.Time) error {
 	anchor, active, ok, err := accountSyncEvidence(ctx, tx, accountID, now)
 	if err != nil || !ok {
 		return err
@@ -474,7 +463,7 @@ func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID 
 			// there is no upstream evidence left to reschedule it on.
 			continue
 		}
-		until := anchor.Add(billingWindow(intervalMinutes, autoSync))
+		until := anchor.Add(billingWindow(intervalMinutes))
 		// The upstream key stops working at its own expiry whatever the sync
 		// policy says, so a rescheduled window must never outlive it either. An
 		// expiry that cannot be parsed is not a missing cap: falling back to the

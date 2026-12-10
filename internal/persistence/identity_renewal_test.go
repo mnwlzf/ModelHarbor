@@ -173,7 +173,7 @@ func TestMigrateSessionsBindsSnapshotOnlyAccounts(t *testing.T) {
 	other, err := s.CreateAccount(ctx, domain.Account{SiteID: 1, Name: "string-id", Enabled: true}, "string-id-management")
 	require.NoError(t, err)
 	_, err = s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,settings,snapshot) VALUES(?,?,?)`,
-		other, `{"autoSync":false,"intervalMinutes":30,"notes":""}`, `{"profile":{"id":"99","status":"active"}}`)
+		other, `{"intervalMinutes":30,"notes":""}`, `{"profile":{"id":"99","status":"active"}}`)
 	require.NoError(t, err)
 	require.NoError(t, s.migrateSessions(), "string id broke the migration")
 	var count int

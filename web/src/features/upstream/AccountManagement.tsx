@@ -1,4 +1,4 @@
-import { Alert, App, Button, Card, Descriptions, Form, Input, InputNumber, Popconfirm, Space, Switch, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Card, Descriptions, Form, Input, InputNumber, Popconfirm, Space, Table, Tag, Tooltip, Typography } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, type Account, type Site } from '../../api';
 import SessionSettings from './SessionSettings';
@@ -8,7 +8,9 @@ import { formatTime } from '../../time';
 
 type Group = { id:number;name:string;platform:string;status:string;subscriptionType:string;rate:number|null;userRate:number|null;peakEnabled:boolean;peakStart:string;peakEnd:string;peakRate:number|null;rpmLimit:number|null };
 type UpstreamKey = {id:number;name:string;groupId:number|null;status:string;quota:number|null;quotaUsed:number|null;expiresAt:string;localTokenId:number;ipWhitelist:string[];ipBlacklist:string[];rateLimit5h:number|null;rateLimit1d:number|null;rateLimit7d:number|null};
-type Settings = {autoSync:boolean;intervalMinutes:number;notes:string};
+// 自动同步始终开启（没有开关）：没有上游快照就取不到余额、Key 状态与分组倍率，
+// 网关也就无法判断一把 Key 能不能选路。操作员能调的只有间隔。
+type Settings = {intervalMinutes:number;notes:string};
 type State = {settings:Settings;lastAttemptAt:string;lastError:string;snapshot:null|{source:string;syncedAt:string;profile:{id:number;username:string;balance:number|null;frozenBalance:number|null;concurrency:number|null;rpmLimit:number|null;status:string};usage:{timezone:string;todayActualCost:number|null;totalActualCost:number|null;todayOriginalCost:number|null;totalOriginalCost:number|null;todayRequests:number|null;totalRequests:number|null};groups:Group[];keys:UpstreamKey[]}};
 // 凭证是一整套：Access Token 与 Refresh Token 一起填写、一次提交。接口回报 Refresh Token
 // 的去向（stored 已保存 / cleared 已清除 / unchanged 未改动），页面据此说明续期是否还在。
@@ -64,8 +66,8 @@ export default function AccountManagement({account,site}:{account:Account;site:S
     <Typography.Paragraph type="secondary" style={{fontSize:12,lineHeight:1.7,marginTop:10,marginBottom:0}}>验证为同一上游用户时按续期处理：同步快照、Key 编号与计费核验保留，托管续期保持原归属。无法验证时按换绑处理：旧 Key 编号、同步快照与计费核验失效，未完成补账隔离，已匹配账单保留。无论哪种都请重新同步并核验计费；调用密钥正文保留。</Typography.Paragraph>
    </Card>
    {site.platform==='sub2api'&&<SessionSettings accountId={account.id}/>}
-   {q.data&&<Card size="small" title="本地同步设置"><Form form={form} key={account.id} layout="vertical" initialValues={q.data.settings} onFinish={v=>save.mutate(v)}>
-     <div className="form-two"><Form.Item name="autoSync" label="后台定时同步" valuePropName="checked"><Switch disabled={site.platform!=='sub2api'}/></Form.Item><Form.Item name="intervalMinutes" label="同步间隔（分钟，5–1440）" rules={[{required:true}]}><InputNumber min={5} max={1440} precision={0}/></Form.Item></div><Form.Item name="notes" label="本地备注"><Input.TextArea rows={2} maxLength={600}/></Form.Item><Button htmlType="submit" loading={save.isPending}>保存同步设置</Button>
+   {q.data&&<Card size="small" title="自动同步设置"><Alert type="info" showIcon style={{marginBottom:12}} title="自动同步始终开启" description="账号、Key 与余额必须由上游同步获得，所以这里没有「开启/关闭自动同步」的开关。同步按下面的间隔在后台进行，并额外加最多 5 分钟抖动，避免同一站点的多个账号同时打上游。"/><Form form={form} key={account.id} layout="vertical" initialValues={q.data.settings} onFinish={v=>save.mutate(v)}>
+     <div className="form-two"><Form.Item name="intervalMinutes" label="同步间隔（分钟，5–1440）" rules={[{required:true}]} extra="默认 15 分钟；实际到期时间 = 间隔 + 0–5 分钟抖动"><InputNumber min={5} max={1440} precision={0}/></Form.Item></div><Form.Item name="notes" label="本地备注"><Input.TextArea rows={2} maxLength={600}/></Form.Item><Button htmlType="submit" loading={save.isPending}>保存同步设置</Button>
    </Form></Card>}
    {s&&<>
     <Card size="small" title="上游用户与消费快照（只读）"><Descriptions size="small" column={3} items={[

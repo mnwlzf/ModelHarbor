@@ -76,10 +76,10 @@ func TestManagementSyncRoutesAndAtomicFailure(t *testing.T) {
 		require.True(t, strings.Contains(w.Body.String(), `"balance":12.5`), w.Body.String())
 		require.True(t, strings.Contains(w.Body.String(), `"lastError":"sync_failed"`), w.Body.String())
 	}
-	if w := request(h, "PUT", base+"/management", `{"autoSync":true,"intervalMinutes":1,"notes":""}`, true); w.Code != 400 {
+	if w := request(h, "PUT", base+"/management", `{"intervalMinutes":1,"notes":""}`, true); w.Code != 400 {
 		require.EqualValues(t, 400, w.Code, w.Code)
 	}
-	if w := request(h, "PUT", base+"/management", `{"autoSync":true,"intervalMinutes":30,"notes":"local"}`, true); w.Code != 200 {
+	if w := request(h, "PUT", base+"/management", `{"intervalMinutes":30,"notes":"local"}`, true); w.Code != 200 {
 		require.EqualValues(t, 200, w.Code, "%v %v", w.Code, w.Body.String())
 	}
 	// The upstream recovers; replacing the credential with one that verifies as

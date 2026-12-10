@@ -31,10 +31,10 @@ var ErrBillingTokenGone = errors.New("billing target key no longer exists")
 // inside the write transaction, so evidence gathered against an older credential,
 // snapshot or policy can never overwrite newer evidence.
 //
-// Settings is part of the guard because the window follows the sync policy: an
-// operator who switched autoSync (or the interval) while an inspection was in
-// flight had already had every window rescheduled, and the inspection then wrote a
-// window derived from the policy that no longer applied.
+// Settings is part of the guard because the window follows the sync interval: an
+// operator who changed the interval while an inspection was in flight had already
+// had every window rescheduled, and the inspection then wrote a window derived from
+// the policy that no longer applied.
 type BillingInspectionGuard struct {
 	AccountID  int64
 	Credential string
@@ -74,11 +74,11 @@ func (s *Store) BillingConfirmWindow(ctx context.Context, tokenID int64) time.Du
 		return time.Hour
 	}
 	defer tx.Rollback()
-	intervalMinutes, autoSync, ok := accountBillingPolicy(ctx, tx, tokenID)
+	intervalMinutes, ok := accountBillingPolicy(ctx, tx, tokenID)
 	if !ok {
 		return time.Hour
 	}
-	return BillingWindowFor(intervalMinutes, autoSync)
+	return BillingWindowFor(intervalMinutes)
 }
 
 // ApplyBillingInspection stores one inspection result without clobbering what the

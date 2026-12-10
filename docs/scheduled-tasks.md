@@ -21,7 +21,7 @@
 | 3 | 账单对账 `Tick` | ticker | **10 秒** | 播种待对账 → 本地缓存匹配 → 逐页读上游账本 | 账号 12 次/时、同源 30 次/时、页间隔 60s+抖动 | 分级退避（见 §4） | `internal/billing/worker.go:35`、`:48-180` | `MODELHARBOR_DISABLE_WORKERS` |
 | 4 | 模型池维护 `Tick` | ticker | **15 秒** | 清协议上下文 → 清探测历史（1h 节流）→ 池对账 → 逐 Key 探测（并发 3） | 四层优先级 + 每分钟/每小时/每日/发现配额 | 通道阶梯 10→20→40→60min | `internal/modelpool/worker.go:67-80`、`:81-114` | `MODELHARBOR_DISABLE_WORKERS` |
 | 5 | 管理凭证续期 `RefreshDue` | ticker + 启动即跑一次 | **1 分钟** | access token 到期前 120s 续期，并核验上游身份 | 退避中跳过；`RefreshRecoveryRequired` 跳过 | 5min·2ⁿ，上限 6h | `internal/managementauth/manager.go:21`、`:258-270` | `MODELHARBOR_DISABLE_WORKERS` |
-| 6 | 管理端同步扫描 | ticker | **1 分钟** | 找出 `autoSync` 且到期（`last_attempt_at + intervalMinutes`）的账号并同步 | 单账号互斥、整次 90s 超时、仅 sub2api | 失败写 `sync_failed`，按 interval 再来 | `internal/httpapi/management.go:83-123` | `MODELHARBOR_DISABLE_WORKERS` |
+| 6 | 管理端同步扫描 | ticker | **1 分钟** | 找出到期（`last_attempt_at + intervalMinutes + 0–5 分钟抖动`）的账号并同步；自动同步始终开启 | 单账号互斥、整次 90s 超时、仅 sub2api | 失败写 `sync_failed`，按 interval 再来 | `internal/httpapi/management.go:83-123` | `MODELHARBOR_DISABLE_WORKERS` |
 | 7 | 观测保留期清理 | ticker | **1 小时** | 删过期/超额事件行 | store 内 1h 节流、单批 2000 行 | 无 | `internal/httpapi/observability_sink.go:21`、`:74-87` | **不可关** |
 
 `MODELHARBOR_DISABLE_WORKERS` 只跳过 2–6（`cmd/modelharbor/main.go:171-199`），第 1、7 项由 `Server.Handler()` 注册，验收/只读实例照样运行（`internal/httpapi/server.go:85`）——这是当前最容易踩的"以为关了其实没关"。
@@ -70,7 +70,7 @@
 ### 2.6 1 分钟：两条管理循环
 
 - **凭证续期**：进程启动先跑一次 `RefreshDue`，之后每分钟一次；`due()` 的判据是 access token 在 `now + 120s` 内过期，或到期时间未知（`internal/managementauth/manager.go:52-54`、`:258-270`）。**注意**：提前量 120s 减去 60s 的 ticker，正常路径上最迟在到期前约 60 秒才开始续期；一旦这次续期失败，余量就没了，只能等退避阶梯。
-- **管理端同步**：每分钟遍历站点/账号，只处理 `autoSync=true`、启用、有管理凭证的 sub2api 账号；是否到期看 `LastAttemptAt + intervalMinutes`（`internal/httpapi/management.go:114-118`）。同步本身串行到单账号（`syncing` 互斥，`:41-44`），整次 90s 超时（`:45`），失败只写一次 `sync_failed` 并且**同样刷新 `last_attempt_at`**（`internal/persistence/management.go` 的 `RecordManagementFailure`），所以"失败按所设间隔重试，不立即循环"是设计而非偶然。
+- **管理端同步**：每分钟遍历站点/账号，只处理启用、有管理凭证的 sub2api 账号（自动同步没有开关）；是否到期看 `LastAttemptAt + intervalMinutes + 抖动`（`internal/httpapi/management.go:114-140`，抖动上限 5 分钟、按账号确定性计算）。默认间隔 15 分钟。同步本身串行到单账号（`syncing` 互斥，`:41-44`），整次 90s 超时（`:45`），失败只写一次 `sync_failed` 并且**同样刷新 `last_attempt_at`**（`internal/persistence/management.go` 的 `RecordManagementFailure`），所以"失败按所设间隔重试，不立即循环"是设计而非偶然。
 
 ### 2.7 1 小时：保留期清理两条
 
@@ -93,7 +93,7 @@
 | 手动探测窗口 | 操作员重置后，该 Key 跳过所有预算与 pacing | 10 分钟 | `internal/persistence/modelpool.go:751-752` |
 | 账单缓存 | 已读到的账本行本地保留 | 24 小时 | `internal/persistence/billing_incremental.go:17` |
 | 账单页/轮 | 页间 / 整轮完成 / 找不到检查点 | 1 分钟 / 5 分钟 / 30 分钟 | `internal/persistence/billing_incremental.go:172`、`:185`、`:197` |
-| 上游状态有效期 | 管理快照能支撑选路多久 | `max(1h, 2×interval)`，上限 24h；手动同步 30 天 | `internal/persistence/import_defaults.go:20`、`:295-297`、`:338-356` |
+| 上游状态有效期 | 管理快照能支撑选路多久 | `max(15min, 2×interval)`，上限 24h（默认 15 分钟 → 1 小时） | `internal/persistence/import_defaults.go:20`、`:295-297`、`:338-356` |
 
 ---
 
@@ -289,7 +289,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | U0 | 业务转发 | 模型回答 | 协议推理路径（Key） | 每个下游请求 | 1 次/尝试，≤`MaxAttempts`（continuation 固定 1） | `proxy_requests`/`proxy_attempts` | 这是产品本身 |
 | U1 | 模型目录 | 该 Key 可用模型名 | `/v1/models` → `/v1/models?limit=1000` → `/v1beta/models?pageSize=1000`（Key） | 目录到期（`RefreshMinutes`=30）、首批车道、手动按钮 | 1，最多 3（回退） | `token_models` + `model_pool_probes` | 否（模型集合唯一来源） |
 | U2 | 主动探测 | 该（Key×模型×协议）能不能真跑 | 协议推理路径（Key） | P1 恢复 / P2 冷启动 / P3 首次发现 / P0 手动 | 1（`coding` 档每维度 1 次；continuation 2 次） | `model_pool_probes`、`protocol_evidence`、`probe_events` | 部分可（已被真实流量替代大半） |
-| U3 | 管理快照 | 身份、余额、分组与倍率、Key 列表、今日统计 | `/auth/me`、`/groups/available`、`/groups/rates`、`/usage/dashboard/stats?timezone=Asia/Shanghai`、`/keys`（管理） | 1 分钟扫描 × 账号 `intervalMinutes`（默认 30）；手动同步 | 5 + 分页（每页 100，最多 100 页 / 10000 项） | `account_management.snapshot` → `token_gateway_settings`、`token_models` | 余额/Key 状态/分组倍率不可省；今日统计可省 |
+| U3 | 管理快照 | 身份、余额、分组与倍率、Key 列表、今日统计 | `/auth/me`、`/groups/available`、`/groups/rates`、`/usage/dashboard/stats?timezone=Asia/Shanghai`、`/keys`（管理） | 1 分钟扫描 × 账号 `intervalMinutes`（默认 15，另加 0–5 分钟抖动）；手动同步 | 5 + 分页（每页 100，最多 100 页 / 10000 项） | `account_management.snapshot` → `token_gateway_settings`、`token_models` | 余额/Key 状态/分组倍率不可省；今日统计可省 |
 | U4 | 账单核验 | 这把 Key 的计费模式与**实际倍率** | `/api/v1/keys/{id}` + `/v1/sub2api/billing`（管理 + Key） | 手动同步并确认计费、`POST /tokens/{id}/inspect-billing` | 2（第二次失败不致命） | `token_gateway_settings` | 第一次 GET 与 U3 的 `/keys` 重叠，可减 1；实际倍率不可省 |
 | U5 | 消费账本 | 逐条账单（金额、Token、倍率） | `/api/v1/usage?model&start_date&end_date&page`（管理） | 账单任务到期（10s tick × 预算） | 1/页 | `billing_ledger` → `billing_pending`/`billing_matches` | 否（费用唯一权威） |
 | U6 | 会话续期 | 新 Access Token + 身份确认 | `/auth/refresh` + `/auth/me`（管理） | 1 分钟 tick，到期前 120s | 2 | `account_sessions` | 否 |
@@ -306,7 +306,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 **U2 主动探测**：每次访问 45s 超时、并发 3；默认路径是**一道随机算术题**（一次证明对话 + 流式），`coding` 档才逐维探测（`internal/modelpool/worker.go:206-255`）。这是**唯一付费的只读操作**：受每分钟 2、每小时 30、每日 48、发现 12 四层约束（`internal/persistence/modelpool.go:1247-1277`、`:1655-1660`）。可省空间：首次发现与恢复探测无法省；冷启动预热可继续降低（现在 24h 无流量才补一次）。
 
-**U3 管理快照**：一次成功同步 = 5 类 GET，其中 `/keys`、`/groups/available` 是分页（每页 100、最多 100 页、总计 ≤10000；`internal/platform/management.go:203-248`）。平台层整体 60s 超时（`:40`）、单请求 15s（`internal/platform/site_options.go:329`）、响应 4 MiB 上限（`internal/platform/management.go:20`）。**没有任何站点级预算**——这是当前最明显的缺口：账号多、`AutoSync` 开时，每账号每小时 5+ 个 GET，完全在 30/h 桶之外（`internal/httpapi/management.go:83-123`）。可省空间：`/usage/dashboard/stats` 的"今日/累计"与 U5 的逐条账本口径不同，若页面允许用账本聚合，可省掉这一次（以及 timezone 参数带来的困惑，`internal/platform/management.go:100-105`）。
+**U3 管理快照**：一次成功同步 = 5 类 GET，其中 `/keys`、`/groups/available` 是分页（每页 100、最多 100 页、总计 ≤10000；`internal/platform/management.go:203-248`）。平台层整体 60s 超时（`:40`）、单请求 15s（`internal/platform/site_options.go:329`）、响应 4 MiB 上限（`internal/platform/management.go:20`）。**没有任何站点级预算**——这是当前最明显的缺口：账号多时每账号每小时 5+ 个 GET，完全在 30/h 桶之外（`internal/httpapi/management.go:83-123`）。可省空间：`/usage/dashboard/stats` 的"今日/累计"与 U5 的逐条账本口径不同，若页面允许用账本聚合，可省掉这一次（以及 timezone 参数带来的困惑，`internal/platform/management.go:100-105`）。
 
 **U4 账单核验**：先 `GET /api/v1/keys/{id}` 取分组与倍率，并用常量时间比较确认返回的 `key` 就是本地密文（`internal/platform/billing.go:67-90`）；再 `GET /v1/sub2api/billing` 取 **effective_rate_multiplier**（`schema_version=1`、`billing_scope=token` 才采信，`:108-122`）。第二次失败不致命，只保留分组倍率。触发点：手动同步时的逐 Key 确认（`internal/httpapi/sitesync.go` `confirmAccountBilling`）与 `POST /tokens/{id}/inspect-billing`（`internal/httpapi/server.go:164`）。**浪费点**：U3 的 `/keys` 已经给了 `group_id`、`quota`、`status`，理论上第一次 GET 只在"需要确认 Key 密钥归属"时才必要。
 
@@ -352,7 +352,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | **C 管理面纳入预算** | 把 `model_pool_origin_reads` 升格为统一账本，U3/U4/U8 也记账 | 预算层重构（即 §7 阶段 3） | 一个站点一个真上限，最多 30/h | 账号多时同步会排队，需要显式优先级 |
 | **D 减少付费探测** | 冷启动预热从 24h 放宽到 72h；`coding` 档默认关闭（已是） | 只改常量与默认配置 | 直接降花费 | 静默失败（Key 被吊销）发现更晚 |
 | **E 删除冗余读** | 删 U9；U3 去掉 stats；U4 合并进 U3 | 小 | 每次建站 2 次、每次同步 1 次、每次核验 1 次 | 页面少两个字段，需要 UI 一起改 |
-| **F 按需同步** | `AutoSync` 只在"余额低于阈值 / Key 状态可疑 / 证据将过期"时触发 | 调度 + 快照 TTL | 同步次数可降一个数量级 | 余额变化的发现变慢；`upstream_status` 会先过期 |
+| **F 按需同步** | 同步只在"余额低于阈值 / Key 状态可疑 / 证据将过期"时触发（需要先给同步加条件，当前是固定间隔） | 调度 + 快照 TTL | 同步次数可降一个数量级 | 余额变化的发现变慢；`upstream_status` 会先过期 |
 
 如果只能选一个，建议 **B + C**：先把重复读去掉（无行为风险），再把管理面纳入统一预算（一次把 §6.3 的双桶问题一起解决）。
 
@@ -446,7 +446,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | `pool.maintain` 模型池维护（每 15 秒） | 清过期协议上下文与探测历史，重算模型池到路由通道，再给每把 Key 挑一件到期工作（首次/恢复/冷启动） | 分发 → 模型池与路由（可达性与卡点）；运行 → Key 状态（队列、逾期、下次动作） | 每轮最多给每个 Key 发一次访问（目录读取或一次探测），结果写探测证据与事件，通道状态随之变化 | 通道失败按 10→20→40→60 分钟阶梯重测；目录失败只暂停该 Key，最长 1 小时 | 模型可达性不再更新：新模型不会被发现，失败通道不会自愈 |
 | `pool.first` 首批发现（每 1 秒） | 扫新 Key 的首次队列：读一次目录，再逐个（模型 × 协议）首次探测，每个组合只试一次 | 上游 → 调用 Key（目录与探测是否跑过）；分发 → 模型池与路由（新模型出现） | 写模型目录与首批探测结果；队列 24 小时过期后交给常规维护 | 单个组合失败排到 30 分钟后，不重排队；账号级拒绝沿用 15 分钟账号退避 | 新导入的 Key 只有空目录，模型不会自动出现 |
 | `credential.refresh` 凭证续期（每 1 分钟） | 检查上游管理会话，access token 到期前 120 秒续期，并用 `/auth/me` 核对仍是同一上游用户 | 上游 → 账号（会话状态、上次续期时间、错误） | 更新会话的 access/refresh 与过期时间；续期成功会顺带解除账单侧鉴权暂停 | 5 分钟起翻倍退避，上限 6 小时；refresh 失效标记 `reauth_required`，需重新绑定 | 管理读取会在 token 过期后集体 401，管理同步与账单对账先停 |
-| `management.sync` 管理端同步（每 1 分钟） | 找出「开启自动同步且已到期」的账号，拉身份、余额、分组倍率、Key 列表与今日统计，整份快照成功才提交 | 上游 → 站点与账号（余额、Key 状态、快照新鲜度）；分发 → 模型池与路由（倍率与计费证据）；设置 → 准入与熔断（同步间隔） | 提交一份快照，并据此刷新 Key 的计费模式、倍率与有效期；失败只记 `last_error`，保留上次有效数据 | 不立即重试，按账号设定的间隔再来；上游身份变了拒绝写入而不是覆盖 | 余额、Key 状态与倍率停在旧快照，超过有效期会按「上游状态已过期」拒绝选路 |
+| `management.sync` 管理端同步（每 1 分钟） | 找出已到期（间隔 + 0–5 分钟抖动）的账号，拉身份、余额、分组倍率、Key 列表与今日统计，整份快照成功才提交 | 上游 → 站点与账号（余额、Key 状态、快照新鲜度）；分发 → 模型池与路由（倍率与计费证据）；设置 → 准入与熔断（同步间隔） | 提交一份快照，并据此刷新 Key 的计费模式、倍率与有效期；失败只记 `last_error`，保留上次有效数据 | 不立即重试，按账号设定的间隔再来；上游身份变了拒绝写入而不是覆盖 | 余额、Key 状态与倍率停在旧快照，超过有效期会按「上游状态已过期」拒绝选路 |
 
 读这张卡时的两个常见误判：
 

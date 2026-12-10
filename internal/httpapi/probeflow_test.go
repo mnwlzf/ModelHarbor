@@ -782,7 +782,7 @@ func TestProbeFlowMatrixNeverMarksUnusableCombinationsReady(t *testing.T) {
 				})
 				require.NoError(t, err)
 				_, err = store.DB.Exec(`INSERT INTO account_management(account_id,settings,snapshot) VALUES(?,?,?)
-					ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, seed.account, `{"autoSync":false,"intervalMinutes":30,"notes":""}`, string(snapshot))
+					ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, seed.account, `{"intervalMinutes":30,"notes":""}`, string(snapshot))
 				require.NoError(t, err)
 			},
 			state:     "blocked",
@@ -801,7 +801,7 @@ func TestProbeFlowMatrixNeverMarksUnusableCombinationsReady(t *testing.T) {
 				})
 				require.NoError(t, err)
 				_, err = store.DB.Exec(`INSERT INTO account_management(account_id,settings,snapshot) VALUES(?,?,?)
-					ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, seed.account, `{"autoSync":false,"intervalMinutes":30,"notes":""}`, string(snapshot))
+					ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, seed.account, `{"intervalMinutes":30,"notes":""}`, string(snapshot))
 				require.NoError(t, err)
 				_, err = store.DB.Exec(`UPDATE account_tokens SET upstream_id=? WHERE id=?`, upstream, seed.token)
 				require.NoError(t, err)
@@ -826,7 +826,7 @@ func TestProbeFlowMatrixNeverMarksUnusableCombinationsReady(t *testing.T) {
 				})
 				require.NoError(t, err)
 				_, err = store.DB.Exec(`INSERT INTO account_management(account_id,settings,snapshot) VALUES(?,?,?)
-					ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, seed.account, `{"autoSync":false,"intervalMinutes":30,"notes":""}`, string(snapshot))
+					ON CONFLICT(account_id) DO UPDATE SET snapshot=excluded.snapshot`, seed.account, `{"intervalMinutes":30,"notes":""}`, string(snapshot))
 				require.NoError(t, err)
 				_, err = store.DB.Exec(`UPDATE account_tokens SET upstream_id=? WHERE id=?`, upstream, seed.token)
 				require.NoError(t, err)

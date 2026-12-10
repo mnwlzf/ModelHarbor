@@ -33,7 +33,7 @@ test('every place that asks for a refresh token says how to obtain it',()=>{
 // 页面顺序：概况与同步入口在最上面，凭证与续期其次，只读快照放最后；同步不可用要说明原因。
 test('the page leads with the sync entry and explains a disabled one',()=>{
   const management=page('AccountManagement.tsx');
-  const order=['account-sync-head','title="管理凭证 · 整套更新"','title="本地同步设置"','title="上游用户与消费快照（只读）"'].map(mark=>management.indexOf(mark));
+  const order=['account-sync-head','title="管理凭证 · 整套更新"','title="自动同步设置"','title="上游用户与消费快照（只读）"'].map(mark=>management.indexOf(mark));
   assert.ok(order.every(mark=>mark>0),'every section exists');
   assert.deepEqual(order,[...order].sort((a,b)=>a-b),'sections appear top to bottom');
   assert.match(management,/const syncBlocked=/);

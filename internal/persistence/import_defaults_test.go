@@ -16,12 +16,11 @@ import (
 // seven-day interval (10080 minutes) trusted the evidence for fourteen days, so a
 // stalled sync stayed "confirmed" long after its snapshot was stale.
 func TestBillingWindowCapsBackgroundRefresh(t *testing.T) {
-	require.Equal(t, time.Hour, billingWindow(30, true))
-	require.Equal(t, 4*time.Hour, billingWindow(120, true))
-	require.Equal(t, maxAutoBillingWindow, billingWindow(10080, true))
-	require.Equal(t, maxAutoBillingWindow, billingWindow(1440, true))
-	require.Equal(t, manualBillingWindow, billingWindow(10080, false), "a manual account lost its long window")
-	require.Equal(t, maxAutoBillingWindow, BillingWindowFor(10080, true), "the exported policy helper disagrees with the import path")
+	require.Equal(t, time.Hour, billingWindow(30))
+	require.Equal(t, 4*time.Hour, billingWindow(120))
+	require.Equal(t, maxAutoBillingWindow, billingWindow(10080))
+	require.Equal(t, maxAutoBillingWindow, billingWindow(1440))
+	require.Equal(t, maxAutoBillingWindow, BillingWindowFor(10080), "the exported policy helper disagrees with the import path")
 }
 
 func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
@@ -62,7 +61,7 @@ func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 			snap, k := base, key
 			snap.Groups = append([]domain.ManagementGroup(nil), base.Groups...)
 			tt.mutate(&snap, &k)
-			v := importedKeyBilling(k, snap, now, 30, true)
+			v := importedKeyBilling(k, snap, now, 30)
 			if v.BillingMode != tt.want || v.EffectiveRate != nil || v.BillingSource != "sub2api_management_import" || v.MaxAccountInflight != 0 || v.MaxKeyInflight != 0 {
 				t.Fatalf("billing=%+v", v)
 			}
@@ -77,7 +76,7 @@ func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 	}
 	base.Groups[0].Rate = ptrFloat(math.Inf(1))
 	key.ExpiresAt = now.Add(10 * time.Minute).Format(time.RFC3339)
-	v := importedKeyBilling(key, base, now, 30, true)
+	v := importedKeyBilling(key, base, now, 30)
 	if v.GroupRate != nil || v.ValidUntil != key.ExpiresAt {
 		t.Fatalf("invalid rate or expiry: %+v", v)
 	}
@@ -86,30 +85,24 @@ func TestImportedKeyBillingRequiresVerifiedGroup(t *testing.T) {
 // A manually synced account has no background refresh. Its confirmation must not
 // expire an hour after the operator synced, because that turned a healthy pool
 // into "billing_required" and 503s until someone synced again.
-func TestImportedKeyBillingKeepsManualConfirmationUsable(t *testing.T) {
+// 自动同步始终开启：确认窗口只由间隔决定（30 分钟 → 1 小时，2 小时 → 4 小时），
+// 但上游 Key 自己的到期时间仍然封顶。
+func TestImportedKeyBillingWindowFollowsInterval(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	groupID := int64(4)
 	key := domain.ManagementKey{ID: 2, GroupID: &groupID, Status: "active"}
 	snap := domain.ManagementSnapshot{Source: "sub2api-management", Profile: domain.ManagementProfile{ID: 77, Status: "active"}, Groups: []domain.ManagementGroup{{ID: groupID, Status: "active", SubscriptionType: "standard"}}}
 
-	manual := importedKeyBilling(key, snap, now, 30, false)
-	until, err := time.Parse(time.RFC3339, manual.ValidUntil)
-	require.NoError(t, err)
-	require.Equal(t, now.Add(manualBillingWindow), until, "manual sync keeps a long window")
-	require.False(t, until.Before(now.Add(2*time.Hour)), "manual window must outlive an operator's hour")
+	auto := importedKeyBilling(key, snap, now, 30)
+	require.Equal(t, now.Add(time.Hour).Format(time.RFC3339), auto.ValidUntil, "a 30-minute cadence still gets the one-hour floor")
+	slower := importedKeyBilling(key, snap, now, 120)
+	require.Equal(t, now.Add(4*time.Hour).Format(time.RFC3339), slower.ValidUntil, "the window follows the interval")
 
-	// An explicit key expiry still caps the window: the upstream key really does
-	// stop working at that moment, whatever the sync policy says.
+	// An explicit key expiry still caps the window.
 	key.ExpiresAt = now.Add(48 * time.Hour).Format(time.RFC3339)
-	capped := importedKeyBilling(key, snap, now, 30, false)
-	require.Equal(t, key.ExpiresAt, capped.ValidUntil)
-
-	// Background sync keeps the bounded window: a stalled sync must surface, even
-	// when the upstream key itself would live longer.
-	auto := importedKeyBilling(key, snap, now, 30, true)
-	require.Equal(t, now.Add(time.Hour).Format(time.RFC3339), auto.ValidUntil)
-	auto = importedKeyBilling(domain.ManagementKey{ID: 2, GroupID: &groupID, Status: "active"}, snap, now, 30, true)
-	require.Equal(t, now.Add(time.Hour).Format(time.RFC3339), auto.ValidUntil)
+	require.Equal(t, now.Add(4*time.Hour).Format(time.RFC3339), importedKeyBilling(key, snap, now, 120).ValidUntil)
+	key.ExpiresAt = now.Add(90 * time.Minute).Format(time.RFC3339)
+	require.Equal(t, key.ExpiresAt, importedKeyBilling(key, snap, now, 120).ValidUntil)
 }
 
 // A verified key-group price must stop being renewed as soon as the group's price
@@ -362,7 +355,7 @@ func TestRescheduleBillingWindowsSkipsKeysWithoutSnapshotEvidence(t *testing.T) 
 	}
 
 	// Turning background sync off is a policy change, so every window is rewritten.
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{AutoSync: false, IntervalMinutes: 60}))
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 60}))
 	until := func(id int64) time.Time {
 		t.Helper()
 		v, err := s.TokenGatewaySettings(ctx, id)

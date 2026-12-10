@@ -97,7 +97,23 @@ func (s *Server) RunManagementSync(ctx context.Context) {
 	}
 }
 
-// syncDue 是一次 tick 的扫描体：找出 autoSync 且已到期的账号并逐个同步。
+// syncJitterWindow 是自动同步的抖动上限。账号共用同一个站点时，固定间隔会让它们
+// 在同一秒一起打上游；抖动把到期时间摊开，又不会把间隔拉长太多。
+const syncJitterWindow = 5 * time.Minute
+
+// syncJitter 给出某个账号的确定性抖动（0–5 分钟）。
+// 必须是确定性的：每次 tick 重新随机会让到期时间来回跳，账号可能永远轮不到。
+func syncJitter(accountID int64) time.Duration {
+	if accountID <= 0 {
+		return 0
+	}
+	seed := uint64(accountID) * 1099511628211
+	seed ^= seed >> 33
+	return time.Duration(seed%uint64(syncJitterWindow/time.Second)) * time.Second
+}
+
+// syncDue 是一次 tick 的扫描体：找出已到期（间隔 + 抖动）的账号并逐个同步。
+// 自动同步始终开启，没有「关掉自动同步」这个状态；只有平台、启停与凭证决定它跑不跑。
 // 只有「列站点」这类整体失败才作为错误返回，单个账号的失败不影响其它账号。
 func (s *Server) syncDue(ctx context.Context) error {
 	sites, err := s.Store.Sites(ctx)
@@ -120,11 +136,12 @@ func (s *Server) syncDue(ctx context.Context) error {
 				continue
 			}
 			state, err := s.Store.ManagementState(ctx, account.ID)
-			if err != nil || !state.Settings.AutoSync {
+			if err != nil {
 				continue
 			}
 			last, _ := time.Parse(time.RFC3339Nano, state.LastAttemptAt)
-			if !last.IsZero() && time.Since(last) < time.Duration(state.Settings.IntervalMinutes)*time.Minute {
+			interval := time.Duration(state.Settings.IntervalMinutes) * time.Minute
+			if !last.IsZero() && time.Since(last) < interval+syncJitter(account.ID) {
 				continue
 			}
 			_ = s.SyncManagement(ctx, account.ID)
@@ -147,16 +164,12 @@ func (s *Server) managementState(w http.ResponseWriter, r *http.Request) {
 			problem(w, 400, "invalid_sync_settings", "同步间隔应为 5–1440 分钟，备注不超过 2000 字节")
 			return
 		}
-		site, _, _, err := s.Store.AccountConnection(r.Context(), id)
-		if err != nil {
+		if _, _, _, err := s.Store.AccountConnection(r.Context(), id); err != nil {
 			s.managementError(w, err)
 			return
 		}
-		if settings.AutoSync && site.Platform != "sub2api" {
-			s.managementError(w, errSyncUnsupported)
-			return
-		}
-		if err = s.Store.SetManagementSettings(r.Context(), id, settings); err != nil {
+		// 自动同步始终开启，PUT 只保存间隔与备注；不再有「打开/关闭自动同步」这个动作。
+		if err := s.Store.SetManagementSettings(r.Context(), id, settings); err != nil {
 			s.managementError(w, err)
 			return
 		}

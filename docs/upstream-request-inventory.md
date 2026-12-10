@@ -31,7 +31,7 @@
 
 | 项 | 内容 |
 |---|---|
-| 触发 | 自动：`RunManagementSync` 60s 扫描 + 每账号 `AutoSync` 开关 + `IntervalMinutes`（默认 **60**，5–1440）；手动：`POST /sites/{id}/sync`、`POST /sync` |
+| 触发 | 自动：`RunManagementSync` 60s 扫描 + 每账号 `IntervalMinutes`（默认 **15**，5–1440，另加 0–5 分钟抖动；自动同步始终开启）；手动：`POST /sites/{id}/sync`、`POST /sync` |
 | 端点 | `/auth/me`、`/groups/available`、`/groups/rates`、使用统计、`/keys` —— 一次快照约 5 个 GET |
 | 超时 | 整次快照 60s（`platform/management.go:40`） |
 | 预算/闸门 | **无站点级预算**（见风险 R1）；同一账号有互斥锁 `lockSyncConfirm`；批量同步逐账号串行 |
@@ -110,7 +110,7 @@
 
 | 任务 | tick | 实际上游节拍 | 上游预算 | 代码 |
 |---|---|---|---|---|
-| 管理快照自动同步 | 60s | 每账号 ≥ `AutoSync ? IntervalMinutes(默认 60) : 不自动` | **无** | `httpapi/management.go:83` |
+| 管理快照自动同步 | 60s | 每账号 ≥ `IntervalMinutes`（默认 15，+0–5 分钟抖动） | **无** | `httpapi/management.go:83` |
 | 消费补账 | 10s | 全局串行；每页 ≥60s+抖动 | 账号 12/h、站点 30/h | `billing/worker.go:34` |
 | 模型池维护 | 15s | 到期 Key 各一次目录读；探测按站点闸门 | 站点 2/min、30/h；Key 48/天 | `modelpool/worker.go:67` |
 | 首次发现队列 | 1s | 每 Key 一次引导（catalog + 首批探测） | 与探测共用日上限 | `modelpool/first.go:17` |
@@ -137,7 +137,7 @@
 
 ## 五、风险清单（已确认）
 
-- **R1 管理同步无站点预算**：账号多、`AutoSync` 开时，每账号每小时一次约 5 个 GET，且每账号每 Key 再 1–2 次核验；这部分完全在 30/h 桶之外。→ 建议加站点级合并预算（本轮不做）。
+- **R1 管理同步无站点预算**：账号多时，每账号每小时一次约 5 个 GET，且每账号每 Key 再 1–2 次核验；这部分完全在 30/h 桶之外。→ 建议加站点级合并预算（本轮不做）。
 - **R2 目录刷新与探测共用 30/h**：Key 多时目录刷新吃满小时额度，探测排队。→ 建议拆桶（本轮不做）。
 - **R3 失败模型无限重试**：`FailureModel`（404/400/422/403）仍按 10–60 分钟阶梯永久重试。→ 建议终态停止，等目录刷新（本轮不做）。
 - **R4 非文本判定是黑名单**：新命名的图片/视频模型会被当文本探一次。→ 需要“未知模态”策略（本轮不做）。
