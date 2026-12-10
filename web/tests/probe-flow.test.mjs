@@ -4,8 +4,6 @@ import {readFileSync} from 'node:fs';
 import {
   firstBlockedProbe,
   formatProbeCountdown,
-  matrixTone,
-  matrixToneList,
   observabilityTabs,
   parseProbeFlowQuery,
   probeBlockedAdvice,
@@ -17,7 +15,6 @@ import {
   probeFlowTabs,
   probeFlowText,
   probeFlowTimelineQuery,
-  probeMatrixStateText,
   probeNextAction,
   probeRunState,
   probeStateHeadline,
@@ -31,9 +28,10 @@ import {
 
 import {poolState} from '../src/pool-status.ts';
 import {reasonText} from '../src/api.ts';
+import {pageSource} from './page-paths.mjs';
 
 const source = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
-const page = (name) => readFileSync(new URL(`../src/pages/${name}`, import.meta.url), 'utf8');
+const page=pageSource;
 
 // docs/probe-flow-contract.md §6，逐字对照；任何一项漂移都会让界面出现英文或错误文案。
 const contract = {
@@ -89,10 +87,12 @@ test('tab 深链接参数解析正确，非法值回落到安全默认值', () =
   assert.equal(query.to, '2026-12-06T02:40:00+08:00');
   assert.equal(query.limit, 500);
 
-  const matrix = parseProbeFlowQuery('?tab=matrix&siteId=3');
-  assert.equal(matrix.tab, 'matrix');
-  assert.equal(matrix.siteId, 3);
-  assert.equal(matrix.tokenId, undefined);
+  // 模型状态矩阵已迁到分发页：旧深链接 ?tab=matrix 必须回落到 overview，
+  // 其余筛选参数照旧保留，不能因为一个过期页签就白屏或把条件丢掉。
+  const legacy = parseProbeFlowQuery('?tab=matrix&siteId=3');
+  assert.equal(legacy.tab, 'overview');
+  assert.equal(legacy.siteId, 3);
+  assert.equal(legacy.tokenId, undefined);
 
   const fallback = parseProbeFlowQuery('?tab=unknown&tokenId=abc&status=english_key&failureClass=mystery&from=not-a-date');
   assert.equal(fallback.tab, 'overview');
@@ -115,7 +115,8 @@ test('timeline 与 export 共用同一组筛选参数，空条件不写入', () 
 
 test('反向入口链接生成正确，且包含契约要求的 tab/tokenId/model/status', () => {
   const overview = probeFlowLink({tab: 'overview', tokenId: 7});
-  assert.match(overview, /^\/probe-flow\?/);
+  // 基路径是 /runtime：/probe-flow 只保留 302 重定向，新链接必须直达新路径。
+  assert.match(overview, /^\/runtime\?/);
   const overviewParams = new URLSearchParams(overview.split('?')[1]);
   assert.equal(overviewParams.get('tab'), 'overview');
   assert.equal(overviewParams.get('tokenId'), '7');
@@ -130,27 +131,20 @@ test('反向入口链接生成正确，且包含契约要求的 tab/tokenId/mode
   assert.equal(new URLSearchParams(failed.split('?')[1]).get('status'), 'failed');
 });
 
-test('矩阵格子颜色类名符合四种状态，并额外覆盖人工触发', () => {
-  const cases = [
-    ['ready', '', 'probe-cell-ok', '通过', 'green'],
-    ['blocked', 'account', 'probe-cell-account', '账号受限', 'gold'],
-    ['blocked', 'model', 'probe-cell-model', '模型不可用', 'red'],
-    ['probe_required', '', 'probe-cell-pending', '待验证', 'default'],
-    ['manual', '', 'probe-cell-manual', '人工触发中', 'blue'],
-  ];
-  for (const [state, failureClass, className, label, color] of cases) {
-    const tone = matrixTone(state, failureClass);
-    assert.equal(tone.className, className, `${state}/${failureClass}`);
-    assert.equal(tone.label, label);
-    assert.equal(tone.color, color);
+test('探测页不再画第二份矩阵，只把用户引到分发页', () => {
+  const flow = page('ProbeFlow.tsx');
+  // docs/console-ia.md §3「同一矩阵只画一次」：模型 × Key 的可达性矩阵只在分发页维护。
+  // 注释里保留删除说明是允许的，所以这里只查代码形态（定义与调用）。
+  for (const gone of [/function MatrixTab\(/, /function ModelKeyCards\(/, /function MatrixCellDrawer\(/, /matrixTone\(/, /matrixToneList/, /probeCellStatus/, /probeCellToneKeys/, /probe-matrix/, /probe-cell-/, /probeFlowMatrix/]) {
+    assert.doesNotMatch(flow, gone, `探测页不得再出现 ${gone}`);
   }
-  assert.equal(matrixTone('blocked', 'transport').className, 'probe-cell-transport');
-  assert.equal(matrixTone('blocked', '').className, 'probe-cell-blocked');
-  // 退避重试必须和「待验证」分开：429/402/5xx/超时不是"没有证据"。
-  assert.equal(matrixTone('probe_retry', 'transport').className, 'probe-cell-retry');
-  assert.equal(matrixTone('probe_retry', 'transport').label, '待重试');
-  assert.equal(probeMatrixStateText.probe_retry, '待重试');
-  assert.equal(matrixTone(undefined, undefined).className, 'probe-cell-pending', '未知状态必须回落到待验证');
+  // Key 卡片上的入口改成指向分发页，文案与 title 说明为什么过去。
+  assert.match(flow, /<Link to="\/routing"/);
+  assert.match(flow, /去分发页看模型状态/);
+  assert.match(flow, /title="模型 × Key 的可达性矩阵只在分发页维护，这里不重复"/);
+  assert.doesNotMatch(flow, /probeFlowLink\(\{tab:'matrix'/, '不得再链接到已删除的 matrix 页签');
+  // 「已跳过」压暗样式属于时间线，不能被一起删掉。
+  assert.match(flow, /pf-row-muted/);
 });
 
 test('总览倒计时用中文表达，且不会出现负时间', () => {
@@ -164,18 +158,24 @@ test('总览倒计时用中文表达，且不会出现负时间', () => {
   assert.equal(formatProbeCountdown('not-a-date', now), '时间待确认');
 });
 
-test('菜单、路由、三 Tab 与导出按钮都已接上', () => {
+test('菜单、路由、页签与导出按钮都已接上', () => {
   const app = source('App.tsx');
+  // 菜单顺序：/ → /upstream → /routing → /traffic → /runtime → /settings。
   const routing = app.indexOf("{key:'/routing'");
-  const probeFlow = app.indexOf("{key:'/probe-flow'");
-  assert.ok(routing > 0 && probeFlow > routing, '「探测流程」必须排在「模型池与路由」之后');
-  assert.match(app, /<PageRoute path="\/probe-flow" element=\{<ProbeFlow\/>\}\/>/);
+  const traffic = app.indexOf("{key:'/traffic'");
+  const runtime = app.indexOf("{key:'/runtime'");
+  assert.ok(routing > 0 && traffic > routing && runtime > traffic, '「探测与观测」必须排在「模型池与路由」「流量与金额」之后');
+  assert.match(app, /<PageRoute path="\/runtime" element=\{<ProbeFlow\/>\}\/>/);
+  // 旧路径只保留重定向，不能再注册第二份页面。
+  assert.match(app, /<PageRoute path="\/probe-flow" element=\{<Legacy to="\/runtime"\/>\}\/>/);
   assert.match(app, /RadarChartOutlined/);
 
   const flow = page('ProbeFlow.tsx');
-  for (const endpoint of ['/probe-flow/overview', '/probe-flow/matrix', '/probe-flow/timeline', '/probe-flow/export', '/probe-flow/events/']) {
+  for (const endpoint of ['/probe-flow/overview', '/probe-flow/timeline', '/probe-flow/export', '/probe-flow/events/']) {
     assert.ok(flow.includes(endpoint), `ProbeFlow 必须调用 ${endpoint}`);
   }
+  // 矩阵接口只属于分发页，探测页不得再拉 /probe-flow/matrix。
+  assert.ok(!flow.includes('/probe-flow/matrix'), '探测页不得再调用矩阵接口');
   assert.match(flow, /probeFlowTabs/);
   assert.match(flow, /parseProbeFlowQuery/);
   assert.match(flow, /apiBlob/);
@@ -183,7 +183,7 @@ test('菜单、路由、三 Tab 与导出按钮都已接上', () => {
   assert.match(flow, /该筛选条件下暂无记录/);
 });
 
-test('三个 Tab 只在激活时轮询，事件详情用探测状态与中文错误码', () => {
+test('执行页签只在激活时轮询，事件详情用探测状态与中文错误码', () => {
   const flow = page('ProbeFlow.tsx');
   // 缺 destroyOnHidden 时切过三个 Tab 会同时保留三条 15 秒轮询，一起打单连接
   // SQLite；enabled 再由 activeKey 控制，保证只有当前 Tab 在请求。
@@ -357,25 +357,23 @@ test('时间线能按类型分开计数，「已跳过」单独可数', () => {
   assert.deepEqual(probeTimelineCounts([]), { all: 0, event: 0, decision: 0, skipped: 0 });
 });
 
-test('七个页签分成两组，每个页签都有说明', () => {
+test('六个页签分成两组，每个页签都有说明', () => {
+  assert.deepEqual(probeFlowTabs.map(tab => tab.key), ['overview', 'timeline', 'obs-overview', 'obs-events', 'obs-channels', 'obs-budget']);
+  assert.ok(!probeFlowTabs.some(tab => tab.key === 'matrix'), '模型状态矩阵已迁到分发页，探测页不再有该页签');
   assert.deepEqual(probeFlowGroups.map(group => group.key), ['execute', 'observe']);
   assert.deepEqual(probeFlowGroups.flatMap(group => group.tabs), probeFlowTabs.map(tab => tab.key), '每个页签恰好属于一组');
+  assert.deepEqual(probeFlowGroups[0].tabs, ['overview', 'timeline'], '探测执行组只剩 Key 状态与时间线');
+  // 分组说明要交代模型维度去哪了，否则用户找不到「某个模型在每把 Key 上验证到哪一步」。
+  assert.match(probeFlowGroups[0].description, /分发/);
   assert.equal(probeFlowGroupOf('overview'), 'execute');
-  assert.equal(probeFlowGroupOf('matrix'), 'execute');
   assert.equal(probeFlowGroupOf('timeline'), 'execute');
   for (const tab of observabilityTabs) assert.equal(probeFlowGroupOf(tab), 'observe');
   for (const tab of probeFlowTabs) assert.match(probeFlowTabHints[tab.key], /[\u4e00-\u9fa5]/, `${tab.key} 必须有中文说明`);
+  assert.equal(Object.keys(probeFlowTabHints).length, probeFlowTabs.length, '每个页签恰好一条说明，不留空页签');
   const flow = page('ProbeFlow.tsx');
   assert.match(flow, /probeFlowTabs\.filter\(/, '页面只展示当前分组的页签');
   assert.match(flow, /<TabHint tab=\{tab\.key\}\/>/);
-  assert.doesNotMatch(flow, /probeFlowTabs\.map\(/, '不再把七个页签平铺成一排');
+  assert.doesNotMatch(flow, /probeFlowTabs\.map\(/, '不再把页签平铺成一排');
   assert.match(flow, /三步读懂这页/);
   assert.doesNotMatch(flow, /探测与调度都会留下记录/, '原来的整段深色提示已经换掉');
-});
-
-test('矩阵图例的每个状态都有一句话解释', () => {
-  for (const tone of matrixToneList) assert.match(tone.hint, /[\u4e00-\u9fa5]/, `${tone.key} 必须有中文解释`);
-  const flow = page('ProbeFlow.tsx');
-  assert.match(flow, /pf-legend/);
-  assert.match(flow, /pf-row-muted/);
 });

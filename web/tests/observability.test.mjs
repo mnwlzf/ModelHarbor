@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {pageSource} from './page-paths.mjs';
 import {
   observabilityAttemptStatusLabel,
   observabilityBudgetReasonText,
@@ -16,8 +17,6 @@ import {
   observabilityOutcomeText,
   observabilityPercent,
   observabilityReasonLabel,
-  observabilityStateColor,
-  observabilityStateLabel,
   observabilityStateText,
   observabilityText,
   observabilityTriggerLabel,
@@ -26,9 +25,8 @@ import {
   parseProbeFlowQuery,
   probeFlowTabs,
 } from '../src/probeFlowText.ts';
-import {observabilityFixtures, observabilityMock} from '../src/observabilityMock.ts';
 
-const page = (name) => readFileSync(new URL(`../src/pages/${name}`, import.meta.url), 'utf8');
+const page=pageSource;
 const source = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
 
 // docs/probe-observability.md §2.2，逐项对照；任何一项漂移都会让界面出现英文。
@@ -99,7 +97,6 @@ test('观测枚举全部映射为中文，且没有把英文 key 带进文案', 
 
 test('未知码一律回落中文，不会把英文标识符渲染到界面', () => {
   assert.equal(observabilityKindLabel('brand.new_kind'), '其他事件');
-  assert.equal(observabilityStateLabel('mystery_state'), '状态待确认');
   assert.equal(observabilityOutcomeLabel('probe.result', 'mystery_outcome'), '结果待确认');
   assert.equal(observabilityOutcomeLabel('gate.decision', 'chosen'), '已选中');
   assert.equal(observabilityTriggerLabel('mystery_trigger'), '触发待确认');
@@ -121,12 +118,8 @@ test('未知码一律回落中文，不会把英文标识符渲染到界面', ()
 });
 
 test('状态色符合契约：healthy 绿 / degraded 橙 / failed 红 / unknown 灰 / paused 紫', () => {
-  assert.equal(observabilityStateColor('healthy'), 'green');
-  assert.equal(observabilityStateColor('degraded'), 'orange');
-  assert.equal(observabilityStateColor('failed'), 'red');
-  assert.equal(observabilityStateColor('unknown'), 'default');
-  assert.equal(observabilityStateColor('paused'), 'purple');
-  assert.equal(observabilityStateColor('mystery_state'), 'default');
+  // 渠道状态的颜色现在由统一状态层给（status.ts 的 observabilityStatus），
+  // 这里只保留 outcome 颜色的契约，避免同一件事有两份断言。
   assert.equal(observabilityOutcomeColor('gate.decision', 'chosen'), 'green');
   assert.equal(observabilityOutcomeColor('gate.decision', 'degraded_fallback'), 'orange');
   assert.equal(observabilityOutcomeColor('gate.decision', 'no_candidate'), 'red');
@@ -135,7 +128,8 @@ test('状态色符合契约：healthy 绿 / degraded 橙 / failed 红 / unknown 
 });
 
 test('观测页签可深链接，非法值回落到安全默认值', () => {
-  assert.deepEqual(probeFlowTabs.map(tab => tab.key), ['overview', 'matrix', 'timeline', 'obs-overview', 'obs-events', 'obs-channels', 'obs-budget']);
+  // 矩阵页签已经收敛到分发页（/routing），探测页不再有第二份矩阵：?tab=matrix 回落 overview。
+  assert.deepEqual(probeFlowTabs.map(tab => tab.key), ['overview', 'timeline', 'obs-overview', 'obs-events', 'obs-channels', 'obs-budget']);
   const query = parseProbeFlowQuery('?tab=obs-events&window=1h&kind=probe.result&outcome=healthy&tokenId=8&requestId=req_1&trace=req_2&hours=72');
   assert.equal(query.tab, 'obs-events');
   assert.equal(query.window, '1h');
@@ -171,63 +165,6 @@ test('事件流查询串只带已设置的条件，结果下拉跟随事件类�
   assert.ok(observabilityOutcomeOptions('').some(option => option.value === 'chosen'), '未选类型时给出全集');
 });
 
-test('离线夹具与契约形状一致，并按同一路径回答', () => {
-  const summary = observabilityMock('/observability/summary?window=24h');
-  for (const key of ['window', 'probes', 'gate', 'channels', 'budget', 'degrade']) assert.ok(key in summary, `summary.${key}`);
-  for (const key of ['total', 'healthy', 'failed', 'byTrigger', 'tokens', 'avgDurationMs', 'droppedEvents']) assert.ok(key in summary.probes, `summary.probes.${key}`);
-  for (const key of ['requests', 'noCandidate', 'degradedFallback', 'rejectedReasons']) assert.ok(key in summary.gate, `summary.gate.${key}`);
-  assert.equal(summary.window, '24h');
-  assert.notEqual(observabilityMock('/observability/summary?window=7d').probes.total, summary.probes.total);
-
-  const all = observabilityMock('/observability/events?limit=100');
-  assert.ok(all.items.length >= 10);
-  assert.equal(all.nextCursor, '');
-  for (const item of all.items) {
-    for (const key of ['id', 'at', 'kind', 'tokenId', 'protocol', 'model', 'outcome', 'fields']) assert.ok(key in item, `event.${key}`);
-    assert.ok(kinds[item.kind], `夹具里出现了契约外的事件类型 ${item.kind}`);
-  }
-  const probes = observabilityMock('/observability/events?kind=probe.result&limit=100');
-  assert.ok(probes.items.length > 0);
-  assert.ok(probes.items.every(item => item.kind === 'probe.result'));
-  const first = observabilityMock('/observability/events?limit=5');
-  assert.equal(first.items.length, 5);
-  assert.equal(first.nextCursor, String(first.items[first.items.length - 1].id));
-  const second = observabilityMock('/observability/events?limit=5&cursor=' + first.nextCursor);
-  assert.ok(second.items.every(item => item.id < Number(first.nextCursor)), '游标之后只返回更早的事件');
-  assert.ok(observabilityMock('/observability/events?requestId=req_demo_chosen').items.length > 0);
-  assert.ok(observabilityMock('/observability/events?outcome=no_candidate').items.every(item => item.outcome === 'no_candidate'));
-
-  const channels = observabilityMock('/observability/channels');
-  assert.ok(channels.items.length > 0);
-  for (const item of channels.items) {
-    for (const key of ['tokenId', 'tokenName', 'protocol', 'state', 'cooldownUntil', 'reason', 'lastProbeAt', 'lastSuccessAt', 'lastFailureAt', 'probes', 'requests', 'budget']) assert.ok(key in item, `channel.${key}`);
-    assert.ok(states[item.state], `夹具里出现了契约外的渠道状态 ${item.state}`);
-  }
-  const timeline = observabilityMock('/observability/channels/10/chat/timeline?hours=24');
-  assert.ok(timeline.transitions.length >= 1);
-  assert.deepEqual(Object.keys(timeline).sort(), ['degradations', 'probes', 'transitions']);
-  assert.deepEqual(observabilityMock('/observability/channels/999/chat/timeline?hours=24'), {transitions: [], probes: [], degradations: []});
-
-  const budget = observabilityMock('/observability/budget?day=today');
-  assert.equal(budget.paused, true);
-  assert.ok(budget.items.every(item => 'byTrigger' in item && 'tokens' in item && 'rejected' in item));
-  const reset = observabilityMock('/observability/budget/reset');
-  assert.equal(reset.paused, false);
-  assert.ok(reset.items.every(item => item.used === 0));
-  assert.equal(observabilityMock('/observability/budget?day=today').paused, false, '重置后再次读取仍是已恢复');
-
-  const trace = observabilityMock('/observability/requests/req_demo_chosen/trace');
-  assert.equal(trace.requestId, 'req_demo_chosen');
-  assert.ok(trace.candidates.length >= 2);
-  for (const candidate of trace.candidates) {
-    for (const key of ['channelId', 'tokenId', 'eligible', 'reason', 'state']) assert.ok(key in candidate, `candidate.${key}`);
-    assert.ok(candidateReasons[candidate.reason], `夹具里出现了契约外的候选原因 ${candidate.reason}`);
-  }
-  assert.throws(() => observabilityMock('/observability/requests/req_missing/trace'), /请求不存在/);
-  assert.throws(() => observabilityMock('/observability/unknown'), /观测接口不存在/);
-  assert.ok(observabilityFixtures.events.length > 0);
-});
-
 test('四个页签与决策链抽屉都已接上，且每个视图都有加载、错误与空态', () => {
   const flow = page('ProbeFlow.tsx');
   for (const name of ['ObservabilityOverview', 'ObservabilityEvents', 'ObservabilityChannels', 'ObservabilityBudget', 'DecisionTraceDrawer']) {
@@ -242,11 +179,13 @@ test('四个页签与决策链抽屉都已接上，且每个视图都有加载�
   }
   // 四个页签都只用 active 控制轮询，避免后台同时打四条查询。
   assert.ok((obs.match(/enabled:active/g) || []).length >= 5, '每个视图都要用 active 控制请求');
-  assert.ok((obs.match(/refetchInterval:15000/g) || []).length >= 3, '总览、事件流、渠道、预算自动刷新');
-  // 枚举一律走中文映射。
-  for (const label of ['observabilityKindLabel', 'observabilityOutcomeLabel', 'observabilityReasonLabel', 'observabilityTriggerLabel', 'observabilityStateLabel', 'observabilityCapabilityLabel', 'observabilityAttemptStatusLabel']) {
+  assert.ok((obs.match(/refetchInterval:refreshEvery\.runtime/g) || []).length >= 3, '总览、事件流、渠道、预算共用同一节拍');
+  // 枚举一律走中文映射；渠道状态走统一状态层，不再各页自造说法。
+  for (const label of ['observabilityKindLabel', 'observabilityOutcomeLabel', 'observabilityReasonLabel', 'observabilityTriggerLabel', 'observabilityCapabilityLabel', 'observabilityAttemptStatusLabel']) {
     assert.ok(obs.includes(label), `必须使用 ${label}`);
   }
+  assert.match(obs, /observabilityStatus/, '渠道状态必须走统一状态层');
+  assert.doesNotMatch(obs, /observabilityStateLabel|observabilityStateColor/, '渠道状态不再有第二套文案/配色');
   // 空态与错误态。
   assert.ok((obs.match(/<Empty /g) || []).length >= 6, '每个视图都要有空态');
   assert.ok((obs.match(/type="error"/g) || []).length >= 4, '每个视图都要有错误态');
@@ -256,16 +195,16 @@ test('四个页签与决策链抽屉都已接上，且每个视图都有加载�
   assert.match(obs, /预算永远|业务请求不受影响/);
 });
 
-test('后端未就绪时用 ?mock=1 走夹具，生产路径仍请求真实接口', () => {
+test('观测接口只走真实请求，离线夹具不会再回来', () => {
   const api = source('api.ts');
-  assert.match(api, /observabilityMockEnabled/);
-  assert.match(api, /get\('mock'\)==='1'/);
-  assert.match(api, /if\(observabilityMockEnabled\(\)\)return observabilityMock\(path\) as T;\s*return api<T>\(path\);/);
+  assert.doesNotMatch(api, /observabilityMock/, '夹具已删除，api.ts 不得再引用它');
+  assert.doesNotMatch(api, /get\('mock'\)/, '?mock=1 这个后门不能再出现');
+  assert.match(api, /export async function observability<T>\(path:string\):Promise<T> \{\s*return api<T>\(path\);/, '观测读必须直接落到真实接口');
   assert.match(api, /export type ObservabilitySummary=/);
   assert.match(api, /export type ObservabilityTrace=/);
   assert.match(api, /export type ObservabilityChannelTimeline=/);
-  // 请求列表里给出决策链入口。
+  // 请求列表里给出决策链入口：探测与观测现在是 /runtime，旧 /probe-flow 只做重定向。
   const logs = page('Logs.tsx');
-  assert.match(logs, /\/probe-flow\?tab=obs-events&trace=/);
+  assert.match(logs, /\/runtime\?tab=obs-events&trace=/);
   assert.match(logs, /查看决策链/);
 });

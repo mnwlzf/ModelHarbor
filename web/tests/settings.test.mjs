@@ -1,0 +1,115 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+
+// 这一轮的守门员：菜单必须真的分组且只剩 6 条入口、5 个旧路径必须只以重定向形式存在、
+// 设置页必须只提交后端允许写的那两个字段。全部直接读源码字符串断言——不渲染组件，
+// 测试就不需要 jsdom。
+const source=name=>readFileSync(new URL(`../src/${name}`,import.meta.url),'utf8');
+const app=source('App.tsx');
+const settings=source('features/settings/Settings.tsx');
+
+test('the sidebar is grouped, in the order the IA asks for',()=>{
+  const groups=[...app.matchAll(/\{label:'([^']+)',children:\[/g)].map(match=>match[1]);
+  assert.deepEqual(groups,['总览','上游','分发','流量','运行','设置'],'六个分组，顺序固定');
+  assert.match(app,/type:'group'/,'菜单项必须是 antd 的分组类型');
+  assert.match(app,/items=\{menuItems\}/,'Menu 必须渲染分组后的 items');
+});
+
+test('the breadcrumb still resolves labels from the flattened children',()=>{
+  // 分组只加展示层级：面包屑和路由共用一张从 children 平铺出来的表，
+  // 入口换到 /upstream、/traffic 之后查表逻辑不变，找不到时仍然回落「控制台」。
+  assert.match(app,/navGroups\.flatMap\(group=>group\.children\)/);
+  assert.match(app,/nav\.find\(n=>n\.key===location\.pathname\)\?\.label\|\|'控制台'/);
+  assert.match(app,/selectedKeys=\{\[location\.pathname\]\}/,'选中项逻辑不变');
+  assert.match(app,/onClick=\{\(\{key\}\)=>navigate\(key\)\}/,'点击仍按 key 导航');
+});
+
+test('the menu is down to six entries, and /settings is routed',()=>{
+  // 入口收敛：每个分组只留一条，旧页面已经并进新页面的页签或别名。
+  const labels=[['/','运行概览'],['/upstream','站点与账号'],['/routing','模型池与路由'],['/traffic','流量与金额'],['/runtime','探测与观测'],['/settings','全局设置']];
+  for(const [path,label] of labels){
+    assert.ok(app.includes(`{key:'${path}',`),`${path} 必须仍在菜单里`);
+    assert.ok(app.includes(`label:'${label}'`),`${path} 的文案不得改名：${label}`);
+  }
+  assert.equal((app.match(/\{key:'/g)||[]).length,6,'菜单只能有 6 条入口，多一条就说明旧路径又被塞回菜单');
+  assert.match(app,/import Settings from '\.\/features\/settings\/Settings'/);
+  assert.match(app,/<PageRoute path="\/settings" element=\{<Settings\/>\}\/>/);
+});
+
+test('the five old URLs are redirects that keep the query string',()=>{
+  // 旧地址不再有独立页面：同一个 Legacy 工具做 replace 跳转，
+  // 查询串整段带过去（/probe-flow?tab=obs-events&trace=x 不能丢掉定位信息）。
+  assert.match(app,/const Legacy=/);
+  assert.match(app,/<Navigate to=\{/,'必须用 Navigate 做重定向，而不是再渲染一次页面');
+  assert.match(app,/useLocation\(\)/);
+  assert.match(app,/new URLSearchParams\(search\)/,'旧查询串要逐项合并：目标自带 tab 时不能出现两个 tab');
+  const legacy=[['/sites','/upstream'],['/keys','/routing?tab=keys'],['/logs','/traffic?tab=requests'],['/consumption','/traffic?tab=cost'],['/probe-flow','/runtime']];
+  for(const [from,to] of legacy){
+    assert.ok(app.includes(`path="${from}"`),`${from} 必须保留为重定向路由`);
+    assert.ok(app.includes(`<Legacy to="${to}"/>`),`${from} 必须跳到 ${to}`);
+  }
+});
+
+test('/traffic is registered and hosts both embedded pages',()=>{
+  assert.match(app,/import Traffic from '\.\/features\/traffic\/Traffic'/);
+  assert.match(app,/<PageRoute path="\/traffic" element=\{<Traffic\/>\}\/>/);
+  const traffic=source('features/traffic/Traffic.tsx');
+  assert.match(traffic,/refreshEvery\.traffic/,'刷新节律只来自 refresh.ts');
+  assert.match(traffic,/<Logs embedded\/>/);
+  assert.match(traffic,/<Consumption embedded\/>/);
+  // 页签写回 URL，刷新/分享不丢；非法值回落 requests。
+  assert.match(traffic,/useSearchParams/);
+  assert.match(traffic,/query\.set\('tab',key\)/);
+});
+
+test('the settings page reads both new admin endpoints',()=>{
+  assert.ok(settings.includes("'/settings/gateway'"),'必须读 GET /settings/gateway');
+  assert.ok(settings.includes("'/scheduler'"),'必须读 GET /scheduler');
+  assert.match(settings,/method:'PUT'/);
+});
+
+test('PUT submits exactly the two writable fields',()=>{
+  const put=/method:'PUT',body:JSON\.stringify\((\{[^}]*\})\)/.exec(settings);
+  assert.ok(put,'PUT 的 body 必须写在源码里，便于守卫');
+  const keys=[...put[1].matchAll(/([A-Za-z]+)\s*:/g)].map(match=>match[1]);
+  assert.deepEqual(keys,['gatePolicy','capabilitySoftTtl'],'保留期与 workersDisabled 是只读的，不得提交');
+});
+
+test('the five soft-TTL choices exist and are sent as Go durations',()=>{
+  for(const code of ['15m','30m','1h','6h','24h']){
+    assert.ok(settings.includes(`value:'${code}'`),`缺少 ${code} 档`);
+  }
+  // 后端存 time.Duration 的字符串形式（GET 返回 "1h0m0s"），保存前必须转过去。
+  assert.match(settings,/goTtl\(ttl\)/);
+  assert.ok(settings.includes("'1h0m0s'")&&settings.includes("'24h0m0s'"));
+});
+
+test('the read-only block names every field it refuses to edit',()=>{
+  for(const field of ['probeEventRetentionHours','probeDecisionRetentionHours','probePruneIntervalMinutes','observabilityRetentionHours','workersDisabled']){
+    assert.ok(settings.includes(field),`只读信息必须展示 ${field}`);
+  }
+  assert.ok(settings.includes('改这些需要重启进程'));
+  assert.ok(settings.includes('已停用')&&settings.includes('运行中'),'workersDisabled 显示为 Tag');
+  assert.match(settings,/updatedLabel\([^)]*refreshEvery\.runtime\)/,'页头说明数据是几秒前的');
+  assert.ok(settings.includes('refreshEvery.settings'));
+});
+
+test('scheduler rows are translated, never raw English codes',()=>{
+  for(const name of ['billing.reconcile','pool.maintain','pool.first','credential.refresh','management.sync']){
+    assert.ok(settings.includes(`'${name}':'`),`任务名 ${name} 必须有中文映射`);
+  }
+  for(const text of ['账单对账','模型池维护','首批发现','凭证续期','管理端同步','从未运行','没有注册的后台任务','正常']){
+    assert.ok(settings.includes(text),`页面必须出现「${text}」`);
+  }
+  // 未知码原样回显：先查映射表，查不到直接用码本身。
+  assert.match(settings,/errorLabels\[code\]\|\|code/);
+  assert.match(settings,/taskNames\[name\]\|\|name/);
+});
+
+test('the tab state lives in the query string, not in local state alone',()=>{
+  assert.match(settings,/useSearchParams/);
+  assert.match(settings,/query\.set\('tab',key\)/);
+  assert.match(settings,/\?tab=/,'默认值或注释里必须写清 ?tab=');
+  assert.ok(settings.includes("label:'准入与熔断'")&&settings.includes("label:'后台任务'"));
+});

@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {pageSource} from './page-paths.mjs';
 
-const page=name=>readFileSync(new URL(`../src/pages/${name}`,import.meta.url),'utf8');
+const page=pageSource;
 
 test('upstream key rows show status, expiry and quota, and quota zero explains itself',()=>{
  const sites=page('Sites.tsx');

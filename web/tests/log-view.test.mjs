@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {attemptCandidate,comparedRate,dateLabel,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBoundsRecorded,rateLimitState,rateLimitText,rateText,requestQuery,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timeRange,tokenText,usageOf} from '../src/log-view.ts';
 
-const page=()=>readFileSync(new URL('../src/pages/Logs.tsx',import.meta.url),'utf8');
+const page=()=>readFileSync(new URL('../src/features/traffic/Logs.tsx',import.meta.url),'utf8');
 
 const billing=(status,extra={})=>({status,source:'sub2api_usage_log',requestId:'',matchedAt:'',input:null,output:null,cacheRead:null,cacheCreation:null,actualCostUsd:null,listedCostUsd:null,quotaUnits:null,costSource:'',reconcileError:'',nextAttemptAt:'',...extra});
 const usage=(v={})=>({input:null,output:null,cacheRead:null,cacheWrite:null,source:'upstream_reported',...v});

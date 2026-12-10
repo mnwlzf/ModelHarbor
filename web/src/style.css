@@ -152,38 +152,6 @@
 .obs-transitions li{display:flex;gap:10px;align-items:center;flex-wrap:wrap;font-size:12px}
 .obs-budget{display:flex;flex-direction:column;gap:2px;min-width:160px}
 
-/* 探测流程 · 模型列表：一行一个模型，展开看每把 Key；状态用胶囊表示。 */
-.probe-matrix-toolbar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:14px}
-.probe-matrix .ant-table-thead>tr>th{background:#fafbfc;font-size:11px;color:#667789}
-.probe-matrix .ant-table-tbody>tr>td{padding:8px 10px}
-.probe-matrix .ant-table-tbody>tr:hover>td{background:#f6f9f9}
-.probe-model-name{display:flex;align-items:baseline;justify-content:space-between;gap:12px}
-.probe-model-name strong{font-family:Consolas,monospace;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.probe-model-count{flex:none;font-size:11px;color:#7c8997;font-variant-numeric:tabular-nums}
-.probe-model-count b{color:#1a7f3c;font-weight:600}
-.probe-key-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;padding:14px 12px 6px;background:#fbfcfd}
-.probe-key-card{border:1px solid #e7ebef}
-.probe-key-card .ant-card-head{min-height:40px;padding:0 12px}
-.probe-key-card .ant-card-head-title{padding:8px 0;overflow:visible;white-space:normal}
-.probe-key-card .ant-card-extra{padding:8px 0}
-.probe-key-card-title{display:flex;flex-direction:column;gap:2px;line-height:1.4}
-.probe-key-card-title strong{font-size:13px}
-.probe-key-card-title .muted{font-size:11px}
-.probe-key-card-body{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:12px;margin-bottom:8px}
-.probe-key-card-body>div{display:contents}
-.probe-key-card-body .muted{white-space:nowrap}
-.probe-key-card-body>div>span:last-child{overflow-wrap:anywhere}
-.probe-matrix-cell{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 9px;border:1px solid transparent;border-radius:11px;background:none;font-size:11px;line-height:20px;white-space:nowrap}
-button.probe-matrix-cell{cursor:pointer}
-button.probe-matrix-cell:hover{filter:brightness(.96)}
-.probe-matrix-dot{width:6px;height:6px;border-radius:50%;flex:none}
-.probe-matrix .probe-cell-ok{background:#f0faf2;border-color:#b7e3c0;color:#1a7f3c}
-.probe-matrix .probe-cell-account{background:#fffbe6;border-color:#ffe58f;color:#874d00}
-.probe-matrix .probe-cell-model,.probe-matrix .probe-cell-blocked{background:#fff1f0;border-color:#ffccc7;color:#a8071a}
-.probe-matrix .probe-cell-transport{background:#fff7e6;border-color:#ffd591;color:#ad4e00}
-.probe-matrix .probe-cell-retry{background:#f9f0ff;border-color:#d3adf7;color:#531dab}
-.probe-matrix .probe-cell-pending{background:#f5f6f8;border-color:#e3e7eb;color:#7c8997}
-.probe-matrix .probe-cell-manual{background:#e6f4ff;border-color:#91caff;color:#003eb3}
 /* 分发 Key：工具栏、三段式签发抽屉、来源树、模型范围编辑器的局部样式 */
 .key-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:16px 0}
 .key-toolbar .muted{margin-top:0}
@@ -398,8 +366,6 @@ button.probe-matrix-cell:hover{filter:brightness(.96)}
 .pf-key-foot .is-failed{color:#b66d1e}
 .pf-key-actions{display:flex;gap:14px;margin-top:8px;padding-top:6px;border-top:1px solid #eef1f4}
 .pf-key-actions .ant-btn{padding-inline:0;height:auto;font-size:12px}
-.pf-legend{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;padding:8px 12px;background:#fff;border:1px solid #e7ebef;border-radius:10px}
-.pf-legend>.muted{margin-top:0;font-size:11px}
 .pf-timeline-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}
 .pf-timeline-bar .muted{margin-top:0;flex:1;min-width:240px;font-size:11px;line-height:1.6}
 .pf-row-muted>td{color:#9aa4af}

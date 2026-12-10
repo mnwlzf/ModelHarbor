@@ -48,7 +48,7 @@ export const probeReasonText: Record<string, string> = {
   first_pending: '首检队列有未完成项',
   upstream_status: '上游状态过期，请同步账号',
   billing: '计费证据失效，请核验计费',
-  // 冷却到期但恢复探测尚未通过：矩阵与模型卡都不能把它当成可用。
+  // 冷却到期但恢复探测尚未通过：模型池与探测卡都不能把它当成可用。
   upstream_recovery_pending: '冷却已结束，等待受限恢复探测',
   account_unavailable: '账号额度不足或被限流',
   disabled: '站点/账号/Key 已停用',
@@ -298,7 +298,8 @@ const fallbackLabel = (map: Record<string, string>, value: string, unknown: stri
 
 export const observabilityKindLabel = (value?: string | null) => (value ? fallbackLabel(observabilityKindText, value, '其他事件') : '—');
 export const observabilityWindowLabel = (value?: string | null) => (value ? fallbackLabel(observabilityWindowText, value, '自定义窗口') : '—');
-export const observabilityStateLabel = (value?: string | null) => (value ? fallbackLabel(observabilityStateText, value, '状态待确认') : '—');
+// 渠道状态的说法与配色已收进统一状态层（status.ts 的 observabilityStatus），
+// 这里不再提供第二套 label/color，避免页面又长出一份自己的词汇。
 export const observabilityTriggerLabel = (value?: string | null) => (value ? fallbackLabel(observabilityTriggerText, value, '触发待确认') : '—');
 export const observabilityCapabilityLabel = (value?: string | null) => (value ? fallbackLabel(observabilityCapabilityText, value, '其他能力') : '—');
 export const observabilityAttemptStatusLabel = (value?: string | null) => (value ? fallbackLabel(observabilityAttemptStatusText, value, '状态待确认') : '—');
@@ -328,9 +329,9 @@ export const observabilityReasonLabel = (kind?: string | null, reason?: string |
 };
 
 // 状态色（契约 §5）：healthy 绿 / degraded 橙 / failed 红 / unknown 灰 / paused 紫。
+// 只给 outcome 的颜色回落使用；渠道状态本身走 status.ts。
 const stateColors: Record<string, string> = { healthy: 'green', degraded: 'orange', failed: 'red', unknown: 'default', paused: 'purple' };
 const outcomeColors: Record<string, string> = { chosen: 'green', degraded_fallback: 'orange', no_candidate: 'red', success: 'green', blocked: 'orange', rejected: 'red', resumed: 'green', error: 'red' };
-export const observabilityStateColor = (state?: string | null) => (state && stateColors[state]) || 'default';
 export const observabilityOutcomeColor = (kind?: string | null, outcome?: string | null) => {
   if (!outcome) return 'default';
   if (stateColors[outcome]) return stateColors[outcome];
@@ -363,15 +364,16 @@ const positiveHours = (value?: string | null) => {
   return Number.isInteger(parsed) && parsed > 0 && parsed <= 720 ? parsed : 24;
 };
 
-export type ProbeFlowTab = 'overview' | 'matrix' | 'timeline' | 'obs-overview' | 'obs-events' | 'obs-channels' | 'obs-budget';
+export type ProbeFlowTab = 'overview' | 'timeline' | 'obs-overview' | 'obs-events' | 'obs-channels' | 'obs-budget';
 
 // 观测页签（docs/probe-observability.md §5）。原「总览」是探测池的总览，
 // 观测的汇总页因此叫「观测总览」，避免两个「总览」并排。
 export const observabilityTabs: ProbeFlowTab[] = ['obs-overview', 'obs-events', 'obs-channels', 'obs-budget'];
 
+// 这里只放「探测执行」与「运行观测」两个视角。模型 × Key 的可达性矩阵只在分发页
+// （/routing 的模型池矩阵）维护一份，探测页不再画第二遍，因此没有 matrix 页签。
 export const probeFlowTabs: { key: ProbeFlowTab; label: string }[] = [
   { key: 'overview', label: 'Key 状态' },
-  { key: 'matrix', label: '模型状态' },
   { key: 'timeline', label: '时间线' },
   { key: 'obs-overview', label: '汇总' },
   { key: 'obs-events', label: '事件流' },
@@ -379,12 +381,12 @@ export const probeFlowTabs: { key: ProbeFlowTab; label: string }[] = [
   { key: 'obs-budget', label: '预算' },
 ];
 
-// 七个页签原来平铺在一排，「总览」和「观测总览」、「时间线」和「事件流」并排时没人
+// 六个页签原来平铺在一排，「总览」和「观测总览」、「时间线」和「事件流」并排时没人
 // 分得清谁是谁。分成两组：先选"看调度器在做什么"还是"看观测事件流"，再选具体视角。
 export type ProbeFlowGroupKey = 'execute' | 'observe';
 
 export const probeFlowGroups: { key: ProbeFlowGroupKey; label: string; description: string; tabs: ProbeFlowTab[] }[] = [
-  { key: 'execute', label: '探测执行', description: '调度器现在在做什么：每把 Key 在跑哪一档、为什么没在跑、还要等多久，以及某个模型在每把 Key 上验证到哪一步。', tabs: ['overview', 'matrix', 'timeline'] },
+  { key: 'execute', label: '探测执行', description: '调度器现在在做什么：每把 Key 处于什么状态、为什么没在跑、还要等多久，以及最近一次探测事件；按模型看每把 Key 的可达性请到「分发 → 模型池与路由」。', tabs: ['overview', 'timeline'] },
   { key: 'observe', label: '运行观测', description: '同一套观测事件流的四个视角：所选时间窗的汇总、逐条事件、每条渠道（上游 Key × 协议）的健康与冷却、探测预算。', tabs: ['obs-overview', 'obs-events', 'obs-channels', 'obs-budget'] },
 ];
 
@@ -393,7 +395,6 @@ export const probeFlowGroupOf = (tab: ProbeFlowTab): ProbeFlowGroupKey => (obser
 // 每个页签回答什么问题；放在页签内容顶部，替掉原来那一大段说明文字。
 export const probeFlowTabHints: Record<ProbeFlowTab, string> = {
   overview: '每把 Key 一张卡：现在处于什么状态、为什么没在跑、还要等多久，以及今天已经用了多少额度。',
-  matrix: '按模型看：每把含这个模型的 Key 验证到哪一步，哪些可用、哪些受阻；展开一行看每把 Key 的情况。',
   timeline: '按时间看：真实探测事件与调度决策合并成一条流水，探测事件可展开看请求与响应摘要。',
   'obs-overview': '所选时间窗内的探测、选路、渠道与预算汇总，点卡片下钻到事件流。',
   'obs-events': '逐条观测事件（探测结果、选路决策、降级重试），可按类型、结果、Key、请求号筛选。',
@@ -438,6 +439,8 @@ const dateOrEmpty = (value?: string | null) => {
 };
 
 // 深链接（含刷新、分享、浏览器前进后退）全部走这一个解析入口。
+// 旧书签里的 ?tab=matrix 由 probeFlowTab 回落到 overview：模型状态矩阵已迁到分发页，
+// 过期深链必须落到一个真实存在的页签，而不是白屏或空 tab。
 export const parseProbeFlowQuery = (search: string | URLSearchParams): ProbeFlowQuery => {
   const params = typeof search === 'string' ? new URLSearchParams(search.startsWith('?') ? search.slice(1) : search) : search;
   const status = params.get('status') || '';
@@ -478,6 +481,8 @@ export const probeFlowTimelineQuery = (query: ProbeFlowQuery) => {
 };
 
 // 反向入口统一生成链接，避免各页面手拼参数导致深链接失效。
+// 基路径是 /runtime：整站路由正在改名，/probe-flow 只保留 302 重定向，新链接必须
+// 直接指向新路径，不能再让用户多跳一次。
 export const probeFlowLink = (input: {
   tab: ProbeFlowTab;
   tokenId?: number;
@@ -495,59 +500,13 @@ export const probeFlowLink = (input: {
   if (input.model) params.set('model', input.model);
   if (input.status) params.set('status', input.status);
   if (input.failureClass) params.set('failureClass', input.failureClass);
-  return '/probe-flow?' + params.toString();
+  return '/runtime?' + params.toString();
 };
 
-export type MatrixToneKey = 'ok' | 'account' | 'model' | 'transport' | 'retry' | 'pending' | 'manual' | 'blocked';
-
-// 矩阵单元格状态的中文口径。probe_retry 与 probe_required 必须分开：前者是
-// 429/402/5xx/超时后的退避重试，后者是压根没有当前证据。
-export const probeMatrixStateText: Record<string, string> = {
-  ready: '可用',
-  probe_required: '待验证',
-  probe_retry: '待重试',
-  blocked: '受阻',
-  manual: '人工触发中',
-};
-
-export type MatrixTone = {
-  key: MatrixToneKey;
-  label: string;
-  color: string;
-  className: string;
-  background: string;
-  border: string;
-  text: string;
-  // 图例与悬浮说明用的一句话：只说这个状态意味着什么，不写排查步骤。
-  hint: string;
-};
-
-const matrixTones: Record<MatrixToneKey, MatrixTone> = {
-  ok: { key: 'ok', label: '通过', color: 'green', className: 'probe-cell-ok', background: '#f6ffed', border: '#b7eb8f', text: '#135200', hint: '至少一个协议已通过探测，可以参与转发' },
-  account: { key: 'account', label: '账号受限', color: 'gold', className: 'probe-cell-account', background: '#fffbe6', border: '#ffe58f', text: '#874d00', hint: '401 凭证 / 402 余额 / 429 限流：只影响这个账号' },
-  model: { key: 'model', label: '模型不可用', color: 'red', className: 'probe-cell-model', background: '#fff2f0', border: '#ffccc7', text: '#a8071a', hint: '403 权限 / 404 不存在 / 400 不支持：只影响这个模型' },
-  transport: { key: 'transport', label: '网络异常', color: 'orange', className: 'probe-cell-transport', background: '#fff7e6', border: '#ffd591', text: '#ad4e00', hint: '超时或连接异常：只影响这个站点，稍后重试' },
-  retry: { key: 'retry', label: '待重试', color: 'purple', className: 'probe-cell-retry', background: '#f9f0ff', border: '#d3adf7', text: '#531dab', hint: '刚失败过，正在退避，到点自动重试' },
-  pending: { key: 'pending', label: '待验证', color: 'default', className: 'probe-cell-pending', background: '#fafafa', border: '#d9d9d9', text: '#595959', hint: '还没有当前凭证上的探测证据，暂不参与转发' },
-  manual: { key: 'manual', label: '人工触发中', color: 'blue', className: 'probe-cell-manual', background: '#e6f4ff', border: '#91caff', text: '#003eb3', hint: '操作员刚触发重新探测，正在排队执行' },
-  blocked: { key: 'blocked', label: '受阻', color: 'red', className: 'probe-cell-blocked', background: '#fff2f0', border: '#ffccc7', text: '#a8071a', hint: '有明确原因阻止它参与转发（冷却、停用或计费失效）' },
-};
-
-// 颜色优先级：人工触发（蓝）> 通过（绿）> 退避重试（紫）> 账号受限（黄）> 模型不可用（红）
-// > 网络异常（橙）> 明确受阻（红）> 其余待验证（灰）。retry 排在 failureClass 之前，
-// 否则 429/超时产生的待重试格子会按分类被涂成黄/橙，和「待重试」对不上。
-export const matrixTone = (state?: string | null, failureClass?: string | null): MatrixTone => {
-  if (state === 'manual') return matrixTones.manual;
-  if (state === 'ready' || state === 'passed') return matrixTones.ok;
-  if (state === 'probe_retry') return matrixTones.retry;
-  if (failureClass === 'account') return matrixTones.account;
-  if (failureClass === 'model') return matrixTones.model;
-  if (failureClass === 'transport') return matrixTones.transport;
-  if (state === 'blocked') return matrixTones.blocked;
-  return matrixTones.pending;
-};
-
-export const matrixToneList = Object.values(matrixTones);
+// 这里原来还有一份「模型 × Key」矩阵的 8 档单元格配色（MatrixTone / matrixTone /
+// matrixToneList / matrixTones / probeMatrixStateText）。矩阵已收敛到分发页的
+// ModelPoolMatrix 一份实现，探测页不再画它，配色与图例随之删除——留着只会让两个
+// 页面继续各说各话。
 
 // 0 表示该 Key 的站点/账号/Key 本身已停用，而不是探测失败。
 export const probeKeyDisabled = (blockedBy?: string | null) => blockedBy === 'disabled';

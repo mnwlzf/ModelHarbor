@@ -86,11 +86,12 @@ test('paused accounts name their concrete reason instead of a bare count',()=>{
 });
 
 test('the page reads only the local ledger and labels unknown amounts',()=>{
- const page=readFileSync(new URL('../src/pages/Consumption.tsx',import.meta.url),'utf8');
+ const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
  assert.match(page,/金额数据/);
  assert.match(page,/api<ConsumptionReport>\('\/consumption\?'\+params\)/);
  assert.match(page,/api<ConsumptionRecordPage>\('\/consumption\/records\?'\+params/);
- assert.match(page,/refetchInterval:30000/);
+ assert.match(page,/refetchInterval:refreshEvery\.report/,'the cadence comes from refresh.ts, not a literal');
+ assert.match(page,/updatedLabel\(report\.dataUpdatedAt, refreshEvery\.report\)/,'the header states when the ledger was read');
  assert.match(page,/不按 0 参与合计/);
  assert.match(page,/const\[range,setRange\]=useState\(\(\)=>\{const next=presetRange\('7d'/,'the page opens on a window that usually has data');
  assert.doesNotMatch(page,/\|\|\s*['"]0['"]\s*;/,'missing amounts must not fall back to a zero literal');
@@ -106,7 +107,7 @@ test('the page reads only the local ledger and labels unknown amounts',()=>{
 });
 
 test('billing reason codes never leak as English keys on the logs page',()=>{
- const panel=readFileSync(new URL('../src/pages/BillingPanel.tsx',import.meta.url),'utf8');
+ const panel=readFileSync(new URL('../src/features/traffic/BillingPanel.tsx',import.meta.url),'utf8');
  for(const code of ['amount_missing','platform_ledger_not_supported','invalid_site','upstream_invalid_usage_payload','upstream_invalid_usage_record','upstream_ignored_date_filter','upstream_invalid_cost'])
   assert.match(panel,new RegExp(code+":'[^']+'"),`${code} must carry a Chinese label`);
  // BillAmount is reused by Logs.tsx, so these must reuse the pauseReason wording
@@ -117,7 +118,7 @@ test('billing reason codes never leak as English keys on the logs page',()=>{
 });
 
 test('filters never keep a stale key, a bare deleted-site id or an empty start day',()=>{
- const page=readFileSync(new URL('../src/pages/Consumption.tsx',import.meta.url),'utf8');
+ const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
  assert.match(page,/const pickSite=\(value:number\|undefined\)=>\{setSiteId\(value\);setAccountId\(undefined\);setAccountLabel\(''\);setTokenId\(undefined\)/,'switching site must drop the upstream key of the old site');
  assert.match(page,/const pickAccount=.*setTokenId\(undefined\)/,'switching account must drop the upstream key too');
  assert.equal((page.match(/optionFilterProp="label"/g)||[]).length,3,'Chinese search only matches when the filter prop is the label');
@@ -129,10 +130,13 @@ test('filters never keep a stale key, a bare deleted-site id or an empty start d
 
 test('navigation and routing expose the consumption page',()=>{
  const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
- assert.match(app,/key:'\/consumption'/);
- assert.match(app,/path="\/consumption" element=\{<Consumption\/>\}/);
- assert.match(app,/import Consumption from '\.\/pages\/Consumption'/);
- const logs=readFileSync(new URL('../src/pages/Logs.tsx',import.meta.url),'utf8');
+ assert.match(app,/path="\/traffic" element=\{<Traffic\/>\}/,'金额页现在挂在 /traffic 的金额页签下');
+ assert.ok(app.includes('<Legacy to="/traffic?tab=cost"/>'),'/consumption 只保留为重定向，且必须落到金额页签');
+ assert.ok(!app.includes('path="/consumption" element={<Consumption/>}'),'旧路由不能再有自己的页面');
+ const traffic=readFileSync(new URL('../src/features/traffic/Traffic.tsx',import.meta.url),'utf8');
+ assert.match(traffic,/import Consumption from '\.\/Consumption'/);
+ assert.match(traffic,/<Consumption embedded\/>/);
+ const logs=readFileSync(new URL('../src/features/traffic/Logs.tsx',import.meta.url),'utf8');
  assert.match(logs,/useSearchParams/);
  assert.match(logs,/activeKey=\{tab\}/);
 });
@@ -149,7 +153,7 @@ test('未收到响应与缺少关联头分开说，0 用量单独标注',()=>{
  assert.equal(billingZeroUsage({status:'matched',input:0,output:0,actualCostUsd:'0.0001'}),'','a zero-token row that still cost money is not a zero record');
  assert.equal(billingZeroUsage({status:'pending',input:0,output:0,actualCostUsd:null}),'','only a matched row can be a zero record');
  assert.equal(billingZeroUsage(null),'');
- const panel=readFileSync(new URL('../src/pages/BillingPanel.tsx',import.meta.url),'utf8');
+ const panel=readFileSync(new URL('../src/features/traffic/BillingPanel.tsx',import.meta.url),'utf8');
  assert.match(panel,/upstream_response_missing:'[^']+'/,'the new code needs a Chinese label');
  assert.match(panel,/billingUnmatchableText/,'the panel must name the real unmatchable cause');
  assert.match(panel,/billingZeroUsage/);

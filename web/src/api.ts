@@ -1,4 +1,3 @@
-import {observabilityMock} from './observabilityMock.ts';
 import type {ModelScope} from './modelmatch.ts';
 
 // 模型范围与 Go 的 domain.ModelScope 同构，定义在 modelmatch.ts（纯函数、零依赖，
@@ -168,8 +167,8 @@ Object.assign(reasonLabels,{upstream_status_unverified:'上游状态待核实',u
 Object.assign(reasonLabels,{billing_required:'计费证据失效，请核验计费',upstream_request_rejected:'上游拒绝该模型请求',upstream_error_envelope:'上游返回错误报文',upstream_invalid_envelope:'上游响应结构无法解析',upstream_body_incomplete:'上游响应体不完整',upstream_invalid_json:'上游响应不是合法 JSON',upstream_invalid_tool_arguments:'上游工具调用参数无法解析',upstream_response_failed:'上游响应失败',upstream_not_sse:'上游未按 SSE 流式返回',upstream_stream_line_too_large:'上游流式单行超出长度上限',probe_response_context_expired:'探测上下文已过期，将重试',endpoint_changed:'端点已变更，需重新探测',upstream_billing_unavailable:'上游账号余额不足，暂时无法完成请求',content_blocked:'内容被上游安全策略拦截'});
 
 // —— 观测契约（docs/probe-observability.md §4，字段冻结）——
-// 后端读接口尚未合并时，页面用 ?mock=1 走 observabilityMock 的夹具；生产路径
-// 永远请求真实接口，不把假数据混进判断。
+// 只请求真实接口：后端 /observability/* 已上线，原来的 ?mock=1 离线夹具已删除，
+// 避免假数据混进判断。
 export type ObservabilityWindow='1h'|'24h'|'7d';
 export type ObservabilitySummary={window:string;probes:{total:number;healthy:number;failed:number;byTrigger:Record<string,number>;tokens:number;avgDurationMs:number;droppedEvents:number};gate:{requests:number;noCandidate:number;degradedFallback:number;rejectedReasons:Record<string,number>};channels:{total:number;healthy:number;degraded:number;failed:number;unknown:number};budget:{used:number;limit:number;rejected:number;paused:boolean};degrade:{retries:number;success:number;blockedCapabilities:number}};
 export type ObservabilityEvent={id:number;at:string;kind:string;tokenId:number;protocol:string;model:string;requestId?:string;outcome:string;reason?:string;trigger?:string;httpStatus?:number;durationMs?:number;tokensIn?:number;tokensOut?:number;fields:Record<string,unknown>};
@@ -185,14 +184,19 @@ export type ObservabilityAttempt={sequence:number;channelId:number;tokenId:numbe
 export type ObservabilityDegradation={attempt:number;capability:string;dropped:string[];outcome:string};
 export type ObservabilityTrace={requestId:string;routeId:number;model:string;protocol:string;outcome:string;candidates:ObservabilityCandidate[];attempts:ObservabilityAttempt[];degradations:ObservabilityDegradation[]};
 
-export const observabilityMockEnabled=()=>typeof window!=='undefined'&&new URLSearchParams(window.location.search).get('mock')==='1';
-
-// path 以 /observability 开头，与真实接口同形；mock 模式下由夹具按同一形状回答。
+// path 以 /observability 开头，与真实接口同形。
 export async function observability<T>(path:string):Promise<T> {
-  if(observabilityMockEnabled())return observabilityMock(path) as T;
   return api<T>(path);
 }
 export async function observabilityPost<T>(path:string):Promise<T> {
-  if(observabilityMockEnabled())return observabilityMock(path) as T;
   return api<T>(path,{method:'POST',body:'{}'});
 }
+
+// —— 全局设置与后台任务（docs/console-ia.md §7 第 4 步） ——
+// scheduler 只报「上次跑成没有」：lastError 是错误分类（diagnostics.ErrorClass），
+// 不是原文；lastRunAt/nextRunAt 为空字符串表示从未执行 / 没有计划。
+export type SchedulerTask={name:string;everySeconds:number;runs:number;lastRunAt:string;lastDurationMs:number;lastError:string;nextRunAt:string};
+export type SchedulerStatus={now:string;tasks:SchedulerTask[]};
+// 只有 gatePolicy 与 capabilitySoftTtl 可写（PUT 只收这两项）；其余字段来自环境变量，
+// 必须重启进程才生效，所以前端只读展示，不提交回去。
+export type GatewaySettings={gatePolicy:string;capabilitySoftTtl:string;probeEventRetentionHours:number;probeDecisionRetentionHours:number;probePruneIntervalMinutes:number;observabilityRetentionHours:number;workersDisabled:boolean};

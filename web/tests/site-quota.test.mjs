@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
-const sites=()=>readFileSync(new URL('../src/pages/Sites.tsx',import.meta.url),'utf8');
+const sites=()=>readFileSync(new URL('../src/features/upstream/Sites.tsx',import.meta.url),'utf8');
 
 // Sub2API reports an unlimited quota as 0. Rendering "$4.50 / $0.00" made an
 // unlimited key look like a spent budget, so 0 must read as「不限」.

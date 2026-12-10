@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {buildIssues,dayBars,keySummary,poolSummary,probeSummary,routeSummary,sourceSummary,trafficSummary} from '../src/overview.ts';
+import {pageSource} from './page-paths.mjs';
 
-const page=name=>readFileSync(new URL(`../src/pages/${name}`,import.meta.url),'utf8');
+const page=pageSource;
 const reasonText=code=>code||'—';
 const NOW=Date.parse('2026-12-09T12:00:00Z');
 const DAY=86400000;
@@ -210,6 +211,6 @@ test('the overview page keeps the texts the acceptance cases click and wait for'
   assert.match(overview,/issuePending \? <Skeleton/);
   assert.match(overview,/!issueFailed\.length && <div className="ov-ok"/);
   const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
-  assert.match(app,/import Overview from '\.\/pages\/Overview'/);
+  assert.match(app,/import Overview from '\.\/features\/overview\/Overview'/);
   assert.doesNotMatch(app,/function Overview/);
 });

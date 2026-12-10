@@ -332,11 +332,11 @@ export function buildIssues(input: IssueInput): Issue[] {
   // 站点
   if (input.sites) {
     const disabled = input.sites.filter(site => !site.enabled);
-    if (disabled.length) add('warn', 'site-disabled', `${disabled.length} 个站点已停用`, nameList(disabled.map(site => site.name)), '/sites', '去处理');
+    if (disabled.length) add('warn', 'site-disabled', `${disabled.length} 个站点已停用`, nameList(disabled.map(site => site.name)), '/upstream', '去处理');
     const noAccount = input.sites.filter(site => site.accountCount === 0);
-    if (noAccount.length) add('warn', 'site-no-account', `${noAccount.length} 个站点还没有账号`, nameList(noAccount.map(site => site.name)), '/sites', '去配置');
+    if (noAccount.length) add('warn', 'site-no-account', `${noAccount.length} 个站点还没有账号`, nameList(noAccount.map(site => site.name)), '/upstream', '去配置');
     const noKey = input.sites.filter(site => site.accountCount > 0 && site.keyCount === 0);
-    if (noKey.length) add('warn', 'site-no-key', `${noKey.length} 个站点还没有上游 Key`, nameList(noKey.map(site => site.name)), '/sites', '去配置');
+    if (noKey.length) add('warn', 'site-no-key', `${noKey.length} 个站点还没有上游 Key`, nameList(noKey.map(site => site.name)), '/upstream', '去配置');
   }
 
   // 上游账号 / Key
@@ -354,9 +354,9 @@ export function buildIssues(input: IssueInput): Issue[] {
         }
       }
     }
-    if (keyless.length) add('bad', 'token-no-key', `${keyless.length} 把上游 Key 没有密钥`, nameList(keyless), '/sites', '去补全');
-    if (accounts.length) add('warn', 'account-disabled', `${accounts.length} 个账号已停用`, nameList(accounts), '/sites', '去处理');
-    if (tokens.length) add('warn', 'token-disabled', `${tokens.length} 把上游 Key 已停用`, nameList(tokens), '/sites', '去处理');
+    if (keyless.length) add('bad', 'token-no-key', `${keyless.length} 把上游 Key 没有密钥`, nameList(keyless), '/upstream', '去补全');
+    if (accounts.length) add('warn', 'account-disabled', `${accounts.length} 个账号已停用`, nameList(accounts), '/upstream', '去处理');
+    if (tokens.length) add('warn', 'token-disabled', `${tokens.length} 把上游 Key 已停用`, nameList(tokens), '/upstream', '去处理');
   }
 
   // 自动模型池的来源侧
@@ -375,7 +375,7 @@ export function buildIssues(input: IssueInput): Issue[] {
       add('bad', 'pool-blocked-source', `${total} 把上游 Key 当前不可参与选路`, detail, '/routing', '去查看');
     }
     if (pool.autoMaintainOff) {
-      add('info', 'pool-maintain-off', `${pool.autoMaintainOff} 把上游 Key 未开启自动维护或探测`, '这些 Key 的模型目录与探测证据不会自动更新', '/sites', '去设置');
+      add('info', 'pool-maintain-off', `${pool.autoMaintainOff} 把上游 Key 未开启自动维护或探测`, '这些 Key 的模型目录与探测证据不会自动更新', '/upstream', '去设置');
     }
     const blockedModels = (input.pool.models ?? []).filter(model => poolModelState(model.state).tone === 'blocked');
     if (blockedModels.length) {
@@ -399,22 +399,22 @@ export function buildIssues(input: IssueInput): Issue[] {
   if (input.keys) {
     const keys = keySummary(input.keys, input.now);
     const names = (pick: (key: DownstreamKey) => boolean) => nameList(input.keys!.filter(pick).map(key => key.name));
-    if (keys.revoked) add('bad', 'key-revoked', `${keys.revoked} 把分发 Key 已吊销`, names(key => key.revoked), '/keys', '去处理');
-    if (keys.expired) add('bad', 'key-expired', `${keys.expired} 把分发 Key 已过期`, names(key => expiry(key.expiresAt) != null && expiry(key.expiresAt)! <= input.now), '/keys', '去处理');
-    if (keys.budgetExhausted) add('bad', 'key-budget', `${keys.budgetExhausted} 把分发 Key 额度已用尽`, names(key => key.budgetMicro != null && key.budgetMicro > 0 && key.usedMicro >= key.budgetMicro), '/keys', '去处理');
-    if (keys.disabled) add('warn', 'key-disabled', `${keys.disabled} 把分发 Key 已停用`, names(key => !key.enabled && !key.revoked), '/keys', '去处理');
+    if (keys.revoked) add('bad', 'key-revoked', `${keys.revoked} 把分发 Key 已吊销`, names(key => key.revoked), '/routing?tab=keys', '去处理');
+    if (keys.expired) add('bad', 'key-expired', `${keys.expired} 把分发 Key 已过期`, names(key => expiry(key.expiresAt) != null && expiry(key.expiresAt)! <= input.now), '/routing?tab=keys', '去处理');
+    if (keys.budgetExhausted) add('bad', 'key-budget', `${keys.budgetExhausted} 把分发 Key 额度已用尽`, names(key => key.budgetMicro != null && key.budgetMicro > 0 && key.usedMicro >= key.budgetMicro), '/routing?tab=keys', '去处理');
+    if (keys.disabled) add('warn', 'key-disabled', `${keys.disabled} 把分发 Key 已停用`, names(key => !key.enabled && !key.revoked), '/routing?tab=keys', '去处理');
     if (keys.expiringSoon) {
-      add('warn', 'key-expiring', `${keys.expiringSoon} 把分发 Key 将在 7 天内到期`, names(key => { const at = expiry(key.expiresAt); return at != null && at > input.now && at - input.now <= EXPIRY_SOON_MS; }), '/keys', '去处理');
+      add('warn', 'key-expiring', `${keys.expiringSoon} 把分发 Key 将在 7 天内到期`, names(key => { const at = expiry(key.expiresAt); return at != null && at > input.now && at - input.now <= EXPIRY_SOON_MS; }), '/routing?tab=keys', '去处理');
     }
-    if (keys.zeroBudget) add('info', 'key-zero-budget', `${keys.zeroBudget} 把分发 Key 预算为 0`, '预算 0 表示不允许任何消费，与留空（不限）不同', '/keys', '去查看');
-    if (keys.noSecret) add('info', 'key-no-secret', `${keys.noSecret} 把旧版分发 Key 无法查看密钥`, '只能轮换后重新分发', '/keys', '去查看');
+    if (keys.zeroBudget) add('info', 'key-zero-budget', `${keys.zeroBudget} 把分发 Key 预算为 0`, '预算 0 表示不允许任何消费，与留空（不限）不同', '/routing?tab=keys', '去查看');
+    if (keys.noSecret) add('info', 'key-no-secret', `${keys.noSecret} 把旧版分发 Key 无法查看密钥`, '只能轮换后重新分发', '/routing?tab=keys', '去查看');
   }
 
   // 探测流程
   if (input.probe) {
     const probe = probeSummary(input.probe);
-    if (probe.blocked) add('warn', 'probe-blocked', `${probe.blocked} 把上游 Key 探测被阻塞`, probe.reasons.join('、'), '/probe-flow', '去查看');
-    if (probe.overdue) add('warn', 'probe-overdue', `${probe.overdue} 个探测任务已逾期`, '队列积压，探测证据会落后于上游目录变化', '/probe-flow', '去查看');
+    if (probe.blocked) add('warn', 'probe-blocked', `${probe.blocked} 把上游 Key 探测被阻塞`, probe.reasons.join('、'), '/runtime', '去查看');
+    if (probe.overdue) add('warn', 'probe-overdue', `${probe.overdue} 个探测任务已逾期`, '队列积压，探测证据会落后于上游目录变化', '/runtime', '去查看');
   }
 
   // 补账
@@ -423,9 +423,9 @@ export function buildIssues(input: IssueInput): Issue[] {
     if (freshness.pausedAccounts > 0) {
       const paused = pausedAccounts(input.billing);
       const reason = pauseSummary(paused.map(account => account.code));
-      add('bad', 'billing-paused', `${freshness.pausedAccounts} 个账号补账已暂停`, reason ? `${reason}：${nameList(paused.map(account => account.name))}` : '站点级暂停会停用该站点全部账号', '/consumption', '去处理');
+      add('bad', 'billing-paused', `${freshness.pausedAccounts} 个账号补账已暂停`, reason ? `${reason}：${nameList(paused.map(account => account.name))}` : '站点级暂停会停用该站点全部账号', '/traffic?tab=cost', '去处理');
     }
-    if (freshness.pending > 0) add('info', 'billing-pending', `${freshness.pending} 条账单待补账`, '上游日志尚未入账，暂不计入金额合计', '/consumption', '去查看');
+    if (freshness.pending > 0) add('info', 'billing-pending', `${freshness.pending} 条账单待补账`, '上游日志尚未入账，暂不计入金额合计', '/traffic?tab=cost', '去查看');
   }
 
   // 调用
@@ -434,9 +434,9 @@ export function buildIssues(input: IssueInput): Issue[] {
     const scope = traffic.partial ? `近 24 小时最近 ${traffic.sampled} 条` : `近 24 小时 ${traffic.sampled} 次调用`;
     if (traffic.failed) {
       const detail = traffic.failures.map(item => `${input.reasonText(item.code)} ×${item.count}`).join('、');
-      add(traffic.successRate != null && traffic.successRate < 0.8 ? 'bad' : 'warn', 'traffic-failed', `${scope}中有 ${traffic.failed} 次失败`, detail, '/logs', '去查看');
+      add(traffic.successRate != null && traffic.successRate < 0.8 ? 'bad' : 'warn', 'traffic-failed', `${scope}中有 ${traffic.failed} 次失败`, detail, '/traffic?tab=requests', '去查看');
     }
-    if (traffic.unknown) add('warn', 'traffic-unknown', `${scope}中有 ${traffic.unknown} 次结果未知`, '请求已发出但没有收到可判定的响应，是否计费同样未知', '/logs', '去查看');
+    if (traffic.unknown) add('warn', 'traffic-unknown', `${scope}中有 ${traffic.unknown} 次结果未知`, '请求已发出但没有收到可判定的响应，是否计费同样未知', '/traffic?tab=requests', '去查看');
   }
 
   // Array.prototype.sort 是稳定排序：同一严重程度内保持上面的检查顺序。

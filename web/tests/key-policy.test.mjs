@@ -14,9 +14,9 @@ test('limit labels distinguish unrestricted, configured, and absent upstream lim
 });
 
 test('downstream credentials scope models without re-binding routes or authorizing the model pool', () => {
- const keys = source('pages/DownstreamKeys.tsx');
+ const keys = source('features/routing/DownstreamKeys.tsx');
  // 旧护栏保留：分发 Key 不能回到「绑定 routeIds」或「授权自动模型池」的老设计。
- for (const text of [keys, source('pages/RouteRuntimePreview.tsx'), source('api.ts')]) {
+ for (const text of [keys, source('features/routing/RouteRuntimePreview.tsx'), source('api.ts')]) {
   assert.doesNotMatch(text, /routeIds|followModelPool/);
  }
  // 模型候选来自 /model-catalog；该接口未上线时用已启用路由名做降级清单，读 /routes 不是路由绑定。
@@ -52,8 +52,8 @@ test('downstream credentials scope models without re-binding routes or authorizi
 
 test('all editable RPM and concurrency controls accept integer zero and explain it', () => {
  for (const [file, names] of [
-  ['pages/DownstreamKeys.tsx', ['maxRpm', 'maxInflight']],
-  ['pages/TokenGateway.tsx', ['maxAccountInflight', 'maxKeyInflight']],
+  ['features/routing/DownstreamKeys.tsx', ['maxRpm', 'maxInflight']],
+  ['features/upstream/TokenGateway.tsx', ['maxAccountInflight', 'maxKeyInflight']],
  ]) {
   const text = source(file);
   for (const name of names) {
@@ -66,20 +66,20 @@ test('all editable RPM and concurrency controls accept integer zero and explain 
 });
 
 test('downstream and upstream snapshots use the shared explicit limit labels', () => {
- const keys = source('pages/DownstreamKeys.tsx');
+ const keys = source('features/routing/DownstreamKeys.tsx');
  for (const field of ['v.maxRpm', 'v.maxInflight', 'detail.maxRpm', 'detail.maxInflight']) {
   assert.ok(keys.includes(`limitText(${field})`));
  }
- const account = source('pages/AccountManagement.tsx');
+ const account = source('features/upstream/AccountManagement.tsx');
  for (const field of ['s.profile.concurrency', 's.profile.rpmLimit', 'g.rpmLimit']) {
   assert.ok(account.includes(`limitText(${field})`));
  }
- assert.match(source('pages/TokenGateway.tsx'), /最小正数，0 不增加限制，全部为 0 时账号无限制/);
+ assert.match(source('features/upstream/TokenGateway.tsx'), /最小正数，0 不增加限制，全部为 0 时账号无限制/);
 });
 
 test('newly discovered models are enabled by default without obsolete opt-in controls', () => {
- const models = source('pages/TokenModels.tsx');
- const pool = source('pages/ModelPool.tsx');
+ const models = source('features/upstream/TokenModels.tsx');
+ const pool = source('features/upstream/ModelPool.tsx');
  assert.doesNotMatch(models, /allowNew|setAllowNew|\bCheckbox\b|默认新模型待启用/);
  assert.doesNotMatch(pool, /name="enableNew"/);
  assert.match(models, /新发现模型默认启用/);

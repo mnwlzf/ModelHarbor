@@ -4,15 +4,13 @@
 //   未验证 — no probe evidence yet, so nothing may be claimed either way.
 //   受阻   — a concrete fact (cooldown, billing, disabled, name conflict) stops it.
 // Backend keys are internal identifiers; they must never reach the screen raw.
-export type PoolTone = 'ready' | 'unverified' | 'blocked';
+//
+// 状态词与配色只有一份，定义在 status.ts（统一状态层）；本文件只负责把后端的
+// routeState / runtimeReason 码翻译成「状态（原因）」。
+import { poolTones, type PoolTone, type PoolToneMeta } from './status.ts';
 
-export type PoolToneMeta = { label: string; color: string; hint: string };
-
-export const poolTones: Record<PoolTone, PoolToneMeta> = {
-  ready: { label: '可用', color: 'green', hint: '至少一个协议已通过基础探测，可以参与选路' },
-  unverified: { label: '未验证', color: 'processing', hint: '还没有当前凭证上的有效探测证据' },
-  blocked: { label: '受阻', color: 'red', hint: '有明确原因阻止参与选路，具体原因见来源或协议详情' },
-};
+export { poolTones };
+export type { PoolTone, PoolToneMeta };
 
 type PoolReason = { tone: PoolTone; detail: string };
 

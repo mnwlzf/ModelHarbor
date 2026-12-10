@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {poolModelState,poolState,poolStateCodes,poolTones} from '../src/pool-status.ts';
+import {pageSource} from './page-paths.mjs';
 
 const tones=new Set(['ready','unverified','blocked']);
-const page=name=>readFileSync(new URL(`../src/pages/${name}`,import.meta.url),'utf8');
+const page=pageSource;
 
 test('every backend source state maps to one of the three shared states',()=>{
  assert.ok(poolStateCodes.length>=20,'the mapping must cover every backend routeState');
@@ -73,7 +74,7 @@ test('a blocked key never falls back to the probe-required wording',()=>{
 test('the pool pages read the shared taxonomy and keep no private wording',()=>{
   const detail=page('ModelPoolDetail.tsx');const matrix=page('ModelPoolMatrix.tsx');const pool=page('ModelPool.tsx');const routing=page('Routing.tsx');
   for(const [name,text] of [['ModelPoolDetail',detail],['ModelPoolMatrix',matrix],['ModelPool',pool]]){
-   assert.match(text,/from '\.\.\/pool-status(\.ts)?'/,`${name} imports the shared taxonomy`);
+   assert.match(text,/from '\.\.\/\.\.\/pool-status(\.ts)?'/,`${name} imports the shared taxonomy`);
   }
   assert.doesNotMatch(matrix,/sourceStates|blockedStates|probeTagColor|有可用通道|待验证|无来源/);
   assert.doesNotMatch(pool,/const states:Record<string,string>/,'the private label map must be gone');

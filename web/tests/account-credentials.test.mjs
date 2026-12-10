@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {pageSource} from './page-paths.mjs';
 
-const page=name=>readFileSync(new URL(`../src/pages/${name}`,import.meta.url),'utf8');
+const page=pageSource;
 const src=name=>readFileSync(new URL(`../src/${name}`,import.meta.url),'utf8');
 
 // 上游签发的是一整套凭证：同步与设置页必须一次提交 Access Token 与 Refresh Token，
