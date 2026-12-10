@@ -208,6 +208,7 @@
 | 分发 Key 并入分发页 | `/routing` 顶部两个页签：模型与路由 / 分发 Key；`?tab=keys` 决定，切换写回 URL | `features/routing/Routing.tsx` |
 | 目录重排 | `web/src/pages/` → `web/src/features/{overview,upstream,routing,traffic,runtime,settings}/`，共 29 个文件搬迁、51 个文件 import 重写；测试改用 `tests/page-paths.mjs` 按文件名定位 | `web/src/features/` |
 | 死样式清理 | 删除矩阵专用 `.probe-matrix*`、`.probe-model-*`、`.probe-key-card*`、`.probe-cell-*`、`.pf-legend` 规则 | `web/src/style.css` |
+| 后台任务卡 | 「后台任务」表格每行可展开：做什么、服务于（可点链接）、每次产出、失败后、停掉会怎样；内容与 `docs/scheduled-tasks.md` §10 同一份说明 | `features/settings/task-catalog.ts`、`Settings.tsx` |
 
 **验证**：`npx tsc --noEmit` 0 错；`npm test` **171/171**；`npm run build` 通过。
 **Go 侧**仍只能代码审读（本机无 Go 工具链），合入前请执行 §10 第二批列出的构建与测试命令。

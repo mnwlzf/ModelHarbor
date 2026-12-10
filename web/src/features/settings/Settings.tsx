@@ -1,11 +1,12 @@
 import {useEffect,useState} from 'react';
-import {useSearchParams} from 'react-router-dom';
+import {Link,useSearchParams} from 'react-router-dom';
 import {Alert,App,Button,Card,Descriptions,Empty,Radio,Select,Skeleton,Space,Table,type TableColumnsType,Tabs,Tag} from 'antd';
 import {ReloadOutlined} from '@ant-design/icons';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,type GatewaySettings,type SchedulerStatus,type SchedulerTask} from '../../api';
 import {formatDuration,formatTime} from '../../time';
 import {refreshEvery,updatedLabel} from '../../refresh';
+import {taskDoc} from './task-catalog';
 
 // 全局设置：只放「改了会影响全站」的开关。页签状态放 ?tab= 里，
 // 因为运维会把链接直接发给同事（和 ProbeFlow/Logs 的约定一致），刷新不能丢。
@@ -36,8 +37,8 @@ const policyOptions=[
 ];
 
 // 后台任务名与错误分类都是英文稳定码，页面必须翻译；未知的码原样显示，
-// 不猜成「未知错误」——运维拿着原文还能去日志里搜。
-const taskNames:Record<string,string>={'billing.reconcile':'账单对账','pool.maintain':'模型池维护','pool.first':'首批发现','credential.refresh':'凭证续期','management.sync':'管理端同步'};
+// 不猜成「未知错误」——运维拿着原文还能去日志里搜。任务的中文名、职责与影响面
+// 放在 task-catalog.ts，那里是「说明书」，这里只做展示。
 const errorLabels:Record<string,string>={cancelled:'已取消',deadline_exceeded:'超过时限',tls_error:'TLS 握手失败',dns_error:'域名解析失败',timeout:'超时',connection_refused:'连接被拒绝',connection_reset:'连接被重置',unexpected_eof:'连接意外中断',storage_error:'数据库读写失败',operation_failed:'执行失败'};
 
 // everySeconds → 「每 N 秒 / 每 N 分钟」：大于一分钟的节拍按分钟说，13 秒不会被说成 0 分钟。
@@ -75,16 +76,35 @@ export default function Settings(){
  // 五档之外的当前值补一个选项，否则 Select 会显示空白，看起来像读失败。
  const ttlChoices=!ttl||ttlOptions.some(option=>option.value===ttl)?ttlOptions:[{value:ttl,label:`${ttl}（当前值，不在五档内）`},...ttlOptions];
  const tasks=scheduler.data?.tasks||[];
+ const failedTasks=tasks.filter(task=>task.lastError).length;
  const reload=()=>{if(tab==='gate')gate.refetch();else scheduler.refetch();};
  const refreshing=tab==='gate'?gate.isFetching:scheduler.isFetching;
+ // 表格只回答「跑没跑、跑成没有」；职责、产出、失败后与影响面放进展开行，
+ // 否则一行塞不下，也会把状态列挤得没法扫。
  const columns:TableColumnsType<SchedulerTask>=[
-  {title:'任务',dataIndex:'name',render:(name:string)=><Space size={6}><span>{taskNames[name]||name}</span>{taskNames[name]&&<span className="muted">{name}</span>}</Space>},
-  {title:'节拍',dataIndex:'everySeconds',width:110,render:(seconds:number)=>cadence(seconds)},
-  {title:'上次运行',dataIndex:'lastRunAt',width:180,render:(value:string)=>value?formatTime(value):<span className="muted">从未运行</span>},
-  {title:'耗时',dataIndex:'lastDurationMs',width:100,render:(ms:number)=>formatDuration(ms)},
-  {title:'结果',dataIndex:'lastError',width:160,render:(code:string)=>code?<Tag color="red">{errorLabels[code]||code}</Tag>:<Tag color="green">正常</Tag>},
-  {title:'下次',dataIndex:'nextRunAt',width:180,render:(value:string)=>value?formatTime(value):'—'},
+  {title:'任务',dataIndex:'name',width:210,render:(name:string)=><Space size={6}><span>{taskDoc(name).label}</span><span className="muted">{name}</span></Space>},
+  {title:'节拍',dataIndex:'everySeconds',width:100,render:(seconds:number)=>cadence(seconds)},
+  {title:'上次运行',dataIndex:'lastRunAt',width:170,render:(value:string)=>value?formatTime(value):<span className="muted">从未运行</span>},
+  {title:'耗时',dataIndex:'lastDurationMs',width:90,render:(ms:number)=>formatDuration(ms)},
+  {title:'累计',dataIndex:'runs',width:90,render:(runs:number)=>runs.toLocaleString('zh-CN')},
+  {title:'上次结果',dataIndex:'lastError',width:160,render:(code:string,row:SchedulerTask)=>code
+    ?<Tag color="red">{errorLabels[code]||code}</Tag>
+    :row.lastRunAt?<Tag color="green">正常</Tag>:<Tag>尚未运行</Tag>},
+  {title:'下次',dataIndex:'nextRunAt',width:170,render:(value:string)=>value?formatTime(value):'—'},
  ];
+ // 展开行就是这张「任务卡」：它做什么、服务于谁、每次产出什么、停掉会怎样。
+ const TaskCard=({task}:{task:SchedulerTask})=>{
+  const doc=taskDoc(task.name);
+  return <Descriptions size="small" column={1} bordered items={[
+   {key:'duty',label:'做什么',children:doc.duty},
+   {key:'serves',label:'服务于',children:doc.serves.length
+     ?<Space orientation="vertical" size={2}>{doc.serves.map(item=><span key={item.to}><Link to={item.to}>{item.label}</Link><span className="muted"> · {item.hint}</span></span>)}</Space>
+     :'—'},
+   {key:'result',label:'每次产出',children:doc.result},
+   {key:'failure',label:'失败后',children:doc.failure},
+   {key:'impact',label:'停掉会怎样',children:doc.impact},
+  ]}/>;
+ };
  const gateBody=gate.error
   ?<Alert type="error" showIcon title="读取全局设置失败" description={gate.error.message} action={<Button size="small" onClick={()=>gate.refetch()}>重试</Button>}/>
   :gate.isPending||!data?<Skeleton active paragraph={{rows:6}}/>
@@ -109,14 +129,18 @@ export default function Settings(){
  const schedulerBody=scheduler.error
   ?<Alert type="error" showIcon title="读取后台任务失败" description={scheduler.error.message} action={<Button size="small" onClick={()=>scheduler.refetch()}>重试</Button>}/>
   :scheduler.isPending?<Skeleton active paragraph={{rows:6}}/>
-  :tasks.length?<Table<SchedulerTask> size="small" rowKey={task=>task.name} dataSource={tasks} columns={columns} pagination={false} scroll={{x:860}}/>
+  :tasks.length?<>
+    <p className="muted" style={{margin:'0 0 10px'}}>共 {tasks.length} 个循环 · {failedTasks?`${failedTasks} 个上次失败`:'全部正常'}。展开一行看它做什么、每次产出什么、结果去哪看、停掉会怎样。</p>
+    <Table<SchedulerTask> size="small" rowKey={task=>task.name} dataSource={tasks} columns={columns} pagination={false} scroll={{x:990}}
+      expandable={{expandedRowRender:task=><TaskCard task={task}/>}}/>
+   </>
   :<Empty description="没有注册的后台任务"><p className="muted" style={{maxWidth:460,margin:'0 auto'}}>进程启动时每个循环会自己注册一条记录。一条都没有通常说明 MODELHARBOR_DISABLE_WORKERS 把后台任务关了。</p></Empty>;
  return <Space orientation="vertical" size={16} style={{width:'100%'}}>
   <div className="page-heading"><div><div className="eyebrow">GLOBAL SETTINGS</div><h1>全局设置</h1><p>只放「改了会影响全站」的开关：网关准入与能力熔断、后台任务状态。单站点、单 Key 的配置留在各自页面。</p></div><Space><span className="muted">{updatedLabel(tab==='gate'?gate.dataUpdatedAt:scheduler.dataUpdatedAt,tab==='gate'?refreshEvery.settings:refreshEvery.runtime)}</span><Button icon={<ReloadOutlined/>} loading={refreshing} onClick={reload}>刷新</Button></Space></div>
   <Tabs activeKey={tab} destroyOnHidden onChange={pickTab} items={[
    {key:'gate',label:'准入与熔断',children:gateBody},
    {key:'scheduler',label:'后台任务',children:<>
-    <Alert type="info" showIcon title="这是进程内循环的状态，不是队列" description="每个后台循环各自 time.NewTicker 跑，页面只报「上次什么时候跑、跑成没有、下次什么时候跑」。关闭 MODELHARBOR_DISABLE_WORKERS 时它们不会运行，这里仍显示停用前的结果。" style={{marginBottom:16}}/>
+    <Alert type="info" showIcon title="这是进程内循环的状态，不是队列" description="每个后台循环各自 time.NewTicker 跑：表格报「上次什么时候跑、跑成没有、下次什么时候跑」，展开一行看它的职责、每次产出、失败后怎么走与停掉的影响。关闭 MODELHARBOR_DISABLE_WORKERS 时它们不会运行，这里仍显示停用前的结果。" style={{marginBottom:16}}/>
     {schedulerBody}
    </>},
   ]}/>

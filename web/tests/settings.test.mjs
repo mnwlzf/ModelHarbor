@@ -96,15 +96,34 @@ test('the read-only block names every field it refuses to edit',()=>{
 });
 
 test('scheduler rows are translated, never raw English codes',()=>{
+  const catalog=source('features/settings/task-catalog.ts');
   for(const name of ['billing.reconcile','pool.maintain','pool.first','credential.refresh','management.sync']){
-    assert.ok(settings.includes(`'${name}':'`),`任务名 ${name} 必须有中文映射`);
+    assert.ok(catalog.includes(`'${name}':`),`任务卡必须覆盖 ${name}`);
   }
   for(const text of ['账单对账','模型池维护','首批发现','凭证续期','管理端同步','从未运行','没有注册的后台任务','正常']){
-    assert.ok(settings.includes(text),`页面必须出现「${text}」`);
+    assert.ok(settings.includes(text)||catalog.includes(text),`页面或任务卡必须出现「${text}」`);
   }
-  // 未知码原样回显：先查映射表，查不到直接用码本身。
+  // 未知码原样回显：先查映射表，查不到直接用码本身；未知任务走 taskDoc 的兜底说明。
   assert.match(settings,/errorLabels\[code\]\|\|code/);
-  assert.match(settings,/taskNames\[name\]\|\|name/);
+  assert.match(settings,/taskDoc\(/);
+});
+
+test('every background task explains what it does, what it serves and what stops if it dies',()=>{
+  const catalog=source('features/settings/task-catalog.ts');
+  for(const field of ['duty:','serves:','result:','failure:','impact:']){
+    assert.ok(catalog.includes(field),`任务卡必须写清 ${field}`);
+  }
+  // 「服务于」的每个链接都必须指向现有路由，否则说明书写的是死链。
+  const links=[...catalog.matchAll(/to: '(\/[^']*)'/g)].map(match=>match[1]);
+  assert.ok(links.length>=8,`服务于的链接太少：${links.length}`);
+  for(const link of links){
+    assert.match(link,/^\/(upstream|routing|traffic|runtime|settings)(\?|$)/,`链接必须指向现有路由：${link}`);
+  }
+  // 表格回答「跑没跑」，展开行回答「做什么、产出什么、停掉怎样」。
+  assert.match(settings,/expandedRowRender/,'职责与影响面放在展开行');
+  assert.match(settings,/TaskCard/);
+  assert.match(settings,/每次产出/);
+  assert.match(settings,/停掉会怎样/);
 });
 
 test('the tab state lives in the query string, not in local state alone',()=>{
