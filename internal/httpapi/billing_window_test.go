@@ -26,7 +26,8 @@ import (
 // already stopped working.
 func TestBillingInspectionCapsWindowAtKeyExpiry(t *testing.T) {
 	var inspected int64
-	expires := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	// 上游 Key 45 分钟后到期，比默认窗口（15 分钟间隔 → 1 小时）短，所以封顶生效。
+	expires := time.Now().Add(45 * time.Minute).UTC().Truncate(time.Second)
 	upstream := billingUpstream(t, &inspected, expires.Format(time.RFC3339))
 	h := testHandler(t)
 	createSyncedSite(t, h, upstream.URL)
@@ -42,7 +43,7 @@ func TestBillingInspectionCapsWindowAtKeyExpiry(t *testing.T) {
 	until, err := time.Parse(time.RFC3339, settings.ValidUntil)
 	require.NoError(t, err)
 	require.False(t, until.After(expires.Add(time.Second)), "the window outlived the upstream key: %s > %s", settings.ValidUntil, expires.Format(time.RFC3339))
-	require.True(t, until.After(time.Now().Add(time.Hour)), "the window collapsed instead of following the key expiry: %s", settings.ValidUntil)
+	require.WithinDuration(t, expires, until, time.Second, "the window did not stop at the key expiry: %s", settings.ValidUntil)
 }
 
 // An account whose policy cannot be read must fall back to the conservative hour.
@@ -87,14 +88,13 @@ func TestBillingWindowForUsesPolicyAndKeyExpiry(t *testing.T) {
 
 	srv := &Server{Store: store}
 	window, at := srv.billingWindowFor(ctx, account, token, 0)
-	require.Equal(t, 30*24*time.Hour, window, "a manually synced account lost its long window")
+	require.Equal(t, time.Hour, window, "the window follows the default interval")
 	require.True(t, at.Equal(expires), "key expiry not read from the snapshot: %v != %v", at, expires)
 
 	// The exported policy helper is the single source of truth, including its clamp.
+	// 自动同步始终开启：没有 30 天人工窗口，30 分钟间隔就是 1 小时。
 	require.Equal(t, time.Hour, persistence.BillingWindowFor(30))
 	require.Equal(t, 4*time.Hour, persistence.BillingWindowFor(120))
-	// 自动同步始终开启：不存在 30 天的人工窗口，间隔 30 分钟就是 1 小时。
-	require.Equal(t, time.Hour, persistence.BillingWindowFor(30))
 	require.Equal(t, time.Hour, persistence.BillingWindowFor(-1))
 }
 

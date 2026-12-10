@@ -487,7 +487,7 @@ func TestRescheduleAccountBillingWindowsKeepsStaleEvidenceExpired(t *testing.T) 
 	// The upstream key's own expiry caps the rescheduled window too.
 	expiry := now.Add(2 * time.Hour).UTC().Truncate(time.Second)
 	setSyncEvidence(t, s, account, now, domain.ManagementKey{ID: 1, LocalTokenID: token, Status: "active", ExpiresAt: expiry.Format(time.RFC3339)})
-	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 120}))
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 180}))
 	got, err = s.TokenGatewaySettings(ctx, token)
 	require.NoError(t, err)
 	until, err = time.Parse(time.RFC3339, got.ValidUntil)

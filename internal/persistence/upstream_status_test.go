@@ -66,7 +66,9 @@ func TestUpstreamStatusFreshnessAndIndependentRestrictions(t *testing.T) {
 // With background sync disabled nothing refreshes the snapshot. Applying the
 // same one- or two-interval TTL would freeze every key on the site until the
 // operator syncs by hand, which is how a healthy pool became a 503.
-func TestUpstreamStatusKeepsManualSnapshotUsable(t *testing.T) {
+// 自动同步始终开启：快照有效期 = 2 × 间隔（最短 15 分钟、最长 24 小时），
+// 默认 15 分钟 → 1 小时。同步停摆必须表现为过期，调大间隔后又应重新可用。
+func TestUpstreamStatusExpiresStaleSnapshot(t *testing.T) {
 	s, account, access, token := managementStore(t)
 	ctx, now := context.Background(), time.Now()
 	balance := 10.0
@@ -77,24 +79,24 @@ func TestUpstreamStatusKeepsManualSnapshotUsable(t *testing.T) {
 	require.NoError(t, err)
 	base = *state.Snapshot
 
-	stale := now.Add(-6 * time.Hour)
-	base.SyncedAt = stale.Format(time.RFC3339)
-	raw, err := json.Marshal(base)
-	require.NoError(t, err)
-	_, err = s.DB.Exec(`UPDATE account_management SET snapshot=? WHERE account_id=?`, string(raw), account)
-	require.NoError(t, err)
+	// 刚同步过的快照可用。
 	reason, err := s.UpstreamStatusReason(ctx, token, now)
 	require.NoError(t, err)
-	require.Empty(t, reason, "manual sync must not expire after two intervals")
+	require.Empty(t, reason, "a fresh snapshot must be usable")
 
-	// The manual window is still bounded: a snapshot nobody touched for longer
-	// than the manual window must surface as stale.
-	base.SyncedAt = now.Add(-25 * time.Hour).Format(time.RFC3339)
-	raw, err = json.Marshal(base)
+	// 超过 2 × 间隔（默认 15 分钟 → 1 小时）就过期。
+	base.SyncedAt = now.Add(-6 * time.Hour).Format(time.RFC3339)
+	raw, err := json.Marshal(base)
 	require.NoError(t, err)
 	_, err = s.DB.Exec(`UPDATE account_management SET snapshot=? WHERE account_id=?`, string(raw), account)
 	require.NoError(t, err)
 	reason, err = s.UpstreamStatusReason(ctx, token, now)
 	require.NoError(t, err)
 	require.Equal(t, "upstream_status_expired", reason)
+
+	// 间隔调大后同一份快照重新可用：有效期跟着策略走，而不是写死。
+	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 1440}))
+	reason, err = s.UpstreamStatusReason(ctx, token, now)
+	require.NoError(t, err)
+	require.Empty(t, reason, "a longer interval must extend the snapshot window")
 }

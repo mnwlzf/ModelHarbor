@@ -76,7 +76,9 @@ func (s *Store) migrateManagement() error {
 // 看起来仍然可信。这里一次性把它们拉回默认间隔，并按新间隔重算计费窗口（锚点仍是快照
 // 时间，不会凭空续期）。
 //
-// 一次性：用 schema_migrations 记名，重复打开数据库不会覆盖操作员后来改过的间隔。
+// 只处理「还带着 autoSync 字段」的行：那正是旧版本写下的形状。新版本写出的 settings 没有
+// 这个字段，所以即使标记行缺失，操作员后来改过的间隔也不会被覆盖。标记行只在表里真的有
+// 行时才写入——空库先写标记，会让「先建库、后导入旧数据」的场景永远错过迁移。
 func (s *Store) migrateManagementInterval() error {
 	tx, err := s.DB.Begin()
 	if err != nil {
@@ -117,7 +119,10 @@ func (s *Store) migrateManagementInterval() error {
 		// 用 map 而不是结构体：未知字段原样保留，只删 autoSync、只改 intervalMinutes。
 		payload := map[string]any{}
 		if json.Unmarshal([]byte(item.raw), &payload) != nil || payload == nil {
-			payload = map[string]any{}
+			continue
+		}
+		if _, legacy := payload["autoSync"]; !legacy {
+			continue
 		}
 		delete(payload, "autoSync")
 		payload["intervalMinutes"] = domain.DefaultManagementIntervalMinutes
@@ -132,8 +137,11 @@ func (s *Store) migrateManagementInterval() error {
 			return err
 		}
 	}
-	if _, err = tx.Exec(`INSERT INTO schema_migrations(name) VALUES('management_interval_v1')`); err != nil {
-		return err
+	// 空表不写标记：先建库、后导入旧数据时，下一次打开还要能迁移这些行。
+	if len(items) > 0 {
+		if _, err = tx.Exec(`INSERT INTO schema_migrations(name) VALUES('management_interval_v1')`); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

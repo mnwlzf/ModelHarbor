@@ -354,7 +354,7 @@ func TestRescheduleBillingWindowsSkipsKeysWithoutSnapshotEvidence(t *testing.T) 
 		}))
 	}
 
-	// Turning background sync off is a policy change, so every window is rewritten.
+	// 改间隔就是策略变更：每个窗口都按新间隔重算。
 	require.NoError(t, s.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 60}))
 	until := func(id int64) time.Time {
 		t.Helper()
@@ -365,7 +365,7 @@ func TestRescheduleBillingWindowsSkipsKeysWithoutSnapshotEvidence(t *testing.T) 
 		return parsed
 	}
 
-	require.True(t, until(kept).After(now.Add(29*24*time.Hour)), "an active key lost its manual window: %s", until(kept))
+	require.WithinDuration(t, now.Add(2*time.Hour), until(kept), time.Minute, "an active key did not follow the new interval: %s", until(kept))
 	require.Equal(t, seeded, until(gone).Format(time.RFC3339), "a key deleted upstream was renewed")
 	require.Equal(t, seeded, until(disabled).Format(time.RFC3339), "a key disabled upstream was renewed")
 	if got := until(badExpiry); got.After(now.Add(2 * time.Hour)) {
