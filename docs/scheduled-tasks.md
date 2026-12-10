@@ -1,6 +1,6 @@
 # 定时任务总览：频率 × 时间点 × 功能
 
-更新：2026-12-10。本文把 ModelHarbor 目前所有「依赖时间推进」的机制集中到一处，按**频率/时间点**分组，每项写明**做什么、被什么门禁拦住、失败后多久再来、代码在哪、能不能关**。
+更新：2026-12-10。本文把 ModelHarbor 目前所有「依赖时间推进」的机制集中到一处，按**频率/时间点**分组，每项写明**做什么、被什么门禁拦住、失败后多久再来、代码在哪、能不能关**；§8 再把「哪些数据必须从上游读」逐项列出，供改造决策。
 
 结论先行：本项目没有统一调度器，时间语义散落在三层：
 
@@ -269,9 +269,111 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 ---
 
-## 8. 附录
+## 8. 上游数据获取事项（改造决策清单）
 
-### 8.1 关键常量速查
+§1–§7 回答"什么时候做"，本节回答"**做的时候向上游要什么**"。所有出网点都在 `internal/platform`，分四条鉴权通道：
+
+| 通道 | 凭什么鉴权 | 用途 | 端点前缀 |
+|---|---|---|---|
+| 管理面 | 管理 Access Token（`Bearer`） | 快照同步、账单核验、Key 写、会话 | `/api/v1/...` |
+| Key 面 | 上游 Key 密钥（`Bearer` / `x-api-key` / `x-goog-api-key`） | 模型目录、按 Key 计费口径 | `/v1/models`、`/v1beta/models`、`/v1/sub2api/billing` |
+| 账本面 | 管理 Access Token | 逐条消费记录 | `/api/v1/usage` |
+| 推理面 | 上游 Key 密钥 | 业务转发、主动探测 | 协议推理路径 |
+
+所有客户端都**不跟随重定向**、限制响应体大小、只在 `SiteClient`/`ManagementClient` 里注入代理与自定义头（`internal/platform/site_options.go:143-180`、`:328-330`）。
+
+### 8.1 总表
+
+| 编号 | 事项 | 要什么数据 | 端点（鉴权） | 触发/频率 | 单次请求数 | 结果落库 | 能否省掉 |
+|---|---|---|---|---|---|---|---|
+| U0 | 业务转发 | 模型回答 | 协议推理路径（Key） | 每个下游请求 | 1 次/尝试，≤`MaxAttempts`（continuation 固定 1） | `proxy_requests`/`proxy_attempts` | 这是产品本身 |
+| U1 | 模型目录 | 该 Key 可用模型名 | `/v1/models` → `/v1/models?limit=1000` → `/v1beta/models?pageSize=1000`（Key） | 目录到期（`RefreshMinutes`=30）、首批车道、手动按钮 | 1，最多 3（回退） | `token_models` + `model_pool_probes` | 否（模型集合唯一来源） |
+| U2 | 主动探测 | 该（Key×模型×协议）能不能真跑 | 协议推理路径（Key） | P1 恢复 / P2 冷启动 / P3 首次发现 / P0 手动 | 1（`coding` 档每维度 1 次；continuation 2 次） | `model_pool_probes`、`protocol_evidence`、`probe_events` | 部分可（已被真实流量替代大半） |
+| U3 | 管理快照 | 身份、余额、分组与倍率、Key 列表、今日统计 | `/auth/me`、`/groups/available`、`/groups/rates`、`/usage/dashboard/stats?timezone=Asia/Shanghai`、`/keys`（管理） | 1 分钟扫描 × 账号 `intervalMinutes`（默认 30）；手动同步 | 5 + 分页（每页 100，最多 100 页 / 10000 项） | `account_management.snapshot` → `token_gateway_settings`、`token_models` | 余额/Key 状态/分组倍率不可省；今日统计可省 |
+| U4 | 账单核验 | 这把 Key 的计费模式与**实际倍率** | `/api/v1/keys/{id}` + `/v1/sub2api/billing`（管理 + Key） | 手动同步并确认计费、`POST /tokens/{id}/inspect-billing` | 2（第二次失败不致命） | `token_gateway_settings` | 第一次 GET 与 U3 的 `/keys` 重叠，可减 1；实际倍率不可省 |
+| U5 | 消费账本 | 逐条账单（金额、Token、倍率） | `/api/v1/usage?model&start_date&end_date&page`（管理） | 账单任务到期（10s tick × 预算） | 1/页 | `billing_ledger` → `billing_pending`/`billing_matches` | 否（费用唯一权威） |
+| U6 | 会话续期 | 新 Access Token + 身份确认 | `/auth/refresh` + `/auth/me`（管理） | 1 分钟 tick，到期前 120s | 2 | `account_sessions` | 否 |
+| U7 | 会话验证/绑定 | 该凭证属于哪个上游用户 | `/auth/me`（管理） | 连接账号、改管理凭证、绑定刷新令牌 | 1 | `account_sessions`、`upstream_user_id` | 可与 U6 的验证结果合并 |
+| U8 | 上游 Key 写 | 创建/改名/改额度/删除 Key | `POST /api/v1/keys`、`GET/PATCH/DELETE /api/v1/keys/{id}`（管理） | 操作员新建（单个或按分组批量）、改、删 | 写 1 + 写前身份校验 1 | 本地 `account_tokens`（密文） | 功能不可省；身份校验可复用缓存 |
+| U9 | 站点探测 | 这个地址是什么平台 | `/api/v1/settings/public`、`/api/status`（无鉴权） | 添加站点时 `POST /sites/detect` | 2 | 不回填，只给操作员看 | 可省（首次同步也能判平台） |
+| U10 | 通知推送 | 探测结果通知 | NapCat HTTP（**不是上游站点**） | 事件驱动 | 1 | — | 与上游无关，列此仅为边界清晰 |
+
+### 8.2 逐项说明（含失败语义与可省性判断）
+
+**U0 业务转发**：唯一产生收入、也是"通道健康"的最强证据；成功且能抽出 basic/streaming/… 时会续期池内证据（`internal/persistence/protocol_runtime.go:88-102`）。换候选重试的条件是：401/403/429/402，以及带容量措辞的 502/503；400/404/422 与普通 5xx 不重试，流一旦开始输出也不再重试（`internal/gateway/relay.go:200-235`、`internal/gateway/handler.go:477-479`、`:1071-1078`）。**不建议改动**。
+
+**U1 模型目录**：`ModelsForSite` 20s 总超时、4 MiB 上限；`/v1/models` 返回空或 400/401/403/404/405 时才回退到 Anthropic/Gemini 形状（`internal/platform/models.go:54-118`）。目录读取计费为零但**计入站点 30/小时桶**（与 U2 共用，`internal/persistence/modelpool.go:1252`、`:1266`）。触发器三处：维护 tick、首批车道、`POST /tokens/{id}/models`（`internal/httpapi/server.go:129`）。
+
+**U2 主动探测**：每次访问 45s 超时、并发 3；默认路径是**一道随机算术题**（一次证明对话 + 流式），`coding` 档才逐维探测（`internal/modelpool/worker.go:206-255`）。这是**唯一付费的只读操作**：受每分钟 2、每小时 30、每日 48、发现 12 四层约束（`internal/persistence/modelpool.go:1247-1277`、`:1655-1660`）。可省空间：首次发现与恢复探测无法省；冷启动预热可继续降低（现在 24h 无流量才补一次）。
+
+**U3 管理快照**：一次成功同步 = 5 类 GET，其中 `/keys`、`/groups/available` 是分页（每页 100、最多 100 页、总计 ≤10000；`internal/platform/management.go:203-248`）。平台层整体 60s 超时（`:40`）、单请求 15s（`internal/platform/site_options.go:329`）、响应 4 MiB 上限（`internal/platform/management.go:20`）。**没有任何站点级预算**——这是当前最明显的缺口：账号多、`AutoSync` 开时，每账号每小时 5+ 个 GET，完全在 30/h 桶之外（`internal/httpapi/management.go:83-123`）。可省空间：`/usage/dashboard/stats` 的"今日/累计"与 U5 的逐条账本口径不同，若页面允许用账本聚合，可省掉这一次（以及 timezone 参数带来的困惑，`internal/platform/management.go:100-105`）。
+
+**U4 账单核验**：先 `GET /api/v1/keys/{id}` 取分组与倍率，并用常量时间比较确认返回的 `key` 就是本地密文（`internal/platform/billing.go:67-90`）；再 `GET /v1/sub2api/billing` 取 **effective_rate_multiplier**（`schema_version=1`、`billing_scope=token` 才采信，`:108-122`）。第二次失败不致命，只保留分组倍率。触发点：手动同步时的逐 Key 确认（`internal/httpapi/sitesync.go` `confirmAccountBilling`）与 `POST /tokens/{id}/inspect-billing`（`internal/httpapi/server.go:164`）。**浪费点**：U3 的 `/keys` 已经给了 `group_id`、`quota`、`status`，理论上第一次 GET 只在"需要确认 Key 密钥归属"时才必要。
+
+**U5 消费账本**：`/api/v1/usage` 固定带 `model`、`start_date=end_date=day`、`timezone=UTC`、`sort_by=created_at&sort_order=desc`；8 MiB 上限；401→暂停 15 分钟、403→暂停 1 小时、429→15 分钟或 `Retry-After`（≤1 天）、非 JSON→判定为上游防御并暂停 1 小时（`internal/platform/usage.go:32-120`）。**这是唯一需要"时间 + 唯一 ID 双字段"检查点的读取**，也是唯一有完整双层预算（账号 12/h、同源 30/h）的读取（`internal/persistence/billing.go:215-286`）。不可省。
+
+**U6 会话续期**：`/auth/refresh` 成功后必须再 `GET /auth/me` 核对上游用户 ID 未变，否则一律 `reauth_required`（`internal/managementauth/manager.go:194-208`）。`sessionRequest` 15s 超时；5xx 与网络错误视为"结果未知"，绝不重放（`internal/platform/session.go:37-70`）。**这 2 次是保障其他所有管理读的前提**。
+
+**U7 会话验证/绑定**：`POST /sites/{id}/accounts/connect|verify`、`PUT /accounts/{id}/credential`、`PUT /accounts/{id}/session` 都走 `/auth/me`（`internal/httpapi/sessions.go:48`、`:82`；`internal/httpapi/identity.go:81-85`；`internal/httpapi/server.go:394`）。**与 U6 的第二次 GET 完全相同**，可共用一次结果。
+
+**U8 上游 Key 写**：写前必须 `GET /api/v1/keys/{id}` 校验密钥归属（`internal/platform/keyadmin.go:32-90`），然后 `POST /api/v1/keys` 或 `PATCH/DELETE /api/v1/keys/{id}`（`:93-160`）。批量建 Key 按分组循环，每个分组 1 次写，失败的分组不重试（避免重复创建，`internal/httpapi/keygroups.go:214-232`）。**与 U4 的第一次 GET 是同一个端点**。
+
+**U9 站点探测**：6s 超时、512 KiB 上限，命中 `settings/public` 或 `/api/status` 的标记即判平台（`internal/platform/detect.go:31-110`）。**纯辅助**：同步一旦成功，平台已经确定。
+
+### 8.3 重复与可合并点（按"省多少次请求"排序）
+
+| # | 重复 | 现状 | 合并后 | 省 |
+|---|---|---|---|---|
+| D1 | `/auth/me` 被 U3、U6、U7 各调一次 | 每次续期 1 次 + 每次绑定 1 次 + 同步内 1 次 | 会话生命周期维护一份"已验证身份 + 校验时间"，30s 内复用 | 每账号每次续期 1 次；每次改凭证 1 → 0 |
+| D2 | `/api/v1/keys/{id}` 被 U4、U8 各调一次 | 核验与写前校验各读一次 | 60s 缓存（键 = 上游 Key ID + 管理代次） | 每 Key 每次核验 1 次 |
+| D3 | U3 的 `/keys` 已含 `group_id`/`quota`/`status` | U4 又读一次 Key 详情 | U4 只读 key-scoped 的 `/v1/sub2api/billing` | 每 Key 每次核验 1 次 |
+| D4 | U3 的 `/usage/dashboard/stats` 与 U5 账本 | 两套"今日消费"口径 | 页面若接受账本聚合，删掉这次 GET | 每次同步 1 次 |
+| D5 | U9 与 U3 | 探测平台 + 同步成功都能判平台 | 添加站点时不做 U9，首次同步后回填 | 每次建站 2 次 |
+
+### 8.4 三个隐形成本
+
+1. **管理通路没有预算**：U3（5+/账号/周期）+ U4（2/Key）+ U8 全部不计入任何 origin 桶；只有 U5 有 12/h、30/h（`internal/persistence/billing.go:248`），U1/U2 有 2/min、30/h（`internal/persistence/modelpool.go:1266`）。同一个站点可以同时跑这三套互不可见的配额。
+2. **401 会放大请求**：走 `Auth.Do` 的管理读（U3、U4、U7、U8）拿到 401 会先续期（U6，2 次）再重放原请求（1 次），一次凭证过期实际结算 3 次；U5 走 `DoOnce`，续期后当前页报 `management_refreshed_deferred` 延迟 1 分钟，不重放（`internal/billing/worker.go:150-152`）。
+3. **探测是唯一花钱的读**：U1 免费、U5 免费、U3/U4/U6 免费（管理面），只有 U2 会真实计费；所以"降低上游请求数"和"降低上游花费"是两个不同的目标，别混在一个指标里。
+
+**不要算进来的本地操作**（很容易被误当成"上游读"）：
+
+- 下游客户端调 `/v1/models`：读本地 `catalog.Holder` 快照 + 5 分钟 memo，不出网（`internal/gateway/handler.go:1517-1543`、`internal/gateway/models_memo.go:26`）。
+- `GET /routes/{id}/health`：只读本地冷却与证据。
+- 启动时的 `ValidateCredentials`：只做本地密文解密校验，不出网（`internal/persistence/store.go:947-975`）。
+- 探测历史/观测事件清理：纯本地删行。
+
+### 8.5 改造选项（供决策，本文不实施）
+
+| 选项 | 做法 | 改动面 | 收益 | 风险 |
+|---|---|---|---|---|
+| **A 保持现状** | 只补文档与预算可视化 | 无 | 无 | §8.4 的三处缺口继续存在 |
+| **B 合并同类读** | 落地 D1–D3 | 会话层 + 账单核验层，不动调度 | 每账号每周期少 1–2 次、每 Key 每次核验少 1 次 | 缓存要与"管理代次"绑定，否则会读到旧身份的 Key |
+| **C 管理面纳入预算** | 把 `model_pool_origin_reads` 升格为统一账本，U3/U4/U8 也记账 | 预算层重构（即 §7 阶段 3） | 一个站点一个真上限，最多 30/h | 账号多时同步会排队，需要显式优先级 |
+| **D 减少付费探测** | 冷启动预热从 24h 放宽到 72h；`coding` 档默认关闭（已是） | 只改常量与默认配置 | 直接降花费 | 静默失败（Key 被吊销）发现更晚 |
+| **E 删除冗余读** | 删 U9；U3 去掉 stats；U4 合并进 U3 | 小 | 每次建站 2 次、每次同步 1 次、每次核验 1 次 | 页面少两个字段，需要 UI 一起改 |
+| **F 按需同步** | `AutoSync` 只在"余额低于阈值 / Key 状态可疑 / 证据将过期"时触发 | 调度 + 快照 TTL | 同步次数可降一个数量级 | 余额变化的发现变慢；`upstream_status` 会先过期 |
+
+如果只能选一个，建议 **B + C**：先把重复读去掉（无行为风险），再把管理面纳入统一预算（一次把 §6.3 的双桶问题一起解决）。
+
+### 8.6 与 `docs/upstream-request-inventory.md` 的差异
+
+那份文档的**分类**仍然有效（A–H 八类），但下列数值已被本文与代码取代，阅读时以本文为准：
+
+| 旧文档 | 代码实际 | 依据 |
+|---|---|---|
+| 同步间隔默认 **60** 分钟 | **30** 分钟 | `internal/persistence/management.go:97`（`ManagementState` 默认 `IntervalMinutes: 30`）、`:65`（存储默认 JSON 也是 30） |
+| 快照整体超时 60s | 平台层 60s，**上层 90s**（`SyncManagement` 的 ctx） | `internal/platform/management.go:40`、`internal/httpapi/management.go:45` |
+| 到期复检：有效期 24h、临期提前 1/3 | **通过即永久**；只剩首次、恢复、冷启动 | `internal/domain/modelpool.go:67`、`internal/persistence/modelpool.go:2019-2028` |
+| "首次队列不占每日配额" | 首次**目录读**不占；首次**付费探测**共享每日安全阀 | `internal/persistence/modelpool_first.go:185-196` |
+| 一次快照约 5 个 GET | 5 类 + 分页（`/keys`、`/groups/available` 每页 100，最多 100 页） | `internal/platform/management.go:60`、`:108`、`:203-248` |
+| 站点门抖动 0–4s | `visitID % 5` 秒（确定性，非随机） | `internal/persistence/modelpool.go:1359` |
+
+---
+
+## 9. 附录
+
+### 9.1 关键常量速查
 
 | 常量 | 值 | 位置 |
 |---|---|---|
@@ -310,14 +412,15 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | 手动计费窗口 | 30d | `internal/persistence/import_defaults.go:20` |
 | 自动计费窗口 | max(1h, 2×interval) ≤24h | `:338-347` |
 
-### 8.2 相关文档
+### 9.2 相关文档
 
 - 探测契约与调度语义：`docs/probe-flow-contract.md`、`docs/probe-flow.md`、`docs/probe-redesign.md`、`docs/automatic-model-pools.md`
 - 账单采集：`docs/billing-window-scan.md`、`docs/billing-protocol-update.md`
 - 管理同步：`docs/management-sync.md`、`docs/sub2api-account-connection.md`
 - 观测契约：`docs/probe-observability.md`
+- 上游请求总账（A–H 分类，数值以本文 §8 为准）：`docs/upstream-request-inventory.md`
 
-### 8.3 待确认项
+### 9.3 待确认项
 
 以下三处本文仍按代码为准，但与文档/直觉存在偏差，整合时应先定口径：
 
