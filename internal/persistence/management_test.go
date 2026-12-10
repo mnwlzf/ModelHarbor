@@ -95,6 +95,44 @@ func TestManagementMigrationFromV4(t *testing.T) {
 	}
 }
 
+// 自动同步从「可选」变成「始终开启」后，旧数据里 autoSync=false 的账号必须被拉回默认
+// 间隔，否则它们会一直停在旧快照上；迁移只做一次，不能覆盖操作员后来改过的间隔。
+func TestMigrateManagementIntervalUnifiesExistingAccounts(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy-management.db")
+	v, _ := secure.New(make([]byte, 32))
+	ctx := context.Background()
+	s, err := Open(path, v)
+	require.NoError(t, err)
+	_, err = s.CreateSite(ctx, domain.Site{Name: "s", Platform: "sub2api", BaseURL: "https://example.test", Enabled: true})
+	require.NoError(t, err)
+	account, err := s.CreateAccount(ctx, domain.Account{SiteID: 1, Name: "a", Enabled: true}, "management")
+	require.NoError(t, err)
+	// 旧数据：关掉自动同步、间隔 120 分钟、带备注。
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO account_management(account_id,settings) VALUES(?,?) ON CONFLICT(account_id) DO UPDATE SET settings=excluded.settings`, account, `{"autoSync":false,"intervalMinutes":120,"notes":"keep me"}`)
+	require.NoError(t, err)
+	s.DB.Close()
+
+	reopened, err := Open(path, v)
+	require.NoError(t, err)
+	state, err := reopened.ManagementState(ctx, account)
+	require.NoError(t, err)
+	require.Equal(t, domain.DefaultManagementIntervalMinutes, state.Settings.IntervalMinutes)
+	require.Equal(t, "keep me", state.Settings.Notes, "迁移不得丢掉备注")
+	var raw string
+	require.NoError(t, reopened.DB.QueryRow(`SELECT settings FROM account_management WHERE account_id=?`, account).Scan(&raw))
+	require.NotContains(t, raw, "autoSync", "废弃字段必须清掉")
+
+	// 操作员之后改成 90 分钟；再次打开数据库不能被迁移覆盖回 15。
+	require.NoError(t, reopened.SetManagementSettings(ctx, account, domain.ManagementSettings{IntervalMinutes: 90}))
+	reopened.DB.Close()
+	again, err := Open(path, v)
+	require.NoError(t, err)
+	defer again.DB.Close()
+	state, err = again.ManagementState(ctx, account)
+	require.NoError(t, err)
+	require.Equal(t, 90, state.Settings.IntervalMinutes, "迁移必须只做一次，不能每次打开都覆盖")
+}
+
 func managementStore(t *testing.T) (*Store, int64, string, int64) {
 	t.Helper()
 	v, _ := secure.New(make([]byte, 32))

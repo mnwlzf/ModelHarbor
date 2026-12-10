@@ -68,6 +68,76 @@ func (s *Store) migrateManagement() error {
 	return tx.Commit()
 }
 
+// migrateManagementInterval 把存量账号的同步间隔统一到默认值（15 分钟），并清掉已废弃的
+// autoSync 字段。
+//
+// 为什么需要它：自动同步从「可选」变成「始终开启」之后，旧数据里 autoSync=false 的账号
+// 从来没有被后台刷新过，余额、Key 状态与倍率都停在旧快照上；而 30 天的人工窗口又让它们
+// 看起来仍然可信。这里一次性把它们拉回默认间隔，并按新间隔重算计费窗口（锚点仍是快照
+// 时间，不会凭空续期）。
+//
+// 一次性：用 schema_migrations 记名，重复打开数据库不会覆盖操作员后来改过的间隔。
+func (s *Store) migrateManagementInterval() error {
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var applied int
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name='management_interval_v1'`).Scan(&applied); err != nil {
+		return err
+	}
+	if applied > 0 {
+		return nil
+	}
+	rows, err := tx.Query(`SELECT account_id,settings FROM account_management`)
+	if err != nil {
+		return err
+	}
+	type accountPolicy struct {
+		accountID int64
+		raw       string
+	}
+	items := []accountPolicy{}
+	for rows.Next() {
+		var item accountPolicy
+		if err = rows.Scan(&item.accountID, &item.raw); err != nil {
+			rows.Close()
+			return err
+		}
+		items = append(items, item)
+	}
+	if err = rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	now := time.Now()
+	for _, item := range items {
+		// 用 map 而不是结构体：未知字段原样保留，只删 autoSync、只改 intervalMinutes。
+		payload := map[string]any{}
+		if json.Unmarshal([]byte(item.raw), &payload) != nil || payload == nil {
+			payload = map[string]any{}
+		}
+		delete(payload, "autoSync")
+		payload["intervalMinutes"] = domain.DefaultManagementIntervalMinutes
+		encoded, encodeErr := json.Marshal(payload)
+		if encodeErr != nil {
+			return encodeErr
+		}
+		if _, err = tx.Exec(`UPDATE account_management SET settings=? WHERE account_id=?`, string(encoded), item.accountID); err != nil {
+			return err
+		}
+		if err = rescheduleAccountBillingWindows(context.Background(), tx, item.accountID, domain.DefaultManagementIntervalMinutes, now); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(`INSERT INTO schema_migrations(name) VALUES('management_interval_v1')`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Store) AccountConnection(ctx context.Context, id int64) (domain.Site, domain.Account, string, error) {
 	var site domain.Site
 	var account domain.Account
