@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { Button, Segmented, Space, Table, Tooltip, type TableColumnsType } from 'antd';
-import { RightOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, InfoCircleOutlined, RightOutlined, TableOutlined } from '@ant-design/icons';
 import { Link } from 'react-router-dom';
 import { type PoolModelSummary, type PoolSourceSummary } from '../api';
 import { poolModelState } from '../pool-status';
@@ -133,10 +133,13 @@ export default function ModelPoolMatrix({ models, sources, siteId, loading, show
 
   return <>
     {groups.length > 0 && <div className="pool-matrix-bar">
-      <span>共 {groups.reduce((n, group) => n + group.keys.length, 0)} 把 Key · {groups.length} 个站点</span>
-      <Segmented size="small" value={allOpen ? 'keys' : 'sites'} options={[{ value: 'sites', label: '按站点汇总' }, { value: 'keys', label: '每把 Key 一列' }]}
-        onChange={value => { setOverrides({}); setMode(value === 'keys' ? 'keys' : 'sites'); }}/>
-      <span className="pool-matrix-hint">{allOpen ? '点站点名可收起为汇总' : '点站点名或单元格可展开它的 Key'}</span>
+      <span className="pool-matrix-count">共 <strong>{groups.reduce((n, group) => n + group.keys.length, 0)}</strong> 把 Key<i/><strong>{groups.length}</strong> 个站点</span>
+      <span className="pool-matrix-label">Key 列</span>
+      <Segmented className="pool-mode" size="small" value={allOpen ? 'keys' : 'sites'} options={[
+        { value: 'sites', label: <span className="pool-mode-option"><ApartmentOutlined/>按站点汇总</span> },
+        { value: 'keys', label: <span className="pool-mode-option"><TableOutlined/>每把 Key 一列</span> },
+      ]} onChange={value => { setOverrides({}); setMode(value === 'keys' ? 'keys' : 'sites'); }}/>
+      <span className="pool-matrix-hint"><InfoCircleOutlined/>{allOpen ? '点站点名可收起为汇总' : '点站点名或单元格可展开它的 Key'}</span>
     </div>}
     <Table<PoolModelSummary> className="pool-matrix" rowKey="name" size="small" columns={columns} dataSource={rows} pagination={false} loading={loading}
       scroll={{ x: 'max-content' }} rowClassName={model => 'pool-row' + (expanded.includes(model.name) ? ' is-open' : '')}

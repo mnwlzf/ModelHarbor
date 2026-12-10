@@ -15,6 +15,7 @@
   --pw-text-2: #5a6b7b;
   --pw-text-3: #93a1ae;
   --pw-border: #e4e9ef;
+  --pw-border-strong: #cbd5e1;
   --pw-border-soft: #eef2f6;
   --pw-surface: #ffffff;
   --pw-surface-2: #f8fafc;
@@ -171,9 +172,41 @@
 /* —— Key 列模式：站点汇总 ↔ 每把 Key 一列 —— */
 .pool-matrix-bar {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  padding: 10px 20px; border-bottom: 1px solid var(--pw-border-soft); font-size: 12px; color: var(--pw-text-2);
+  padding: 10px 20px; background: var(--pw-surface-2); border-bottom: 1px solid var(--pw-border);
 }
-.pool-matrix-hint { font-size: 11px; color: var(--pw-text-3); }
+.pool-matrix-count { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--pw-text-2); }
+.pool-matrix-count strong { font-weight: 650; color: var(--pw-text); font-variant-numeric: tabular-nums; }
+.pool-matrix-count > i { width: 1px; height: 12px; margin: 0 4px; background: var(--pw-border-strong, #cbd5e1); }
+.pool-matrix-label { font-size: 12px; color: var(--pw-text-3); margin-left: 6px; }
+/* The stock Segmented is a grey box that belongs to no palette on this page;
+   this is the page's own pill: a recessed track, and a raised white thumb whose
+   text and icon carry the accent. The selectors repeat .ant-segmented-sm so they
+   outrank antd's own size rules, which are injected after this stylesheet. */
+.pool-matrix-bar .ant-segmented.ant-segmented-sm {
+  background: #e6ebf2; border-radius: 999px; padding: 3px;
+  box-shadow: inset 0 0 0 1px rgba(15, 23, 42, .05);
+}
+.pool-matrix-bar .ant-segmented.ant-segmented-sm .ant-segmented-group { gap: 2px; }
+.pool-matrix-bar .ant-segmented.ant-segmented-sm .ant-segmented-item {
+  border-radius: 999px; color: var(--pw-text-2); font-size: 12px; font-weight: 500;
+  transition: color .15s, background-color .15s, box-shadow .15s;
+}
+.pool-matrix-bar .ant-segmented.ant-segmented-sm .ant-segmented-item:hover { color: var(--pw-text); background: rgba(255, 255, 255, .55); }
+.pool-matrix-bar .ant-segmented.ant-segmented-sm .ant-segmented-item-label { display: inline-flex; align-items: center; min-height: 26px; line-height: 26px; padding: 0 14px; }
+.pool-matrix-bar .ant-segmented.ant-segmented-sm .ant-segmented-item-selected {
+  background: #fff; color: var(--pw-accent);
+  box-shadow: 0 0 0 1px rgba(59, 91, 219, .26), 0 1px 2px rgba(16, 24, 40, .10), 0 3px 8px rgba(59, 91, 219, .10);
+}
+.pool-matrix-bar .ant-segmented.ant-segmented-sm .ant-segmented-item-selected:hover { background: #fff; color: var(--pw-accent); }
+.pool-matrix-bar .ant-segmented.ant-segmented-sm .ant-segmented-item-selected .ant-segmented-item-label { color: var(--pw-accent); font-weight: 600; }
+.pool-matrix-bar .ant-segmented.ant-segmented-sm .ant-segmented-item::after { border-radius: 999px; }
+.pool-matrix-bar .ant-segmented.ant-segmented-sm .ant-segmented-item-selected::after { background: transparent; box-shadow: none; }
+.pool-mode-option { display: inline-flex; align-items: center; gap: 6px; }
+.pool-mode-option .anticon { font-size: 13px; opacity: .8; }
+.pool-matrix-bar .ant-segmented-item-selected .anticon { opacity: 1; }
+.pool-matrix-bar .ant-segmented:focus-visible { outline: 2px solid var(--pw-accent); outline-offset: 2px; }
+.pool-matrix-hint { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 11px; color: var(--pw-text-3); }
+.pool-matrix-hint .anticon { font-size: 12px; }
 .pool-site-head {
   display: flex; flex-direction: column; gap: 2px; width: 100%; min-width: 0;
   border: 0; background: none; padding: 0; margin: 0; cursor: pointer; color: inherit; text-align: center; font: inherit;
