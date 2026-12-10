@@ -13,6 +13,9 @@ export type TaskDoc = {
   label: string;
   // 一句话职责：它每一轮到底在干什么。
   duty: string;
+  // 什么时候算「到期」：扫描器凭什么决定这一轮要处理它。这是最容易被误解的一行——
+  // 「没跑」通常不是坏了，而是还没到期。
+  due: string;
   // 服务于哪些页面/能力，以及去那里看什么。
   serves: TaskServing[];
   // 每次运行会产出什么（表、证据、状态），也就是「结果」具体指什么。
@@ -27,6 +30,7 @@ export const taskCatalog: Record<string, TaskDoc> = {
   'billing.reconcile': {
     label: '账单对账',
     duty: '每 10 秒把已完成的上游调用播种成待对账任务，逐页读取上游 usage 账本，把实际金额、Token 与倍率写回对应请求。',
+    due: '任务表里 next_at 已过，且这一条仍活跃（还有待对账请求、活动窗口未过，或已冻结本轮头部）。next_at 的来源：首次入队 +90 秒、页间 +1 分钟、整轮完成 +5 分钟、找不到检查点 +30 分钟；此外还要过账号 12 次/时、同源 30 次/时的预算与冷却门。',
     serves: [
       { label: '流量 → 金额', to: '/traffic?tab=cost', hint: '看每个模型/站点/账号的上游实报金额与对账覆盖度' },
       { label: '流量 → 请求', to: '/traffic?tab=requests', hint: '在请求详情里看这一笔的账单状态与金额拆分' },
@@ -38,6 +42,7 @@ export const taskCatalog: Record<string, TaskDoc> = {
   'pool.maintain': {
     label: '模型池维护',
     duty: '每 15 秒清理过期的协议上下文与探测历史，重算模型池到路由通道，再给每把上游 Key 挑一件到期工作（首次发现 / 失败恢复 / 冷启动补测）。',
+    due: '每把 Key 每轮只取一件到期工作：恢复＝冷却已到期；冷启动＝证据超过 24 小时且这 24 小时没有真实流量；首次发现＝tested_at=0 且 next_at 已过。取出后还要过每分钟/每小时/每日预算与站点 pacing。',
     serves: [
       { label: '分发 → 模型池与路由', to: '/routing', hint: '看每个模型在每把 Key 上可达不可达、卡在哪个协议' },
       { label: '运行 → Key 状态', to: '/runtime', hint: '看每把 Key 的队列、逾期与下次动作' },
@@ -49,6 +54,7 @@ export const taskCatalog: Record<string, TaskDoc> = {
   'pool.first': {
     label: '首批发现',
     duty: '每 1 秒扫一次新 Key 的首次队列：读一次目录，再逐个（模型 × 协议）做首次探测，每个组合只试一次。',
+    due: '队列行为 pending、expires_at 未过（创建后 24 小时）、next_at 已过，且凭据没变。计费确认暂时未就绪时不消耗机会，推迟 15 分钟再试。',
     serves: [
       { label: '上游 → 调用 Key', to: '/upstream', hint: '看新导入 Key 的目录与探测是否已经跑过' },
       { label: '分发 → 模型池与路由', to: '/routing', hint: '首批探测通过的模型会出现在可达列表里' },
@@ -60,6 +66,7 @@ export const taskCatalog: Record<string, TaskDoc> = {
   'credential.refresh': {
     label: '凭证续期',
     duty: '每分钟检查上游管理会话，access token 到期前 120 秒续期，并用 /auth/me 核对仍是同一个上游用户。',
+    due: 'access token 的到期时间未知，或距到期 ≤120 秒，且不在退避中、不需要重新授权（reauth_required）。到期时间未知也算到期，否则一个没有 expires_at 的会话永远不会被续期。',
     serves: [
       { label: '上游 → 账号', to: '/upstream', hint: '看账号的会话状态、上次续期时间与错误' },
     ],
@@ -69,7 +76,8 @@ export const taskCatalog: Record<string, TaskDoc> = {
   },
   'management.sync': {
     label: '管理端同步',
-    duty: '每分钟找出「开启自动同步且已到期」的账号，拉取身份、余额、分组倍率、Key 列表与今日统计，整份快照成功才提交。',
+    duty: '每分钟找出已到期的账号，拉取身份、余额、分组倍率、Key 列表与今日统计，整份快照成功才提交。',
+    due: '站点与账号都启用、有管理凭证、平台是 sub2api，并且「上次尝试」为空（从未尝试）或 now − 上次尝试 ≥ 同步间隔 + 抖动（0–299 秒，按账号固定，避免同站点同时打上游）。手动同步也会刷新上次尝试，所以会把下一次自动同步顺延。',
     serves: [
       { label: '上游 → 站点与账号', to: '/upstream', hint: '看余额、Key 状态与快照新鲜度' },
       { label: '分发 → 模型池与路由', to: '/routing', hint: '分组倍率与计费证据决定模型能不能参与选路' },
@@ -86,6 +94,7 @@ export const taskDoc = (name: string): TaskDoc =>
   taskCatalog[name] ?? {
     label: name,
     duty: '这个进程注册了一个页面还不认识的后台循环；英文名就是它的稳定标识。',
+    due: '页面未收录它的到期判定。',
     serves: [],
     result: '页面未收录它的产出说明，请查看日志或对应代码。',
     failure: '页面未收录它的失败处理。',

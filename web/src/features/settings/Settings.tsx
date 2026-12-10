@@ -97,6 +97,7 @@ export default function Settings(){
   const doc=taskDoc(task.name);
   return <Descriptions size="small" column={1} bordered items={[
    {key:'duty',label:'做什么',children:doc.duty},
+   {key:'due',label:'到期判定',children:doc.due},
    {key:'serves',label:'服务于',children:doc.serves.length
      ?<Space orientation="vertical" size={2}>{doc.serves.map(item=><span key={item.to}><Link to={item.to}>{item.label}</Link><span className="muted"> · {item.hint}</span></span>)}</Space>
      :'—'},

@@ -110,9 +110,15 @@ test('scheduler rows are translated, never raw English codes',()=>{
 
 test('every background task explains what it does, what it serves and what stops if it dies',()=>{
   const catalog=source('features/settings/task-catalog.ts');
-  for(const field of ['duty:','serves:','result:','failure:','impact:']){
+  for(const field of ['duty:','due:','serves:','result:','failure:','impact:']){
     assert.ok(catalog.includes(field),`任务卡必须写清 ${field}`);
   }
+  // 五个任务都要有「到期判定」，否则读者无法判断「没跑」是没到期还是坏了。
+  const duties=(catalog.match(/duty: '/g)||[]).length;
+  const dues=(catalog.match(/due: '/g)||[]).length;
+  assert.ok(duties>=5,`任务卡条目太少：${duties}`);
+  assert.equal(dues,duties,'每个任务都要写到期判定');
+  assert.match(settings,/到期判定/,'展开行必须渲染到期判定');
   // 「服务于」的每个链接都必须指向现有路由，否则说明书写的是死链。
   const links=[...catalog.matchAll(/to: '(\/[^']*)'/g)].map(match=>match[1]);
   assert.ok(links.length>=8,`服务于的链接太少：${links.length}`);
