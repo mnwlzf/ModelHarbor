@@ -42,6 +42,19 @@ func (s *Store) migrateBillingReconciliation() error {
 	return tx.Commit()
 }
 
+// billingMissingCode names why an attempt has no correlation ID. An attempt that
+// never received a response (timeout, reset, caller gone) has no headers to
+// capture at all; an attempt that was answered but carried no usable
+// X-Client-Request-ID is a provider-side omission. Reporting both as "missing
+// X-Client-Request-ID" sent operators looking for an upstream header problem
+// that did not exist, so the two causes keep separate codes.
+func billingMissingCode(a domain.ProxyAttempt) string {
+	if a.HTTPStatus == 0 {
+		return "upstream_response_missing"
+	}
+	return "upstream_client_request_id_missing"
+}
+
 // SeedBillingPending never invokes the provider and is safe after restart.
 // Completed attempts are queued in batches; no replayed generation is involved.
 func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
@@ -110,7 +123,7 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 		if billingID == "" {
 			status = "unmatchable"
 			b.Status = status
-			b.ReconcileError = "upstream_client_request_id_missing"
+			b.ReconcileError = billingMissingCode(v.a)
 		} else if now.Sub(started) > 7*24*time.Hour {
 			status = "expired"
 			b.Status = status

@@ -37,13 +37,14 @@
 | 上游分段费用 | input_cost / output_cost / cache_read_cost / cache_creation_cost，按 Token 类分别保存为十进制字符串；`7.68e-7` 这类指数写法按精确值解析 |
 | 上游倍率 | rate_multiplier，该行实际应用的分组倍率 |
 | 上游实际费用 | actual_cost，原币种 USD，用十进制字符串保存，支持小于百万分之一美元 |
+| 上游记 0 用量 | 四类 Token 与金额都为 0 时按上游原样保存，界面标注「上游记 0」；通常是客户端提前断开，不当成账单缺失，也不补成别的数 |
 | 上游原价 | total_cost，独立参考，不当成实际扣费 |
 | 恒等式校验 | 四段之和 = total_cost；total_cost × rate_multiplier = actual_cost。容忍上游自身的十进制舍入（1e-9 绝对/相对），不一致时标 components_mismatch / rate_mismatch，只报告不改数 |
 | 派生 | total_cost 缺失而四段齐全时按四段求和；actual_cost 缺失而 total_cost 与倍率齐全时按两者相乘，标 rate_derived；分段不全不派生，宁可保持未知 |
 | 额度派生费用 | 只有 actual_cost 缺失（且无法按倍率派生）而日志明确有 quota 时按 500000 单位/USD 换算，标记 quota_derived |
 | 本地估算/预占 | 已有管理员配置的最终 Token 价格，继续使用原记账单位，与 USD 账单分开；本轮不参与上游费用计算 |
 
-匹配键为账号 + 精确 request_id + 模型。Sub2API 普通对话账单 request_id 为 `client:` 加上**上游响应** X-Client-Request-ID，不能使用 X-Request-ID、响应正文 id 或客户端自带的请求头替代。X-Request-ID 单独留作诊断。缺失、重复或非法关联头会标为无法精确匹配，不为这些记录发起账单查询。日志记录以账号 + 上游日志 id 幂等存储，并以唯一关联表阻止同一日志被算给两个尝试。无法唯一关联时保持待匹配，不用时间/耗时猜测。普通响应、SSE、不同客户端协议共用同一补账链路。
+匹配键为账号 + 精确 request_id + 模型。Sub2API 普通对话账单 request_id 为 `client:` 加上**上游响应** X-Client-Request-ID，不能使用 X-Request-ID、响应正文 id 或客户端自带的请求头替代。X-Request-ID 单独留作诊断。缺失、重复或非法关联头会标为无法精确匹配，不为这些记录发起账单查询。根本没收到 HTTP 响应的尝试（超时、连接中断、客户端提前断开）单独标为 `upstream_response_missing`，与「上游响应未带关联头」（`upstream_client_request_id_missing`）分开，避免把本地超时误判成上游不支持该头。日志记录以账号 + 上游日志 id 幂等存储，并以唯一关联表阻止同一日志被算给两个尝试。无法唯一关联时保持待匹配，不用时间/耗时猜测。普通响应、SSE、不同客户端协议共用同一补账链路。
 
 schema v6 启动迁移会撤销旧错误关联与费用展示，保留原始账单证据、本地预算、查询次数和冷却。已有正确客户端关联头的记录会更正 ID 并重新从第一页排队；历史未采集该头的记录标为 unmatchable。迁移重复启动不重置保护状态。该规则覆盖当前文本/函数对话；独立 web_search、异步视频等特殊计费事件尚未接入。
 
@@ -72,6 +73,7 @@ Sub2API input_tokens 是其账单中的普通输入，缓存列独立保存；�
 | 信号 | 行为 |
 |---|---|
 | 缺少管理凭证 | 本地暂停账号，零网络请求 |
+| 未收到上游响应（超时/连接中断） | 该次尝试标为无法对账（`upstream_response_missing`），不进入查询队列；并发出的其他尝试照常补账 |
 | 401 | 共用账号会话管理器按既有Refresh Token单次刷新；成功后延至下一预算窗口再查，失败需重新认证；不轮换账号规避 |
 | 403、防护 HTML、异常 JSON 契约 | 暂停整个同源站点 |
 | 429 | 同源冷却至少 15 分钟，并遵守更长的 Retry-After |

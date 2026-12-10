@@ -116,7 +116,7 @@ export const billingFilterOptions = [
   {value: 'paused', label: '已暂停'},
   {value: 'expired', label: '超出回补期限'},
   {value: 'detached', label: '已隔离'},
-  {value: 'unmatchable', label: '缺少关联 ID'},
+  {value: 'unmatchable', label: '无法对账'},
   {value: 'none', label: '无对账记录'},
 ];
 

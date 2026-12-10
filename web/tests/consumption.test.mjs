@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {compactTokens,coverage,freshnessState,freshnessText,pauseReason,pauseSummary,presetRange,shiftDay,usd,utcToday} from '../src/consumption.ts';
+import {billingUnmatchableText,billingZeroUsage,compactTokens,coverage,freshnessState,freshnessText,pauseReason,pauseSummary,presetRange,shiftDay,usd,utcToday} from '../src/consumption.ts';
 
 test('provider USD keeps its decimals and never becomes a rounded float',()=>{
  assert.equal(usd('0.0002663967'),'$0.000266');
@@ -135,4 +135,23 @@ test('navigation and routing expose the consumption page',()=>{
  const logs=readFileSync(new URL('../src/pages/Logs.tsx',import.meta.url),'utf8');
  assert.match(logs,/useSearchParams/);
  assert.match(logs,/activeKey=\{tab\}/);
+});
+
+test('未收到响应与缺少关联头分开说，0 用量单独标注',()=>{
+ // 同一个 unmatchable 状态有两种原因；只按状态取名会把人引向"上游不支持关联头"。
+ assert.equal(billingUnmatchableText('upstream_response_missing'),'未收到上游响应');
+ assert.equal(billingUnmatchableText('upstream_client_request_id_missing'),'缺少关联 ID');
+ assert.equal(billingUnmatchableText(''),'缺少关联 ID');
+ assert.equal(billingUnmatchableText(null),'缺少关联 ID');
+ const zero=billingZeroUsage({status:'matched',input:0,output:0,cacheRead:0,cacheCreation:0,actualCostUsd:'0',listedCostUsd:'0'});
+ assert.match(zero,/不是账单缺失/);
+ assert.equal(billingZeroUsage({status:'matched',input:31,output:16,cacheRead:0,cacheCreation:0,actualCostUsd:'0.0000152'}),'','a real charge is never a zero record');
+ assert.equal(billingZeroUsage({status:'matched',input:0,output:0,actualCostUsd:'0.0001'}),'','a zero-token row that still cost money is not a zero record');
+ assert.equal(billingZeroUsage({status:'pending',input:0,output:0,actualCostUsd:null}),'','only a matched row can be a zero record');
+ assert.equal(billingZeroUsage(null),'');
+ const panel=readFileSync(new URL('../src/pages/BillingPanel.tsx',import.meta.url),'utf8');
+ assert.match(panel,/upstream_response_missing:'[^']+'/,'the new code needs a Chinese label');
+ assert.match(panel,/billingUnmatchableText/,'the panel must name the real unmatchable cause');
+ assert.match(panel,/billingZeroUsage/);
+ assert.match(panel,/上游记 0/,'a zero bill must carry a visible note');
 });

@@ -3,12 +3,12 @@ import {useState} from 'react';
 import {Alert,App,Button,Form,Input,Modal,Select,Space,Table,Tag} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {api,num,type UpstreamBilling,type BillingSyncAccount} from '../api';
-import {rateText,usdPrecise} from '../consumption';
+import {billingUnmatchableText,billingZeroUsage,rateText,usdPrecise} from '../consumption';
 import {formatTime} from '../time';
-const labels:Record<string,string>={matched:'已按 ID 对账',pending:'待上游入账',paused:'已暂停',expired:'超出回补期限',detached:'已隔离，保留历史',unmatchable:'缺少关联 ID',not_queued:'等待排队',not_applicable:'无需对账'};
+const labels:Record<string,string>={matched:'已按 ID 对账',pending:'待上游入账',paused:'已暂停',expired:'超出回补期限',detached:'已隔离，保留历史',unmatchable:'无法对账',not_queued:'等待排队',not_applicable:'无需对账'};
 // 这张表同时供日志页的 BillAmount 使用，漏一个码就会让英文键直接出现在页面上；
 // 与 consumption.ts 的 pauseReason 同义措辞必须一致，避免同一原因两套说法。
-const errors:Record<string,string>={management_identity_changed:'管理身份已更换，旧补账已隔离',account_deleted:'账号已删除，保留历史费用',management_credential_required:'缺少账号管理凭证',upstream_unauthorized:'管理凭证已失效',upstream_forbidden:'上游拒绝访问',upstream_rate_limited:'上游限流，等待冷却',upstream_unavailable:'上游暂不可用',upstream_response_read_failed:'上游日志读取超时或中断，等待退避重试',upstream_response_too_large:'上游日志页超过大小限制，请缩小分页',upstream_invalid_pagination:'分页结果不完整，等待重查',upstream_defense_or_invalid_response:'上游防护或响应格式异常',upstream_client_request_id_missing:'缺少 X-Client-Request-ID，无法精确对账',upstream_request_id_missing:'上游未返回请求 ID',reconciliation_window_expired:'已超过 7 天自动回补期',amount_missing:'上游记录缺少金额',platform_ledger_not_supported:'该平台没有对账台账',invalid_site:'站点地址无效',upstream_invalid_usage_payload:'上游账单格式异常',upstream_invalid_usage_record:'上游账单格式异常',upstream_ignored_date_filter:'上游忽略日期过滤',upstream_invalid_cost:'上游金额字段无效'};
+const errors:Record<string,string>={management_identity_changed:'管理身份已更换，旧补账已隔离',account_deleted:'账号已删除，保留历史费用',management_credential_required:'缺少账号管理凭证',upstream_unauthorized:'管理凭证已失效',upstream_forbidden:'上游拒绝访问',upstream_rate_limited:'上游限流，等待冷却',upstream_unavailable:'上游暂不可用',upstream_response_read_failed:'上游日志读取超时或中断，等待退避重试',upstream_response_too_large:'上游日志页超过大小限制，请缩小分页',upstream_invalid_pagination:'分页结果不完整，等待重查',upstream_defense_or_invalid_response:'上游防护或响应格式异常',upstream_client_request_id_missing:'缺少 X-Client-Request-ID，无法精确对账',upstream_response_missing:'尝试超时或被中断，无法计入金额',upstream_request_id_missing:'上游未返回请求 ID',reconciliation_window_expired:'已超过 7 天自动回补期',amount_missing:'上游记录缺少金额',platform_ledger_not_supported:'该平台没有对账台账',invalid_site:'站点地址无效',upstream_invalid_usage_payload:'上游账单格式异常',upstream_invalid_usage_record:'上游账单格式异常',upstream_ignored_date_filter:'上游忽略日期过滤',upstream_invalid_cost:'上游金额字段无效'};
 const usd=(v:string)=>v.includes('.')?v.replace(/0+$/,'').replace(/\.$/,''):v;
 // 上游按输入 / 输出 / 缓存读 / 缓存写分别计价：四段之和才是标准费用，标准费用再乘
 // 该行倍率才是实际计费。缺任何一段就只显示 —，不补 0，也不把四段之和当成已知合计；
@@ -31,12 +31,16 @@ export function CostBreakdown({billing}:{billing?:UpstreamBilling}){
 const costSummary=(b:UpstreamBilling)=>costParts(b).some(v=>v!=null)||b.rateMultiplier!=null
  ?`费用构成（USD）：${costLine(b)}\n${costListed(b)} · ${costActual(b)}\n— 表示上游没有提供该项，不按 0 计算`
  :'';
+const statusText=(b:UpstreamBilling)=>b.status==='unmatchable'?billingUnmatchableText(b.reconcileError):labels[b.status]||b.status;
 export function BillAmount({billing}:{billing?:UpstreamBilling}){
  if(!billing)return <span>等待排队</span>;
- return <span title={costSummary(billing)||undefined}>{billing.actualCostUsd!=null?'$'+usd(billing.actualCostUsd):<Tag color={billing.status==='matched'?'green':billing.status==='pending'?'blue':billing.status==='paused'||billing.status==='detached'?'orange':'default'}>{labels[billing.status]||billing.status}</Tag>}{billing.costSource==='quota_derived'&&<Tag>额度换算</Tag>}{billing.costSource==='rate_derived'&&<Tag>按倍率派生</Tag>}<div className="muted">{billing.reconcileError&&(errors[billing.reconcileError]||billing.reconcileError)}</div></span>;
+ const zero=billingZeroUsage(billing);
+ const reason=billing.reconcileError?(errors[billing.reconcileError]||billing.reconcileError):'';
+ return <span title={[costSummary(billing),reason,zero].filter(Boolean).join('\n')||undefined}>{billing.actualCostUsd!=null?'$'+usd(billing.actualCostUsd):<Tag color={billing.status==='matched'?'green':billing.status==='pending'?'blue':billing.status==='paused'||billing.status==='detached'?'orange':'default'}>{statusText(billing)}</Tag>}{billing.costSource==='quota_derived'&&<Tag>额度换算</Tag>}{billing.costSource==='rate_derived'&&<Tag>按倍率派生</Tag>}{/* 表格里这一列只有 94px：原因压到两行，全文放在悬浮提示里，否则每行都被撑成五六行高。 */}<div className="muted log-cost-reason" title={reason||undefined}>{reason}</div>{zero&&<div className="log-cost-note">上游记 0</div>}</span>;
 }
 export function BillUsage({billing}:{billing:UpstreamBilling}){
- return billing.status==='matched'?<span>普通输入 {num(billing.input)} / 输出 {num(billing.output)} / 缓存读 {num(billing.cacheRead)} / 缓存写 {num(billing.cacheCreation)}<div className="muted">Sub2API 日志实报 · {formatTime(billing.matchedAt)}{billing.listedCostUsd!=null?' · 原价 $'+usd(billing.listedCostUsd):''}</div></span>:<span><BillAmount billing={billing}/>{billing.nextAttemptAt&&<div className="muted">最早下次查询：{formatTime(billing.nextAttemptAt)}</div>}</span>;
+ const zero=billingZeroUsage(billing);
+ return billing.status==='matched'?<span>普通输入 {num(billing.input)} / 输出 {num(billing.output)} / 缓存读 {num(billing.cacheRead)} / 缓存写 {num(billing.cacheCreation)}<div className="muted">Sub2API 日志实报 · {formatTime(billing.matchedAt)}{billing.listedCostUsd!=null?' · 原价 $'+usd(billing.listedCostUsd):''}</div>{zero&&<div className="log-cost-note">{zero}</div>}</span>:<span><BillAmount billing={billing}/>{billing.nextAttemptAt&&<div className="muted">最早下次查询：{formatTime(billing.nextAttemptAt)}</div>}</span>;
 }
 export default function BillingPanel(){
  const q=useQuery({queryKey:['billing-sync'],queryFn:()=>api<BillingSyncAccount[]>('/billing-sync'),refetchInterval:15000});

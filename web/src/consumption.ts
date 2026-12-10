@@ -151,3 +151,22 @@ export function presetRange(preset:string,today:string):{start:string;end:string
   default:return null;
  }
 }
+
+// 上游会为「客户端提前断开」的调用留下一条 0 用量、0 费用的记录。那不是缺账单，也不是免费：
+// 不加说明时一条 $0 看起来像补账失败，账面合计也会显得偏少。
+export type ZeroUsageBilling={status?:string|null;input?:number|null;output?:number|null;cacheRead?:number|null;cacheCreation?:number|null;actualCostUsd?:string|null;listedCostUsd?:string|null};
+
+export function billingZeroUsage(b?:ZeroUsageBilling|null):string{
+ if(!b||b.status!=='matched')return '';
+ const tokens=(b.input??0)+(b.output??0)+(b.cacheRead??0)+(b.cacheCreation??0);
+ if(tokens>0)return '';
+ const cost=b.actualCostUsd??b.listedCostUsd??null;
+ if(cost!=null&&cost.trim()!==''&&Number(cost)>0)return '';
+ return '上游把这次调用记为 0 用量、0 费用，通常是客户端提前断开；不是账单缺失';
+}
+
+// unmatchable 是同一个状态，但原因有两种：没有拿到上游响应，或响应缺关联头。
+// 只按状态取名会把「超时没响应」显示成「缺少关联 ID」，把人引向错误方向。
+export function billingUnmatchableText(reason?:string|null):string{
+ return reason==='upstream_response_missing'?'未收到上游响应':'缺少关联 ID';
+}
