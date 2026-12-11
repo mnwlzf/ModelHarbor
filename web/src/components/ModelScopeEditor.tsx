@@ -2,7 +2,7 @@ import {useMemo,useState} from 'react';
 import {Alert,Button,Segmented,Select,Space,Tag,Tooltip,Typography} from 'antd';
 import type {KeyPreview,ModelCatalog} from '../api';
 import {checkPattern,matchCount,type ModelScope} from '../modelmatch';
-import {catalogNames,diffPreview,evaluateCatalog,evaluateNames,previewReasonText} from '../model-preview';
+import {catalogNames,diffPreview,evaluateCatalog,evaluateNames,previewReasonText,type PreviewDiff} from '../model-preview';
 import type {SourceSelection} from '../source-tree';
 
 // 模型范围编辑器：mode 二选一 + 允许/排除两行规则 + 本地实时预览。
@@ -17,18 +17,23 @@ type Props = {
   selection: SourceSelection;
   value?: ModelScope;
   onChange?: (next: ModelScope) => void;
+  // 草稿里的实际倍率窗口：服务端 preview 会按它过滤来源，本地预览必须跟着算。
+  minRate?: number | null;
+  maxRate?: number | null;
   serverPreview?: KeyPreview | null;
   previewLoading?: boolean;
   previewError?: string;
+  // 服务端明确拒绝了这份草稿（400）：这不是「校验暂不可用」，本地结果再像也不能当准。
+  previewRejected?: boolean;
   onValidate?: () => void;
   disabled?: boolean;
 };
 
 const EMPTY_SCOPE: ModelScope = {mode: 'all',allow: [],exclude: []};
 
-const PATTERN_HINT = '语法：`*` 匹配任意长度、`?` 匹配一个字符、`re:` 开头按正则解释；规则整串匹配（`deepseek` 不等于 `deepseek-v4-pro`）、大小写不敏感。允许/排除各最多 200 条，每条最多 200 字符。';
+const PATTERN_HINT = '语法：`*` 匹配任意长度、`?` 匹配一个字符、`re:` 开头按 RE2 正则解释（不支持 `(?!` 这类先行/后行断言和反向引用；要「排除某类」请用排除规则）；规则整串匹配（`deepseek` 不等于 `deepseek-v4-pro`）、大小写不敏感。允许/排除各最多 200 条，每条最多 200 字符。';
 
-export default function ModelScopeEditor({catalog,catalogLoading,catalogError,fallbackNames,selection,value,onChange,serverPreview,previewLoading,previewError,onValidate,disabled}:Props){
+export default function ModelScopeEditor({catalog,catalogLoading,catalogError,fallbackNames,selection,value,onChange,minRate,maxRate,serverPreview,previewLoading,previewError,previewRejected,onValidate,disabled}:Props){
   const scope = value ?? EMPTY_SCOPE;
   const [showHidden,setShowHidden] = useState(true);
   const names = useMemo(()=>{
@@ -36,7 +41,7 @@ export default function ModelScopeEditor({catalog,catalogLoading,catalogError,fa
     return fromCatalog.length>0 ? fromCatalog : fallbackNames;
   }, [catalog,fallbackNames]);
   // 目录可用就按来源 + 静态条件算；目录不可用只能按名字判断授权（degraded）。
-  const local = useMemo(()=>catalog ? evaluateCatalog(catalog,selection,scope) : evaluateNames(names,scope),[catalog,selection,scope,names]);
+  const local = useMemo(()=>catalog ? evaluateCatalog(catalog,selection,scope,{minRate,maxRate}) : evaluateNames(names,scope),[catalog,selection,scope,names,minRate,maxRate]);
   const diff = useMemo(()=>diffPreview(local,serverPreview),[local,serverPreview]);
   const update = (patch: Partial<ModelScope>) => {
     const next: ModelScope = {mode:patch.mode ?? scope.mode,allow:patch.allow ?? scope.allow ?? [],exclude:patch.exclude ?? scope.exclude ?? []};
@@ -82,17 +87,23 @@ export default function ModelScopeEditor({catalog,catalogLoading,catalogError,fa
       {!serverPreview && !catalog && !catalogLoading && <Alert style={{marginTop:10}} type="info" showIcon title="模型目录接口不可用，这里只按模型规则判断" description={catalogError?'模型目录加载失败（'+catalogError+'），来源可用性与计费状态未参与计算。':'来源可用性与计费状态未参与计算，名单以「已启用路由」为上限。'}/>}
       {catalogLoading && <Typography.Text type="secondary">正在读取模型目录…</Typography.Text>}
       {diff?.countMismatch && <Alert style={{marginTop:10}} type="warning" showIcon title={'本地预览（'+diff.localVisible+'）与服务端校验（'+diff.serverVisible+'）数量不一致，以服务端为准'} description={<DiffDetail diff={diff}/>}/>}
-      {diff && !diff.countMismatch && diff.totalMismatch && <Alert style={{marginTop:10}} type="warning" showIcon title="模型目录快照与服务端不一致" description="可见数量一致，但服务端统计的模型总数不同，目录可能刚刷新过；保存前建议再校验一次。"/>}
+      {diff?.totalMismatch && <Alert style={{marginTop:10}} type="warning" showIcon title="模型目录快照与服务端不一致" description={'本地快照共 '+diff.localTotal+' 个模型，服务端 '+diff.serverTotal+' 个；目录刚刷新过或本地快照过期。目录版本变化时会自动重新拉取，保存前建议再校验一次。'}/>}
       {serverPreview?.warnings?.length ? <Alert style={{marginTop:10}} type="warning" showIcon title="规则提醒" description={serverPreview.warnings.join('；')}/> : null}
-      {previewError && <Alert style={{marginTop:10}} type="warning" showIcon title="服务端校验暂不可用，上面的结果是本地估算" description={previewError}/>}
+      {previewError && (previewRejected
+        ? <Alert style={{marginTop:10}} type="error" showIcon title="服务端拒绝了这份规则，上面的结果只是本地估算" description={previewError}/>
+        : <Alert style={{marginTop:10}} type="warning" showIcon title="服务端校验暂不可用，上面的结果是本地估算" description={previewError}/>)}
     </div>
   </div>;
 }
 
-function DiffDetail({diff}:{diff:{onlyLocal:string[];onlyServer:string[];reasonChanges:{name:string;local:string;server:string}[]}}){
+// 差异明细：每个只有一边认为可见的模型都带上另一边的原因，运营不用再去「展开原因」
+// 里翻。另一边目录里根本没有这个模型时直说，那通常意味着本地快照过期。
+function DiffDetail({diff}:{diff:PreviewDiff}){
+  const side = (items:{name:string;reason?:string}[],who:string,missing:string) =>
+    items.map(item => item.name+'（'+(item.reason ? who+'：'+previewReasonText(item.reason) : missing)+'）').join('、');
   return <div>
-    {diff.onlyLocal.length>0 && <div>只有本地认为可见：{diff.onlyLocal.join('、')}</div>}
-    {diff.onlyServer.length>0 && <div>只有服务端认为可见：{diff.onlyServer.join('、')}</div>}
+    {diff.onlyLocalReasons.length>0 && <div>只有本地认为可见：{side(diff.onlyLocalReasons,'服务端','服务端目录里没有这个模型')}</div>}
+    {diff.onlyServerReasons.length>0 && <div>只有服务端认为可见：{side(diff.onlyServerReasons,'本地','本地目录里没有这个模型')}</div>}
     {diff.reasonChanges.map(change=><div key={change.name}>{change.name}：本地「{previewReasonText(change.local)}」→ 服务端「{previewReasonText(change.server)}」</div>)}
   </div>;
 }

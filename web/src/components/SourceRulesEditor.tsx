@@ -39,7 +39,7 @@ export default function SourceRulesEditor({rules,hits,disabled,onChange}:Props){
       onChange={patterns=>onChange({...rules,[level.kind]:patterns})}
     />)}
     <Typography.Text type="secondary" className="source-rules-syntax">
-      语法与模型规则相同：精确名、<code>*</code> 任意长度 / <code>?</code> 单字符通配、<code>re:</code> 开头按正则；整串匹配、大小写不敏感。每层最多 {SOURCE_RULES_MAX_PER_LEVEL} 条，逗号或回车分隔多条。
+      语法与模型规则相同：精确名、<code>*</code> 任意长度 / <code>?</code> 单字符通配、<code>re:</code> 开头按 RE2 正则（不支持 <code>(?!</code> 这类断言和反向引用）；整串匹配、大小写不敏感。每层最多 {SOURCE_RULES_MAX_PER_LEVEL} 条，逗号或回车分隔多条。
     </Typography.Text>
   </Flex>;
 }

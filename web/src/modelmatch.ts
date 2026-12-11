@@ -4,6 +4,8 @@
 //   · 整串锚定（`deepseek` 只匹配 `deepseek`，绝不匹配 `deepseek-v4-pro`）
 //   · 大小写不敏感
 //   · `re:` 前缀走正则，其余按 glob（`*` → `.*`、`?` → `.`，其它字符转义）
+//   · `re:` 的语法以服务端的 RE2 为准：浏览器能编译、RE2 拒绝的写法（先行/后行断言、
+//     反向引用等）在这里同样判错，不等到「用服务端校验」才被 400 拦下
 //   · exclude 优先于 allow
 //   · mode:"all" 时忽略 allow；未知 mode 一律拒绝（安全侧）
 //   · 允许/排除各 ≤200 条、每条 ≤200 字符
@@ -20,13 +22,15 @@ const compiledPatterns = new Map<string, Compiled>();
 
 const escapeChar = (ch: string) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-// 与 Go 的 compilePattern 一一对应：只有 `re:` 缺表达式或编译失败才算错；
-// 空 glob 编译成 `^(?:)$`，那是合法规则（只匹配空名字），是否允许为空由
+// 与 Go 的 compilePattern 一一对应：只有 `re:` 缺表达式、编译失败或用了 RE2 没有的
+// 语法才算错；空 glob 编译成 `^(?:)$`，那是合法规则（只匹配空名字），是否允许为空由
 // normalizeScope 判定。
 function buildPattern(pattern: string): Compiled {
   if (pattern.startsWith(REGEX_PREFIX)) {
     const body = pattern.slice(REGEX_PREFIX.length).trim();
     if (!body) return {error: `正则规则「${pattern}」缺少表达式`};
+    const unsupported = unsupportedSyntax(body);
+    if (unsupported) return {error: unsupportedMessage(pattern, body, unsupported)};
     try {
       return {re: new RegExp('^(?:' + body + ')$', 'i')};
     } catch (err) {
@@ -49,6 +53,59 @@ function compilePattern(pattern: string): Compiled {
   const result = buildPattern(pattern);
   compiledPatterns.set(pattern, result);
   return result;
+}
+
+// —— RE2 语法预检 ——
+// 服务端用 Go 的 regexp（RE2）编译 `re:` 规则，浏览器 RegExp 却照单全收先行断言、
+// 反向引用这些 RE2 没有的写法。前端不拦的话，本地预览会把一条永远存不下来的规则
+// 当成合法规则，直到点「用服务端校验」才被 400 拒绝。
+// 只收录 Go 1.24 regexp 实测会拒绝的写法（清单与 Go 测试共用 internal/domain/
+// testdata/regexp-syntax.json）：漏报还有服务端兜底，误报会把合法规则挡在门外。
+const UNSUPPORTED_GROUP_STARTS = ['(?=', '(?!', '(?<=', '(?<!', '(?>', '(?(', '(?#', '(?P=', '(?P>', '(?|', '(?&', '(?+', '(?*', '(?{', '(?R'];
+const UNSUPPORTED_ESCAPES = new Set(['\\1', '\\2', '\\3', '\\4', '\\5', '\\6', '\\7', '\\8', '\\9', '\\k', '\\g', '\\G', '\\Z', '\\K', '\\R', '\\X', '\\h', '\\H', '\\V', '\\e', '\\c', '\\u', '\\N', '\\o', '\\E']);
+// JS 正则字面量 `/body/flags`：RE2 把斜杠和 flag 字母当普通字符，这种规则要么编译
+// 失败，要么什么都匹配不到。与 Go 的 jsLiteral 同一个判断。
+const JS_LITERAL = /^\/.*\/[dgimsuvy]*$/;
+
+// 返回 RE2 不接受的写法（用于文案），没有则返回 undefined。扫描时跳过转义字符和
+// 字符类内部：`[(?!]`、`\(?!` 里的 `(?` 是字面量，不是断言。
+function unsupportedSyntax(body: string): string | undefined {
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '\\') {
+      const pair = body.slice(i, i + 2);
+      if (pair.length < 2) return undefined; // 末尾孤立反斜杠：RegExp 自己会报语法错
+      if (pair === '\\Q') {
+        // `\Q…\E` 是 RE2 的字面量引用：中间的内容（包括 `\E`）都不是转义，整段跳过。
+        const close = body.indexOf('\\E', i + 2);
+        i = close === -1 ? body.length : close + 1;
+        continue;
+      }
+      if (UNSUPPORTED_ESCAPES.has(pair)) return pair;
+      i++; // 被转义的字符按字面量处理
+      continue;
+    }
+    if (ch === '[') {
+      let end = i + 1;
+      if (body[end] === '^') end++;
+      if (body[end] === ']') end++; // 紧跟 `[` 的 `]` 是字面量
+      while (end < body.length && body[end] !== ']') end += body[end] === '\\' ? 2 : 1;
+      i = end;
+      continue;
+    }
+    if (ch === '(' && body[i + 1] === '?') {
+      for (const start of UNSUPPORTED_GROUP_STARTS) if (body.startsWith(start, i)) return start;
+      // `(?1)` 这类子例程调用：括号后直接跟数字。
+      if (/^\(\?[0-9]/.test(body.slice(i, i + 3))) return body.slice(i, i + 3);
+    }
+  }
+  return undefined;
+}
+
+// 与 Go 的 explainRegexpError 同一套措辞（前端没有「原始报错」那一段）。
+function unsupportedMessage(pattern: string, body: string, token: string): string {
+  const literal = JS_LITERAL.test(body) ? '`re:` 后面直接写表达式，不要带 `/…/i` 这种 JS 字面量写法（规则本身大小写不敏感）；' : '';
+  return `正则规则「${pattern}」无法编译：${literal}RE2 正则不支持 \`${token}\` 这类语法（没有先行/后行断言、反向引用、原子组等）；要表达「除了…之外」请改用排除规则，例如允许 \`gpt-*\` 并排除 \`*image*\``;
 }
 
 // 非法规则不抛错、不匹配任何模型：与 Go 的 patternMatches 一致。

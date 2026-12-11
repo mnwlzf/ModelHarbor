@@ -3,7 +3,7 @@ import {Alert,App,Button,Descriptions,Drawer,Empty,Form,Input,InputNumber,Modal,
 import {ReloadOutlined,SearchOutlined} from '@ant-design/icons';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {limitText} from '../../limits';
-import {api,isVersionConflict,money,reasonText,strategies,type DownstreamKey,type KeyPolicy,type KeyPreview,type KeySources,type ModelCatalog,type ProxyRequest,type RequestPage,type Route,type SourceRules} from '../../api';
+import {api,ApiError,isVersionConflict,money,reasonText,strategies,type DownstreamKey,type KeyPolicy,type KeyPreview,type KeySources,type ModelCatalog,type ProxyRequest,type RequestPage,type Route,type SourceRules} from '../../api';
 import {evaluateCatalog,previewReasonText} from '../../model-preview';
 import {normalizeScope,summarizeScope,type ModelScope} from '../../modelmatch';
 import {emptyRules,emptySelection,indexSources,selectionPayload,sourceCoverage,type SourceSelection} from '../../source-tree';
@@ -49,6 +49,10 @@ const selectionOf=(row:{siteIds:number[];accountIds:number[];tokenIds:number[];s
 const microToUnits=(value:number|null|undefined)=>value==null?null:Number((value/1e6).toFixed(6));
 const unitsToMicro=(value:number|null|undefined)=>value==null?null:Math.round(Number(value)*1e6);
 
+// 4xx 是服务端对这份草稿的明确拒绝（规则写错、来源范围过大等），不是「校验暂不可用」：
+// 再提交保存只会拿到同一个 400，所以就地停下。只有网络故障和 5xx 才降级为本地预览。
+const isDraftRejection=(error:unknown):error is ApiError=>error instanceof ApiError&&error.status>=400&&error.status<500;
+
 // 兼容字段 models：现在的后端会逐条校验「是合法模型名且存在于路由」，所以只能放
 // 字面量规则；glob / re: 规则放进去会被 invalid_models 拒绝。新版后端在 scope 存在时
 // 以 scope 为准（domain.KeyPolicy.AllowsModel），因此这里只是给旧读端留一份精确副本。
@@ -74,6 +78,7 @@ export default function DownstreamKeys({embedded=false}:{embedded?:boolean}){
   const [conflict,setConflict]=useState(false);
   const [serverPreview,setServerPreview]=useState<KeyPreview|null>(null);
   const [previewError,setPreviewError]=useState('');
+  const [previewRejected,setPreviewRejected]=useState(false);
   const [search,setSearch]=useState('');
   const [statusFilter,setStatusFilter]=useState('all');
   const [page,setPage]=useState(1);
@@ -105,11 +110,11 @@ export default function DownstreamKeys({embedded=false}:{embedded?:boolean}){
     // 「倍率未确认 / 超上限」的模型算成可见，和真实目录正好相反。
     mutationFn:(draft:{siteIds:number[];accountIds:number[];tokenIds:number[];scope:ModelScope;minRate:number|null;maxRate:number|null})=>api<KeyPreview>('/downstream-keys/preview',{method:'POST',body:JSON.stringify(draft)}),
     onSuccess:result=>{
-      setServerPreview(result);setPreviewError('');
+      setServerPreview(result);setPreviewError('');setPreviewRejected(false);
       // 目录版本变了说明服务端刚重建过目录：本地快照立即失效，避免继续按旧名单预览。
       if(catalogQuery.data&&result.version!==catalogQuery.data.version)client.invalidateQueries({queryKey:['model-catalog']});
     },
-    onError:(error:Error)=>{setServerPreview(null);setPreviewError(error.message);},
+    onError:(error:Error)=>{setServerPreview(null);setPreviewError(error.message);setPreviewRejected(isDraftRejection(error));},
   });
   const create=useMutation({
     mutationFn:(body:KeyPayload)=>api<{key:KeyPolicy;secret:string}>('/downstream-keys',{method:'POST',body:JSON.stringify(body)}),
@@ -140,7 +145,7 @@ export default function DownstreamKeys({embedded=false}:{embedded?:boolean}){
   const unavailable=!!secretKey&&!issued&&!secretKey.hasSecret;
 
   const openEditor=(row:DownstreamKey|null)=>{
-    setConflict(false);setServerPreview(null);setPreviewError('');
+    setConflict(false);setServerPreview(null);setPreviewError('');setPreviewRejected(false);
     setEditor({open:true,row});
   };
   const closeEditor=()=>{setEditor({open:false,row:null});setConflict(false)};
@@ -149,7 +154,7 @@ export default function DownstreamKeys({embedded=false}:{embedded?:boolean}){
     const result=await keys.refetch();
     const fresh=result.data?.find(row=>row.id===editor.row?.id);
     if(!fresh){message.error('这个 Key 已不在列表里，请关闭后重新打开');return;}
-    setEditor({open:true,row:fresh});setConflict(false);setServerPreview(null);setPreviewError('');
+    setEditor({open:true,row:fresh});setConflict(false);setServerPreview(null);setPreviewError('');setPreviewRejected(false);
     message.success('已重新拉取最新内容，请核对后再次保存');
   };
   const validateDraft=(source:SourceSelection,scope:ModelScope,minRate:number|null,maxRate:number|null)=>{
@@ -175,11 +180,13 @@ export default function DownstreamKeys({embedded=false}:{embedded?:boolean}){
     try{
       const result=await preview.mutateAsync({...selectionPayload(source),scope:finalScope,minRate:values.minRate??null,maxRate:values.maxRate??null});
       serverCount=result.visible.length;
-    }catch{
+    }catch(error){
+      if(isDraftRejection(error)){message.error('服务端拒绝了这份草稿：'+error.message);return;}
       message.warning('服务端校验暂不可用，本次按本地预览保存');
     }
     if(serverCount!=null){
-      const local=catalogQuery.data?evaluateCatalog(catalogQuery.data,source,finalScope):null;
+      // 倍率窗口要和 preview 用同一份：服务端按它过滤来源，本地不带就会多算。
+      const local=catalogQuery.data?evaluateCatalog(catalogQuery.data,source,finalScope,{minRate:values.minRate??null,maxRate:values.maxRate??null}):null;
       if(local&&local.count.visible!==serverCount)message.warning('本地预览看到 '+local.count.visible+' 个模型，服务端 '+serverCount+' 个；保存以服务端为准');
       if(serverCount===0)message.warning('服务端判定这个 Key 目前看不到任何模型，请检查来源与模型规则');
     }
@@ -237,7 +244,7 @@ export default function DownstreamKeys({embedded=false}:{embedded?:boolean}){
       {detail&&<KeyDetail detail={detail} sources={sourcesQuery.data} sourcesError={sourcesError} catalog={catalogQuery.data} rotateLoading={rotate.isPending} onSecret={()=>openSecret(detail)} onRotate={()=>rotate.mutate(detail.id)} onEdit={()=>{setDetail(null);openEditor(detail)}}/>}
     </Drawer>
     <Drawer title={editor.row?'编辑分发 Key · '+editor.row.name:'签发下游 Key'} open={editor.open} onClose={closeEditor} width={920} destroyOnHidden>
-      {editor.open&&<KeyEditor key={(editor.row?editor.row.id+':'+(editor.row.version??0):'new')} seed={seedOf(editor.row)} editing={editor.row} sources={sourcesQuery.data} sourcesLoading={sourcesQuery.isPending} sourcesError={sourcesError} catalog={catalogQuery.data} catalogLoading={catalogQuery.isPending} catalogError={catalogQuery.error?.message} fallbackNames={fallbackNames} conflict={conflict} saving={create.isPending||update.isPending} serverPreview={serverPreview} previewLoading={preview.isPending} previewError={previewError} onSubmit={submitEditor} onValidate={validateDraft} onRefreshConflict={refreshAfterConflict}/>}
+      {editor.open&&<KeyEditor key={(editor.row?editor.row.id+':'+(editor.row.version??0):'new')} seed={seedOf(editor.row)} editing={editor.row} sources={sourcesQuery.data} sourcesLoading={sourcesQuery.isPending} sourcesError={sourcesError} catalog={catalogQuery.data} catalogLoading={catalogQuery.isPending} catalogError={catalogQuery.error?.message} fallbackNames={fallbackNames} conflict={conflict} saving={create.isPending||update.isPending} serverPreview={serverPreview} previewLoading={preview.isPending} previewError={previewError} previewRejected={previewRejected} onSubmit={submitEditor} onValidate={validateDraft} onRefreshConflict={refreshAfterConflict}/>}
     </Drawer>
     <Modal title={(secretKey?secretKey.name+' · ':'')+'密钥'} open={!!secretKey} onCancel={closeSecret} footer={<Button type="primary" onClick={closeSecret}>完成</Button>} destroyOnHidden width={560}>
       {issued?<SecretPanel secret={issued}/>
@@ -295,7 +302,7 @@ function KeyModels({row,catalog}:{row:DownstreamKey;catalog?:ModelCatalog}){
     queryFn:()=>api<KeyPreview>('/downstream-keys/preview',{method:'POST',body:JSON.stringify({...selection,scope,minRate:row.minRate??null,maxRate:row.maxRate??null})}),
     retry:false,
   });
-  const local=catalog?evaluateCatalog(catalog,selection,scope):null;
+  const local=catalog?evaluateCatalog(catalog,selection,scope,{minRate:row.minRate??null,maxRate:row.maxRate??null}):null;
   const visible=preview.data?preview.data.visible.map(model=>model.name):(local?.visible.map(model=>model.name)??[]);
   const hidden=preview.data?preview.data.hidden.map(model=>({name:model.name,reason:model.reason})):(local?.hidden.map(model=>({name:model.name,reason:model.reason}))??[]);
   const count=row.visibleModelCount??visible.length;
@@ -346,15 +353,23 @@ type EditorProps={
   serverPreview:KeyPreview|null;
   previewLoading:boolean;
   previewError:string;
+  previewRejected:boolean;
   onSubmit:(values:EditorValues,source:SourceSelection,scope:ModelScope)=>void;
   onValidate:(source:SourceSelection,scope:ModelScope,minRate:number|null,maxRate:number|null)=>void;
   onRefreshConflict:()=>void;
 };
 
-function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,catalogLoading,catalogError,fallbackNames,conflict,saving,serverPreview,previewLoading,previewError,onSubmit,onValidate,onRefreshConflict}:EditorProps){
+function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,catalogLoading,catalogError,fallbackNames,conflict,saving,serverPreview,previewLoading,previewError,previewRejected,onSubmit,onValidate,onRefreshConflict}:EditorProps){
   const [form]=Form.useForm<EditorValues>();
   const [source,setSource]=useState<SourceSelection>(seed.source);
   const [scope,setScope]=useState<ModelScope>(seed.scope);
+  // 倍率窗口是表单字段，Form.Item 自己重渲染不会带动这里；用 useWatch 订阅后本地
+  // 预览才会跟着倍率范围重算，和提交给服务端 preview 的值保持一致。useWatch 首帧
+  // 还没读到表单（undefined），这时用种子值；清空输入框得到的 null 原样保留。
+  const watchedMin=Form.useWatch('minRate',form);
+  const watchedMax=Form.useWatch('maxRate',form);
+  const minRate=watchedMin===undefined?(seed.values.minRate??null):watchedMin;
+  const maxRate=watchedMax===undefined?(seed.values.maxRate??null):watchedMax;
   return <Form form={form} layout="vertical" initialValues={seed.values} onFinish={values=>onSubmit(values,source,scope)}>
     {conflict&&<Alert type="error" showIcon title="这个 Key 已被别人修改" description="保存被服务端拒绝（409）。点「重新拉取」会把列表里的最新策略载入这张表单，请核对后再次保存；在此之前提交按钮保持禁用。" action={<Button size="small" onClick={onRefreshConflict}>重新拉取</Button>}/>}
     {editing&&<Alert type="info" showIcon title={'编辑只改策略，不动密钥与历史：'+editing.name} description={'当前版本 v'+(editing.version??0)+'。保存会带上这个版本号；期间若有人改过，服务端会拒绝（409）。'}/>}
@@ -384,7 +399,7 @@ function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,cat
     </section>
     <section className="key-form-section">
       <h3>3 · 模型范围</h3>
-      <ModelScopeEditor catalog={catalog} catalogLoading={catalogLoading} catalogError={catalogError} fallbackNames={fallbackNames} selection={source} value={scope} onChange={setScope} serverPreview={serverPreview} previewLoading={previewLoading} previewError={previewError} onValidate={()=>onValidate(source,scope,form.getFieldValue('minRate')??null,form.getFieldValue('maxRate')??null)}/>
+      <ModelScopeEditor catalog={catalog} catalogLoading={catalogLoading} catalogError={catalogError} fallbackNames={fallbackNames} selection={source} value={scope} onChange={setScope} minRate={minRate} maxRate={maxRate} serverPreview={serverPreview} previewLoading={previewLoading} previewError={previewError} previewRejected={previewRejected} onValidate={()=>onValidate(source,scope,form.getFieldValue('minRate')??null,form.getFieldValue('maxRate')??null)}/>
     </section>
     <Alert type="warning" title="费用以上游实报为准" description="图片、音频、文件等输入媒体会原样转发给上游，是否支持由上游决定；要求图片或音频输出的请求暂不支持，付费服务端工具需要单独开启。费用在补账后按上游实报结算。"/>
     <Button block type="primary" htmlType="submit" loading={saving} disabled={conflict} style={{marginTop:20}}>{editing?'保存修改':'签发 Key'}</Button>

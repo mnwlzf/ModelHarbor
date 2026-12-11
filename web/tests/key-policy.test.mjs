@@ -50,6 +50,19 @@ test('downstream credentials scope models without re-binding routes or authorizi
  assert.match(keys, /scope:finalScope/);
 });
 
+test('the local model preview follows the draft rate window and explains one-sided differences', () => {
+  const keys = source('features/routing/DownstreamKeys.tsx');
+  const editor = source('components/ModelScopeEditor.tsx');
+  // 倍率窗口是表单字段：必须订阅后传给本地求值，否则本地会多算「倍率未确认 / 超范围」的模型。
+  assert.match(keys, /Form\.useWatch\('minRate',form\)/);
+  assert.match(keys, /Form\.useWatch\('maxRate',form\)/);
+  assert.match(keys, /minRate=\{minRate\} maxRate=\{maxRate\}/);
+  assert.match(editor, /evaluateCatalog\(catalog,selection,scope,\{minRate,maxRate\}\)/);
+  // 差异明细带上另一边的原因；目录总数不一致的提醒不能再被「数量不一致」盖住。
+  assert.match(editor, /side\(diff\.onlyLocalReasons,'服务端','服务端目录里没有这个模型'\)/);
+  assert.doesNotMatch(editor, /!diff\.countMismatch && diff\.totalMismatch/);
+});
+
 test('all editable RPM and concurrency controls accept integer zero and explain it', () => {
  for (const [file, names] of [
   ['features/routing/DownstreamKeys.tsx', ['maxRpm', 'maxInflight']],

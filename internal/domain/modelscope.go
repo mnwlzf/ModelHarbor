@@ -148,7 +148,7 @@ func compilePattern(pattern string) (*regexp.Regexp, error) {
 		}
 		re, err := regexp.Compile("(?i)^(?:" + body + ")$")
 		if err != nil {
-			return nil, fmt.Errorf("正则规则「%s」无法编译：%v", pattern, err)
+			return nil, fmt.Errorf("正则规则「%s」无法编译：%s", pattern, explainRegexpError(body, err))
 		}
 		return re, nil
 	}
@@ -170,4 +170,39 @@ func compilePattern(pattern string) (*regexp.Regexp, error) {
 		return nil, fmt.Errorf("规则「%s」无法编译：%v", pattern, err)
 	}
 	return re, nil
+}
+
+// jsLiteral matches a JavaScript regexp literal (`/body/flags`). Operators paste
+// these into a `re:` rule; RE2 reads the slashes and the flag letters as ordinary
+// characters, so such a rule either fails to compile or matches nothing at all.
+var jsLiteral = regexp.MustCompile(`^/.*/[dgimsuvy]*$`)
+
+// regexpToken pulls the offending construct out of a RE2 parser error, which ends
+// with it in backticks: "invalid or unsupported Perl syntax: `(?!`".
+var regexpToken = regexp.MustCompile("`([^`]*)`\\s*$")
+
+// explainRegexpError rewrites the RE2 parser's "this syntax does not exist"
+// failures into something an operator can act on. The parser names a construct in
+// English; the operator needs to know that the rule can never be saved and what to
+// write instead. The frontend (web/src/modelmatch.ts) reports the same wording
+// before the request is sent. Every other failure keeps the parser's message.
+func explainRegexpError(body string, err error) string {
+	raw := err.Error()
+	if !strings.Contains(raw, "invalid or unsupported Perl syntax") &&
+		!strings.Contains(raw, "invalid named capture") &&
+		!strings.Contains(raw, "invalid escape sequence") {
+		return raw
+	}
+	var b strings.Builder
+	if jsLiteral.MatchString(body) {
+		b.WriteString("`re:` 后面直接写表达式，不要带 `/…/i` 这种 JS 字面量写法（规则本身大小写不敏感）；")
+	}
+	token := "这种写法"
+	if m := regexpToken.FindStringSubmatch(raw); m != nil && m[1] != "" {
+		token = "`" + m[1] + "`"
+	}
+	fmt.Fprintf(&b, "RE2 正则不支持 %s 这类语法（没有先行/后行断言、反向引用、原子组等）；", token)
+	b.WriteString("要表达「除了…之外」请改用排除规则，例如允许 `gpt-*` 并排除 `*image*`")
+	fmt.Fprintf(&b, "（原始报错：%s）", raw)
+	return b.String()
 }

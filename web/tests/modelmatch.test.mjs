@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {checkPattern, matchCount, normalizeScope, policyAllowsModel, scopeAllows, summarizeScope} from '../src/modelmatch.ts';
+
+// 与 Go 测试共用的一份清单：服务端 RE2 拒绝的写法，前端必须同样判错。
+const syntax = JSON.parse(readFileSync(new URL('../../internal/domain/testdata/regexp-syntax.json', import.meta.url), 'utf8'));
 
 test('patterns are anchored at both ends, so a bare name never widens to a prefix', () => {
   const scope = {mode: 'allow', allow: ['deepseek']};
@@ -72,6 +76,32 @@ test('an unparsable regexp never matches, and normalizeScope reports it', () => 
   assert.equal(scopeAllows({mode: 'allow', allow: ['re:(unclosed', 'deepseek-*']}, 'deepseek-v4'), true);
   assert.equal(checkPattern('re:'), '正则规则「re:」缺少表达式');
   assert.equal(checkPattern('deepseek-*'), undefined);
+});
+
+test('a rule the browser accepts but RE2 refuses is rejected locally, not only by the server', () => {
+  for (const {pattern, token} of syntax.unsupported) {
+    const problem = checkPattern(pattern);
+    assert.ok(problem, `${pattern} must be rejected locally`);
+    assert.match(problem, /无法编译/);
+    assert.match(problem, /RE2 正则不支持/);
+    assert.match(problem, /排除规则/);
+    assert.ok(problem.includes('`' + token + '`'), `${pattern} must name ${token}: ${problem}`);
+    assert.equal(scopeAllows({mode: 'allow', allow: [pattern]}, 'gpt-4o'), false);
+  }
+  // 清单里「服务端接受」的写法一个都不能误报，否则会把能保存的规则挡在门外。
+  for (const pattern of syntax.supported) assert.equal(checkPattern(pattern), undefined, `${pattern} must stay valid`);
+  // 运营实际撞到的那条：JS 字面量包裹 + 负向先行断言，两处都要点出来。
+  const reported = checkPattern('re:/^gpt-(?!.*image)/i');
+  assert.match(reported, /JS 字面量/);
+  assert.match(reported, /`\(\?!`/);
+  // 去掉字面量外壳后只剩语法问题，不再提 JS 字面量。
+  const bare = checkPattern('re:^gpt-(?!.*image)$');
+  assert.doesNotMatch(bare, /JS 字面量/);
+  assert.match(bare, /`\(\?!`/);
+  // 保存前校验同样拦下，并给出同一条原因。
+  const bad = normalizeScope({mode: 'allow', allow: ['re:/^gpt-(?!.*image)/i']});
+  assert.equal(bad.scope, null);
+  assert.match(bad.error ?? '', /RE2 正则不支持/);
 });
 
 test('scope normalization trims, de-duplicates, and rejects oversized input', () => {

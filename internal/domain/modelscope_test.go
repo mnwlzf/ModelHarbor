@@ -1,6 +1,10 @@
 package domain
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -104,6 +108,94 @@ func TestModelScopeNormalize(t *testing.T) {
 	}
 	if len(all.Allow) != 0 {
 		t.Fatal("mode=all must drop allow patterns so the stored policy matches its behaviour")
+	}
+}
+
+// The frontend rejects a `re:` rule the browser would accept but RE2 refuses, so
+// that the local preview never blesses a rule the server can never store. Both
+// sides read this one list: every "unsupported" entry must really be refused by
+// Go's regexp, and every "supported" entry must really compile. An entry that
+// RE2 accepts in the first list would make the editor block a savable rule.
+func TestRegexpSyntaxFixtureMatchesRE2(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "regexp-syntax.json"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	var fixture struct {
+		Unsupported []struct {
+			Pattern string `json:"pattern"`
+			Token   string `json:"token"`
+		} `json:"unsupported"`
+		Supported []string `json:"supported"`
+	}
+	if err = json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatalf("parse fixture: %v", err)
+	}
+	if len(fixture.Unsupported) == 0 || len(fixture.Supported) == 0 {
+		t.Fatal("the fixture must exercise both lists")
+	}
+	for _, entry := range fixture.Unsupported {
+		body := strings.TrimPrefix(entry.Pattern, RegexPatternPrefix)
+		if _, err := regexp.Compile("(?i)^(?:" + body + ")$"); err == nil {
+			t.Errorf("%s: RE2 accepts it, so the frontend must not reject it", entry.Pattern)
+		}
+		_, err := compilePattern(entry.Pattern)
+		if err == nil {
+			t.Fatalf("%s: compilePattern must refuse it", entry.Pattern)
+		}
+		for _, want := range []string{"无法编译", "RE2 正则不支持", "排除规则"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%s: message must mention %q, got %v", entry.Pattern, want, err)
+			}
+		}
+	}
+	for _, pattern := range fixture.Supported {
+		if _, err := compilePattern(pattern); err != nil {
+			t.Errorf("%s: RE2 accepts it, so it must stay valid: %v", pattern, err)
+		}
+	}
+}
+
+// A rule copied from JavaScript fails on the server with a parser dump that names
+// a construct, not a consequence. The operator has to learn from the message that
+// the rule can never be saved and which supported spelling means the same thing.
+func TestRegexpUnsupportedSyntaxIsExplained(t *testing.T) {
+	_, err := compilePattern(`re:/^gpt-(?!.*image)/i`)
+	if err == nil {
+		t.Fatal("a negative lookahead is not RE2 syntax")
+	}
+	for _, want := range []string{"无法编译", "JS 字面量", "`(?!`", "排除规则", "invalid or unsupported Perl syntax"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message must mention %q, got %v", want, err)
+		}
+	}
+	// Without the literal slashes only the syntax is at fault.
+	_, err = compilePattern(`re:^gpt-(?!.*image)$`)
+	if err == nil || strings.Contains(err.Error(), "JS 字面量") || !strings.Contains(err.Error(), "`(?!`") {
+		t.Fatalf("a bare lookahead must be explained without the literal hint: %v", err)
+	}
+	// Backreferences and lookbehind take the same route.
+	if _, err = compilePattern(`re:(gpt)\1`); err == nil || !strings.Contains(err.Error(), "`\\1`") {
+		t.Fatalf("a backreference must be named in the message: %v", err)
+	}
+	if _, err = compilePattern(`re:(?<=gpt-)4o`); err == nil || !strings.Contains(err.Error(), "`(?<=") {
+		t.Fatalf("a lookbehind must be named in the message: %v", err)
+	}
+	// An ordinary syntax error is none of the parser's "unsupported" family and
+	// keeps the parser's own words.
+	_, err = compilePattern(`re:(`)
+	if err == nil || !strings.Contains(err.Error(), "missing closing )") || strings.Contains(err.Error(), "RE2 正则不支持") {
+		t.Fatalf("an unclosed group must keep the raw parser message: %v", err)
+	}
+	// A rule the parser rejects is still never a match, and it does not disable
+	// the rules next to it.
+	only := &ModelScope{Mode: ModelScopeAllow, Allow: []string{`re:/^gpt-(?!.*image)/i`}}
+	if only.Allows("gpt-4o") {
+		t.Fatal("an uncompilable rule must match nothing")
+	}
+	mixed := &ModelScope{Mode: ModelScopeAll, Exclude: []string{`re:/^gpt-(?!.*image)/i`, "*-preview"}}
+	if !mixed.Allows("gpt-4o") || mixed.Allows("gpt-4o-preview") {
+		t.Fatal("an uncompilable exclusion must exclude nothing while the valid one still applies")
 	}
 }
 
