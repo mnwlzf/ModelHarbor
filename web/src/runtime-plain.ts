@@ -2,18 +2,18 @@
 //
 // 这页的读者是普通运维，不是开发：默认只回答三件事 —— 现在要不要人管、为什么、
 // 下一步做什么。原始枚举（档位 / 失败分类 / 渠道状态）、HTTP 状态码、耗时、token、
-// 调度决策全部留在页面右上角的「技术细节」开关后面，由 probeFlowText.ts 那套契约
+// 调度决策全部留在页面右上角的「调试细节」开关后面，由 probeFlowText.ts 那套契约
 // 文案继续负责。
 //
 // 约定：
 //   1. 这里只放纯函数与常量，不依赖 React，便于单测；
 //   2. 状态只有三种：正常 / 等待中 / 需要处理。等待中 = 到点自动继续，不用人管；
 //   3. 任何后端码都要落到中文，不能把英文标识符渲染到界面上。
-import { observabilityReasonLabel, probeErrorLabel, probeNextAction, probeReasonLabel } from './probeFlowText.ts';
+import { probeNextAction } from './probeFlowText.ts';
 
 export type PlainTone = 'ok' | 'wait' | 'act';
 
-export const plainToneText: Record<PlainTone, string> = {
+const plainToneText: Record<PlainTone, string> = {
   ok: '正常',
   wait: '等待中',
   act: '需要处理',
@@ -99,32 +99,6 @@ export const plainKeyState = (input: PlainKeyInput): PlainKeyState => {
   };
 };
 
-// 页面顶部的一句话结论：先说要不要人管，再说要处理的是哪几把。
-export type PlainOverviewSummary = {
-  tone: PlainTone;
-  headline: string;
-  detail: string;
-  act: PlainKeyInput[];
-  wait: number;
-  ok: number;
-};
-
-export const plainOverviewSummary = (keys: PlainKeyInput[]): PlainOverviewSummary => {
-  const act: PlainKeyInput[] = [];
-  let wait = 0;
-  for (const key of keys) {
-    const tone = plainKeyState(key).tone;
-    if (tone === 'act') act.push(key);
-    else if (tone === 'wait') wait++;
-  }
-  const ok = keys.length - act.length - wait;
-  const detail = keys.length ? `正常 ${ok} · 等待中 ${wait} · 需要处理 ${act.length}` : '还没有 Key 参与自动检查';
-  if (!keys.length) return { tone: 'wait', headline: '还没有 Key 参与自动检查', detail, act, wait, ok };
-  if (act.length) return { tone: 'act', headline: `有 ${act.length} 把 Key 需要你处理`, detail, act, wait, ok };
-  if (wait) return { tone: 'wait', headline: `${wait} 把 Key 在等待，系统会自动继续`, detail: `${detail} · 都不用处理`, act, wait, ok };
-  return { tone: 'ok', headline: `全部 ${keys.length} 把 Key 运行正常`, detail: `${detail} · 不需要处理`, act, wait, ok };
-};
-
 // 「下次检查」：长期有效的协议不能显示成几十年的倒计时。
 export const plainNextCheck = (nextActionAt?: string | null, now = Date.now(), overdueCount = 0) => {
   const next = probeNextAction(nextActionAt, now, overdueCount);
@@ -158,6 +132,8 @@ export const plainProbeResultText: Record<string, string> = {
   failed: '检查失败',
   retry: '暂时失败，稍后重试',
   aborted: '检查被中止',
+  // 后端对 404/405 写的是 unsupported：上游没有这个端点，不算失败。
+  unsupported: '上游未提供',
 };
 
 export const plainProbeResultLabel = (value?: string | null) => (value ? plainProbeResultText[value] ?? '结果待确认' : '—');
@@ -170,21 +146,6 @@ export const plainDecisionText: Record<string, string> = {
 };
 
 export const plainDecisionLabel = (value?: string | null) => (value ? plainDecisionText[value] ?? '系统调度' : '系统调度');
-
-// 一条记录读成一句话。探测事件说「检查哪个模型、结果如何、为什么」；
-// 调度决策只在技术细节里出现，说「系统为什么安排 / 没安排检查」。
-export const plainTimelineSentence = (
-  item: { kind?: string | null; model?: string | null; status?: string | null; errorCode?: string | null; decision?: string | null; reason?: string | null; reasonText?: string | null },
-  translate?: (value: string) => string,
-) => {
-  if (item.kind === 'decision') {
-    const why = probeReasonLabel(item.reason, item.reasonText);
-    return `系统调度 · ${plainDecisionLabel(item.decision)}${why && why !== '—' ? `：${why}` : ''}`;
-  }
-  const result = plainProbeResultLabel(item.status);
-  const why = probeErrorLabel(item.errorCode, translate);
-  return `检查「${item.model || '未知模型'}」${result}${why && why !== '—' ? `：${why}` : ''}`;
-};
 
 // —— 运行情况（观测） ——
 
@@ -234,51 +195,6 @@ export const plainOutcomeLabel = (kind?: string | null, outcome?: string | null)
   const byKind = kind ? plainOutcomeByKind[kind] : undefined;
   if (byKind && Object.prototype.hasOwnProperty.call(byKind, outcome)) return byKind[outcome];
   return Object.prototype.hasOwnProperty.call(plainOutcomeCommon, outcome) ? plainOutcomeCommon[outcome] : '结果待确认';
-};
-
-// 颜色与契约一致（健康绿 / 降级橙 / 故障红 / 未知灰），只换说法。
-const plainOutcomeTone: Record<string, PlainTone> = {
-  healthy: 'ok',
-  chosen: 'ok',
-  success: 'ok',
-  resumed: 'ok',
-  degraded: 'wait',
-  degraded_fallback: 'wait',
-  blocked: 'wait',
-  paused: 'wait',
-  unknown: 'wait',
-  failed: 'act',
-  error: 'act',
-  no_candidate: 'act',
-  rejected: 'act',
-};
-
-export const plainOutcomeColor = (kind?: string | null, outcome?: string | null) => {
-  if (!outcome) return 'default';
-  const tone = plainOutcomeTone[outcome];
-  if (tone === 'ok') return 'green';
-  if (tone === 'act') return 'red';
-  if (tone === 'wait') return 'orange';
-  // 降级重试的 failed 是「重试失败」，与检查未通过同色。
-  return kind === 'degrade.retry' && outcome === 'failed' ? 'red' : 'default';
-};
-
-// 一条运行记录读成一句话。选路与线路状态的原因有专门的通俗说法，其余走契约文案。
-const plainEventReason = (kind?: string | null, reason?: string | null, translate?: (value: string) => string) => {
-  if (!reason) return '—';
-  if (kind === 'gate.decision' || kind === 'trace') return plainGateReasonLabel(reason);
-  if (kind === 'channel.state') return plainChannelReasonLabel(reason);
-  return observabilityReasonLabel(kind, reason, translate);
-};
-
-export const plainEventSentence = (
-  event: { kind?: string | null; outcome?: string | null; reason?: string | null },
-  translate?: (value: string) => string,
-) => {
-  const kind = plainKindLabel(event.kind);
-  const outcome = plainOutcomeLabel(event.kind, event.outcome);
-  const reason = plainEventReason(event.kind, event.reason, translate);
-  return `${kind}：${outcome}${reason && reason !== '—' ? `（${reason}）` : ''}`;
 };
 
 // 线路（上游 Key × 协议）状态：技术细节里仍用统一状态层的「可用 / 未验证 / 受阻」。
@@ -332,10 +248,14 @@ export const plainTriggerText: Record<string, string> = {
 
 export const plainTriggerLabel = (value?: string | null) => (value ? plainTriggerText[value] ?? '触发待确认' : '—');
 
-// 额度用一句话说清楚：还剩多少、用完会怎样。
-export const plainBudgetSentence = (used: number, limit: number) => {
-  if (!limit) return '今天没有检查额度';
-  const left = Math.max(0, limit - used);
-  if (!left) return `今天的额度已用完（${used} / ${limit}），自动检查暂停，不影响正常转发`;
-  return `今天还能检查 ${left} 次（已用 ${used} / ${limit}）`;
+export const plainBudgetReasonText: Record<string, string> = {
+  daily: '今日额度用完',
+  hourly: '小时上限',
+  per_minute: '每分钟上限',
+  daily_exhausted: '今日额度耗尽',
+  manual_reset: '人工重置',
+  day_rollover: '跨日自动恢复',
 };
+
+export const plainBudgetReasonLabel = (value?: string | null) => (value ? plainBudgetReasonText[value] ?? '原因待确认' : '—');
+

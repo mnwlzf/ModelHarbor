@@ -1,8 +1,8 @@
-// 「探测流程」页面共用的一份文案与状态映射。
-// 后端枚举（tier / status / failure_class / reason / decision）都是内部标识，
+// 「探测与观测」页面共用的一份文案与状态映射。
+// 后端枚举（tier / status / failure_class / reason / decision / kind / outcome）都是内部标识，
 // 任何一处都不允许把英文 key 直接渲染到界面上；这里既做正常映射，也做兜底。
 import {poolState} from './pool-status.ts';
-import {formatMinute,formatTime,toApiTime} from './time.ts';
+import {formatTime} from './time.ts';
 
 export const probeStatusText: Record<string, string> = {
   passed: '通过',
@@ -160,14 +160,6 @@ export const probeBlockedLabel = (blockedBy?: string | null, blockedByText?: str
 // 后端事件里的 kind / outcome / reason / trigger / state 都是内部标识，界面一律
 // 走这里的中文；任何字典没收录的新码都要落到中文兜底，不能把英文标识符渲染出去。
 
-export type ObservabilityWindow = '1h' | '24h' | '7d';
-
-export const observabilityWindowText: Record<string, string> = {
-  '1h': '近 1 小时',
-  '24h': '近 24 小时',
-  '7d': '近 7 天',
-};
-
 export const observabilityKindText: Record<string, string> = {
   'probe.result': '探针结果',
   'channel.state': '渠道状态迁移',
@@ -280,7 +272,6 @@ export const observabilityAttemptStatusText: Record<string, string> = {
 
 // 单表覆盖观测契约的全部 key，供测试逐项核对与兜底查询。
 export const observabilityText: Record<string, string> = {
-  ...observabilityWindowText,
   ...observabilityKindText,
   ...observabilityStateText,
   ...observabilityOutcomeText,
@@ -297,7 +288,6 @@ const hasOwnText = (map: Record<string, string>, value?: string | null) => !!val
 const fallbackLabel = (map: Record<string, string>, value: string, unknown: string) => (hasOwnText(map, value) ? map[value] : unknown);
 
 export const observabilityKindLabel = (value?: string | null) => (value ? fallbackLabel(observabilityKindText, value, '其他事件') : '—');
-export const observabilityWindowLabel = (value?: string | null) => (value ? fallbackLabel(observabilityWindowText, value, '自定义窗口') : '—');
 // 渠道状态的说法与配色已收进统一状态层（status.ts 的 observabilityStatus），
 // 这里不再提供第二套 label/color，避免页面又长出一份自己的词汇。
 export const observabilityTriggerLabel = (value?: string | null) => (value ? fallbackLabel(observabilityTriggerText, value, '触发待确认') : '—');
@@ -356,76 +346,38 @@ export const observabilityEventsQuery = (input: { kind?: string; tokenId?: numbe
   return params.toString();
 };
 
-const observabilityWindow = (value?: string | null): ObservabilityWindow =>
-  value === '1h' || value === '7d' ? value : '24h';
+// 日志的时间范围。页面只有一条日志，范围决定「往前看多久」。
+export type LogRange = '1h' | '6h' | '24h' | '7d';
 
-const positiveHours = (value?: string | null) => {
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 && parsed <= 720 ? parsed : 24;
+export const logRangeText: Record<LogRange, string> = {
+  '1h': '近 1 小时',
+  '6h': '近 6 小时',
+  '24h': '近 24 小时',
+  '7d': '近 7 天',
 };
 
-export type ProbeFlowTab = 'overview' | 'timeline' | 'obs-overview' | 'obs-events' | 'obs-channels' | 'obs-budget';
-
-// 观测页签（docs/probe-observability.md §5）。原「总览」是探测池的总览，
-// 观测的汇总页因此叫「观测总览」，避免两个「总览」并排。
-export const observabilityTabs: ProbeFlowTab[] = ['obs-overview', 'obs-events', 'obs-channels', 'obs-budget'];
-
-// 这里只放「探测执行」与「运行观测」两个视角。模型 × Key 的可达性矩阵只在分发页
-// （/routing 的模型池矩阵）维护一份，探测页不再画第二遍，因此没有 matrix 页签。
-export const probeFlowTabs: { key: ProbeFlowTab; label: string }[] = [
-  { key: 'overview', label: 'Key 状态' },
-  { key: 'timeline', label: '检查记录' },
-  { key: 'obs-overview', label: '运行概况' },
-  { key: 'obs-events', label: '运行记录' },
-  { key: 'obs-channels', label: '线路状态' },
-  { key: 'obs-budget', label: '检查额度' },
-];
-
-// 六个页签原来平铺在一排，「总览」和「观测总览」、「时间线」和「事件流」并排时没人
-// 分得清谁是谁。分成两组：先选"看系统现在在检查什么"还是"看已经发生过什么"，再选具体视角。
-// 页签 key 不变（旧深链接继续有效），只把说法换成普通运维能读懂的。
-export type ProbeFlowGroupKey = 'execute' | 'observe';
-
-export const probeFlowGroups: { key: ProbeFlowGroupKey; label: string; description: string; tabs: ProbeFlowTab[] }[] = [
-  { key: 'execute', label: '自动检查', description: '系统现在在给哪些 Key 做检查、哪些需要你处理；按模型看每把 Key 能用哪些模型，请到「分发 → 模型池与路由」。', tabs: ['overview', 'timeline'] },
-  { key: 'observe', label: '运行情况', description: '已经发生过的事：检查结果、请求有没有找到可用线路、每条线路（一把 Key + 一种协议）的状态，以及今天的检查额度。', tabs: ['obs-overview', 'obs-events', 'obs-channels', 'obs-budget'] },
-];
-
-export const probeFlowGroupOf = (tab: ProbeFlowTab): ProbeFlowGroupKey => (observabilityTabs.includes(tab) ? 'observe' : 'execute');
-
-// 每个页签回答什么问题；放在页签内容顶部，替掉原来那一大段说明文字。
-export const probeFlowTabHints: Record<ProbeFlowTab, string> = {
-  overview: '每把 Key 一张卡：现在要不要你处理、为什么、下一步做什么。',
-  timeline: '每次自动检查的结果，按时间倒序；默认只看真实检查，打开右上角「技术细节」可看系统的调度记录。',
-  'obs-overview': '所选时间范围内的整体情况：检查成功率、有没有请求找不到可用线路、线路状态和检查额度。',
-  'obs-events': '运行中发生的每一件事：检查结果、请求选线路、自动换线路重试。',
-  'obs-channels': '每条线路（一把 Key + 一种协议）的状态、暂停到什么时候、最近的成败；默认只看可用的线路。',
-  'obs-budget': '今天每把 Key 还能自动检查多少次；额度用完只暂停自动检查，不影响正常转发。',
+export const logRangeMs: Record<LogRange, number> = {
+  '1h': 3600_000,
+  '6h': 6 * 3600_000,
+  '24h': 24 * 3600_000,
+  '7d': 7 * 24 * 3600_000,
 };
 
-export const probeFlowTab = (value?: string | null): ProbeFlowTab =>
-  probeFlowTabs.some(tab => tab.key === value) ? (value as ProbeFlowTab) : 'overview';
+const logRange = (value?: string | null): LogRange =>
+  value === '1h' || value === '24h' || value === '7d' ? value : '6h';
 
+// 旧页面有六个页签、两个分组；现在只有一条日志，页签与分组都不再需要。
+
+// 页面状态只有这些。旧链接里的 tab / accountId / siteId / from / to / window / kind /
+// outcome / hours / channelView 仍然被接受（不会 400），但新页面只有一条日志，不再使用。
 export type ProbeFlowQuery = {
-  tab: ProbeFlowTab;
   tokenId?: number;
-  accountId?: number;
-  siteId?: number;
   model: string;
   status: string;
   failureClass: string;
-  from: string;
-  to: string;
-  limit?: number;
-  // 观测页签的筛选（docs/probe-observability.md §4）。
-  window: ObservabilityWindow;
-  kind: string;
-  outcome: string;
+  // 旧链接的 ?trace= 与 ?requestId= 是同一件事：只看这一次请求。
   requestId: string;
-  trace: string;
-  hours: number;
-  // 线路状态默认只看可用的线路；?channelView=all 才显示全部（故障、状态不明也在里面）。
-  channelView: 'usable' | 'all';
+  range: LogRange;
 };
 
 const hasOwn = (map: Record<string, string>, value?: string | null) => !!value && Object.prototype.hasOwnProperty.call(map, value);
@@ -442,46 +394,31 @@ const dateOrEmpty = (value?: string | null) => {
 };
 
 // 深链接（含刷新、分享、浏览器前进后退）全部走这一个解析入口。
-// 旧书签里的 ?tab=matrix 由 probeFlowTab 回落到 overview：模型状态矩阵已迁到分发页，
-// 过期深链必须落到一个真实存在的页签，而不是白屏或空 tab。
+// 非法值一律回落到安全默认：没写范围就看近 6 小时，状态与失败分类不在字典里就当作没筛。
 export const parseProbeFlowQuery = (search: string | URLSearchParams): ProbeFlowQuery => {
   const params = typeof search === 'string' ? new URLSearchParams(search.startsWith('?') ? search.slice(1) : search) : search;
   const status = params.get('status') || '';
   const failureClass = params.get('failureClass') || '';
   return {
-    tab: probeFlowTab(params.get('tab')),
     tokenId: positiveInt(params.get('tokenId')),
-    accountId: positiveInt(params.get('accountId')),
-    siteId: positiveInt(params.get('siteId')),
     model: (params.get('model') || '').trim(),
     status: hasOwn(probeStatusText, status) ? status : '',
     failureClass: hasOwn(probeFailureClassText, failureClass) ? failureClass : '',
-    from: dateOrEmpty(params.get('from')),
-    to: dateOrEmpty(params.get('to')),
-    limit: positiveInt(params.get('limit')),
-    window: observabilityWindow(params.get('window')),
-    kind: hasOwn(observabilityKindText, params.get('kind')) ? (params.get('kind') as string) : '',
-    outcome: hasOwn(observabilityOutcomeText, params.get('outcome')) ? (params.get('outcome') as string) : '',
-    requestId: (params.get('requestId') || '').trim().slice(0, 200),
-    trace: (params.get('trace') || '').trim().slice(0, 200),
-    hours: positiveHours(params.get('hours')),
-    // 非法值一律回落到默认的「只看可用」，免得旧链接落到一个空列表。
-    channelView: params.get('channelView') === 'all' ? 'all' : 'usable',
+    requestId: (params.get('requestId') || params.get('trace') || '').trim().slice(0, 200),
+    range: logRange(params.get('range')),
   };
 };
 
-// timeline / export 共用的查询串；空筛选不写入，避免同一个页面出现两种链接。
-export const probeFlowTimelineQuery = (query: ProbeFlowQuery) => {
+// 时间线与导出共用的查询串；空条件不写入，避免同一个页面出现两种链接。
+export const probeFlowTimelineQuery = (input: { tokenId?: number; model?: string; status?: string; failureClass?: string; from?: string; to?: string; limit?: number }) => {
   const params = new URLSearchParams();
-  if (query.siteId) params.set('siteId', String(query.siteId));
-  if (query.accountId) params.set('accountId', String(query.accountId));
-  if (query.tokenId) params.set('tokenId', String(query.tokenId));
-  if (query.model) params.set('model', query.model);
-  if (query.status) params.set('status', query.status);
-  if (query.failureClass) params.set('failureClass', query.failureClass);
-  if (query.from) params.set('from', query.from);
-  if (query.to) params.set('to', query.to);
-  if (query.limit) params.set('limit', String(query.limit));
+  if (input.tokenId) params.set('tokenId', String(input.tokenId));
+  if (input.model) params.set('model', input.model);
+  if (input.status) params.set('status', input.status);
+  if (input.failureClass) params.set('failureClass', input.failureClass);
+  if (input.from) params.set('from', input.from);
+  if (input.to) params.set('to', input.to);
+  if (input.limit) params.set('limit', String(input.limit));
   return params.toString();
 };
 
@@ -489,7 +426,8 @@ export const probeFlowTimelineQuery = (query: ProbeFlowQuery) => {
 // 基路径是 /runtime：整站路由正在改名，/probe-flow 只保留 302 重定向，新链接必须
 // 直接指向新路径，不能再让用户多跳一次。
 export const probeFlowLink = (input: {
-  tab: ProbeFlowTab;
+  // tab 是旧页签名，保留只是为了不让其它页面的链接失效；新页面忽略它。
+  tab?: string;
   tokenId?: number;
   accountId?: number;
   siteId?: number;
@@ -498,7 +436,7 @@ export const probeFlowLink = (input: {
   failureClass?: string;
 }) => {
   const params = new URLSearchParams();
-  params.set('tab', input.tab);
+  if (input.tab) params.set('tab', input.tab);
   if (input.siteId) params.set('siteId', String(input.siteId));
   if (input.accountId) params.set('accountId', String(input.accountId));
   if (input.tokenId) params.set('tokenId', String(input.tokenId));
@@ -512,9 +450,6 @@ export const probeFlowLink = (input: {
 // matrixToneList / matrixTones / probeMatrixStateText）。矩阵已收敛到分发页的
 // ModelPoolMatrix 一份实现，探测页不再画它，配色与图例随之删除——留着只会让两个
 // 页面继续各说各话。
-
-// 0 表示该 Key 的站点/账号/Key 本身已停用，而不是探测失败。
-export const probeKeyDisabled = (blockedBy?: string | null) => blockedBy === 'disabled';
 
 export type BlockedProbeSource = {
   tokenId: number;
@@ -571,84 +506,9 @@ export const probeTimestamp = (value?: string | null) => {
   return formatTime(value);
 };
 
-// <input type="datetime-local"> 的控件值必须是 `YYYY-MM-DDTHH:mm`（HTML 规范要求，控件值不是
-// 展示文本）：墙上时间按 UTC+8 给出，提交时再由 localInputToRFC3339 还原成 RFC3339。
-export const rfc3339ToLocalInput = (value?: string | null) => {
-  if (!value) return '';
-  const minute = formatMinute(value);
-  return minute ? minute.replace(' ', 'T') : '';
-};
-
-export const localInputToRFC3339 = (value?: string | null) => {
-  const text = (value ?? '').trim();
-  if (!text) return '';
-  // 控件值不带时区，按 UTC+8 解释；写不进去的输入退回空（等于不限），不抛给界面。
-  try { return toApiTime(text); } catch { return ''; }
-};
-
-// —— Key 卡片的状态：为什么没在跑，以及该怎么办 ——
-
-export type ProbeRunState = 'stopped' | 'waiting' | 'idle' | 'working';
-
-export const probeRunStateText: Record<ProbeRunState, string> = {
-  stopped: '已停用',
-  waiting: '等待中',
-  idle: '空闲',
-  working: '有待办',
-};
-
-// 原来的卡片把任何 blockedBy 都涂成警示色，连「暂无待办」这种正常空闲也像故障。
-// 按"要不要人管"重新归类：停用类要人去开关；额度、速率、冷却、退避是到点自动继续；
-// 没有原因就是正常空闲，有待办就是正在跑。
-const stoppedReasons = ['disabled', 'pool_disabled', 'probe_disabled'];
-const idleReasons = ['', 'not_due', 'queue_empty'];
-
-export const probeRunState = (blockedBy?: string | null, queueLen = 0): ProbeRunState => {
-  const reason = blockedBy || '';
-  if (stoppedReasons.includes(reason)) return 'stopped';
-  if (!idleReasons.includes(reason)) return 'waiting';
-  return queueLen > 0 ? 'working' : 'idle';
-};
-
-// 每种阻塞对应的下一步。只说该做什么，不重复原因文案。
-export const probeBlockedAdviceText: Record<string, string> = {
-  disabled: '到「站点与账号」启用站点、账号或这把 Key；不需要探测就在调用 Key 上关掉自动维护',
-  pool_disabled: '到调用 Key 的自动维护里打开「自动维护」，否则模型目录与探测都不会更新',
-  probe_disabled: '到调用 Key 的自动维护里打开「真实探测」，否则只同步目录、不验证模型',
-  budget_rate: '同站点每分钟探测次数到上限，排队即可，下一分钟自动继续',
-  budget_discovery: '今天的新模型发现额度已用完，明天（UTC 零点）自动恢复；到期复审与人工触发不受影响',
-  gate_cooldown: '站点刚出现网络异常，冷却结束后自动继续',
-  backoff: '这把 Key 连续失败，正在退避，稍后自动重试',
-  first_pending: '新 Key 的首检还没跑完，先跑完首检再发现新模型；到期复审不受影响',
-  upstream_status: '到「站点与账号」同步账号，刷新上游状态快照',
-  billing: '到调用 Key 的网关设置里核验计费，或先补账',
-  account_unavailable: '上游账号额度不足或被限流，只影响这个账号；换个账号或稍后再试',
-  not_due: '已有有效证据，还没到复审时间，无需处理',
-  queue_empty: '当前没有待探测的模型，无需处理',
-};
-
-export const probeBlockedAdvice = (blockedBy?: string | null) =>
-  (blockedBy ? probeBlockedAdviceText[blockedBy] ?? '原因待确认，可到时间线看最近的调度决策' : '');
-
 // 协议被判定为长期支持时，探测行把 next_at 写成 2100-01-01（domain.SupportPermanentUntil）。
 // 那不是"还要等几十年"，而是"不需要再复审"，不能按倒计时展示。
 export const PROBE_PERMANENT_AT = 4102444800 * 1000;
-
-// 卡片标题行：状态 + 一句话原因 + 该怎么办。调度决策的「暂无待办 / 未到复审时间」来自
-// 决策表，队列长度来自探测表，两者同时出现会自相矛盾（「运行中 · 暂无待办」）；
-// 有待办时以队列为准，不再把空闲原因拼在后面。
-export const probeStateHeadline = (input: { blockedBy?: string | null; blockedByText?: string | null; queueLen?: number; overdueCount?: number }) => {
-  const { blockedBy, blockedByText, queueLen = 0, overdueCount = 0 } = input;
-  const state = probeRunState(blockedBy, queueLen);
-  if (state === 'working') {
-    return {
-      state,
-      title: `有待办 · ${queueLen} 个任务`,
-      advice: overdueCount > 0 ? '这些任务已过计划时间，通常是被额度、速率或冷却压住，条件满足后自动执行' : '调度器会按档位挑这些任务执行',
-    };
-  }
-  return { state, title: `${probeRunStateText[state]}${blockedByText ? ` · ${blockedByText}` : ''}`, advice: probeBlockedAdvice(blockedBy) };
-};
 
 export const probeNextAction = (nextActionAt?: string | null, now = Date.now(), overdueCount = 0) => {
   // 队列里已经有任务过了计划时间，「下次动作」就是现在，不能再被长期有效的哨兵时间盖住。
@@ -660,21 +520,3 @@ export const probeNextAction = (nextActionAt?: string | null, now = Date.now(), 
   return { text: formatProbeCountdown(nextActionAt, now), permanent: false, at: nextActionAt };
 };
 
-// —— 时间线：决策行远多于探测事件，需要能只看其中一类 ——
-
-export type ProbeTimelineKind = 'all' | 'event' | 'decision';
-
-export const probeTimelineKindOf = (item: { kind?: string | null }) => (item.kind === 'decision' ? 'decision' : 'event');
-
-export const probeTimelineCounts = (items: { kind?: string | null; decision?: string | null }[]) => {
-  const counts = { all: items.length, event: 0, decision: 0, skipped: 0 };
-  for (const item of items) {
-    if (probeTimelineKindOf(item) === 'decision') {
-      counts.decision++;
-      if (item.decision === 'skipped') counts.skipped++;
-    } else {
-      counts.event++;
-    }
-  }
-  return counts;
-};

@@ -97,22 +97,18 @@ const page=pageSource;
 const source = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
 
 test('pages read the shared vocabulary instead of inventing their own', () => {
-  const probe = page('ProbeFlow.tsx');
-  // 矩阵删掉后探测页不再需要统一状态层；它也不能在页面里自建第二套状态词
-  // （原来的 probeCellStatus/poolTones 只服务于已删除的矩阵）。
-  assert.doesNotMatch(probe, /from '\.\.\/\.\.\/status(\.ts)?'/, 'ProbeFlow 已不再使用 status.ts，除非确有需要');
-  assert.doesNotMatch(probe, /groupedTones|groupedTone\(/, '旧的五档映射必须消失');
-  assert.doesNotMatch(probe, /probeCellStatus|probeCellToneKeys|poolTones|matrixTone/, '探测页不得再自建状态词');
-
-  const obs = page('Observability.tsx');
-  assert.match(obs, /observabilityStatus/, '渠道状态必须走统一状态层');
-  assert.doesNotMatch(obs, /observabilityStateLabel|observabilityStateColor/, '不得再有第二套文案/配色');
+  const runtime = page('Runtime.tsx');
+  // 运行页只说「正常 / 等待中 / 需要处理」（runtime-plain.ts）与线路的通俗状态，
+  // 不再自建第四套状态词，也不直接引用统一状态层。
+  assert.doesNotMatch(runtime, /from '\.\.\/\.\.\/status(\.ts)?'/, '运行页不使用 status.ts，除非确有需要');
+  assert.doesNotMatch(runtime, /groupedTones|groupedTone\(/, '旧的五档映射必须消失');
+  assert.doesNotMatch(runtime, /probeCellStatus|probeCellToneKeys|poolTones|matrixTone/, '运行页不得再自建状态词');
 
   const text = source('probeFlowText.ts');
   assert.doesNotMatch(text, /export const observabilityStateLabel/, '旧的状态文案不得再导出');
   assert.doesNotMatch(text, /export const observabilityStateColor/, '旧的状态配色不得再导出');
   // 矩阵专用的配色表与归并函数已随矩阵一起删除；probeCellStatus 只留在 status.ts
-  // 供分发页与单测使用，探测页不再为了保留它而硬造用法。
+  // 供分发页与单测使用，运行页不再为了保留它而硬造用法。
   for (const gone of ['matrixTone', 'matrixToneList', 'MatrixTone', 'probeMatrixStateText', 'probeToneParam']) {
     assert.doesNotMatch(text, new RegExp(`export (const|type) ${gone}\\b`), `${gone} 必须已删除`);
   }
@@ -124,8 +120,7 @@ test('pages take their cadence from refresh.ts, not from a literal', () => {
     ['Logs.tsx', 'traffic'],
     ['Routing.tsx', 'routing'],
     ['Consumption.tsx', 'report'],
-    ['ProbeFlow.tsx', 'runtime'],
-    ['Observability.tsx', 'runtime'],
+    ['Runtime.tsx', 'runtime'],
   ]) {
     const text = page(name);
     assert.match(text, /from '\.\.\/\.\.\/refresh(\.ts)?'/, `${name} must import refresh.ts`);
