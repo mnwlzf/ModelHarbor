@@ -666,13 +666,13 @@ func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 	s.Logger.With("request_id", diagnostics.RequestID(r.Context())).Info("admin.route_settings_updated", "route_id", id, "version", v.Version, "strategy", v.Strategy, "candidate_count", len(v.Channels), "allow_conversion", v.AllowConversion, "allow_continuation", v.AllowContinuation, "max_context_tokens", v.MaxContextTokens, "max_attempts", v.MaxAttempts, "timeout_seconds", v.TimeoutSeconds)
 	write(w, 200, v)
 }
-func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
-	page, size := 1, 20
+func (s *Server) requestQuery(w http.ResponseWriter, r *http.Request) (page, size int, keyID int64, status string, filter persistence.RequestFilter, ok bool) {
+	page, size = 1, 20
 	if q := r.URL.Query().Get("page"); q != "" {
 		n, err := strconv.Atoi(q)
 		if err != nil || n < 1 || n > 1000000 {
 			problem(w, 400, "invalid_page", "页码无效")
-			return
+			return 0, 0, 0, "", persistence.RequestFilter{}, false
 		}
 		page = n
 	}
@@ -680,29 +680,29 @@ func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
 		n, err := strconv.Atoi(q)
 		if err != nil || n < 1 || n > 100 {
 			problem(w, 400, "invalid_page_size", "每页条数应为 1–100")
-			return
+			return 0, 0, 0, "", persistence.RequestFilter{}, false
 		}
 		size = n
 	}
-	keyID := int64(0)
+	keyID = 0
 	if q := r.URL.Query().Get("keyId"); q != "" {
 		n, err := strconv.ParseInt(q, 10, 64)
 		if err != nil || n < 1 {
 			problem(w, 400, "invalid_key_id", "Key 编号无效")
-			return
+			return 0, 0, 0, "", persistence.RequestFilter{}, false
 		}
 		keyID = n
 	}
-	status := r.URL.Query().Get("status")
+	status = r.URL.Query().Get("status")
 	validStatuses := map[string]bool{"running": true, "succeeded": true, "upstream_error": true, "outcome_unknown": true, "stream_interrupted": true, "cancelled": true, "no_candidate": true, "rejected": true, "interrupted": true}
 	if status != "" && !validStatuses[status] {
 		problem(w, 400, "invalid_status", "状态无效")
-		return
+		return 0, 0, 0, "", persistence.RequestFilter{}, false
 	}
-	filter := persistence.RequestFilter{Model: r.URL.Query().Get("model"), Switched: r.URL.Query().Get("switched") == "true"}
+	filter = persistence.RequestFilter{Model: r.URL.Query().Get("model"), Switched: r.URL.Query().Get("switched") == "true"}
 	if filter.Model != "" && !domain.ValidModelName(filter.Model) {
 		problem(w, 400, "invalid_model", "模型名称无效")
-		return
+		return 0, 0, 0, "", persistence.RequestFilter{}, false
 	}
 	query := r.URL.Query()
 	for _, item := range []struct {
@@ -715,7 +715,7 @@ func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
 			n, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil || n < 1 || n > 1<<31 {
 				problem(w, 400, item.code, item.label+"无效")
-				return
+				return 0, 0, 0, "", persistence.RequestFilter{}, false
 			}
 			*item.target = n
 		}
@@ -726,7 +726,7 @@ func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
 			filter.Protocol = raw
 		default:
 			problem(w, 400, "invalid_protocol", "协议无效")
-			return
+			return 0, 0, 0, "", persistence.RequestFilter{}, false
 		}
 	}
 	if raw := strings.TrimSpace(query.Get("stream")); raw != "" {
@@ -739,13 +739,13 @@ func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
 			filter.Stream = &no
 		default:
 			problem(w, 400, "invalid_stream", "流式参数无效")
-			return
+			return 0, 0, 0, "", persistence.RequestFilter{}, false
 		}
 	}
 	if raw := strings.TrimSpace(query.Get("errorCode")); raw != "" {
 		if len(raw) > 100 || strings.IndexFunc(raw, func(r rune) bool { return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_') }) >= 0 {
 			problem(w, 400, "invalid_error_code", "原因码无效")
-			return
+			return 0, 0, 0, "", persistence.RequestFilter{}, false
 		}
 		filter.ErrorCode = raw
 	}
@@ -755,7 +755,7 @@ func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
 			filter.Billing = raw
 		default:
 			problem(w, 400, "invalid_billing", "账单状态无效")
-			return
+			return 0, 0, 0, "", persistence.RequestFilter{}, false
 		}
 	}
 	if raw := strings.TrimSpace(query.Get("q")); raw != "" {
@@ -763,7 +763,7 @@ func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
 		// mistyped value and must not reach the query as a search term.
 		if len(raw) > 200 || strings.IndexFunc(raw, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
 			problem(w, 400, "invalid_query", "搜索内容无效")
-			return
+			return 0, 0, 0, "", persistence.RequestFilter{}, false
 		}
 		filter.Query = raw
 	}
@@ -772,7 +772,7 @@ func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
 			t, err := time.Parse(time.RFC3339, value)
 			if err != nil {
 				problem(w, 400, "invalid_time_range", "时间范围无效")
-				return
+				return 0, 0, 0, "", persistence.RequestFilter{}, false
 			}
 			stamp := t.UTC().Format("2006-01-02T15:04:05.000000000Z")
 			if name == "from" {
@@ -784,9 +784,34 @@ func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
 	}
 	if filter.From != "" && filter.To != "" && filter.From >= filter.To {
 		problem(w, 400, "invalid_time_range", "开始时间必须早于结束时间")
+		return 0, 0, 0, "", persistence.RequestFilter{}, false
+	}
+	return page, size, keyID, status, filter, true
+}
+
+// proxyRequests is the table view of the same query the summary describes.
+func (s *Server) proxyRequests(w http.ResponseWriter, r *http.Request) {
+	page, size, keyID, status, filter, ok := s.requestQuery(w, r)
+	if !ok {
 		return
 	}
 	v, err := s.Store.ProxyRequestPage(r.Context(), page, size, keyID, status, filter)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, v)
+}
+
+// proxyRequestSummary answers "how did this window behave" over exactly the
+// filter the table is showing, so the numbers above the list always describe
+// the rows below it. It reads local rows only and never calls an upstream.
+func (s *Server) proxyRequestSummary(w http.ResponseWriter, r *http.Request) {
+	_, _, keyID, status, filter, ok := s.requestQuery(w, r)
+	if !ok {
+		return
+	}
+	v, err := s.Store.ProxyRequestSummary(r.Context(), keyID, status, filter)
 	if err != nil {
 		s.internal(w, err)
 		return

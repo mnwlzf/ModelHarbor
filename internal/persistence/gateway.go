@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -1463,80 +1464,11 @@ func (s *Store) ProxyRequestPage(ctx context.Context, page, size int, keyID int6
 	}
 	defer tx.Rollback()
 	result := domain.RequestPage{Items: []domain.ProxyRequest{}, Page: page, PageSize: size}
-	where := "WHERE 1=1"
-	args := []any{}
-	if keyID > 0 {
-		where += " AND key_id=?"
-		args = append(args, keyID)
-	}
-	if status != "" {
-		where += " AND status=?"
-		args = append(args, status)
-	}
+	filter := RequestFilter{}
 	if len(filters) > 0 {
-		f := filters[0]
-		if f.Model != "" {
-			where += " AND json_extract(data,'$.model')=?"
-			args = append(args, f.Model)
-		}
-		if f.From != "" {
-			where += " AND started_at>=?"
-			args = append(args, f.From)
-		}
-		if f.To != "" {
-			where += " AND started_at<?"
-			args = append(args, f.To)
-		}
-		if f.Switched {
-			where += " AND json_extract(data,'$.attemptCount')>1"
-		}
-		if f.Protocol != "" {
-			where += " AND json_extract(data,'$.protocol')=?"
-			args = append(args, f.Protocol)
-		}
-		if f.Stream != nil {
-			// json_extract turns a JSON boolean into 1 / 0.
-			stream := 0
-			if *f.Stream {
-				stream = 1
-			}
-			where += " AND json_extract(data,'$.stream')=?"
-			args = append(args, stream)
-		}
-		if f.ErrorCode != "" {
-			where += " AND json_extract(data,'$.errorCode')=?"
-			args = append(args, f.ErrorCode)
-		}
-		if f.SiteID > 0 || f.AccountID > 0 || f.TokenID > 0 {
-			// token_id is a column; account and site resolve through the live
-			// rows, so a request whose upstream was deleted is not matched.
-			upstream := "EXISTS(SELECT 1 FROM proxy_attempts a JOIN account_tokens t ON t.id=a.token_id JOIN accounts c ON c.id=t.account_id WHERE a.request_id=proxy_requests.id"
-			if f.TokenID > 0 {
-				upstream += " AND a.token_id=?"
-				args = append(args, f.TokenID)
-			}
-			if f.AccountID > 0 {
-				upstream += " AND t.account_id=?"
-				args = append(args, f.AccountID)
-			}
-			if f.SiteID > 0 {
-				upstream += " AND c.site_id=?"
-				args = append(args, f.SiteID)
-			}
-			where += " AND " + upstream + ")"
-		}
-		if f.Billing == "none" {
-			where += " AND NOT EXISTS(SELECT 1 FROM billing_pending b WHERE b.request_id=proxy_requests.id)"
-		} else if f.Billing != "" {
-			where += " AND EXISTS(SELECT 1 FROM billing_pending b WHERE b.request_id=proxy_requests.id AND b.status=?)"
-			args = append(args, f.Billing)
-		}
-		if f.Query != "" {
-			// instr avoids LIKE wildcards, so a pasted ID is matched literally.
-			where += " AND (instr(id,?)>0 OR EXISTS(SELECT 1 FROM proxy_attempts a WHERE a.request_id=proxy_requests.id AND (instr(COALESCE(json_extract(a.data,'$.upstreamRequestId'),''),?)>0 OR instr(COALESCE(json_extract(a.data,'$.upstreamClientRequestId'),''),?)>0)))"
-			args = append(args, f.Query, f.Query, f.Query)
-		}
+		filter = filters[0]
 	}
+	where, args := requestWhere(keyID, status, filter)
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM proxy_requests "+where, args...).Scan(&result.Total); err != nil {
 		return result, err
 	}
@@ -1581,6 +1513,196 @@ func (s *Store) ProxyRequestPage(ctx context.Context, page, size int, keyID int6
 	}
 	return result, nil
 }
+
+// requestWhere builds the WHERE clause the request list and its summary share.
+// The two views must narrow identically: a summary computed over a different set
+// of rows would quietly disagree with the table printed below it.
+func requestWhere(keyID int64, status string, filter RequestFilter) (string, []any) {
+	where := "WHERE 1=1"
+	args := []any{}
+	if keyID > 0 {
+		where += " AND key_id=?"
+		args = append(args, keyID)
+	}
+	if status != "" {
+		where += " AND status=?"
+		args = append(args, status)
+	}
+	f := filter
+	if f.Model != "" {
+		where += " AND json_extract(data,'$.model')=?"
+		args = append(args, f.Model)
+	}
+	if f.From != "" {
+		where += " AND started_at>=?"
+		args = append(args, f.From)
+	}
+	if f.To != "" {
+		where += " AND started_at<?"
+		args = append(args, f.To)
+	}
+	if f.Switched {
+		where += " AND json_extract(data,'$.attemptCount')>1"
+	}
+	if f.Protocol != "" {
+		where += " AND json_extract(data,'$.protocol')=?"
+		args = append(args, f.Protocol)
+	}
+	if f.Stream != nil {
+		// json_extract turns a JSON boolean into 1 / 0.
+		stream := 0
+		if *f.Stream {
+			stream = 1
+		}
+		where += " AND json_extract(data,'$.stream')=?"
+		args = append(args, stream)
+	}
+	if f.ErrorCode != "" {
+		where += " AND json_extract(data,'$.errorCode')=?"
+		args = append(args, f.ErrorCode)
+	}
+	if f.SiteID > 0 || f.AccountID > 0 || f.TokenID > 0 {
+		// token_id is a column; account and site resolve through the live
+		// rows, so a request whose upstream was deleted is not matched.
+		upstream := "EXISTS(SELECT 1 FROM proxy_attempts a JOIN account_tokens t ON t.id=a.token_id JOIN accounts c ON c.id=t.account_id WHERE a.request_id=proxy_requests.id"
+		if f.TokenID > 0 {
+			upstream += " AND a.token_id=?"
+			args = append(args, f.TokenID)
+		}
+		if f.AccountID > 0 {
+			upstream += " AND t.account_id=?"
+			args = append(args, f.AccountID)
+		}
+		if f.SiteID > 0 {
+			upstream += " AND c.site_id=?"
+			args = append(args, f.SiteID)
+		}
+		where += " AND " + upstream + ")"
+	}
+	if f.Billing == "none" {
+		where += " AND NOT EXISTS(SELECT 1 FROM billing_pending b WHERE b.request_id=proxy_requests.id)"
+	} else if f.Billing != "" {
+		where += " AND EXISTS(SELECT 1 FROM billing_pending b WHERE b.request_id=proxy_requests.id AND b.status=?)"
+		args = append(args, f.Billing)
+	}
+	if f.Query != "" {
+		// instr avoids LIKE wildcards, so a pasted ID is matched literally.
+		where += " AND (instr(id,?)>0 OR EXISTS(SELECT 1 FROM proxy_attempts a WHERE a.request_id=proxy_requests.id AND (instr(COALESCE(json_extract(a.data,'$.upstreamRequestId'),''),?)>0 OR instr(COALESCE(json_extract(a.data,'$.upstreamClientRequestId'),''),?)>0)))"
+		args = append(args, f.Query, f.Query, f.Query)
+	}
+	return where, args
+}
+
+// ProxyRequestSummary aggregates the same filtered window the list shows: how
+// many requests ended in each status, where the failures came from, which models
+// dominated, how long they took and how many tokens upstreams reported. It reads
+// only local rows, so opening the traffic page never touches an upstream.
+func (s *Store) ProxyRequestSummary(ctx context.Context, keyID int64, status string, filters ...RequestFilter) (domain.RequestSummary, error) {
+	out := domain.RequestSummary{
+		ByStatus: []domain.RequestSummaryBucket{},
+		Reasons:  []domain.RequestSummaryBucket{},
+		Models:   []domain.RequestSummaryBucket{},
+	}
+	filter := RequestFilter{}
+	if len(filters) > 0 {
+		filter = filters[0]
+	}
+	where, args := requestWhere(keyID, status, filter)
+	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	// Usage is summed only where the upstream reported it; the count of the
+	// reporting requests travels alongside so an unknown never reads as zero.
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*),
+		COALESCE(SUM(CASE WHEN json_extract(data,'$.attemptCount')>1 THEN 1 ELSE 0 END),0),
+		COALESCE(SUM(COALESCE(json_extract(data,'$.usage.input'),0)),0),
+		COALESCE(SUM(COALESCE(json_extract(data,'$.usage.output'),0)),0),
+		COALESCE(SUM(COALESCE(json_extract(data,'$.usage.cacheRead'),0)),0),
+		COALESCE(SUM(COALESCE(json_extract(data,'$.usage.cacheWrite'),0)),0),
+		COALESCE(SUM(CASE WHEN json_extract(data,'$.usage.source')='upstream_reported' THEN 1 ELSE 0 END),0)
+		FROM proxy_requests `+where, args...).Scan(
+		&out.Total, &out.Switched,
+		&out.Usage.Input, &out.Usage.Output, &out.Usage.CacheRead, &out.Usage.CacheCreation,
+		&out.Usage.Reported,
+	); err != nil {
+		return out, err
+	}
+	buckets := func(query string) ([]domain.RequestSummaryBucket, error) {
+		rows, err := tx.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		items := []domain.RequestSummaryBucket{}
+		for rows.Next() {
+			var item domain.RequestSummaryBucket
+			if err = rows.Scan(&item.Name, &item.Count); err != nil {
+				return nil, err
+			}
+			items = append(items, item)
+		}
+		return items, rows.Err()
+	}
+	if out.ByStatus, err = buckets("SELECT status, COUNT(*) FROM proxy_requests " + where + " GROUP BY status ORDER BY COUNT(*) DESC, status"); err != nil {
+		return out, err
+	}
+	// Only real reason codes belong in the failure breakdown: an empty code is a
+	// successful request, not a mystery reason.
+	if out.Reasons, err = buckets("SELECT json_extract(data,'$.errorCode'), COUNT(*) FROM proxy_requests " + where + " AND COALESCE(json_extract(data,'$.errorCode'),'')<>'' GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 5"); err != nil {
+		return out, err
+	}
+	if out.Models, err = buckets("SELECT COALESCE(json_extract(data,'$.model'),''), COUNT(*) FROM proxy_requests " + where + " GROUP BY 1 ORDER BY COUNT(*) DESC, 1 LIMIT 5"); err != nil {
+		return out, err
+	}
+	// Percentiles are computed over the finished requests only: a running row has
+	// no meaningful final duration, and folding it in would drag P50 toward zero.
+	rows, err := tx.QueryContext(ctx, "SELECT json_extract(data,'$.durationMs') FROM proxy_requests "+where+" AND status<>'running' AND json_extract(data,'$.durationMs') IS NOT NULL ORDER BY 1", args...)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	durations := []int64{}
+	for rows.Next() {
+		var ms int64
+		if err = rows.Scan(&ms); err != nil {
+			return out, err
+		}
+		durations = append(durations, ms)
+	}
+	if err = rows.Err(); err != nil {
+		return out, err
+	}
+	out.DurationMs = requestPercentiles(durations)
+	if err = tx.Commit(); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// requestPercentiles uses the nearest-rank definition, the same reading the
+// console prints: P95 is the smallest duration at or above 95% of the samples.
+func requestPercentiles(sorted []int64) domain.RequestSummaryPercentiles {
+	out := domain.RequestSummaryPercentiles{Sampled: len(sorted)}
+	if len(sorted) == 0 {
+		return out
+	}
+	rank := func(p float64) int64 {
+		index := int(math.Ceil(p/100*float64(len(sorted)))) - 1
+		if index < 0 {
+			index = 0
+		}
+		if index >= len(sorted) {
+			index = len(sorted) - 1
+		}
+		return sorted[index]
+	}
+	out.P50, out.P95 = rank(50), rank(95)
+	out.Max = sorted[len(sorted)-1]
+	return out
+}
+
 func (s *Store) ProxyRequestDetail(ctx context.Context, id string) (domain.RequestDetail, error) {
 	v := domain.RequestDetail{Attempts: []domain.ProxyAttempt{}}
 	var raw string

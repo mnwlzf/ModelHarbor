@@ -174,6 +174,8 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /routes/{id}/health", s.routeHealth)
 	admin.HandleFunc("POST /routes/{id}/cooldown-reset", s.resetRouteCooldown)
 	admin.HandleFunc("GET /requests", s.proxyRequests)
+	// The literal segment wins over {id}: a request ID can never be "summary".
+	admin.HandleFunc("GET /requests/summary", s.proxyRequestSummary)
 	admin.HandleFunc("GET /requests/{id}", s.proxyDetail)
 	admin.HandleFunc("GET /probe-flow/overview", s.probeFlowOverview)
 	admin.HandleFunc("GET /probe-flow/matrix", s.probeFlowMatrix)

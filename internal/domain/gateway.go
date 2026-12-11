@@ -332,3 +332,47 @@ type RequestPage struct {
 	Page     int            `json:"page"`
 	PageSize int            `json:"pageSize"`
 }
+
+// RequestSummaryBucket is one row of a distribution over the filtered requests
+// (a status, a reason code or a model). Name is the raw identifier, never a
+// translated label: the console owns the wording, the store owns the counting.
+type RequestSummaryBucket struct {
+	Name  string `json:"name"`
+	Count int    `json:"count"`
+}
+
+// RequestSummaryPercentiles describes the latency shape of the finished
+// requests in the window. Sampled says how many rows produced the numbers, so a
+// P95 over three requests can be recognised as noise instead of a trend.
+type RequestSummaryPercentiles struct {
+	P50     int64 `json:"p50"`
+	P95     int64 `json:"p95"`
+	Max     int64 `json:"max"`
+	Sampled int   `json:"sampled"`
+}
+
+// RequestSummaryUsage totals only what upstreams actually reported. Reported
+// says how many requests contributed tokens; the difference to Total is the
+// number of requests whose usage is unknown, which must never be shown as zero.
+type RequestSummaryUsage struct {
+	Input         int64 `json:"input"`
+	Output        int64 `json:"output"`
+	CacheRead     int64 `json:"cacheRead"`
+	CacheCreation int64 `json:"cacheCreation"`
+	Reported      int   `json:"reported"`
+}
+
+// RequestSummary is the answer to "how did the traffic in this window behave"
+// for exactly the same filter the list uses. It deliberately carries raw counts
+// and instants-free numbers only: the console derives success rates and labels,
+// so there is one place where a status counts as OK and one place where it
+// counts as failed.
+type RequestSummary struct {
+	Total      int                       `json:"total"`
+	Switched   int                       `json:"switched"`
+	ByStatus   []RequestSummaryBucket    `json:"byStatus"`
+	Reasons    []RequestSummaryBucket    `json:"reasons"`
+	Models     []RequestSummaryBucket    `json:"models"`
+	DurationMs RequestSummaryPercentiles `json:"durationMs"`
+	Usage      RequestSummaryUsage       `json:"usage"`
+}
