@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"encoding/json"
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
 	"path/filepath"
@@ -61,7 +62,7 @@ func TestSchema5BillingCorrelationMigration(t *testing.T) {
 				_, e := s.DB.Exec(q, args...)
 				require.NoError(t, e)
 			}
-			day := now.Format("2006-01-02")
+			day := bizclock.DayKey(now)
 			exec("INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing) VALUES('r',1,?,?,?,'wrong-diagnostic-id','m',?,?,?,?)", account, site, "https://example.test", day, now.Unix(), tc.status, string(raw))
 			if tc.task {
 				exec("INSERT INTO billing_tasks(account_id,model,day,next_at,page,highest_id) VALUES(?,'m',?,?,4,900)", account, day, now.Unix())
