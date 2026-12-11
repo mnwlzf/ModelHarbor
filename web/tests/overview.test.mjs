@@ -138,6 +138,10 @@ test('a day without an upstream amount stays empty instead of being drawn as zer
   assert.equal(bars[1].text,'—');
   assert.equal(bars[0].label,'12-07');
   assert.deepEqual(dayBars([]),[]);
+  // 探测同样被上游计费：有合计金额时，概览柱子与金额页必须画同一个高度。
+  const billed=dayBars([{day:'2026-12-08',actualUsd:'1.00',combinedActualUsd:'1.25',requests:1,pending:0,state:'settled'}]);
+  assert.equal(billed[0].value,1.25);
+  assert.match(billed[0].text,/1\.25/);
 });
 
 test('nothing loaded produces no issues, and nothing configured produces none either',()=>{

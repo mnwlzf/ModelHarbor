@@ -130,7 +130,7 @@ export default function Overview() {
     },
     {
       key: 'cost', label: '近 7 天费用', icon: <LineChartOutlined />, to: '/traffic?tab=cost',
-      value: consumption.isError ? '—' : usd(report?.totals.actualUsd),
+      value: consumption.isError ? '—' : usd(report?.totals.combinedActualUsd),
       note: consumption.isError ? '读取失败' : consumption.isPending ? '读取中…'
         : `对账覆盖 ${coverage(report?.totals)} · 待补账 ${count(report?.freshness.pending || 0)}${report?.freshness.pausedAccounts ? ` · 暂停账号 ${count(report.freshness.pausedAccounts)}` : ''}`,
       tone: report?.freshness.pausedAccounts ? 'bad' : (report?.freshness.pending || 0) > 0 ? 'warn' : 'ok',
@@ -270,8 +270,8 @@ export default function Overview() {
             : consumption.isPending ? <Skeleton active paragraph={{ rows: 5 }} />
               : <>
                 <div className="ov-cost-head">
-                  <strong>{usd(report?.totals.actualUsd)}</strong>
-                  <span className="muted">实际消费 · USD · 业务日账</span>
+                  <strong>{usd(report?.totals.combinedActualUsd)}</strong>
+                  <span className="muted">实际消费 · USD · 业务日账 · 含探测</span>
                 </div>
                 {costBars.length
                   ? <div className="consumption-chart ov-chart" style={{ gridTemplateColumns: `repeat(${costBars.length},minmax(0,1fr))` }}>

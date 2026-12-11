@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {billingUnmatchableText,billingZeroUsage,compactTokens,coverage,freshnessState,freshnessText,pauseReason,pauseSummary,presetRange,shiftDay,usd,businessToday} from '../src/consumption.ts';
+import {billingUnmatchableText,billingZeroUsage,combinedTokens,compactTokens,coverage,freshnessState,freshnessText,pauseReason,pauseSummary,presetRange,probeCallText,probeTokens,shiftDay,usd,businessToday} from '../src/consumption.ts';
 
 test('provider USD keeps its decimals and never becomes a rounded float',()=>{
  assert.equal(usd('0.0002663967'),'$0.000266');
@@ -158,7 +158,7 @@ test('the headline numbers compare against the previous equal-length window',()=
  assert.match(page,/const previous=useMemo\(\(\)=>\{/,'the comparison window is derived, never stored');
  assert.match(page,/return start>=shiftDay\(today,-30\)\?\{start,end:shiftDay\(range\.start,-1\)\}:null/,'no comparison when the previous window leaves the 31-day range');
  assert.match(page,/enabled:!!previousQuery/,'the comparison is only fetched when it is meaningful');
- assert.match(page,/changeText\(data\?\.totals\.actualUsd/);
+ assert.match(page,/changeText\(data\?\.totals\.combinedActualUsd/);
  assert.match(page,/changeText\(data\?\.totals\.requests/);
  assert.match(page,/对比窗口：\$\{previous\.start\} 至 \$\{previous\.end\}/,'the tooltip names the window it compared');
 });
@@ -168,6 +168,31 @@ test('the bill rows link back to the request list',()=>{
  assert.match(page,/\/traffic\?tab=requests&q=/,'a bill must reach the request that produced it');
  assert.match(page,/encodeURIComponent\(v\.requestId\)/);
 });
+
+test('probe spend is a slice of the bill, never a zero',()=>{
+ assert.equal(probeTokens({input:10,output:5,cacheRead:2,cacheCreation:1}),18,'探测 token 四段都算，与业务口径一致');
+ assert.equal(probeTokens(null),0);
+ assert.equal(combinedTokens(100,{input:10,output:5,cacheRead:2,cacheCreation:1}),118);
+ assert.equal(probeCallText(undefined),'本期没有探测调用');
+ assert.equal(probeCallText({calls:0,unpriced:0}),'本期没有探测调用');
+ assert.equal(probeCallText({calls:4,unpriced:0}),'4 次探测 · 全部已对上账单');
+ // 未命中的探测只算 token：既不消失，也不冒充 0 元费用。
+ assert.equal(probeCallText({calls:4,unpriced:2}),'4 次探测 · 其中 2 次金额待对账');
+});
+
+test('the page adds probe spend to the headline and keeps the split visible',()=>{
+ const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
+ assert.match(page,/value:usd\(data\?\.totals\.combinedActualUsd\)/,'headline = business + probe');
+ assert.match(page,/其中探测消耗 · USD/,'the probe slice gets its own card');
+ assert.match(page,/业务 \$\{usd\(data\?\.totals\.actualUsd\)\} · 探测 \$\{usd\(probe\?\.actualUsd\)\}/,'the split is spelled out, not implied');
+ assert.match(page,/按分发 Key 过滤时探测不参与/,'probe has no downstream key and must say so');
+ assert.match(page,/费用构成 · 业务请求（USD）/,'the four cost classes stay business-only');
+ assert.match(page,/合计实际消费 \{usdPrecise\(data\?\.totals\.combinedActualUsd\)\} = 业务 \+ 探测/,'the equation must close');
+ assert.match(page,/d\.combinedActualUsd\?\?d\.actualUsd/,'the daily bar is drawn on the combined amount');
+ assert.match(page,/row\.combinedActualUsd\?\?row\.actualUsd/,'the dimension tables sort and draw on the combined amount');
+ assert.match(page,/探测消耗并入合计/,'the fine print states the inclusion rule');
+});
+
 
 test('the CSV filename follows the business day, not the UTC one',()=>{
  const runtime=readFileSync(new URL('../src/features/runtime/Runtime.tsx',import.meta.url),'utf8');

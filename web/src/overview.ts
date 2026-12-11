@@ -275,8 +275,9 @@ export type DayBar = {
 };
 
 export function dayBars(days: ConsumptionDay[]): DayBar[] {
+  // 概览的柱子与金额页同口径：合计 = 业务 + 探测，否则同一天两页会画出不同高度。
   const parsed = days.map(day => {
-    const raw = day.actualUsd;
+    const raw = day.combinedActualUsd ?? day.actualUsd;
     const numeric = raw == null || raw.trim() === '' ? NaN : Number(raw);
     const value = Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
     return { day, value };
@@ -286,7 +287,7 @@ export function dayBars(days: ConsumptionDay[]): DayBar[] {
     day: day.day,
     label: day.day.slice(5),
     value,
-    text: usd(day.actualUsd),
+    text: usd(day.combinedActualUsd ?? day.actualUsd),
     requests: day.requests,
     pending: day.pending,
     state: day.state,

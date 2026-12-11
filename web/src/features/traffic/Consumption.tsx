@@ -4,7 +4,7 @@ import {Alert,Button,Card,Descriptions,Empty,Input,Select,Space,Table,Tabs,Tag,T
 import {ArrowRightOutlined,ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
 import {api,type Account,type BillingSyncAccount,type ConsumptionDay,type ConsumptionGroup,type ConsumptionRecord,type ConsumptionRecordPage,type ConsumptionReport,type Site} from '../../api';
-import {businessToday,changeText,compactTokens as tokens,coverage,dayCount,freshnessState,freshnessText,pauseSummary,presetRange,rateLabel,shiftDay,usd,usdPrecise} from '../../consumption';
+import {businessToday,changeText,combinedTokens,compactTokens as tokens,coverage,dayCount,freshnessState,freshnessText,pauseSummary,presetRange,probeCallText,rateLabel,shiftDay,usd,usdPrecise} from '../../consumption';
 import StatGrid,{type StatItem} from '../../components/StatGrid';
 import {businessZoneName,formatTime} from '../../time';
 import {refreshEvery,updatedLabel} from '../../refresh';
@@ -131,23 +131,33 @@ export default function Consumption({embedded=false}:{embedded?:boolean}){
  const rows=dims.find(([key])=>key===dimension)?.[2]||[];
  // 与上一周期对比只回答「变好还是变坏」，不改变本页任何合计口径；取不到完整
  // 上一周期（超出 31 天可用窗口）时宁可不显示，也不拿残缺区间冒充「上期」。
- const spendChange=changeText(data?.totals.actualUsd==null?null:Number(data.totals.actualUsd),previousReport.data?.totals.actualUsd==null?null:Number(previousReport.data.totals.actualUsd));
+ // 对比用合计（业务 + 探测），否则探测多起来时「比上期少了」会是一句假话。
+ const spendChange=changeText(data?.totals.combinedActualUsd==null?null:Number(data.totals.combinedActualUsd),previousReport.data?.totals.combinedActualUsd==null?null:Number(previousReport.data.totals.combinedActualUsd));
  const requestChange=changeText(data?.totals.requests,previousReport.data?.totals.requests);
  const compareHint=previous&&previousReport.data?`对比窗口：${previous.start} 至 ${previous.end}，长度与当前窗口相同`:'当前窗口没有可对照的完整上一周期（后端可用范围 31 天），因此不显示增减';
+ // 探测消耗是上游真实计费，但不对应任何下游请求：合计里要有它，卡片上也必须单列，
+ // 否则「实际消费」既解释不了账单、又会被误读成全是下游流量花的。
+ const probe=data?.totals.probe;
+ const probeCalls=probe?.calls||0;
+ const probeNote=data?probeCallText(probe):'读取中';
+ const combinedTokenText=combinedTokens((data?.totals.input||0)+(data?.totals.output||0)+(data?.totals.cacheRead||0)+(data?.totals.cacheCreation||0),probe);
  const summaryCards:StatItem[]=[
-  {key:'spend',label:'实际消费 · USD',badge:'上游实报',value:usd(data?.totals.actualUsd),loading:report.isPending,
-   hint:'只合计上游账单里已对账的实际计费；待补账与无法对账不按 0 参与合计。增减是与上一等长周期相比的结果。',
-   note:<>{`已对账 ${count(data?.totals.matched||0)} 条账单`}{(data?.totals.quotaDerived||0)>0?` · 其中 ${count(data!.totals.quotaDerived)} 条由额度换算`:''}
+  {key:'spend',label:'实际消费 · USD',badge:'上游实报',value:usd(data?.totals.combinedActualUsd),loading:report.isPending,
+   hint:'合计 = 下游业务已对账的实际计费 + 探测调用被上游扣掉的费用；待补账与无法对账不按 0 参与合计。增减是与上一等长周期相比的结果。',
+   note:<>{`业务 ${usd(data?.totals.actualUsd)} · 探测 ${usd(probe?.actualUsd)}`}{(data?.totals.quotaDerived||0)>0?` · 其中 ${count(data!.totals.quotaDerived)} 条业务账单由额度换算`:''}
      {spendChange&&<Tooltip title={compareHint}><span className={spendChange.tone==='up'?'cost-red':'stat-down'}> · {spendChange.text}</span></Tooltip>}</>},
-  {key:'listed',label:'标准费用 · USD',badge:'倍率前',value:usd(data?.totals.listedUsd),loading:report.isPending,hint:'上游原价合计（倍率之前），只作对照，不参与本地记账。',note:'上游原价合计，仅作对照，不参与本地记账'},
-  {key:'requests',label:'下游请求',badge:'去重',value:count(data?.totals.requests||0),loading:report.isPending,hint:'按请求 ID 去重：一次请求即使换了多次上游候选，也只算一条。',
-   note:<>{`Token 合计 ${tokens((data?.totals.input||0)+(data?.totals.output||0)+(data?.totals.cacheRead||0)+(data?.totals.cacheCreation||0))}`}
+  {key:'probe',label:'其中探测消耗 · USD',badge:'上游计费',value:probeCalls?usd(probe?.actualUsd):'—',loading:report.isPending,
+   hint:'探测是真实的上游调用，账本里同样按 client:<id> 记一笔。金额只在探测命中账本后才有；未命中的探测只算 token，不按 0 计费。按分发 Key 过滤时探测不参与（探测没有下游 Key）。',
+   note:probeNote},
+  {key:'listed',label:'标准费用 · USD',badge:'倍率前',value:usd(data?.totals.combinedListedUsd),loading:report.isPending,hint:'上游原价合计（倍率之前），含探测，只作对照，不参与本地记账。',note:`业务 ${usd(data?.totals.listedUsd)} · 探测 ${usd(probe?.listedUsd)}`},
+  {key:'requests',label:'下游请求',badge:'去重',value:count(data?.totals.requests||0),loading:report.isPending,hint:'按请求 ID 去重：一次请求即使换了多次上游候选，也只算一条。探测不是下游请求，不计入这里。',
+   note:<>{`Token 合计 ${tokens(combinedTokenText)}（含探测）`}
      {requestChange&&<Tooltip title={compareHint}><span className="stat-down"> · {requestChange.text}</span></Tooltip>}</>},
-  {key:'coverage',label:'数据覆盖',badge:'已匹配 / 应匹配',value:coverage(data?.totals),loading:report.isPending,hint:'已匹配 = 上游日志里找到并精确对上的账单；待补账与无法对账都算「应匹配」里还没拿到的部分。',note:`待补账 ${count(data?.totals.pending||0)} · 无法对账 ${count(data?.totals.unknown||0)} · 无需对账 ${count(data?.totals.notApplicable||0)}`},
+  {key:'coverage',label:'数据覆盖',badge:'业务口径',value:coverage(data?.totals),loading:report.isPending,hint:'只统计下游业务账单：已匹配 = 上游日志里找到并精确对上的账单；待补账与无法对账算「应匹配」里还没拿到的部分。探测不进补账队列，故不参与这个比例。',note:`待补账 ${count(data?.totals.pending||0)} · 无法对账 ${count(data?.totals.unknown||0)} · 已对账 ${count(data?.totals.matched||0)} 条`},
  ];
  return <Space orientation="vertical" size={16} style={{width:'100%'}}>
  {!embedded&&<div className="page-heading"><div><div className="eyebrow">UPSTREAM LEDGER</div><h1>金额数据</h1><p>Sub2API 上游日志级实际消费，按请求精确对账，最多延迟约 5 分钟。</p></div><Space><span className="muted">{updatedLabel(report.dataUpdatedAt, refreshEvery.report)}</span><Button icon={<ReloadOutlined/>} loading={report.isFetching} onClick={()=>{setTick(Date.now());report.refetch();records.refetch();}}>刷新</Button><Link to="/traffic?tab=billing"><Button type="primary" ghost icon={<ArrowRightOutlined/>}>账单补全</Button></Link></Space></div>}
- <Alert type="info" showIcon title="金额只来自上游日志，不用本地估算补齐" description="按账号 + X-Client-Request-ID + 模型精确关联上游 usage 记录；待补账、无法对账单独计数，不按 0 参与合计。美元账单与本地记账单位额度分开展示，互不冲抵。日账按业务时区划分，与上游查询时带的时区一致。"/>
+ <Alert type="info" showIcon title="金额只来自上游日志，不用本地估算补齐" description="按账号 + X-Client-Request-ID + 模型精确关联上游 usage 记录；待补账、无法对账单独计数，不按 0 参与合计。探测与业务共用同一份上游账本，所以实际消费是两者之和，卡片会分别标出。美元账单与本地记账单位额度分开展示，互不冲抵。日账按业务时区划分，与上游查询时带的时区一致。"/>
  {report.error&&<Alert type="error" showIcon title={report.error.message}/>}
  <Space wrap size={12} className="consumption-filters">
   <Select value={range.preset} options={presets()} style={{width:150}} onChange={pickPreset}/>
@@ -160,14 +170,14 @@ export default function Consumption({embedded=false}:{embedded?:boolean}){
   {anyFilter&&<Button type="link" onClick={clearFilters}>清除筛选</Button>}
  </Space>
  <StatGrid items={summaryCards}/>
- <Card size="small" title="费用构成 · USD" extra={<span className="muted">上游分段计费，合计等于标准费用</span>} loading={report.isPending}>
+ <Card size="small" title="费用构成 · 业务请求（USD）" extra={<span className="muted">探测只有实报总额，没有分段</span>} loading={report.isPending}>
   <Descriptions size="small" column={{xs:2,sm:2,md:4}} items={[
    {key:'inputCost',label:'输入',children:<b className="log-numeric">{usdPrecise(data?.totals.inputCostUsd)}</b>},
    {key:'outputCost',label:'输出',children:<b className="log-numeric">{usdPrecise(data?.totals.outputCostUsd)}</b>},
    {key:'cacheReadCost',label:'缓存读',children:<b className="log-numeric">{usdPrecise(data?.totals.cacheReadCostUsd)}</b>},
    {key:'cacheCreationCost',label:'缓存写',children:<b className="log-numeric">{usdPrecise(data?.totals.cacheCreationCostUsd)}</b>},
   ]}/>
-  <p className="muted" style={{margin:'10px 0 0'}}>四段之和 = 标准费用 {usdPrecise(data?.totals.listedUsd)}，标准费用 × 记录倍率 = 实际费用 {usdPrecise(data?.totals.actualUsd)}；任一段为 — 表示上游没有提供，不按 0 补齐。</p>
+  <p className="muted" style={{margin:'10px 0 0'}}>四段之和 = 业务标准费用 {usdPrecise(data?.totals.listedUsd)}，业务标准费用 × 记录倍率 = 业务实际费用 {usdPrecise(data?.totals.actualUsd)}；合计实际消费 {usdPrecise(data?.totals.combinedActualUsd)} = 业务 + 探测 {usdPrecise(probe?.actualUsd)}。任一段为 — 表示上游没有提供，不按 0 补齐。</p>
  </Card>
  <Freshness data={data} reason={pauseText}/>
  <Card title="每日实际消费" extra={<Tag color="green">{businessZoneName()+' 日账'}</Tag>}>
@@ -199,6 +209,7 @@ export default function Consumption({embedded=false}:{embedded?:boolean}){
   <li>金额取自 Sub2API <code>/api/v1/usage</code> 的 <code>actual_cost</code>（实际计费）与 <code>total_cost</code>（标准费用）；<code>quota_derived</code> 表示该条由额度换算得出，页面会单独标注。</li>
   <li>分段成本取自同一条日志的 <code>input_cost</code> / <code>output_cost</code> / <code>cache_read_cost</code> / <code>cache_creation_cost</code>：四段之和等于标准费用，标准费用 × 该行 <code>rate_multiplier</code> 才是实际计费。上游没给的分段显示为 <b>—</b>，不按 0 补齐，也不据此推算合计；构成或倍率与上游金额对不上时，日志页会用橙色标签标出，页面不会自动改正上游的数字。</li>
   <li>待补账指本地已有请求、上游日志尚未入账；超出 7 天回补期或缺少关联 ID 的记录归入无法对账。两者都不参与金额合计，也不会显示为 0。</li>
+  <li><b>探测消耗并入合计</b>：模型池探测是真实的上游调用，账本里同样按 <code>client:&lt;id&gt;</code> 记一笔，所以「实际消费」= 下游业务 + 探测。探测只取账本实报金额（按账号 + request id 匹配，不看模型大小写），未命中的探测只计 token 并标为「金额待对账」，不按 0 计费。探测没有下游 Key，因此按分发 Key 过滤时它不参与；「下游请求」「数据覆盖」「待补账」仍是业务口径。</li>
   <li>一次下游请求可能产生多次上游尝试，账单条数按每次尝试计；下游请求按请求 ID 去重。</li>
   <li>采集每 5 分钟一轮，页间至少间隔 1 分钟并带抖动，受账号/同源小时预算与上游限流约束，因此极端情况下延迟会超过 5 分钟，页面以“最近补账时间”与“最久待补账”如实展示。</li>
   <li>本页只读取本地已对账账目，打开页面不会调用上游；美元金额不冲抵本地记账单位的预占与额度。</li>
@@ -228,29 +239,33 @@ function Freshness({data,reason}:{data?:ConsumptionReport;reason?:string}){
 
 function DailyTrend({days,onPick}:{days:ConsumptionDay[];onPick:(day:string)=>void}){
  if(!days.length)return <Empty description="所选日期暂无趋势数据"/>;
- const maximum=Math.max(0.000001,...days.map(d=>Number(d.actualUsd||0)));
- return <div className="consumption-chart" style={{gridTemplateColumns:`repeat(${days.length},minmax(46px,1fr))`}}>{days.map(d=><button type="button" key={d.day} className="consumption-day" onClick={()=>onPick(d.day)} title={`${d.day} ${d.actualUsd==null?'上游金额未取得':usd(d.actualUsd)} · 标准 ${usd(d.listedUsd)} · 输入 ${usdPrecise(d.inputCostUsd)} / 输出 ${usdPrecise(d.outputCostUsd)} / 缓存读 ${usdPrecise(d.cacheReadCostUsd)} / 缓存写 ${usdPrecise(d.cacheCreationCostUsd)}`}>
-  <span className="consumption-day-value">{usd(d.actualUsd,4)}</span>
-  <span className={`consumption-day-track${d.actualUsd==null?' is-missing':''}`}>{d.actualUsd!=null&&<span style={{height:Number(d.actualUsd)===0?2:`${Math.max(3,Number(d.actualUsd)/maximum*100)}%`}}/>}</span>
+ // 柱高按合计（业务 + 探测）画：账单里那笔钱确实发生了，只画业务会把这一天画矮。
+ const totalOf=(d:ConsumptionDay)=>d.combinedActualUsd??d.actualUsd;
+ const maximum=Math.max(0.000001,...days.map(d=>Number(totalOf(d)||0)));
+ return <div className="consumption-chart" style={{gridTemplateColumns:`repeat(${days.length},minmax(46px,1fr))`}}>{days.map(d=><button type="button" key={d.day} className="consumption-day" onClick={()=>onPick(d.day)} title={`${d.day} 合计 ${usd(totalOf(d))}（业务 ${usd(d.actualUsd)} · 探测 ${usd(d.probe?.actualUsd)}，${probeCallText(d.probe)}） · 标准 ${usd(d.combinedListedUsd??d.listedUsd)} · 输入 ${usdPrecise(d.inputCostUsd)} / 输出 ${usdPrecise(d.outputCostUsd)} / 缓存读 ${usdPrecise(d.cacheReadCostUsd)} / 缓存写 ${usdPrecise(d.cacheCreationCostUsd)}`}>
+  <span className="consumption-day-value">{usd(totalOf(d),4)}</span>
+  <span className={`consumption-day-track${totalOf(d)==null?' is-missing':''}`}>{totalOf(d)!=null&&<span style={{height:Number(totalOf(d))===0?2:`${Math.max(3,Number(totalOf(d))/maximum*100)}%`}}/>}</span>
   <span className="consumption-day-label">{d.day.slice(5)}</span>
   <span className={`consumption-day-state is-${d.state}`}>{dayStates[d.state]?.[0]||d.state}</span>
  </button>)}</div>;
 }
 
 function DimensionTable({rows,kind,onFilter}:{rows:ConsumptionGroup[];kind:string;onFilter:(row:ConsumptionGroup)=>void}){
- const maximum=Math.max(0.000001,...rows.map(r=>Number(r.actualUsd||0)));
+ // 排序、占比与柱宽都看合计：探测只发生在某些站点/账号时，那张表仍然按真实花费排序。
+ const totalOf=(row:ConsumptionGroup)=>row.combinedActualUsd??row.actualUsd;
+ const maximum=Math.max(0.000001,...rows.map(r=>Number(totalOf(r)||0)));
  return <Table<ConsumptionGroup> className="request-log-table" size="small" rowKey={v=>v.kind+':'+v.id+':'+v.name} dataSource={rows} pagination={rows.length>20?{pageSize:20}:false} scroll={{x:1400}} locale={{emptyText:<Empty description="所选范围没有已对账的账单记录"/>}} columns={[
   {title:kind==='models'?'模型':kind==='sites'?'站点':kind==='accounts'?'账号':kind==='tokens'?'上游 Key':'分发 Key',render:(_,v)=><span className="log-wrap">{v.name}{v.detail&&<div className="muted">{v.detail}</div>}</span>},
-  {title:'实际费用',width:130,render:(_,v)=><Tooltip title={v.actualUsd==null?'上游未提供金额':v.actualUsd}><span className="log-numeric">{usd(v.actualUsd)}{(v.quotaDerived||0)>0&&<div className="muted">{v.quotaDerived} 条额度换算</div>}</span></Tooltip>},
-  {title:'标准费用',width:120,render:(_,v)=><span className="log-numeric">{usd(v.listedUsd)}</span>},
+  {title:'实际费用',width:150,render:(_,v)=><Tooltip title={`合计 ${v.combinedActualUsd??v.actualUsd??'上游未提供金额'}（业务 ${v.actualUsd??'未取得'} · 探测 ${v.probe?.actualUsd??'—'}）`}><span className="log-numeric">{usd(totalOf(v))}{(v.quotaDerived||0)>0&&<div className="muted">{v.quotaDerived} 条额度换算</div>}{(v.probe?.calls||0)>0&&<div className="muted">含探测 {v.probe!.calls} 次 {usd(v.probe!.actualUsd)}</div>}</span></Tooltip>},
+  {title:'标准费用',width:120,render:(_,v)=><span className="log-numeric">{usd(v.combinedListedUsd??v.listedUsd)}</span>},
   {title:'输入费用',width:96,render:(_,v)=><span className="log-numeric">{usdPrecise(v.inputCostUsd)}</span>},
   {title:'输出费用',width:96,render:(_,v)=><span className="log-numeric">{usdPrecise(v.outputCostUsd)}</span>},
   {title:'缓存读费用',width:104,render:(_,v)=><span className="log-numeric">{usdPrecise(v.cacheReadCostUsd)}</span>},
   {title:'缓存写费用',width:104,render:(_,v)=><span className="log-numeric">{usdPrecise(v.cacheCreationCostUsd)}</span>},
-  {title:'账单条数',width:96,dataIndex:'matched'},
+  {title:'账单条数',width:96,render:(_,v)=><>{v.matched}{(v.probe?.calls||0)>0&&<div className="muted">+{v.probe!.calls} 探测</div>}</>},
   {title:'待补账 / 无法对账',width:132,render:(_,v)=><>{v.pending} / {v.unknown}{v.notApplicable>0&&<div className="muted">无需对账 {v.notApplicable}</div>}</>},
-  {title:'Token（输入 / 输出 / 缓存读 / 写）',width:250,render:(_,v)=><span className="log-numeric">{tokens(v.input)} / {tokens(v.output)}<div className="muted">{tokens(v.cacheRead)} / {tokens(v.cacheCreation)}</div></span>},
-  {title:'占比',width:130,render:(_,v)=><span className="consumption-share"><span style={{width:`${v.actualUsd==null?0:Math.max(2,Number(v.actualUsd)/maximum*100)}%`}}/></span>},
+  {title:'Token（输入 / 输出 / 缓存读 / 写）',width:250,render:(_,v)=><span className="log-numeric">{tokens(v.input+ (v.probe?.input||0))} / {tokens(v.output+(v.probe?.output||0))}<div className="muted">{tokens(v.cacheRead+(v.probe?.cacheRead||0))} / {tokens(v.cacheCreation+(v.probe?.cacheCreation||0))}</div></span>},
+  {title:'占比',width:130,render:(_,v)=><span className="consumption-share"><span style={{width:`${totalOf(v)==null?0:Math.max(2,Number(totalOf(v))/maximum*100)}%`}}/></span>},
   {title:'',width:76,render:(_,v)=><Button size="small" type="link" disabled={!v.id&&kind!=='models'} onClick={()=>onFilter(v)}>筛选</Button>}
  ]}/>;
 }

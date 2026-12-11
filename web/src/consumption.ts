@@ -1,8 +1,28 @@
 // Pure helpers for the consumption page. Provider USD amounts travel as decimal
 // strings, so they are trimmed for display instead of being parsed as floats.
 import { todayKey } from './time.ts';
+import type {ConsumptionProbeSpend} from './api';
 
 export type AmountTotals={matched:number;pending:number;unknown:number;notApplicable:number};
+
+// 探测是上游真实计费，但不对应任何下游请求：凡是「合计」都要拆开写清业务与探测两段，
+// 只给一个总数会让读者以为全部是下游流量花的。
+export function probeTokens(p?:ConsumptionProbeSpend|null):number{
+ if(!p)return 0;
+ return p.input+p.output+p.cacheRead+p.cacheCreation;
+}
+
+export function combinedTokens(business:number,probe?:ConsumptionProbeSpend|null):number{
+ return business+probeTokens(probe);
+}
+
+// 探测条数文案。未对上账单的探测仍然消耗了 token，所以既要报条数，也要报「金额待对账」，
+// 而不是把它们的费用算成 0。
+export function probeCallText(p?:ConsumptionProbeSpend|null):string{
+ if(!p||!p.calls)return '本期没有探测调用';
+ if(!p.unpriced)return `${p.calls} 次探测 · 全部已对上账单`;
+ return `${p.calls} 次探测 · 其中 ${p.unpriced} 次金额待对账`;
+}
 
 // The truncation itself is string work: no float rounding can move a digit.
 function truncate(fraction:string,max:number):string{

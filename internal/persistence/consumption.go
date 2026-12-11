@@ -345,9 +345,17 @@ func scanConsumptionRow(scan func(...any) error) (consumptionRow, error) {
 
 type consumptionGroup struct {
 	acc    *consumptionAccumulator
+	probe  *probeSpend
 	name   string
 	detail string
 	siteID int64
+}
+
+// groupAmounts keeps the two views apart: the business amount stays what
+// downstream traffic cost, and combined adds probe spend so the table agrees
+// with the window total.
+func groupAmounts(acc *consumptionAccumulator, probe *probeSpend) (actual, listed, combinedActual, combinedListed *string) {
+	return ratText(acc.actual), ratText(acc.listed), ratText(probe.combined(acc.actual)), ratText(probe.combinedListed(acc.listed))
 }
 
 // ConsumptionReport aggregates the reconciled provider ledger over the window.
@@ -435,8 +443,18 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 		return report, err
 	}
 
+	// Probe calls cost real money at the same provider, so they join the window
+	// total and every dimension; they stay out of Requests/Matched/Pending
+	// because those describe downstream traffic and the bill sweep.
+	probe, err := s.probeConsumption(ctx, f)
+	if err != nil {
+		return report, err
+	}
+
 	report.Totals = domain.ConsumptionTotals{
 		ActualUSD: ratText(totals.actual), ListedUSD: ratText(totals.listed),
+		CombinedActualUSD: ratText(probe.totals.combined(totals.actual)), CombinedListedUSD: ratText(probe.totals.combinedListed(totals.listed)),
+		Probe:        probe.totals.view(),
 		InputCostUSD: ratText(totals.inputCost), OutputCostUSD: ratText(totals.outputCost),
 		CacheReadCostUSD: ratText(totals.cacheReadCost), CacheCreationCostUSD: ratText(totals.cacheCreationCost),
 		Requests: len(totals.requests), Matched: totals.matched, QuotaDerived: totals.quotaDerived,
@@ -455,6 +473,8 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
 		key := bizclock.DayKey(day)
 		item := domain.ConsumptionDay{Day: key}
+		dayProbe := probe.days[key]
+		item.Probe = dayProbe.view()
 		if acc := days[key]; acc != nil {
 			item.ActualUSD, item.ListedUSD = ratText(acc.actual), ratText(acc.listed)
 			item.InputCostUSD, item.OutputCostUSD = ratText(acc.inputCost), ratText(acc.outputCost)
@@ -463,12 +483,19 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 			item.Pending, item.Unknown, item.NotApplicable = acc.pending, acc.unknown, acc.notApplicable
 			item.Input, item.Output, item.CacheRead, item.CacheCreation = acc.input, acc.output, acc.cacheRead, acc.cacheCreation
 		}
+		var businessActual, businessListed *big.Rat
+		if acc := days[key]; acc != nil {
+			businessActual, businessListed = acc.actual, acc.listed
+		}
+		item.CombinedActualUSD = ratText(dayProbe.combined(businessActual))
+		item.CombinedListedUSD = ratText(dayProbe.combinedListed(businessListed))
 		switch {
 		case key == bizclock.DayKey(today):
 			item.State = "today"
 		case item.Pending > 0 || item.Unknown > 0:
 			item.State = "partial"
-		case item.Matched == 0 && item.NotApplicable == 0:
+		case item.Matched == 0 && item.NotApplicable == 0 && item.Probe.Calls == 0:
+			// A day with only probe spend is not empty: the provider did bill it.
 			item.State = "empty"
 		default:
 			item.State = "settled"
@@ -476,6 +503,12 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 		report.Days = append(report.Days, item)
 	}
 	report.Window.Days = len(report.Days)
+
+	attachProbeToGroups(sites, probe.sites)
+	attachProbeToGroups(accounts, probe.accounts)
+	attachProbeToGroups(tokens, probe.tokens)
+	// A key never owns a probe call, so the key dimension stays business-only.
+	attachProbeToModels(models, probe.models)
 
 	report.Sites = buildConsumptionGroups("site", sites)
 	report.Accounts = buildConsumptionGroups("account", accounts)
@@ -495,8 +528,10 @@ func buildConsumptionGroups(kind string, source map[int64]*consumptionGroup) []d
 	out := make([]domain.ConsumptionGroup, 0, len(source))
 	for id, entry := range source {
 		acc := entry.acc
+		actual, listed, combinedActual, combinedListed := groupAmounts(acc, entry.probe)
 		item := domain.ConsumptionGroup{Kind: kind, Name: entry.name, Detail: entry.detail,
-			ActualUSD: ratText(acc.actual), ListedUSD: ratText(acc.listed),
+			ActualUSD: actual, ListedUSD: listed, CombinedActualUSD: combinedActual, CombinedListedUSD: combinedListed,
+			Probe:        entry.probe.view(),
 			InputCostUSD: ratText(acc.inputCost), OutputCostUSD: ratText(acc.outputCost),
 			CacheReadCostUSD: ratText(acc.cacheReadCost), CacheCreationCostUSD: ratText(acc.cacheCreationCost),
 			Matched: acc.matched, QuotaDerived: acc.quotaDerived, Pending: acc.pending,
@@ -526,8 +561,10 @@ func buildModelGroups(source map[string]*consumptionGroup) []domain.ConsumptionG
 	out := make([]domain.ConsumptionGroup, 0, len(source))
 	for name, entry := range source {
 		acc := entry.acc
+		actual, listed, combinedActual, combinedListed := groupAmounts(acc, entry.probe)
 		out = append(out, domain.ConsumptionGroup{Kind: "model", Name: name,
-			ActualUSD: ratText(acc.actual), ListedUSD: ratText(acc.listed),
+			ActualUSD: actual, ListedUSD: listed, CombinedActualUSD: combinedActual, CombinedListedUSD: combinedListed,
+			Probe:        entry.probe.view(),
 			InputCostUSD: ratText(acc.inputCost), OutputCostUSD: ratText(acc.outputCost),
 			CacheReadCostUSD: ratText(acc.cacheReadCost), CacheCreationCostUSD: ratText(acc.cacheCreationCost),
 			Matched: acc.matched, QuotaDerived: acc.quotaDerived, Pending: acc.pending,
@@ -538,9 +575,18 @@ func buildModelGroups(source map[string]*consumptionGroup) []domain.ConsumptionG
 	return out
 }
 
+// sortGroups orders by what the page shows. Combined includes probe spend, so a
+// site whose bill is mostly probes still sorts by its real cost instead of
+// sinking to the bottom behind a nil business amount.
 func sortGroups(items []domain.ConsumptionGroup) {
 	sort.SliceStable(items, func(i, j int) bool {
-		a, b := items[i].ActualUSD, items[j].ActualUSD
+		a, b := items[i].CombinedActualUSD, items[j].CombinedActualUSD
+		if a == nil {
+			a = items[i].ActualUSD
+		}
+		if b == nil {
+			b = items[j].ActualUSD
+		}
 		if a != nil || b != nil {
 			ra, rb := new(big.Rat), new(big.Rat)
 			if a != nil {

@@ -19,23 +19,28 @@
 
 | 概念 | 含义 |
 |---|---|
-| 实际消费 `actualUsd` | 已对账账单的 `actual_cost` 之和；未取到金额时保持未知 |
+| 实际消费 `actualUsd` | 已对账**业务**账单的 `actual_cost` 之和；未取到金额时保持未知 |
 | 标准费用 `listedUsd` | 同上账单的 `total_cost` 之和，仅作对照 |
+| 探测消耗 `probe` | 模型池探测被上游扣掉的费用与 token；`calls` 为探测次数，`unpriced` 为命中账本以外、只有 token 没有金额的条数 |
+| 合计 `combinedActualUsd` / `combinedListedUsd` | 业务 + 探测，**页头「实际消费」用的就是它**；恒等式：`combined = actualUsd + probe.actualUsd` |
 | 分段费用 `inputCostUsd` 等 | 四段上游计价之和，与标准费用同源；任一行缺该段时保持未知，不补 0 |
 | 倍率 `rateMultiplier` | 该行上游分组倍率；请求级只在所有尝试倍率一致时展示 |
-| 恒等式 | 四段之和 = 标准费用，标准费用 × 倍率 = 实际费用；不一致时行级标 `costCheck`（`components_mismatch` / `rate_mismatch`），金额照原样展示 |
-| 已对账 `matched` | 拿到上游金额的日志行数（一次上游尝试算一行） |
-| 下游请求 `requests` | 上述行去重后的下游请求数 |
-| 待补账 `pending` | 本地已有请求、上游日志尚未入账 |
+| 恒等式 | 四段之和 = 业务标准费用，业务标准费用 × 倍率 = 业务实际费用；不一致时行级标 `costCheck`（`components_mismatch` / `rate_mismatch`），金额照原样展示 |
+| 已对账 `matched` | 拿到上游金额的**业务**日志行数（一次上游尝试算一行）；探测不计入 |
+| 下游请求 `requests` | 上述行去重后的下游请求数；探测不是下游请求，不计入 |
+| 待补账 `pending` | 本地已有请求、上游日志尚未入账；探测不进补账队列 |
 | 无法对账 `unknown` | `expired`/`unmatchable`/`detached`，以及即使 `matched` 也缺金额的行 |
-| 无需对账 `notApplicable` | 上游明确判定不计费；按定义贡献 0，不计入金额合计，也不计入 `matched` |
+| 无需对账 `notApplicable` | 上游明确判定不计费；按定义贡献 0，不计入金额合计，也不计入 `matched`，更不进 `coverage` 的分母 |
 | `quotaDerived` | 其中由额度换算得到的行数，页面单独标注，避免被当成精确美元扣费 |
 
-三条硬规则：
+四类硬规则：
 
-1. **未知不等于 0。** 一条金额都没有时 `actualUsd` 为 `null`，接口返回 `null`，页面显示 `—`；只有真实上游金额才会显示 `$0.00`。
+1. **未知不等于 0。** 一条金额都没有时 `actualUsd` 为 `null`，接口返回 `null`，页面显示 `—`；只有真实上游金额才会显示 `$0.00`。探测同理：没命中账本时只计 token，`probe.actualUsd` 为 `null`，页面写「金额待对账」。
 2. **不估算。** 不用本地价格表推算上游账单，也不把本地预占当作实际消费。
 3. **不写回。** 报表不修改额度、预占、预算或路由，仅展示。
+4. **口径写在卡上。** 探测并入的是**金额**合计：请求数、数据覆盖、待补账、倍率恒等式仍是业务口径，卡片注解与悬浮说明逐项写清，避免「合计涨了但请求数没涨」被读成漏账。
+
+探测消耗来自 `model_pool_probe_events`：`cost_usd` 是对账 worker 命中上游账本后写回的实报金额，`rate_multiplier` 用来反推倍率前的标准费用（缺倍率时标准费用按实报金额计）。探测与业务共用同一份 `billing_ledger`（`client:<id>`），因此两边的金额可以相加；但探测没有 `billing_pending` 行，也不属于任何下游 Key——**按分发 Key 过滤时探测整段不参与**，否则会把别处发生的花费记到这个 Key 名下。
 
 金额聚合使用 `math/big.Rat` 精确相加，输出 `FloatString(18)` 后再裁剪尾零，因此 `0.0002663967 + 0.0000000001` 得到 `0.0002663968` 而不是浮点近似值。极小的非零金额在 6 位小数下显示为 `<$0.000001`，不会退化成 `$0.00`。
 
@@ -55,7 +60,11 @@
 | `siteId` / `accountId` / `tokenId` / `keyId` | 正整数，按归属过滤 |
 | `model` | 上游模型名精确匹配 |
 
-返回 `ConsumptionReport`：`window`、`totals`、`freshness`、`days[]`、`models[]`、`sites[]`、`accounts[]`、`tokens[]`、`keys[]`、`generatedAt`。每日状态为 `settled`（已结清）、`partial`（存在待补账/无法对账）、`empty`（无记录）、`today`（今日，仍在变化）。
+返回 `ConsumptionReport`：`window`、`totals`、`freshness`、`days[]`、`models[]`、`sites[]`、`accounts[]`、`tokens[]`、`keys[]`、`generatedAt`。每日状态为 `settled`（已结清）、`partial`（存在待补账/无法对账）、`empty`（无记录）、`today`（今日，仍在变化）；只有探测花费、没有业务请求的一天不是 `empty`，因为上游确实扣了钱。
+
+`totals`、`days[]` 与各维度行都带同一组字段：业务口径的 `actualUsd`/`listedUsd`/`matched`/`pending`/`unknown`/`notApplicable`/`requests`，探测口径的 `probe{actualUsd,listedUsd,calls,unpriced,input,output,cacheRead,cacheCreation}`，以及两者相加的 `combinedActualUsd`/`combinedListedUsd`。分段费用四段只有业务段（探测没有分段成本），所以「四段之和 = 业务标准费用」，而不是 `combinedListedUsd`。`keyId` 过滤时 `probe` 全为 0：探测不归属任何下游 Key。
+
+探测事件的读取走 `model_pool_probe_events`，按业务日聚合（`started_at` 换业务时区取日键），模型名统一折成小写以便和账本行合到同一行。
 
 错误：`invalid_range`（日期非法/越界）、`invalid_filter`（ID 非正整数）。
 
@@ -68,10 +77,11 @@
 ## 页面
 
 - 页面默认打开 **近 7 天**（业务时区）：浏览器与服务器不同区时，"今日"按服务端配置算，预设标签直接写上时区名；预设仍可切回今日/昨日/近 30 天/自定义。预设只写预设名，起止日每次按今天的业务日重算，跨零点自动滚动；只有「自定义」才把具体日期写进 URL。
-- 顶部统计卡（`components/StatGrid.tsx`）：实际消费、标准费用、下游请求、数据覆盖。实际消费与下游请求额外显示 **与上一等长周期的增减**：上一周期紧邻当前窗口之前、长度相同；若它会越出后端 31 天可用范围（例如「近 30 天」），则不显示增减，而不是拿残缺区间冒充上期。增减只影响注解，不参与任何合计。
+- 顶部统计卡（`components/StatGrid.tsx`）：实际消费（= 业务 + 探测）、其中探测消耗、标准费用、下游请求、数据覆盖。实际消费与下游请求额外显示 **与上一等长周期的增减**（也用合计口径）：上一周期紧邻当前窗口之前、长度相同；若它会越出后端 31 天可用范围（例如「近 30 天」），则不显示增减，而不是拿残缺区间冒充上期。增减只影响注解，不参与任何合计。
+- 费用构成只画业务四段（探测在上游只有实报总额，没有分段成本），标题与脚注都写明这一点，并给出「合计 = 业务 + 探测」的等式。
 - 补账状态条：最近补账、采集心跳、最久待补账（分钟）、下次查询、目标延迟、暂停账号数。
-- 每日实际消费柱状图：缺口日期画斜纹而不是 0 高度，点击某天把范围切到当天。
-- 维度拆分：模型 / 站点 / 账号 / 上游 Key / 分发 Key，可按行继续筛选。
+- 每日实际消费柱状图：柱高按合计（业务 + 探测）画，悬浮显示业务/探测拆分与探测条数；缺口日期画斜纹而不是 0 高度，点击某天把范围切到当天。
+- 维度拆分：模型 / 站点 / 账号 / 上游 Key / 分发 Key，可按行继续筛选；金额、占比与排序都按合计，含探测的行会额外标出探测次数与金额。
 - 模型与分发 Key 的下拉选项取自报表本身，因此上游已删除、但账目里仍有记录的对象仍可筛选；站点/账号下拉来自管理接口的完整配置列表。
 - 账单明细：分页表，含金额、标准费用、用量/缓存、对账状态与下游请求。**关联列的下游请求 ID 是到「请求」页签的深链接**（`/traffic?tab=requests&q=<requestId>`），从一条账单可以直接跳到产生它的那次请求。
 - 所有筛选都写在 URL 上，并统一加 `cost` 前缀（`costPreset`、`costStart`、`costEnd`、`costSiteId`、`costAccountId`、`costTokenId`、`costKeyId`、`costModel`、`costPage`、`costDim`）：它与「请求」页签共用 `/traffic` 这同一屏，不加前缀两组条件会互相覆盖；带前缀也让"站点 + 日期 + 页码"的现场可以整段分享、刷新不丢。
@@ -90,5 +100,7 @@
 ## 验证
 
 - `internal/persistence/consumption_test.go`：精确十进制求和（含 `quota_derived` 与极小值）、待补账不参与合计且金额保持 `null`、显式拒绝不计入已对账、维度与过滤、分页排序、补账新鲜度（心跳/暂停/下次查询）、窗口校验、`matched_at` 回填幂等。
+- `internal/persistence/consumption_probe_test.go`：探测金额并入合计而业务金额不变、未命中探测只计 token（不按 0）、按分发 Key 过滤时探测整段不参与、模型名大小写合并成一行、只有探测的一天不算 `empty`、维度合计与窗口合计一致、探测按业务日切分（本地零点前后一分钟分属两天）。
 - `internal/httpapi/consumption_test.go`：未认证 401、非法范围/ID/分页 400、正常返回结构与名称、凭据不泄漏、读取不触发上游调用。
-- `web/tests/consumption.test.mjs`：金额格式化不丢精度、未知金额显示 `—`、极小值显示为界、覆盖度把待补账/无法对账算作未覆盖、业务时区预设、页面只调用本地管理接口。
+- `web/tests/consumption.test.mjs`：金额格式化不丢精度、未知金额显示 `—`、极小值显示为界、覆盖度把待补账/无法对账算作未覆盖、业务时区预设、页面只调用本地管理接口、探测文案与合计拆分、按 Key 过滤的说明。
+- `web/tests/overview.test.mjs`：概览柱子与金额页同口径（优先 `combinedActualUsd`）。
