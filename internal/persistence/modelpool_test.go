@@ -28,6 +28,21 @@ func poolSetup(t *testing.T, s *Store, token int64, protocols ...string) domain.
 	require.NoError(t, err)
 	return cfg
 }
+
+// poolRate writes an explicit probes-per-minute rate and returns the stored
+// configuration. The default configuration carries no limit at all (0 = 不限),
+// so a case that exercises the per-origin gate has to switch it on itself.
+func poolRate(t *testing.T, s *Store, token int64, rate int) domain.ModelPoolConfig {
+	t.Helper()
+	ctx := context.Background()
+	cfg, err := s.PoolConfig(ctx, token)
+	require.NoError(t, err)
+	cfg.ProbeRatePerMinute = rate
+	require.NoError(t, s.SetPoolConfig(ctx, token, cfg))
+	cfg, err = s.PoolConfig(ctx, token)
+	require.NoError(t, err)
+	return cfg
+}
 func poolJob(t *testing.T, s *Store, token int64) PoolWork {
 	t.Helper()
 	cfg, err := s.PoolConfig(context.Background(), token)
@@ -202,6 +217,11 @@ func TestModelPoolReservationBudgetsAndDefaults(t *testing.T) {
 	}
 	cfg = poolSetup(t, s, id, "chat")
 	poolSetup(t, s, other, "chat")
+	// 默认配置不设任何上限（rate 0），同一站点的两个 Key 可以同时拿到预约；这个用例要
+	// 测的是显式写了频率之后，站点闸门仍然只放行一个。两个 Key 都要写：先拿到预约的
+	// 那一个负责写闸门，频率为 0 的那个不会写，后到者就拦不住了。
+	cfg = poolRate(t, s, id, 2)
+	poolRate(t, s, other, 2)
 	start := make(chan struct{})
 	results := make(chan bool, 2)
 	var wg sync.WaitGroup

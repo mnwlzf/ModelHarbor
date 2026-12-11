@@ -106,6 +106,9 @@ func TestCodingProbesAreGatedAndVerifyConvertedToolRoundtrip(t *testing.T) {
 	cfg.ProbeClientProtocols = []string{"messages", "responses"}
 	cfg.ProbeDailyLimit = 30
 	cfg.RefreshMinutes = 1440
+	// 默认配置不设任何上限（0 = 不限），同一时刻的第二次 tick 会接着做下一项探测；
+	// 这个用例要测的是显式写了频率之后，站点闸门把同一时刻的重复 tick 挡住。
+	cfg.ProbeRatePerMinute = 2
 	must(store.SetPoolConfig(ctx, token, cfg))
 	worker := New(store)
 	var diagnosticLogs bytes.Buffer

@@ -108,7 +108,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | P0 | manual | `manual_until > now`（操作员刚点过重置） | 全部豁免 |
 | P1 | recovery | 通道被熔断，冷却是"到期"而非"还在" | 豁免 pacing，受每日硬顶 |
 | P2 | revalidation / cold warm | 规划复查时间已到；或证据 >24h 且无真实流量 | 受 pacing，不受发现配额 |
-| P3 | discovery | `tested_at=0` 的从未验证模型 | 受 pacing + 发现配额（12/日） |
+| P3 | discovery | `tested_at=0` 的从未验证模型 | 受 pacing + 发现配额（默认不限） |
 
 默认**不设任何上限**：`ProbeRatePerMinute`、每小时、每日、发现配额都是 0（不限），迁移 `probe_limits_off_v1` 会把存量配置一起清零；只有操作员后来显式写回正数，才重新按 `rate` 做每分钟判定与 `pacing = 60s / rate`（+≤5s 抖动，写 `model_pool_gates` 且用 `MAX()` 更新）。仍生效的只有失败退避——**手动/恢复探测也不许把这个站点门往后"拨近"**。
 
@@ -395,10 +395,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | 池探测并发 | 3 | `internal/modelpool/worker.go:26` |
 | 探测超时 | 45s | `internal/modelpool/worker.go:206` |
 | 工作租约 | 5min | `internal/persistence/modelpool.go:1353` |
-| 每分钟探测 | 2（默认） | `internal/domain/modelpool.go:48` |
-| 每小时探测 | 30 | `internal/persistence/modelpool.go:336` |
 | 每日 / 每小时 / 每分钟 / 发现配额 | 全部 0（不限）；迁移 `probe_limits_off_v1` 清零存量 | `internal/persistence/modelpool.go:296-310`、`probe_limit.go` |
-| 发现配额 | 12/日 | `internal/domain/modelpool.go:49` |
 | 通道恢复 | 10/20/40/60min | `internal/persistence/modelpool.go:172-183` |
 | 账号退避 | 15min | `:159` |
 | 冷通道 | 24h | `:178` |

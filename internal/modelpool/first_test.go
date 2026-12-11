@@ -37,7 +37,14 @@ func firstFixture(t *testing.T, handler http.HandlerFunc) (*Worker, int64) {
 	tokens, err := store.AccountTokens(ctx, account)
 	require.NoError(t, err, "%v %v", tokens, err)
 	require.EqualValues(t, 1, len(tokens), "%v %v", tokens, err)
-	return New(store), tokens[0].ID
+	id := tokens[0].ID
+	// 默认配置不设任何上限（0 = 不限），首检车道与常规维护各发各的；这个用例要测的是
+	// 显式写了频率之后，两条车道共用同一个站点闸门、只发一次网络探测。
+	cfg, err := store.PoolConfig(ctx, id)
+	require.NoError(t, err)
+	cfg.ProbeRatePerMinute = 2
+	require.NoError(t, store.SetPoolConfig(ctx, id, cfg))
+	return New(store), id
 }
 
 func TestFirstAndRegularWorkersShareOneNetworkProbe(t *testing.T) {

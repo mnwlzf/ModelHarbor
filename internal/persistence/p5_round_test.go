@@ -460,9 +460,10 @@ func TestFirstLaneSharesHardDailyCap(t *testing.T) {
 	require.False(t, ok, "the first lane overspent the key's hard daily cap")
 }
 
-// The origin's hourly budget counts the retained read table too; a lane that only
-// reads its own visit rows can spend an hour the site already used.
-func TestFirstLaneCountsRetainedOriginReads(t *testing.T) {
+// 站点每小时额度已经取消（`originHourlyProbeLimit = 0`）：保留的站点读计数不再拦住首检
+// 车道。默认配置不设任何上限，车道只受 1 秒循环间距与账号退避约束；显式写了频率之后的
+// 限流判定见 TestFirstLaneHonoursPerMinuteRate。
+func TestFirstLaneNotBlockedByRetainedOriginReads(t *testing.T) {
 	s, _, _, token, _ := modelStore(t)
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
@@ -474,7 +475,7 @@ func TestFirstLaneCountsRetainedOriginReads(t *testing.T) {
 
 	_, ok, err := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now)
 	require.NoError(t, err)
-	require.False(t, ok, "the first lane ignored the origin's retained read count")
+	require.True(t, ok, "默认「不限」时，站点保留的读计数不应拦住首检车道")
 }
 
 // A rejected credential never read a model, so the first lane must give the site's

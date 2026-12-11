@@ -33,9 +33,9 @@ func firstReserve(t *testing.T, s *Store, token int64, now time.Time) PoolWork {
 }
 
 // firstLaneSetup raises the per-minute probe rate for tests that need several
-// first-lane reservations inside one minute. The lane now honours
-// ProbeRatePerMinute (2/min by default), which is far below what a queue test
-// needs; the rate limiter itself is covered by its own case.
+// first-lane reservations inside one minute. The default configuration sets no
+// rate at all (0 = 不限), and an explicit rate is what bounds this lane; the rate
+// limiter itself is covered by its own case.
 func firstLaneSetup(t *testing.T, s *Store, token int64, protocols ...string) domain.ModelPoolConfig {
 	t.Helper()
 	cfg := poolSetup(t, s, token, protocols...)
