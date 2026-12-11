@@ -219,6 +219,8 @@ CREATE INDEX IF NOT EXISTS idx_obs_request  ON observability_events(request_id);
 
 通俗说法集中在 `web/src/runtime-plain.ts`（纯函数，无 React 依赖，测试见 `web/tests/runtime-plain.test.mjs`）；`probeFlowText.ts` 的契约文案不变，两套并行、互不覆盖。页签 key 与深链接参数全部不变。
 
+「线路状态」页签默认只看可用的线路，故障、状态不明与检查已暂停的线路在「全部」里（`?tab=obs-channels&channelView=all`，可深链接）；「运行概况」的「故障线路」卡片点进去会直接落到「全部」。
+
 ## 6. 兼容性
 
 - 现有 `/probe-flow/*` 接口**保持不变**（矩阵、时间线、概览继续可用）。

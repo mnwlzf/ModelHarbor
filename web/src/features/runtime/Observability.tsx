@@ -5,7 +5,7 @@
 // 打开「技术细节」后恢复契约里的原始说法与原始字段（探针、渠道、预算、HTTP、token）。
 // 所有枚举都走中文映射，未知码回落中文；渠道状态走统一状态层（可用/未验证/受阻）。
 import {useEffect,useMemo,useState} from 'react';
-import {Alert,App,Button,Card,Descriptions,Drawer,Empty,Input,Popconfirm,Progress,Select,Skeleton,Space,Table,Tag,Tooltip} from 'antd';
+import {Alert,App,Button,Card,Descriptions,Drawer,Empty,Input,Popconfirm,Progress,Segmented,Select,Skeleton,Space,Table,Tag,Tooltip} from 'antd';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {observability,observabilityPost,protocolOptions,reasonText,type ObservabilityBudget,type ObservabilityChannel,type ObservabilityChannelTimeline,type ObservabilityEvent,type ObservabilityEventsPage,type ObservabilitySummary,type ObservabilityTrace} from '../../api';
 import {observabilityStatus} from '../../status.ts';
@@ -61,14 +61,14 @@ export function ObservabilityOverview({query,update,active,details}:TabProps){
   const plainCards=data?[
     {key:'probes',label:'检查成功率',value:data.probes.total?observabilityPercent(data.probes.healthy/data.probes.total):'—',note:`共 ${data.probes.total} 次检查 · 未通过 ${data.probes.failed}`,go:()=>update({kind:'probe.result',outcome:'',requestId:''},'obs-events')},
     {key:'gate',label:'找不到可用线路的请求',value:data.gate.noCandidate,note:`共 ${data.gate.requests} 次请求 · ${data.gate.degradedFallback} 次临时放行`,go:()=>update({kind:'gate.decision',outcome:'no_candidate',requestId:''},'obs-events')},
-    {key:'channels',label:'故障线路',value:data.channels.failed,note:`共 ${data.channels.total} 条 · 有失败但还能用 ${data.channels.degraded} · 状态不明 ${data.channels.unknown}`,go:()=>update({},'obs-channels')},
+    {key:'channels',label:'故障线路',value:data.channels.failed,note:`共 ${data.channels.total} 条 · 有失败但还能用 ${data.channels.degraded} · 状态不明 ${data.channels.unknown}`,go:()=>update({channelView:'all'},'obs-channels')},
     {key:'budget',label:'今天还能检查',value:Math.max(0,data.budget.limit-data.budget.used),note:`已用 ${data.budget.used} / ${data.budget.limit}${data.budget.rejected?` · 被额度拦下 ${data.budget.rejected} 次`:''}${data.budget.paused?' · 自动检查已暂停':''}`,go:()=>update({},'obs-budget')},
     {key:'degrade',label:'自动换线路重试',value:data.degrade.retries,note:`成功 ${data.degrade.success} · 某项功能暂时停用 ${data.degrade.blockedCapabilities}`,go:()=>update({kind:'degrade.retry',outcome:'',requestId:''},'obs-events')},
   ]:[];
   const technicalCards=data?[
     {key:'probes',label:'探测次数',value:data.probes.total,note:`成功率 ${data.probes.total?observabilityPercent(data.probes.healthy/data.probes.total):'—'} · ${data.probes.tokens} token · 平均 ${data.probes.avgDurationMs} ms`,go:()=>update({kind:'probe.result',outcome:'',requestId:''},'obs-events')},
     {key:'gate',label:'无候选（503）',value:data.gate.noCandidate,note:`请求 ${data.gate.requests} · 兜底放行 ${data.gate.degradedFallback}`,go:()=>update({kind:'gate.decision',outcome:'no_candidate',requestId:''},'obs-events')},
-    {key:'channels',label:'故障 / 降级渠道',value:`${data.channels.failed} / ${data.channels.degraded}`,note:`共 ${data.channels.total} 条 · 未知 ${data.channels.unknown}`,go:()=>update({},'obs-channels')},
+    {key:'channels',label:'故障 / 降级渠道',value:`${data.channels.failed} / ${data.channels.degraded}`,note:`共 ${data.channels.total} 条 · 未知 ${data.channels.unknown}`,go:()=>update({channelView:'all'},'obs-channels')},
     {key:'budget',label:'预算余量',value:Math.max(0,data.budget.limit-data.budget.used),note:`已用 ${data.budget.used}/${data.budget.limit} · 拦截 ${data.budget.rejected}${data.budget.paused?' · 已暂停探测':''}`,go:()=>update({},'obs-budget')},
     {key:'degrade',label:'降级重试',value:data.degrade.retries,note:`成功 ${data.degrade.success} · 能力熔断 ${data.degrade.blockedCapabilities}`,go:()=>update({kind:'degrade.retry',outcome:'',requestId:''},'obs-events')},
   ]:[];
@@ -210,6 +210,12 @@ function ChannelTimeline({tokenId,protocol,hours,active,details,onTrace}:{tokenI
 export function ObservabilityChannels({query,update,active,details,onTrace}:TabProps){
   const channels=useQuery({queryKey:['observability','channels'],queryFn:()=>observability<{items:ObservabilityChannel[]}>('/observability/channels'),refetchInterval:refreshEvery.runtime,enabled:active});
   const now=useNow(active);
+  // 默认只看可用的线路：普通运维打开这一页先看到「现在能用的有哪些」，
+  // 故障与状态不明的线路在「全部」里（?channelView=all，可深链接）。
+  const view=query.channelView==='all'?'all':'usable';
+  const all=channels.data?.items||[];
+  const usable=all.filter(item=>plainChannelState(item.state).tone==='ok');
+  const rows=view==='all'?all:usable;
   const plainColumns=[
     {title:'线路',key:'channel',width:220,render:(_:unknown,item:ObservabilityChannel)=><span><strong>{item.tokenName||`Key #${item.tokenId}`}</strong><div className="muted">{protocolLabel(item.protocol)} · Key #{item.tokenId}</div></span>},
     {title:'状态',dataIndex:'state',width:150,render:(value:string,item:ObservabilityChannel)=><Tooltip title={item.reason?(details?observabilityReasonLabel('channel.state',item.reason,reasonText):plainChannelReasonLabel(item.reason)):'当前状态'}><span><StateTag state={value} details={false}/></span></Tooltip>},
@@ -231,14 +237,17 @@ export function ObservabilityChannels({query,update,active,details,onTrace}:TabP
   ];
   return <>
     <Space wrap style={{marginBottom:12}}>
+      <Segmented value={view} onChange={value=>update({channelView:value==='all'?'all':''})} options={[{value:'usable',label:`可用 ${usable.length}`},{value:'all',label:`全部 ${all.length}`}]}/>
       <span className="muted">{details?'时间线范围':'查看范围'}</span>
       <Select style={{width:130}} value={query.hours} options={[6,24,72].map(value=>({value,label:`近 ${value} 小时`}))} onChange={value=>update({hours:value})}/>
-      <span className="muted">点一行可以看这条线路的状态变化、检查记录和自动换线路重试；倒计时每秒更新。</span>
+      <span className="muted">{view==='usable'?'默认只看可用的线路；故障和状态不明的在「全部」里。':''}点一行可以看这条线路的状态变化、检查记录和自动换线路重试；倒计时每秒更新。</span>
     </Space>
     {channels.error&&<Alert type="error" showIcon title="读取渠道健康失败" description={channels.error.message} action={<Button size="small" onClick={()=>channels.refetch()}>重试</Button>} style={{marginBottom:12}}/>}
-    <Table<ObservabilityChannel> size="small" rowKey={item=>`${item.tokenId}:${item.protocol}`} loading={channels.isPending} dataSource={channels.data?.items} scroll={{x:details?1120:1000}} pagination={false}
+    <Table<ObservabilityChannel> size="small" rowKey={item=>`${item.tokenId}:${item.protocol}`} loading={channels.isPending} dataSource={rows} scroll={{x:details?1120:1000}} pagination={false}
       expandable={{expandedRowRender:item=><ChannelTimeline tokenId={item.tokenId} protocol={item.protocol} hours={query.hours} active={active} details={details} onTrace={onTrace}/>}}
-      locale={{emptyText:<Empty description="还没有线路记录"><p className="muted" style={{maxWidth:440,margin:'0 auto 12px'}}>线路要至少被选中过一次或检查过一次才会出现在这里。</p></Empty>}}
+      locale={{emptyText:view==='usable'&&all.length
+        ?<Empty description="现在没有可用的线路"><p className="muted" style={{maxWidth:440,margin:'0 auto 12px'}}>其余 {all.length} 条线路是故障、状态不明或检查已暂停。</p><Button onClick={()=>update({channelView:'all'})}>查看全部线路</Button></Empty>
+        :<Empty description="还没有线路记录"><p className="muted" style={{maxWidth:440,margin:'0 auto 12px'}}>线路要至少被选中过一次或检查过一次才会出现在这里。</p></Empty>}}
       columns={details?technicalColumns:plainColumns}/>
   </>;
 }

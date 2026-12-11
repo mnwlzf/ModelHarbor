@@ -195,6 +195,21 @@ test('四个页签与决策链抽屉都已接上，且每个视图都有加载�
   assert.match(obs, /预算永远|业务请求不受影响/);
 });
 
+test('线路状态默认只看可用线路，「全部」可深链接', () => {
+  // 普通运维打开这一页先看到「现在能用的有哪些」；故障与状态不明的线路在「全部」里。
+  assert.equal(parseProbeFlowQuery('?tab=obs-channels').channelView, 'usable');
+  assert.equal(parseProbeFlowQuery('?tab=obs-channels&channelView=all').channelView, 'all');
+  assert.equal(parseProbeFlowQuery('?tab=obs-channels&channelView=mystery').channelView, 'usable', '非法值回落到默认视图');
+  const obs = page('Observability.tsx');
+  assert.match(obs, /const view=query\.channelView==='all'\?'all':'usable'/);
+  assert.match(obs, /plainChannelState\(item\.state\)\.tone==='ok'/);
+  assert.match(obs, /dataSource=\{rows\}/);
+  assert.match(obs, /label:`可用 \$\{usable\.length\}`/);
+  assert.match(obs, /label:`全部 \$\{all\.length\}`/);
+  // 「故障线路」卡片点进来必须落在「全部」，否则点完看不到故障线路。
+  assert.equal((obs.match(/channelView:'all'\},'obs-channels'/g) || []).length, 2);
+});
+
 test('观测接口只走真实请求，离线夹具不会再回来', () => {
   const api = source('api.ts');
   assert.doesNotMatch(api, /observabilityMock/, '夹具已删除，api.ts 不得再引用它');

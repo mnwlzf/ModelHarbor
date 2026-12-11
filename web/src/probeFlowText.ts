@@ -399,7 +399,7 @@ export const probeFlowTabHints: Record<ProbeFlowTab, string> = {
   timeline: '每次自动检查的结果，按时间倒序；默认只看真实检查，打开右上角「技术细节」可看系统的调度记录。',
   'obs-overview': '所选时间范围内的整体情况：检查成功率、有没有请求找不到可用线路、线路状态和检查额度。',
   'obs-events': '运行中发生的每一件事：检查结果、请求选线路、自动换线路重试。',
-  'obs-channels': '每条线路（一把 Key + 一种协议）的状态、暂停到什么时候、最近的成败。',
+  'obs-channels': '每条线路（一把 Key + 一种协议）的状态、暂停到什么时候、最近的成败；默认只看可用的线路。',
   'obs-budget': '今天每把 Key 还能自动检查多少次；额度用完只暂停自动检查，不影响正常转发。',
 };
 
@@ -424,6 +424,8 @@ export type ProbeFlowQuery = {
   requestId: string;
   trace: string;
   hours: number;
+  // 线路状态默认只看可用的线路；?channelView=all 才显示全部（故障、状态不明也在里面）。
+  channelView: 'usable' | 'all';
 };
 
 const hasOwn = (map: Record<string, string>, value?: string | null) => !!value && Object.prototype.hasOwnProperty.call(map, value);
@@ -463,6 +465,8 @@ export const parseProbeFlowQuery = (search: string | URLSearchParams): ProbeFlow
     requestId: (params.get('requestId') || '').trim().slice(0, 200),
     trace: (params.get('trace') || '').trim().slice(0, 200),
     hours: positiveHours(params.get('hours')),
+    // 非法值一律回落到默认的「只看可用」，免得旧链接落到一个空列表。
+    channelView: params.get('channelView') === 'all' ? 'all' : 'usable',
   };
 };
 
