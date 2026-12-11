@@ -124,10 +124,10 @@ test('运行页默认用通俗说法，调试细节由一个开关统一控制',
   const runtime = page('Runtime.tsx');
   assert.match(runtime, /调试细节/);
   assert.match(runtime, /localStorage\.getItem\(DETAILS_KEY\)==='1'/);
-  // 调试字段只在开关打开时出现在行内。
-  assert.match(runtime, /const meta=details\?logMeta\(entry\):\[\]/);
+  // 调试字段只在开关打开时出现在卡片上。
+  assert.match(runtime, /const meta=details\?logMeta\(story\.entry\):\[\]/);
   assert.match(runtime, /plainKeyDiagnosis\(\{key:selected,lines\}\)/);
-  assert.match(runtime, /plainKeyState\(data\)/);
+  assert.match(runtime, /plainKeyState\(key\)/);
   assert.match(runtime, /怎么读这页/);
   // 旧的三步说明、页签与卡片墙都不再存在。
   assert.doesNotMatch(runtime, /三步读懂这页/);

@@ -4,15 +4,10 @@ import {pageSource} from './page-paths.mjs';
 import {
   dropDuplicateProbes,
   filterLog,
-  logCategoryText,
-  logCounts,
-  logLevelText,
-  logLevels,
   logMeta,
   mergeLog,
   observabilityEntry,
   plainKeyDiagnosis,
-  problemSummary,
   probeEntry,
   protocolName,
 } from '../src/runtime-log.ts';
@@ -123,35 +118,17 @@ test('合并后按时间倒序，同一时刻稳定排序', () => {
   assert.equal(new Set(merged.map(entry => entry.key)).size, 3);
 });
 
-test('日志可以按级别、类别、Key、模型、请求号与文本筛选', () => {
+test('日志可以按 Key、模型、请求号与文本筛选', () => {
   const entries = [
     probeEntry(probeItem({id: 1, model: 'gpt-5.6', status: 'failed', failureClass: 'account', errorCode: 'upstream_rate_limited'})),
     probeEntry(probeItem({id: 2, tokenId: 102, model: 'claude-sonnet-4'})),
     observabilityEntry(obsEvent({id: 3, kind: 'gate.decision', outcome: 'no_candidate', requestId: 'req_2', tokenId: 0, model: 'claude-sonnet-4'})),
   ];
-  assert.deepEqual(filterLog(entries, {levels: ['problem']}).map(entry => entry.key), ['probe-1', 'obs-3']);
-  assert.deepEqual(filterLog(entries, {category: 'routing'}).map(entry => entry.key), ['obs-3']);
   assert.deepEqual(filterLog(entries, {tokenId: 102}).map(entry => entry.key), ['probe-2']);
   assert.deepEqual(filterLog(entries, {model: 'GPT-5.6'}).map(entry => entry.key), ['probe-1'], '模型名精确匹配，不分大小写');
   assert.deepEqual(filterLog(entries, {requestId: 'req_2'}).map(entry => entry.key), ['obs-3']);
   assert.deepEqual(filterLog(entries, {text: '限流'}).map(entry => entry.key), ['probe-1']);
   assert.equal(filterLog(entries).length, 3);
-});
-
-test('级别统计与「异常集中在哪」只数问题与注意', () => {
-  const entries = [
-    probeEntry(probeItem({id: 1, status: 'failed', failureClass: 'account', errorCode: 'upstream_rate_limited'})),
-    probeEntry(probeItem({id: 2, status: 'retry', failureClass: 'model', errorCode: 'upstream_request_rejected'})),
-    probeEntry(probeItem({id: 3})),
-    observabilityEntry(obsEvent({id: 4, kind: 'channel.state', outcome: 'failed', reason: 'timeout'})),
-    probeEntry(probeItem({id: 5, kind: 'decision', status: '', decision: 'skipped', reason: 'queue_empty', reasonText: '暂无待办'})),
-  ];
-  assert.deepEqual(logCounts(entries), {problem: 2, warn: 1, info: 1, debug: 1});
-  assert.deepEqual(logLevels, ['problem', 'warn', 'info', 'debug']);
-  for (const level of logLevels) assert.ok(hasChinese(logLevelText[level]));
-  const summary = problemSummary(entries);
-  assert.deepEqual(summary, [{category: 'check', label: '检查', count: 2}, {category: 'line', label: '线路状态', count: 1}]);
-  for (const label of Object.values(logCategoryText)) assert.ok(hasChinese(label));
 });
 
 test('调试字段只在需要时拼成一行', () => {
@@ -191,12 +168,12 @@ test('运行页把两个来源合成一条日志，并保留旧深链接', () =>
   assert.match(runtime, /dropDuplicateProbes\(probeEntries,/);
   assert.match(runtime, /mergeLog\(probeEntries,obsEntries\)/);
   assert.match(runtime, /filterLog\(entries,/);
-  assert.match(runtime, /problemSummary\(scoped\)/);
+  assert.match(runtime, /toStories\(scoped,\{showRoutine\}\)/);
   assert.match(runtime, /plainKeyDiagnosis\(\{key:selected,lines\}\)/);
   // 旧链接参数不再使用，写回地址栏时清掉；trace 归一到 requestId。
   assert.match(runtime, /const LEGACY_PARAMS=\[[^\]]*'tab'[^\]]*'trace'\]/);
   assert.match(runtime, /requestId:query\.requestId\|\|undefined/);
   // 时间线最多 1000 条、事件流按游标翻页，加载更多两边一起加。
   assert.match(runtime, /Math\.min\(TIMELINE_MAX,TIMELINE_STEP\*step\)/);
-  assert.match(runtime, /加载更早的记录/);
+  assert.match(runtime, /加载更早发生的事/);
 });

@@ -16,27 +16,7 @@ import {
 
 export type LogLevel = 'problem' | 'warn' | 'info' | 'debug';
 
-export const logLevels: LogLevel[] = ['problem', 'warn', 'info', 'debug'];
-
-export const logLevelText: Record<LogLevel, string> = {
-  problem: '问题',
-  warn: '注意',
-  info: '信息',
-  debug: '调试',
-};
-
-// 记录属于哪一类事，用来在日志顶部回答「问题集中在哪」。
 export type LogCategory = 'check' | 'schedule' | 'line' | 'routing' | 'retry' | 'capability' | 'budget';
-
-export const logCategoryText: Record<LogCategory, string> = {
-  check: '检查',
-  schedule: '系统调度',
-  line: '线路状态',
-  routing: '请求选线路',
-  retry: '换线路重试',
-  capability: '功能停用',
-  budget: '检查额度',
-};
 
 export type LogEntry = {
   // 去重与 React key：来源 + 原始 id。
@@ -163,7 +143,7 @@ export const observabilityEntry = (event: ObservabilityEvent, translate?: (value
         category: 'routing',
         title: `请求「${event.model || '未知模型'}」${plainOutcomeLabel('gate.decision', event.outcome)}`,
         reason: clean(plainGateReasonLabel(event.reason)),
-        action: event.outcome === 'no_candidate' ? '展开看每条线路为什么被排除' : undefined,
+        action: event.outcome === 'no_candidate' ? '看「挑线路」这一步：每条线路为什么被排除' : undefined,
       };
     }
     case 'degrade.retry': {
@@ -221,11 +201,8 @@ export const mergeLog = (...lists: LogEntry[][]): LogEntry[] =>
   });
 
 export type LogFilter = {
-  levels?: LogLevel[];
-  category?: LogCategory | '';
   tokenId?: number;
   model?: string;
-  protocol?: string;
   requestId?: string;
   // 自由文本：匹配模型、请求号、原因与标题。
   text?: string;
@@ -236,10 +213,7 @@ export const filterLog = (entries: LogEntry[], filter: LogFilter = {}) => {
   const model = filter.model?.trim().toLowerCase();
   const requestId = filter.requestId?.trim().toLowerCase();
   return entries.filter(entry => {
-    if (filter.levels && !filter.levels.includes(entry.level)) return false;
-    if (filter.category && entry.category !== filter.category) return false;
     if (filter.tokenId && entry.tokenId !== filter.tokenId) return false;
-    if (filter.protocol && entry.protocol !== filter.protocol) return false;
     if (model && (entry.model || '').toLowerCase() !== model) return false;
     if (requestId && (entry.requestId || '').toLowerCase() !== requestId) return false;
     if (text) {
@@ -248,22 +222,6 @@ export const filterLog = (entries: LogEntry[], filter: LogFilter = {}) => {
     }
     return true;
   });
-};
-
-export const logCounts = (entries: LogEntry[]): Record<LogLevel, number> => {
-  const counts: Record<LogLevel, number> = { problem: 0, warn: 0, info: 0, debug: 0 };
-  for (const entry of entries) counts[entry.level]++;
-  return counts;
-};
-
-// 「问题集中在哪」：只数问题与注意两级，按类别汇总，多的排前面。
-export const problemSummary = (entries: LogEntry[]) => {
-  const counts = new Map<LogCategory, number>();
-  for (const entry of entries) {
-    if (entry.level !== 'problem' && entry.level !== 'warn') continue;
-    counts.set(entry.category, (counts.get(entry.category) || 0) + 1);
-  }
-  return [...counts.entries()].map(([category, count]) => ({ category, label: logCategoryText[category], count })).sort((a, b) => b.count - a.count);
 };
 
 // 行内调试信息：打开「调试细节」后显示。

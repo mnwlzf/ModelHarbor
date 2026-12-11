@@ -140,9 +140,10 @@ test('运行页接上观测接口，并给每种视图加载、错误与空态',
   }
   // 汇总接口属于旧的「运行概况」页签；现在整页只有一条日志，概况由日志自己数出来。
   assert.ok(!runtime.includes('/observability/summary'), '运行页不再单独拉汇总');
-  // 枚举一律走中文映射。
+  // 枚举一律走中文映射（请求步骤里的尝试状态与能力名在故事模型里）。
+  const story = readFileSync(new URL('../src/runtime-story.ts', import.meta.url), 'utf8');
   for (const label of ['observabilityAttemptStatusLabel', 'observabilityCapabilityLabel']) {
-    assert.ok(runtime.includes(label), `必须使用 ${label}`);
+    assert.ok(story.includes(label), `必须使用 ${label}`);
   }
   // 预算重置按 Key 生效，不是一刀切清空所有 Key。
   assert.match(runtime, /\/observability\/budget\/reset\?tokenId=/);

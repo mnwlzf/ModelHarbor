@@ -368,10 +368,13 @@ const logRange = (value?: string | null): LogRange =>
 
 // 旧页面有六个页签、两个分组；现在只有一条日志，页签与分组都不再需要。
 
-// 页面状态只有这些。旧链接里的 tab / accountId / siteId / from / to / window / kind /
-// outcome / hours / channelView 仍然被接受（不会 400），但新页面只有一条日志，不再使用。
+// 页面状态只有这些。旧链接里的 tab / from / to / window / kind / outcome / hours /
+// channelView 仍然被接受（不会 400），但新页面不再使用。
 export type ProbeFlowQuery = {
   tokenId?: number;
+  // 总览的筛选：只看某个站点或账号。
+  siteId?: number;
+  accountId?: number;
   model: string;
   status: string;
   failureClass: string;
@@ -401,6 +404,8 @@ export const parseProbeFlowQuery = (search: string | URLSearchParams): ProbeFlow
   const failureClass = params.get('failureClass') || '';
   return {
     tokenId: positiveInt(params.get('tokenId')),
+    siteId: positiveInt(params.get('siteId')),
+    accountId: positiveInt(params.get('accountId')),
     model: (params.get('model') || '').trim(),
     status: hasOwn(probeStatusText, status) ? status : '',
     failureClass: hasOwn(probeFailureClassText, failureClass) ? failureClass : '',

@@ -193,54 +193,55 @@ CREATE INDEX IF NOT EXISTS idx_obs_request  ON observability_events(request_id);
  "degradations":[{"attempt":1,"capability":"web_search","dropped":["web_search_options"],"outcome":"success"}]}
 ```
 
-## 5. 前端页面：一条运行日志（2026-12-11 重构）
+## 5. 前端页面：总览 + 故事线（2026-12-11 重构）
 
-`/runtime`（探测与观测）只有一条按时间倒序的日志，没有页签与卡片墙：
+`/runtime`（探测与观测）先给总览，再点进一把 Key 看它从开始到结束发生了什么。没有页签与卡片墙，也不用在 Key 列表里一个个翻：
 
 | 区域 | 内容 | 用到的接口 |
 |---|---|---|
-| 左边 | Key 列表：需要处理的排最上面，每行一个状态点 + 一句话状态；顶部「全部 Key」看整体 | `/probe-flow/overview` |
-| 右上 | 当前状态卡：什么情况、为什么、影响什么、要不要人管，外加额度与每条线路 | `/probe-flow/overview`、`/observability/channels`、`/observability/budget` |
-| 下方 | 完整日志：检查结果、系统每一轮的调度决定、线路状态变化、请求选线路、换线路重试、额度拦截 | `/probe-flow/timeline`、`/observability/events` |
-| 点开一行 | 检查的起止时间、HTTP、协议、状态变化与原始数据；请求类记录展示每条线路为什么被排除、实际尝试与换线路重试 | `/probe-flow/events/{id}`、`/observability/requests/{id}/trace` |
+| 总览 · 顶部 | 一句话结论（几把 Key 需要处理 / 等待中 / 正常）+ 这段时间的检查次数、线路故障、没找到可用线路的请求、换线路重试 | `/probe-flow/overview`、`/observability/channels`、`/probe-flow/timeline`、`/observability/events` |
+| 总览 · 筛选与分组 | 按状态（需要处理 / 等待中 / 正常）、站点、账号、名字筛选；按站点 / 账号 / 状态分组或不分组，需要处理的组排最前 | — |
+| 总览 · 每把 Key 一行 | 现在的情况、为什么、每条线路的状态、排队、最近 1 小时成败、下次检查；点进去看故事线 | `/probe-flow/overview`、`/observability/channels` |
+| 详情 · 状态卡 | 什么情况、为什么、影响什么、要不要人管，外加额度与排队；「上一把 / 下一把」在当前筛选内切换 | `/probe-flow/overview`、`/observability/budget` |
+| 详情 · 线路状态条 | 每条线路在这段时间里依次处于什么状态，鼠标放上去看变化原因 | `/observability/channels`、`/observability/events` |
+| 详情 · 故事线 | 从早到晚，一件事一张卡，最后落到「现在」 | `/probe-flow/timeline`、`/observability/events` |
+| 卡里的步骤 | 检查：为什么检查 → 发出检查 → 上游响应 → 判定 → 结果；请求：收到请求 → 挑线路 → 每次尝试 → 换线路重试 → 结果 | `/observability/requests/{id}/trace` |
+| 查看细节 | 检查的起止时间、协议、字节数与原始数据 | `/probe-flow/events/{id}` |
 
-日志级别对应普通日志的 ERROR / WARN / INFO / DEBUG：
-
-| 级别 | 含义 | 例子 |
-|---|---|---|
-| 问题 | 需要人看 | 检查失败、线路故障、请求没有可用线路 |
-| 注意 | 有异常但系统会自己处理 | 暂时失败、线路有失败但还能用、换线路重试失败、额度用尽暂停 |
-| 信息 | 正常结果 | 检查通过、线路恢复、重试成功 |
-| 调试 | 系统内部步骤 | 每一轮调度决定、被额度拦下的检查、正常请求选了哪条线路 |
+全页只有三种颜色：正常（绿）、注意（橙）、失败（红）。故事线上的每个节点都写明发生了什么、当时是什么状态。
 
 约定：
 
-- 默认显示全部级别（调试行压暗），可切到「只看异常」「只看问题」；「异常集中在哪」按类别汇总问题与注意。
-- 右上角「调试细节」开关（默认关，偏好记在 `localStorage` 的 `modelharbor.runtime.details`）打开后，每行多出 HTTP、耗时、token、档位、请求号。
+- 故事线从早到晚，最下面落到「现在」，写明接下来会发生什么、要不要人处理。
+- 「只看有问题的」只保留结论不是正常的卡。
+- 正常请求（选中了线路、成功转发）默认不显示，打开「显示正常请求」才出现。
+- 右上角「调试细节」开关（默认关，偏好记在 `localStorage` 的 `modelharbor.runtime.details`）打开后，每张卡多出 HTTP、耗时、token、档位、请求号。
+- 记录先归一成统一日志（`web/src/runtime-log.ts`），再还原成故事（`web/src/runtime-story.ts`）；总览的筛选、分组与计数在 `web/src/runtime-overview.ts`；文案在 `web/src/probeFlowText.ts`（契约）与 `web/src/runtime-plain.ts`（通俗）。都是纯函数，测试见 `web/tests/`。
 - 一次探测在两处各留一条记录（`model_pool_probe_events` 与 `observability_events`）：以探测事件表为准，观测里的 `probe.result` 只在找不到对应探测事件时保留。匹配口径：同一把 Key、同一个模型、同样的 HTTP 状态与耗时，且「开始时间 + 耗时」与观测时间相差不超过 1.5 秒。
 - 两个来源各自排序（时间线按时间、事件流按插入顺序），合并后在前端按时间重排。
-- 时间线一次最多 1000 条且不能往回翻；事件流按游标往回翻。「加载更早的记录」两边一起加。
+- 时间线一次最多 1000 条且不能往回翻；事件流按游标往回翻。「加载更早发生的事」两边一起加。
 - 额度重置按 Key 生效：`POST /observability/budget/reset?tokenId=`。
-- 所有枚举中文化放在 `web/src/probeFlowText.ts`（契约文案）与 `web/src/runtime-plain.ts`（通俗说法），未知码必须回落到中文兜底；日志模型在 `web/src/runtime-log.ts`，三者都是纯函数，测试见 `web/tests/`。
 - 时间一律本地时区展示，接口返回 RFC3339。
 
 ### 5.1 深链接
 
 | 参数 | 作用 |
 |---|---|
-| `tokenId` | 选中哪把 Key；不写就是全部 Key |
+| `tokenId` | 选中哪把 Key；不写就是总览 |
+| `siteId` / `accountId` | 总览只看某个站点 / 账号（可分享） |
 | `model` | 只看某个模型的记录（精确匹配） |
 | `status` / `failureClass` | 只看探测事件里某种结果 / 某类失败 |
 | `requestId`（旧链接的 `trace` 等同） | 只看这一次请求，并自动展开它的选路过程 |
 | `range` | `1h` / `6h`（默认）/ `24h` / `7d` |
 | `help=1` | 打开「怎么读这页」 |
 
-旧链接里的 `tab`、`accountId`、`siteId`、`from`、`to`、`window`、`kind`、`outcome`、`hours`、`channelView` 仍然能打开页面，但不再使用。
+旧链接里的 `tab`、`from`、`to`、`window`、`kind`、`outcome`、`hours`、`channelView` 仍然能打开页面，但不再使用。
 
-已知缺口：
+### 5.2 已知缺口
 
-- `gate.decision` 记的是「被选中的那把 Key」，没有选中时 `tokenId=0`：单把 Key 的日志里看不到「别的请求为什么没选它」，只能在全部 Key 的日志或请求的选路过程里看到。
+- `gate.decision` 记的是「被选中的那把 Key」，没有选中时 `tokenId=0`：单把 Key 的故事线里看不到「别的请求为什么没选它」，只能在总览的计数、全部 Key 的故事线或请求的选路过程里看到。
 - 全局额度重置写的事件 `tokenId=0`，按 Key 筛选时看不到。
+- 总览顶部的计数来自「全部 Key」的事件流，不随站点 / 账号筛选变化。
 
 ## 6. 兼容性
 
