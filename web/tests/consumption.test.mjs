@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {billingUnmatchableText,billingZeroUsage,compactTokens,coverage,freshnessState,freshnessText,pauseReason,pauseSummary,presetRange,shiftDay,usd,utcToday} from '../src/consumption.ts';
+import {billingUnmatchableText,billingZeroUsage,compactTokens,coverage,freshnessState,freshnessText,pauseReason,pauseSummary,presetRange,shiftDay,usd,businessToday} from '../src/consumption.ts';
 
 test('provider USD keeps its decimals and never becomes a rounded float',()=>{
  assert.equal(usd('0.0002663967'),'$0.000266');
@@ -48,9 +48,10 @@ test('token counts stay compact',()=>{
  assert.equal(compactTokens(2500000),'2.50M');
 });
 
-test('date presets follow UTC days',()=>{
- assert.equal(utcToday(new Date('2026-12-04T19:13:00+08:00')),'2026-12-04');
- assert.equal(utcToday(new Date('2026-12-04T02:00:00+08:00')),'2026-12-03','local morning is the previous UTC day');
+test('date presets follow the configured business day',()=>{
+ assert.equal(businessToday(new Date('2026-12-04T19:13:00+08:00')),'2026-12-04');
+ assert.equal(businessToday(new Date('2026-12-04T02:00:00+08:00')),'2026-12-04','early morning is still the same business day');
+ assert.equal(businessToday(new Date('2026-12-04T16:30:00Z')),'2026-12-05','the day rolls over at UTC+8 midnight, not UTC midnight');
  assert.equal(shiftDay('2026-03-01',-1),'2026-02-28');
  assert.deepEqual(presetRange('today','2026-12-04'),{start:'2026-12-04',end:'2026-12-04'});
  assert.deepEqual(presetRange('yesterday','2026-12-04'),{start:'2026-12-03',end:'2026-12-03'});
@@ -125,7 +126,8 @@ test('filters never keep a stale key, a bare deleted-site id or an empty start d
  assert.match(page,/min=\{shiftDay\(today,-30\)\}/,'the start day cannot leave the 31-day backend window');
  assert.match(page,/const pickStart=.*presetRange\('7d',today\)/,'clearing the start day falls back to the default range instead of an empty string');
  assert.match(page,/站点 #'\+siteId\+'（已删除）/,'a deleted site must not render as a bare numeric id');
- assert.match(page,/useMemo\(\(\)=>utcToday\(new Date\(tick\)\),\[tick\]\)/,'today must roll over the UTC boundary');
+ assert.match(page,/useMemo\(\(\)=>businessToday\(new Date\(tick\)\),\[tick\]\)/,'today must roll over the business-zone boundary');
+ assert.match(page,/presets=\(\)=>\[\{value:'today'/,'the preset labels must read the server zone instead of a hard coded UTC');
 });
 
 test('navigation and routing expose the consumption page',()=>{

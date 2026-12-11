@@ -5,9 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"modelharbor/internal/domain"
-	"modelharbor/internal/persistence"
-	"modelharbor/internal/secure"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,6 +12,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"modelharbor/internal/bizclock"
+	"modelharbor/internal/domain"
+	"modelharbor/internal/persistence"
+	"modelharbor/internal/secure"
 )
 
 func fixture(t *testing.T, handler http.HandlerFunc) (*persistence.Store, *Worker, int64, string) {
@@ -97,7 +99,7 @@ func TestThirteenPageResumeExactMatchPrecisionAndBudget(t *testing.T) {
 			t.Error("wrong credential")
 		}
 		q := r.URL.Query()
-		if q.Get("sort_by") != "created_at" || q.Get("sort_order") != "desc" || q.Get("start_date") != "2026-12-03" || q.Get("timezone") != "UTC" {
+		if q.Get("sort_by") != "created_at" || q.Get("sort_order") != "desc" || q.Get("start_date") != "2026-12-03" || q.Get("timezone") != bizclock.Name() {
 			t.Error(q)
 		}
 		p, _ := strconv.Atoi(q.Get("page"))

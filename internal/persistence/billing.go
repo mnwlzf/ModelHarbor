@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 )
@@ -158,7 +159,9 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 			b.ReconcileError = "management_identity_changed"
 		}
 		raw, _ := json.Marshal(b)
-		day := started.UTC().Format("2006-01-02")
+		// The ledger day is the business-zone day, the same boundary the provider
+		// usage query asks for and the report groups by.
+		day := bizclock.DayKey(started)
 		if _, err = tx.ExecContext(ctx, `INSERT INTO billing_pending(request_id,sequence,account_id,site_id,origin,upstream_id,model,day,queued_at,status,billing,account_epoch) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`, v.a.RequestID, v.a.Sequence, v.account, v.site, v.origin, billingID, v.a.UpstreamModel, day, now.Unix(), status, string(raw), v.a.ManagementEpoch); err != nil {
 			return err
 		}
@@ -169,8 +172,8 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 		}
 		if status == "pending" {
 			end, e := time.Parse(time.RFC3339Nano, v.a.FinishedAt)
-			if e == nil && end.UTC().Format("2006-01-02") != day {
-				if _, err = tx.ExecContext(ctx, `INSERT INTO billing_tasks(account_id,model,day,next_at,page_size,active_until) VALUES(?,?,?,?,COALESCE((SELECT page_size FROM billing_options WHERE account_id=?),20),?) ON CONFLICT(account_id,model,day) DO UPDATE SET active_until=MAX(billing_tasks.active_until,excluded.active_until)`, v.account, v.a.UpstreamModel, end.UTC().Format("2006-01-02"), now.Add(90*time.Second).Unix(), v.account, now.Add(billingCacheTTL).Unix()); err != nil {
+			if e == nil && bizclock.DayKey(end) != day {
+				if _, err = tx.ExecContext(ctx, `INSERT INTO billing_tasks(account_id,model,day,next_at,page_size,active_until) VALUES(?,?,?,?,COALESCE((SELECT page_size FROM billing_options WHERE account_id=?),20),?) ON CONFLICT(account_id,model,day) DO UPDATE SET active_until=MAX(billing_tasks.active_until,excluded.active_until)`, v.account, v.a.UpstreamModel, bizclock.DayKey(end), now.Add(90*time.Second).Unix(), v.account, now.Add(billingCacheTTL).Unix()); err != nil {
 					return err
 				}
 			}
@@ -596,7 +599,7 @@ func (s *Store) AttemptBilling(ctx context.Context, id string, seq int) (domain.
 			}
 		}
 		if next > 0 {
-			b.NextAttemptAt = time.Unix(next, 0).UTC().Format(time.RFC3339)
+			b.NextAttemptAt = bizclock.Stamp(time.Unix(next, 0))
 		}
 	}
 	return b, nil
@@ -686,7 +689,7 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 			return nil, err
 		}
 		if boundary > 0 {
-			v.CheckpointAt = time.Unix(0, boundary).UTC().Format(time.RFC3339Nano)
+			v.CheckpointAt = bizclock.StampNano(time.Unix(0, boundary))
 		}
 		cutoff := time.Now().Add(-time.Hour).Unix()
 		if err = s.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM billing_reads WHERE account_id=? AND at>?", v.AccountID, cutoff).Scan(&v.AccountReads); err != nil {
@@ -705,7 +708,7 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 		var last int64
 		_ = s.DB.QueryRowContext(ctx, "SELECT COALESCE(MAX(last_at),0) FROM billing_tasks WHERE account_id=?", v.AccountID).Scan(&last)
 		if last > 0 {
-			v.LastPageAt = time.Unix(last, 0).UTC().Format(time.RFC3339)
+			v.LastPageAt = bizclock.Stamp(time.Unix(last, 0))
 		}
 		next, cooldown := int64(0), int64(0)
 		if err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(MIN(next_at),0) FROM billing_tasks t WHERE account_id=? AND (active_until>? OR head_id>0 OR EXISTS(SELECT 1 FROM billing_pending p WHERE p.account_id=t.account_id AND p.model=t.model AND p.day=t.day AND p.status='pending'))`, v.AccountID, time.Now().Unix()).Scan(&next); err != nil {
@@ -752,10 +755,10 @@ func (s *Store) BillingSyncAccounts(ctx context.Context) ([]domain.BillingSyncAc
 			v.LastError = cooldownReason
 		}
 		if next > 0 {
-			v.NextAllowedAt = time.Unix(next, 0).UTC().Format(time.RFC3339)
+			v.NextAllowedAt = bizclock.Stamp(time.Unix(next, 0))
 		}
 		if cooldown > 0 {
-			v.CooldownUntil = time.Unix(cooldown, 0).UTC().Format(time.RFC3339)
+			v.CooldownUntil = bizclock.Stamp(time.Unix(cooldown, 0))
 		}
 	}
 	return items, nil

@@ -96,6 +96,7 @@ Compose 默认使用 `ghcr.io/mnwlzf/modelharbor:latest`，只开放本机端口
 | `MODELHARBOR_ADMIN_TOKEN` | 首次随机生成并写入 `admin.token` | 管理员令牌，显式设置至少 24 字符 |
 | `MODELHARBOR_NAPCAT_URL` | 空（关闭） | NapCat OneBot v11 正向 HTTP 地址 |
 | `MODELHARBOR_NAPCAT_TOKEN` | 空 | NapCat HTTP 访问令牌，与管理员令牌独立 |
+| `MODELHARBOR_BUSINESS_ZONE` | `Asia/Shanghai` | 业务时区（IANA 名）：日账切日、预算重置、页面渲染与时间输入都按它算；时刻仍存 UTC。填 `UTC` 可复现旧行为，非法值启动即失败（[docs/business-timezone.md](docs/business-timezone.md)） |
 
 必须同时保留数据库与 `master.key`，丢失主密钥无法恢复上游凭证。当前预览版请停止服务后备份整个数据目录，不能仅在运行时复制主数据库文件而遗漏 WAL。使用独立临时目录进行测试，不连接旧 Metapi 的数据库。
 

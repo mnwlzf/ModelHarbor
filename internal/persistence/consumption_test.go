@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
 
@@ -113,7 +114,7 @@ func TestConsumptionReportSumsProviderAmountsExactly(t *testing.T) {
 	if report.Totals.Input != 10 || report.Totals.Output != 20 || report.Totals.CacheRead != 5 || report.Totals.CacheCreation != 1 {
 		t.Fatalf("usage=%+v", report.Totals)
 	}
-	if report.Window.Days != 2 || len(report.Days) != 2 || report.Window.TimeZone != "UTC" {
+	if report.Window.Days != 2 || len(report.Days) != 2 || report.Window.TimeZone != bizclock.Name() {
 		t.Fatalf("window=%+v days=%d", report.Window, len(report.Days))
 	}
 	if report.Days[0].State != "settled" || report.Days[0].ActualUSD == nil || *report.Days[0].ActualUSD != "0.0002663968" {
@@ -244,9 +245,16 @@ func TestConsumptionFreshnessReportsCollectionState(t *testing.T) {
 	if f.Pending != 1 || f.PausedAccounts != 1 || f.TargetSeconds != ConsumptionTargetSeconds {
 		t.Fatalf("freshness=%+v", f)
 	}
-	require.Equal(t, now.Add(-90*time.Second).UTC().Format(time.RFC3339), f.LastMatchedAt, "lastMatched=%q", f.LastMatchedAt)
-	require.Equal(t, now.Add(-30*time.Minute).UTC().Format(time.RFC3339), f.OldestPendingAt, "oldest=%q", f.OldestPendingAt)
-	require.Equal(t, now.Add(3*time.Minute).UTC().Format(time.RFC3339), f.NextAttemptAt, "next=%q", f.NextAttemptAt)
+	// The stamps are rendered in the business zone, so compare instants rather
+	// than literal offsets: the configured zone is what changes here.
+	stampInstant := func(raw string) time.Time {
+		at, err := time.Parse(time.RFC3339, raw)
+		require.NoError(t, err, "stamp must stay RFC3339: %q", raw)
+		return at.UTC()
+	}
+	require.Equal(t, now.Add(-90*time.Second).UTC(), stampInstant(f.LastMatchedAt), "lastMatched=%q", f.LastMatchedAt)
+	require.Equal(t, now.Add(-30*time.Minute).UTC(), stampInstant(f.OldestPendingAt), "oldest=%q", f.OldestPendingAt)
+	require.Equal(t, now.Add(3*time.Minute).UTC(), stampInstant(f.NextAttemptAt), "next=%q", f.NextAttemptAt)
 	require.NotEqualValues(t, "", f.LastCollectionAt, "collection heartbeat missing")
 }
 

@@ -66,3 +66,29 @@ func TestProbeRetentionRejectsInvalidValues(t *testing.T) {
 		})
 	}
 }
+
+// The business zone decides every operator-facing day, so a typo must fail the
+// start instead of silently keeping the default. "Local" is rejected too: it
+// would make the same database mean different days on different hosts.
+func TestBusinessZoneEnvironment(t *testing.T) {
+	t.Setenv("MODELHARBOR_ADDRESS", "127.0.0.1:18080")
+	t.Setenv("MODELHARBOR_DATA_DIR", t.TempDir())
+	t.Setenv("MODELHARBOR_BUSINESS_ZONE", "")
+	c, err := Load()
+	if err != nil || c.BusinessZone != DefaultBusinessZone {
+		t.Fatalf("default business zone not applied: %+v %v", c.BusinessZone, err)
+	}
+	for _, zone := range []string{"UTC", "America/New_York"} {
+		t.Setenv("MODELHARBOR_BUSINESS_ZONE", zone)
+		c, err = Load()
+		if err != nil || c.BusinessZone != zone {
+			t.Fatalf("%s not loaded: %+v %v", zone, c.BusinessZone, err)
+		}
+	}
+	for _, bad := range []string{"Local", "Asia/Shanghia", "+08:00", "UTC+8"} {
+		t.Setenv("MODELHARBOR_BUSINESS_ZONE", bad)
+		if _, err := Load(); err == nil {
+			t.Fatalf("MODELHARBOR_BUSINESS_ZONE=%s must be rejected", bad)
+		}
+	}
+}

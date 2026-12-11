@@ -17,7 +17,7 @@ Sub2API 用户账号管理同步已提供。站点详情的“账号管理”列
 - `GET /api/v1/auth/me`：用户 ID、名称、状态、余额、冻结余额、并发权限、RPM、可用分组。
 - `GET /api/v1/groups/available`：分组 ID/名称、平台、状态、余额/订阅类型、基础倍率、高峰时间/倍率、RPM。
 - `GET /api/v1/groups/rates`：用户专属分组覆盖倍率；无覆盖显示未知而非伪造 0 或 1。
-- `GET /api/v1/usage/dashboard/stats`：今日/累计实际消费、原始费用、请求量与 Token 汇总。该版本处理器不使用 timezone 查询参数，“今日”按上游服务器口径，返回 `timezone=upstream-server`，不是本地历史日账。
+- `GET /api/v1/usage/dashboard/stats`：今日/累计实际消费、原始费用、请求量与 Token 汇总。请求里带的 `timezone` 参数被该版本处理器忽略，“今日”按上游服务器口径，返回 `timezone=upstream-server`，不是本地历史日账（本地日账见 [business-timezone.md](business-timezone.md)）。
 - `GET /api/v1/keys`：完整分页，Key 原始 ID、所属用户、分组、状态、配额/已用、过期时间、IP 白黑名单、5h/1d/7d 金额限额。完整密钥只在内存解析和加密存储中使用，管理响应和快照不输出密钥。
 
 所有数据完整成功后才事务提交；字段缺失、无权限、分页不完整/集合变化、重复 ID、身份不符、掩码密钥等会整体失败并保留上次有效快照。上游错误内容不写入管理响应或错误状态。单请求超时 15 秒、同步适配器整体 60 秒、单响应上限 4 MiB、不跟随重定向，最多 100 页/10000 项。

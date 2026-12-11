@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/jsonsafe"
 )
@@ -52,7 +53,7 @@ func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, managemen
 	}
 	u, _ := url.Parse(normalized)
 	u.Path = strings.TrimRight(u.Path, "/") + "/api/v1/usage"
-	q := url.Values{"page": {strconv.Itoa(page)}, "page_size": {strconv.Itoa(size)}, "sort_by": {sortBy}, "sort_order": {order}, "model": {model}, "start_date": {day}, "end_date": {day}, "timezone": {"UTC"}}
+	q := url.Values{"page": {strconv.Itoa(page)}, "page_size": {strconv.Itoa(size)}, "sort_by": {sortBy}, "sort_order": {order}, "model": {model}, "start_date": {day}, "end_date": {day}, "timezone": {bizclock.Name()}}
 	u.RawQuery = q.Encode()
 	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
@@ -144,7 +145,7 @@ func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, managemen
 		}
 		ids[r.ID] = true
 		at, e := time.Parse(time.RFC3339Nano, r.CreatedAt)
-		if e != nil || at.Year() < 2000 || at.Year() > 2200 || at.UTC().Format("2006-01-02") != day {
+		if e != nil || at.Year() < 2000 || at.Year() > 2200 || bizclock.DayKey(at) != day {
 			return result, &UsageFetchError{Code: "upstream_ignored_date_filter", Pause: true}
 		}
 		if timeOrder && last > 0 && (at.After(lastAt) || at.Equal(lastAt) && r.ID >= last) {

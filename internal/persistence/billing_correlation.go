@@ -2,8 +2,10 @@ package persistence
 
 import (
 	"encoding/json"
-	"modelharbor/internal/domain"
 	"time"
+
+	"modelharbor/internal/bizclock"
+	"modelharbor/internal/domain"
 )
 
 // Schema 6 discards v5's incorrect use of X-Request-ID as a Sub2API bill ID.
@@ -96,7 +98,7 @@ func (s *Store) migrateSub2APICorrelation() error {
 				if _, err = tx.Exec(`INSERT INTO billing_tasks(account_id,model,day,next_at,page_size)
  SELECT account_id,model,?, ?,COALESCE((SELECT page_size FROM billing_options o WHERE o.account_id=p.account_id),20)
  FROM billing_pending p WHERE request_id=? AND sequence=? AND day<>?
- ON CONFLICT(account_id,model,day) DO UPDATE SET page=1,total=-1,highest_id=0,next_at=MAX(billing_tasks.next_at,excluded.next_at)`, end.UTC().Format("2006-01-02"), now.Add(90*time.Second).Unix(), v.id, v.seq, end.UTC().Format("2006-01-02")); err != nil {
+ ON CONFLICT(account_id,model,day) DO UPDATE SET page=1,total=-1,highest_id=0,next_at=MAX(billing_tasks.next_at,excluded.next_at)`, bizclock.DayKey(end), now.Add(90*time.Second).Unix(), v.id, v.seq, bizclock.DayKey(end)); err != nil {
 					return err
 				}
 			}

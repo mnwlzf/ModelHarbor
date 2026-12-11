@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {formatClock, formatDate, formatDuration, formatTime, relativeTime, toApiTime} from '../src/time.ts';
+import {businessZoneName, formatClock, formatDate, formatDuration, formatTime, relativeTime, setBusinessZone, toApiTime, todayKey} from '../src/time.ts';
 
 // Every assertion uses an absolute instant, so the suite passes in any browser
 // or CI zone: the point of the module is that the render never depends on it.
@@ -55,4 +55,23 @@ test('impossible dates and free text are rejected rather than silently shifted',
   assert.throws(() => toApiTime('2027-13-01'));
   assert.throws(() => toApiTime('2027-02-30 10:00'));
   assert.throws(() => toApiTime('tomorrow'));
+});
+
+// The zone is a server setting, not a constant: /status hands it to the console
+// and every helper must follow it. These tests own the module state, so they run
+// last and restore the default afterwards.
+test('the business zone from the server drives rendering, day keys and input', () => {
+  try {
+    assert.equal(businessZoneName(), 'Asia/Shanghai');
+    setBusinessZone(-300, 'America/New_York');
+    assert.equal(businessZoneName(), 'America/New_York');
+    // 2026-12-09T02:30Z is 21:30 on the 8th in New York.
+    assert.equal(formatTime('2026-12-09T02:30:00Z'), '2026-12-08 21:30:00');
+    assert.equal(todayKey(new Date('2026-12-09T02:30:00Z')), '2026-12-08');
+    assert.equal(toApiTime('2027-01-01 00:00:00'), '2027-01-01T00:00:00-05:00');
+    assert.equal(formatClock('2026-12-09T02:30:00Z'), '21:30:00');
+  } finally {
+    setBusinessZone(480, 'Asia/Shanghai');
+  }
+  assert.equal(formatTime('2026-12-09T02:30:00Z'), '2026-12-09 10:30:00', 'restoring the zone restores the render');
 });

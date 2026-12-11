@@ -21,18 +21,18 @@ type ModelPoolConfig struct {
 	// accounts sharing that origin take turns under it.
 	ProbeRatePerMinute int `json:"probeRatePerMinute"`
 	// DiscoveryDailyLimit bounds how many never-verified models one key may
-	// probe per UTC day. Expiry re-checks are never counted against it.
+	// probe per business day. Expiry re-checks are never counted against it.
 	DiscoveryDailyLimit int `json:"discoveryDailyLimit"`
 	// RevalidateBeforeHours is how long before valid_until a passed probe is
 	// re-checked. Zero keeps the automatic validity/3 lead time.
 	RevalidateBeforeHours int      `json:"revalidateBeforeHours"`
 	Protocols             []string `json:"protocols"`
 	Strategy              string   `json:"strategy"`
-	// BudgetResetAt is the last manual probe-budget reset (RFC3339, UTC). Today's
-	// probe spend is counted from max(UTC midnight, this), so an operator can
-	// resume probing immediately instead of waiting for the day rollover. It is
-	// deliberately not part of the scheduling version: resetting a counter must
-	// not invalidate a visit that is already in flight.
+	// BudgetResetAt is the last manual probe-budget reset (RFC3339, business
+	// zone). Today's probe spend is counted from max(business midnight, this), so
+	// an operator can resume probing immediately instead of waiting for the day
+	// rollover. It is deliberately not part of the scheduling version: resetting a
+	// counter must not invalidate a visit that is already in flight.
 	BudgetResetAt      string `json:"budgetResetAt"`
 	NextRefresh        string `json:"nextRefresh"`
 	LastRefresh        string `json:"lastRefresh"`
@@ -91,8 +91,8 @@ type ModelPoolProbe struct {
 	// SupportUntil is when an unsupported verdict is worth re-discovering. A
 	// supported verdict uses SupportPermanentUntil.
 	SupportUntil string `json:"supportUntil"`
-	TestedAt   string `json:"testedAt"`
-	ValidUntil string `json:"validUntil"`
+	TestedAt     string `json:"testedAt"`
+	ValidUntil   string `json:"validUntil"`
 	// DueAt is the planned re-check of this proof: validUntil minus the
 	// revalidation lead time. NextAt also covers retry slots.
 	DueAt     string `json:"dueAt"`

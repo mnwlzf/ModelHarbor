@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 )
 
@@ -187,7 +188,7 @@ type ObservabilityBudgetItem struct {
 
 // ObservabilityBudget is GET /observability/budget (§4.5).
 type ObservabilityBudget struct {
-	Day      time.Time // UTC midnight of the requested day
+	Day      time.Time // business midnight of the requested day
 	Items    []ObservabilityBudgetItem
 	Paused   bool
 	PausedAt time.Time
@@ -915,7 +916,9 @@ func obsUnix(v int64) time.Time {
 }
 
 // obsRequestStamp renders a moment the way proxy_requests.started_at stores it
-// (canonicalRequestTime), so a string comparison is a date comparison.
+// (canonicalRequestTime), so a string comparison is a date comparison. It must
+// stay UTC: this is a storage form compared byte-wise against started_at, not an
+// operator-facing string (those go through bizclock.Stamp).
 func obsRequestStamp(t time.Time) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000000000Z")
 }
@@ -1024,7 +1027,7 @@ func (s *Store) ObservabilityTimeline(ctx context.Context, tokenID int64, protoc
 	return timeline, nil
 }
 
-// ObservabilityBudget returns every key's probe budget for the UTC day of now
+// ObservabilityBudget returns every key's probe budget for the business day of now
 // (§4.5).
 //
 // `used` is the scheduler's own counter — SUM(request_count) over
@@ -1034,7 +1037,7 @@ func (s *Store) ObservabilityTimeline(ctx context.Context, tokenID int64, protoc
 // are projections of probe.result events (that is where a trigger is recorded),
 // and `rejected` counts budget.reject events.
 func (s *Store) ObservabilityBudget(ctx context.Context, now time.Time) (ObservabilityBudget, error) {
-	dayStart := now.UTC().Truncate(24 * time.Hour)
+	dayStart := bizclock.DayStart(now)
 	budget := ObservabilityBudget{Day: dayStart, Items: []ObservabilityBudgetItem{}}
 	if err := s.EnsureObservabilitySchema(ctx); err != nil {
 		return budget, err
@@ -1187,7 +1190,7 @@ func (s *Store) observabilityBudgetPause(ctx context.Context, dayStart time.Time
 // visits, and the day's probe history for that key is gone) is documented in the
 // W3 report. Observability events are never deleted here.
 func (s *Store) ResetObservabilityBudget(ctx context.Context, day time.Time, tokenID int64) (int64, error) {
-	dayStart := day.UTC().Truncate(24 * time.Hour)
+	dayStart := bizclock.DayStart(day)
 	query := `DELETE FROM model_pool_visits WHERE at>=? AND kind IN ('probe','revalidation','recovery','manual','first_probe')`
 	args := []any{dayStart.Unix()}
 	if tokenID > 0 {
@@ -1211,7 +1214,7 @@ func (s *Store) ResetObservabilityBudget(ctx context.Context, day time.Time, tok
 		return 0, err
 	}
 	// 只删账本不清暂停标记，调度器会继续认为"今天已暂停"，重置按钮就变成只改
-	// 页面不改行为。这里顺手清掉进程内的暂停标记（不清就会一直等 UTC 零点）。
+	// 页面不改行为。这里顺手清掉进程内的暂停标记（不清就会一直等下一个零点）。
 	if tokenID > 0 {
 		clearProbeBudgetPaused(tokenID)
 	} else if rows, qerr := s.DB.QueryContext(ctx, `SELECT token_id FROM model_pool_config`); qerr == nil {

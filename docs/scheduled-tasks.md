@@ -116,7 +116,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 ### 3.2 到期队列：账单任务
 
-`billing_tasks` 每行是（账号 × 模型 × UTC 日期）。检查点是「时间 + 唯一 ID 同时相等」，所以一次任务可能是多页、跨小时预算、跨进程重启的。真正决定节奏的是三处 `next_at` 赋值（见 §2.8 表）与 `billing_gates`（`cooldown` / `paused` / `next_at`）。
+`billing_tasks` 每行是（账号 × 模型 × 业务日期，默认 `Asia/Shanghai`）。检查点是「时间 + 唯一 ID 同时相等」，所以一次任务可能是多页、跨小时预算、跨进程重启的。真正决定节奏的是三处 `next_at` 赋值（见 §2.8 表）与 `billing_gates`（`cooldown` / `paused` / `next_at`）。
 
 失败分级（`internal/persistence/billing.go:288-325`、`internal/billing/worker.go:140-165`）：
 
@@ -134,7 +134,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 - 通道/账号/Key 冷却表 `gateway_cooldowns`：429 → 账号 ≥30s（或 `Retry-After`）；402 → 账号 15 分钟（`billingCooldown`）；容量拒绝 → 通道 5s（`capacityCooldown`）；5xx/中断 → 通道 15s（`internal/gateway/handler.go:34-44`、`:977-1059`）。
 - 能力软熔断：同一条链路连续 2 次可归因的请求体拒绝 → 该能力 1 小时不参与准入（`internal/gateway/degrade.go:30-40`、`:502-527`），路由判定由持久化证据支撑（`SoftCapabilityWindow = 1h`，可用 `capability.softTtl` 调整，`internal/persistence/gateway.go:1042`、`:788-820`）。
 - 分发 Key 的 RPM：以插入请求行的事务做「最近 60 秒」计数（`internal/persistence/gateway.go:597-612`）。
-- 每日额度/预算：探针预算按 **UTC 00:00** 翻页，手动重置可以在当天把起点往后挪（`internal/persistence/modelpool.go:414-430`）。
+- 每日额度/预算：探针预算按**业务时区 00:00** 翻页（默认 `Asia/Shanghai`），手动重置可以在当天把起点往后挪（`internal/persistence/modelpool.go`）。
 
 ### 3.4 两条真实时间线（把"时间点"落到秒）
 
@@ -182,10 +182,13 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 ## 5. 时区与"日"的边界
 
-- 探测预算是 **UTC 00:00** 翻页，与网关日额度一致；页面可以按本地时区展示（`internal/persistence/modelpool.go:414-422`）。
-- 账单任务按 UTC 日期切分窗口（`internal/persistence/billing.go:148-163`），跨 UTC 日界的一次请求会在两个日期各建一条任务——这是有意的，否则美西时间的请求会被记到错误的一天。
-- 其余时间（`next_at`、冷却、TTL）全部是绝对 Unix 时间，与本地时区无关。
-- 唯一按"本地时间"输入的是 Key 的到期时间字符串（`expiresAt`，允许带时区，前端按 UTC+8 提示）。
+全部"日"都由 `MODELHARBOR_BUSINESS_ZONE` 决定（默认 `Asia/Shanghai`），单一时区来源是 `internal/bizclock`，细节见 [business-timezone.md](business-timezone.md)。
+
+- 探测预算、发现配额按**业务时区 00:00** 翻页，与网关日额度一致；页面渲染也用同一个时区，不再跟随浏览器（`internal/persistence/modelpool.go`、`internal/httpapi/probeflow.go`）。
+- 账单任务按业务日期切分窗口（`internal/persistence/billing.go`），跨业务日界的一次请求会在两个日期各建一条任务——这是有意的，否则跨零点的请求会被记到错误的一天。
+- 上游 usage 查询同时带 `start_date`/`end_date` 与 `timezone=<业务时区>`（`internal/platform/usage.go`）。
+- 其余时间（`next_at`、冷却、TTL）全部是绝对 Unix 时间，与本地时区无关；存储也仍是 UTC 时刻。
+- Key 的到期时间字符串（`expiresAt`）允许带时区；不带时区时按业务时区解释，提示语里的后缀跟着配置走（`internal/httpapi/timeparse.go`）。
 
 ---
 
@@ -249,7 +252,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 - 抽 `Budget` 接口：`Allow(scope origin|account|token, kind probe|billing, now)`。
 - 探测与账单共用一张 `origin_reads`（或至少让账单读之前也检查 `model_pool_gates`），把"同源 30/时"变成真正的一个数，而不是两个各自 30。
-- 每日安全阀、发现配额、账单页预算保留各自额度，但走同一套 UTC 翻页与抖动函数。
+- 每日安全阀、发现配额、账单页预算保留各自额度，但走同一套业务日翻页与抖动函数。
 - 验收：新增用例锁住"探测 + 账单合计不超过 30/时/源"，并保留现有 `p5_*`、`billing_*` 回归。
 
 ### 阶段 4：可观测与开关（让"混乱"变成可查）
@@ -310,7 +313,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 **U4 账单核验**：先 `GET /api/v1/keys/{id}` 取分组与倍率，并用常量时间比较确认返回的 `key` 就是本地密文（`internal/platform/billing.go:67-90`）；再 `GET /v1/sub2api/billing` 取 **effective_rate_multiplier**（`schema_version=1`、`billing_scope=token` 才采信，`:108-122`）。第二次失败不致命，只保留分组倍率。触发点：手动同步时的逐 Key 确认（`internal/httpapi/sitesync.go` `confirmAccountBilling`）与 `POST /tokens/{id}/inspect-billing`（`internal/httpapi/server.go:164`）。**浪费点**：U3 的 `/keys` 已经给了 `group_id`、`quota`、`status`，理论上第一次 GET 只在"需要确认 Key 密钥归属"时才必要。
 
-**U5 消费账本**：`/api/v1/usage` 固定带 `model`、`start_date=end_date=day`、`timezone=UTC`、`sort_by=created_at&sort_order=desc`；8 MiB 上限；401→暂停 15 分钟、403→暂停 1 小时、429→15 分钟或 `Retry-After`（≤1 天）、非 JSON→判定为上游防御并暂停 1 小时（`internal/platform/usage.go:32-120`）。**这是唯一需要"时间 + 唯一 ID 双字段"检查点的读取**，也是唯一有完整双层预算（账号 12/h、同源 30/h）的读取（`internal/persistence/billing.go:215-286`）。不可省。
+**U5 消费账本**：`/api/v1/usage` 固定带 `model`、`start_date=end_date=<业务日>`、`timezone=<业务时区>`、`sort_by=created_at&sort_order=desc`；8 MiB 上限；401→暂停 15 分钟、403→暂停 1 小时、429→15 分钟或 `Retry-After`（≤1 天）、非 JSON→判定为上游防御并暂停 1 小时（`internal/platform/usage.go`）。**这是唯一需要"时间 + 唯一 ID 双字段"检查点的读取**，也是唯一有完整双层预算（账号 12/h、同源 30/h）的读取（`internal/persistence/billing.go`）。不可省。
 
 **U6 会话续期**：`/auth/refresh` 成功后必须再 `GET /auth/me` 核对上游用户 ID 未变，否则一律 `reauth_required`（`internal/managementauth/manager.go:194-208`）。`sessionRequest` 15s 超时；5xx 与网络错误视为"结果未知"，绝不重放（`internal/platform/session.go:37-70`）。**这 2 次是保障其他所有管理读的前提**。
 

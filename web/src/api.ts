@@ -87,7 +87,9 @@ export type Route = {managed?:boolean;version:number;id:number;name:string;strat
 export type Candidate = {tokenId:number;accountId:number;accountName:string;tokenName:string;siteId:number;siteName:string;platform:string;upstreamModel:string;priority:number;eligible:boolean;reason:string};
 export type Decision = {routeId:number;model:string;strategy:string;candidates:Candidate[]};
 export type SyncJob = {id:string;scope:string;status:string;pages:number;read:number;inserted:number;errorCode:string};
-export type Status = {name:string;version:string;database:string;capabilities:{platform:string;models:boolean;logCollection:boolean;reserved?:boolean}[]};
+// timeZone 是服务端配置的业务时区（MODELHARBOR_BUSINESS_ZONE）：页面所有时间
+// 渲染、日期筛选与"今日"都按它算，不跟浏览器时区走。
+export type Status = {name:string;version:string;database:string;capabilities:{platform:string;models:boolean;logCollection:boolean;reserved?:boolean}[];timeZone?:{name:string;offsetMinutes:number;today:string}};
 
 
 export const session = {get:()=>sessionStorage.getItem('modelharbor.admin')||'',set:(v:string)=>sessionStorage.setItem('modelharbor.admin',v),clear:()=>sessionStorage.removeItem('modelharbor.admin')};

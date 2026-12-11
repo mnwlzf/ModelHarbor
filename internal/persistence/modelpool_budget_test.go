@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/observability"
 )
@@ -151,8 +152,8 @@ func TestProbeBudgetResumesAtUTCMidnight(t *testing.T) {
 	require.NoError(t, s.DB.QueryRow(`SELECT decision,reason FROM model_pool_probe_decisions WHERE token_id=? ORDER BY at DESC,id DESC LIMIT 1`, token).Scan(&decision, &reason))
 	require.Equal(t, "skipped", decision)
 	require.Equal(t, "budget_rate", reason, "the refusal did not name the daily budget")
-	// The next UTC day starts a fresh ledger.
-	nextDay := now.UTC().Truncate(24 * time.Hour).Add(24*time.Hour + time.Hour)
+	// The next business day starts a fresh ledger.
+	nextDay := bizclock.NextDayStart(now).Add(time.Hour)
 	// Make the evidence old enough for the cold-warm band.
 	_, err := s.DB.ExecContext(ctx, `UPDATE model_pool_probes SET tested_at=?,valid_until=?,next_at=? WHERE token_id=? AND model='a'`, nextDay.Add(-25*time.Hour).Unix(), nextDay.Add(-time.Hour).Unix(), nextDay.Add(-time.Hour).Unix(), token)
 	require.NoError(t, err)

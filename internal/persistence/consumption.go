@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 )
 
@@ -31,27 +32,26 @@ type ConsumptionFilter struct {
 	KeyID     int64
 }
 
-// Normalize validates an operator-supplied window against UTC days, which is
-// the timezone used for every provider usage query.
+// Normalize validates an operator-supplied window against business days, which
+// is the timezone used for every provider usage query and for the day key of
+// every ledger row. Instants stay UTC; only the day boundary moves.
 func (f ConsumptionFilter) Normalize(now time.Time) (ConsumptionFilter, time.Time, error) {
-	utc := now.UTC()
-	today := time.Date(utc.Year(), utc.Month(), utc.Day(), 0, 0, 0, 0, time.UTC)
-	start, err := time.Parse("2006-01-02", f.Start)
+	today := bizclock.DayStart(now)
+	start, err := bizclock.ParseDayKey(f.Start)
 	if err != nil {
 		return f, today, fmt.Errorf("invalid start day")
 	}
-	end, err := time.Parse("2006-01-02", f.End)
+	end, err := bizclock.ParseDayKey(f.End)
 	if err != nil {
 		return f, today, fmt.Errorf("invalid end day")
 	}
-	start, end = start.UTC(), end.UTC()
 	if start.After(end) {
 		return f, today, fmt.Errorf("start day is after end day")
 	}
-	// A browser is not necessarily on the server's UTC day: a client east of UTC
-	// (or merely a day ahead) legitimately asks for "today" before the server has
-	// rolled over. Accept one day of slack and clamp the window into what the
-	// ledger can answer, instead of failing the whole page.
+	// A browser is not necessarily on the server's business day: a client east of
+	// the configured zone (or merely a day ahead) legitimately asks for "today"
+	// before the server has rolled over. Accept one day of slack and clamp the
+	// window into what the ledger can answer, instead of failing the whole page.
 	slack := 24 * time.Hour
 	// The window is inclusive, so the oldest answerable day is today-(N-1) and the
 	// range holds exactly N days. Deriving it from -N made the accepted range one
@@ -76,8 +76,9 @@ func (f ConsumptionFilter) Normalize(now time.Time) (ConsumptionFilter, time.Tim
 		start = end
 	}
 	// Defensive: after the clamps above this can no longer trigger, which is what
-	// makes "allowed" and "rejected" describe the same window.
-	if int(end.Sub(start).Hours()/24)+1 > ConsumptionWindowDays {
+	// makes "allowed" and "rejected" describe the same window. Counting by date
+	// rather than by 24h keeps it exact in a zone with a DST transition.
+	if daysInclusive(start, end) > ConsumptionWindowDays {
 		return f, today, fmt.Errorf("window exceeds %d days", ConsumptionWindowDays)
 	}
 	if f.SiteID < 0 || f.AccountID < 0 || f.TokenID < 0 || f.KeyID < 0 {
@@ -86,8 +87,20 @@ func (f ConsumptionFilter) Normalize(now time.Time) (ConsumptionFilter, time.Tim
 	if len(f.Model) > 200 {
 		return f, today, fmt.Errorf("model filter is too long")
 	}
-	f.Start, f.End = start.Format("2006-01-02"), end.Format("2006-01-02")
+	f.Start, f.End = bizclock.DayKey(start), bizclock.DayKey(end)
 	return f, today, nil
+}
+
+// daysInclusive counts the calendar days from start through end.
+func daysInclusive(start, end time.Time) int {
+	days := 0
+	for day := bizclock.DayStart(start); !day.After(end); day = day.AddDate(0, 0, 1) {
+		days++
+		if days > 400 {
+			break
+		}
+	}
+	return days
 }
 
 // The select deliberately keeps provider JSON as the only amount source and
@@ -345,14 +358,14 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 		return domain.ConsumptionReport{}, err
 	}
 	report := domain.ConsumptionReport{
-		Window:      domain.ConsumptionWindow{Start: f.Start, End: f.End, TimeZone: "UTC"},
+		Window:      domain.ConsumptionWindow{Start: f.Start, End: f.End, TimeZone: bizclock.Name()},
 		Days:        []domain.ConsumptionDay{},
 		Models:      []domain.ConsumptionGroup{},
 		Sites:       []domain.ConsumptionGroup{},
 		Accounts:    []domain.ConsumptionGroup{},
 		Tokens:      []domain.ConsumptionGroup{},
 		Keys:        []domain.ConsumptionGroup{},
-		GeneratedAt: now.UTC().Format(time.RFC3339),
+		GeneratedAt: bizclock.Stamp(now),
 	}
 	where, args := f.where()
 	rows, err := s.DB.QueryContext(ctx, consumptionSelect+where, args...)
@@ -435,11 +448,12 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 		report.Totals.QuotaUnits = &quota
 	}
 
-	// One row per day so the trend can show a gap instead of a zero.
-	start, _ := time.Parse("2006-01-02", f.Start)
-	end, _ := time.Parse("2006-01-02", f.End)
+	// One row per day so the trend can show a gap instead of a zero. The walk is
+	// over business days, the same keys the ledger rows carry.
+	start, _ := bizclock.ParseDayKey(f.Start)
+	end, _ := bizclock.ParseDayKey(f.End)
 	for day := start; !day.After(end); day = day.AddDate(0, 0, 1) {
-		key := day.Format("2006-01-02")
+		key := bizclock.DayKey(day)
 		item := domain.ConsumptionDay{Day: key}
 		if acc := days[key]; acc != nil {
 			item.ActualUSD, item.ListedUSD = ratText(acc.actual), ratText(acc.listed)
@@ -450,7 +464,7 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ConsumptionFilter, now 
 			item.Input, item.Output, item.CacheRead, item.CacheCreation = acc.input, acc.output, acc.cacheRead, acc.cacheCreation
 		}
 		switch {
-		case key == today.Format("2006-01-02"):
+		case key == bizclock.DayKey(today):
 			item.State = "today"
 		case item.Pending > 0 || item.Unknown > 0:
 			item.State = "partial"
@@ -571,7 +585,7 @@ func (s *Store) consumptionFreshness(ctx context.Context, now time.Time) (domain
 		if n <= 0 {
 			return ""
 		}
-		return time.Unix(n, 0).UTC().Format(time.RFC3339)
+		return bizclock.Stamp(time.Unix(n, 0))
 	}
 	v.LastMatchedAt, v.LastCollectionAt = stamp(matched), stamp(collection)
 	v.OldestPendingAt, v.NextAttemptAt = stamp(oldest), stamp(next)

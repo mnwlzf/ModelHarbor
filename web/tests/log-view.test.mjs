@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {attemptCandidate,comparedRate,dateLabel,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBoundsRecorded,rateLimitState,rateLimitText,rateText,requestQuery,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timeRange,tokenText,usageOf} from '../src/log-view.ts';
+import {formatClock,formatDate} from '../src/time.ts';
 
 const page=()=>readFileSync(new URL('../src/features/traffic/Logs.tsx',import.meta.url),'utf8');
 
@@ -85,9 +86,31 @@ test('token counts stay exact below ten thousand and compact above',()=>{
 });
 
 test('the date line drops the year for the current year only',()=>{
-  const now=new Date(2026,11,6);
-  assert.equal(dateLabel(new Date(2026,11,6,23,25,17),now),'12-06');
-  assert.equal(dateLabel(new Date(2025,0,9,8,0,0),now),'2025-01-09');
+  // Absolute instants: the label must be derived from the business zone, never
+  // from whatever zone the test machine happens to run in.
+  const now=new Date('2026-12-06T04:00:00Z');
+  assert.equal(dateLabel(new Date('2026-12-06T15:25:17Z'),now),'12-06');
+  assert.equal(dateLabel(new Date('2026-12-06T16:30:00Z'),now),'12-07','the business day already rolled over');
+  assert.equal(dateLabel(new Date('2025-01-09T00:00:00Z'),now),'2025-01-09');
+});
+
+test('the "today" log filter starts at business-zone midnight, not browser midnight',()=>{
+  const now=new Date('2026-12-06T20:00:00Z'); // 04:00 on the 7th in UTC+8
+  const range=timeRange('today',now);
+  assert.equal(range.from.toISOString(),'2026-12-06T16:00:00.000Z');
+  assert.equal(formatClock(range.from),'00:00:00');
+  assert.equal(formatDate(range.from),'2026-12-07');
+});
+
+test('a custom range is typed in the business zone, not the browser zone',()=>{
+  const now=new Date('2026-12-06T20:00:00Z');
+  // datetime-local carries no zone: 10:30 means 10:30 in the configured zone.
+  const typed=timeRange('custom',now,'2026-12-04T10:30','2026-12-05T09:00');
+  assert.equal(typed.from.toISOString(),'2026-12-04T02:30:00.000Z');
+  assert.equal(typed.to.toISOString(),'2026-12-05T01:00:00.000Z');
+  // A value that does carry a zone keeps its instant.
+  assert.equal(timeRange('custom',now,'2026-12-04T10:30:00+00:00').from.toISOString(),'2026-12-04T10:30:00.000Z');
+  assert.deepEqual(timeRange('custom',now),{from:undefined,to:undefined});
 });
 
 test('internal identifiers never reach the page as raw English',()=>{

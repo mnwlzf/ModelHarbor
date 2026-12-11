@@ -7,14 +7,15 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"modelharbor/internal/jsonsafe"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
+	"modelharbor/internal/jsonsafe"
 )
 
 const managementLimit = 4 * 1024 * 1024
@@ -97,7 +98,11 @@ func SyncSub2APIForSite(ctx context.Context, site domain.Site, management string
 		TodayTokens   *int64   `json:"today_tokens"`
 		TotalTokens   *int64   `json:"total_tokens"`
 	}
-	if err := c.get(ctx, "/usage/dashboard/stats?timezone=Asia%2FShanghai", &usage); err != nil {
+	// Ask for the business zone by name. The upstream ignores this parameter today
+	// (see the note below), but sending the configured zone keeps the request
+	// honest and makes the behaviour obvious if the provider starts honouring it.
+	statsPath := "/usage/dashboard/stats?timezone=" + url.QueryEscape(bizclock.Name())
+	if err := c.get(ctx, statsPath, &usage); err != nil {
 		return domain.ManagementSnapshot{}, err
 	}
 	if usage.TodayActual == nil || usage.TotalActual == nil || usage.TodayCost == nil || usage.TotalCost == nil || !nonnegative(usage.TodayActual) || !nonnegative(usage.TotalActual) || !nonnegative(usage.TodayCost) || !nonnegative(usage.TotalCost) || usage.TodayRequests == nil || usage.TotalRequests == nil || usage.TodayTokens == nil || usage.TotalTokens == nil || *usage.TodayRequests < 0 || *usage.TotalRequests < 0 || *usage.TodayTokens < 0 || *usage.TotalTokens < 0 {

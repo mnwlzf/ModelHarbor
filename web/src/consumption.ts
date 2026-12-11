@@ -1,5 +1,7 @@
 // Pure helpers for the consumption page. Provider USD amounts travel as decimal
 // strings, so they are trimmed for display instead of being parsed as floats.
+import { todayKey } from './time.ts';
+
 export type AmountTotals={matched:number;pending:number;unknown:number;notApplicable:number};
 
 // The truncation itself is string work: no float rounding can move a digit.
@@ -133,7 +135,10 @@ export function freshnessText(state:FreshnessState):string{
  return '补账正常';
 }
 
-export function utcToday(now:Date=new Date()):string{return now.toISOString().slice(0,10)}
+// The ledger is bucketed by the configured business day (the same boundary the
+// server queries the upstream with), so "today" is derived from the business
+// zone's wall clock rather than from the browser's date.
+export function businessToday(now:Date=new Date()):string{return todayKey(now)}
 
 export function shiftDay(day:string,offset:number):string{
  const d=new Date(day+'T00:00:00Z');
@@ -141,7 +146,8 @@ export function shiftDay(day:string,offset:number):string{
  return d.toISOString().slice(0,10);
 }
 
-// The ledger is bucketed by UTC day, matching the upstream usage query.
+// Day arithmetic stays on plain YYYY-MM-DD keys: the keys are already in the
+// business zone, so shifting them must not consult the browser's zone again.
 export function presetRange(preset:string,today:string):{start:string;end:string}|null{
  switch(preset){
   case 'today':return{start:today,end:today};

@@ -20,7 +20,8 @@ import (
 )
 
 // validUntil reports whether a deadline is a future instant within the next 31
-// days. It accepts the operator forms ("2027-01-01 00:00:00", read as UTC+8) as
+// days. It accepts the operator forms ("2027-01-01 00:00:00", read in the
+// configured business zone) as
 // well as RFC3339, so a form filled in by hand is not rejected for lacking a zone.
 func validUntil(s string) bool {
 	normalized, err := NormalizeOperatorTime(s)
@@ -165,7 +166,7 @@ func keyPolicyLimitProblem(v *domain.KeyPolicy) (string, string) {
 	if v.ExpiresAt != "" {
 		normalized, err := NormalizeOperatorTime(v.ExpiresAt)
 		if err != nil {
-			return "invalid_expiry", "到期时间无效：请使用 2027-01-01 00:00:00（UTC+8）"
+			return "invalid_expiry", "到期时间无效：请使用 2027-01-01 00:00:00（" + operatorZoneSuffix() + "）"
 		}
 		until, e := time.Parse(time.RFC3339, normalized)
 		if e != nil || !until.After(time.Now()) {
@@ -542,8 +543,8 @@ func (s *Server) tokenGateway(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &v) {
 		return
 	}
-	// The deadline is typed as a wall clock (UTC+8) or pasted as RFC3339; either
-	// way the stored value is the canonical instant.
+	// The deadline is typed as a wall clock in the business zone, or pasted as
+	// RFC3339; either way the stored value is the canonical instant.
 	if normalized, err := NormalizeOperatorTime(v.ValidUntil); err != nil {
 		problem(w, 400, "invalid_billing_settings", err.Error())
 		return

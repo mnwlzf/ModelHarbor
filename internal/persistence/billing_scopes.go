@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"fmt"
 	"time"
+
+	"modelharbor/internal/bizclock"
 )
 
 type BillingScope struct {
@@ -62,7 +64,7 @@ FROM billing_tasks t WHERE t.account_id=? AND t.model=? AND t.day=?`, account, m
 		return v, err
 	}
 	if next > 0 {
-		v.NextAt = time.Unix(next, 0).UTC().Format(time.RFC3339Nano)
+		v.NextAt = bizclock.StampNano(time.Unix(next, 0))
 	}
 	v.Status = "waiting"
 	if active <= time.Now().Unix() {
@@ -106,9 +108,9 @@ func (s *Store) BillingScopes(ctx context.Context, account int64, page, size int
 			return ""
 		}
 		if nano {
-			return time.Unix(0, n).UTC().Format(time.RFC3339Nano)
+			return bizclock.StampNano(time.Unix(0, n))
 		}
-		return time.Unix(n, 0).UTC().Format(time.RFC3339)
+		return bizclock.Stamp(time.Unix(n, 0))
 	}
 	for rows.Next() {
 		var item BillingScope

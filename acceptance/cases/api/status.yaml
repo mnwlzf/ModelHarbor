@@ -19,3 +19,10 @@ steps:
         equals: ready
       - path: $.body.capabilities
         exists: true
+      # 业务时区由服务端下发，页面据此渲染时间与"今日"；默认 Asia/Shanghai。
+      - path: $.body.timeZone.name
+        exists: true
+      - path: $.body.timeZone.offsetMinutes
+        exists: true
+      - path: $.body.timeZone.today
+        exists: true

@@ -3,6 +3,7 @@
 // 这里只做类型引用，运行时不再引入 api.ts，方便测试直接 import。
 
 import type {Channel, GatewayCandidate, ProxyAttempt, ProxyRequest, Usage} from './api';
+import {businessDayStart, businessZoneOffsetMs} from './time.ts';
 
 export type StatusMeta = {label: string; color: string; timeline: string; dot: string; hint: string};
 
@@ -38,11 +39,15 @@ export function tokenText(value: number | null | undefined): string {
   return (value / 1e9).toFixed(2) + 'B';
 }
 
-// 时间列的第二行：同年只写月-日，跨年才带年份，避免把今年的行挤成三行。
+// 时间列的第二行：同年只写月-日，跨年才带年份。日期按业务时区取，与第一行的
+// 时钟同一时区——用浏览器本地的 getMonth() 会让非 +8 客户端把 23:30 的行写成前一天。
 export function dateLabel(started: Date, now: Date = new Date()): string {
+  const offset = businessZoneOffsetMs();
+  const shifted = (value: Date) => new Date(value.getTime() + offset);
+  const date = shifted(started);
   const pad = (n: number) => String(n).padStart(2, '0');
-  const md = pad(started.getMonth() + 1) + '-' + pad(started.getDate());
-  return started.getFullYear() === now.getFullYear() ? md : started.getFullYear() + '-' + md;
+  const md = pad(date.getUTCMonth() + 1) + '-' + pad(date.getUTCDate());
+  return date.getUTCFullYear() === shifted(now).getUTCFullYear() ? md : date.getUTCFullYear() + '-' + md;
 }
 
 export const elapsed = (ms: number) => {
@@ -129,10 +134,20 @@ export const timePresets = [
   {value: 'custom', label: '自定义'},
 ];
 
-const parseLocal = (v?: string) => {
+// datetime-local is a wall clock without a zone: read it in the business zone,
+// not the browser's, so the same typed range means the same instants everywhere.
+// Anything that does carry a zone (rare, e.g. a pasted ISO string) goes through
+// Date so the instant is respected.
+const parseBusinessInput = (v?: string) => {
   if (!v) return undefined;
-  const d = new Date(v);
-  return Number.isNaN(d.getTime()) ? undefined : d;
+  const match = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(v.trim());
+  if (!match) {
+    const date = new Date(v);
+    return Number.isNaN(date.getTime()) ? undefined : date;
+  }
+  const [, year, month, day, hour, minute, second = '00'] = match;
+  const utc = Date.UTC(+year, +month - 1, +day, +hour, +minute, +second);
+  return new Date(utc - businessZoneOffsetMs());
 };
 
 // 相对时间预设每次取数都按“现在”重算，页面停留跨过整点时窗口会跟着走。
@@ -140,9 +155,9 @@ export function timeRange(preset: string, now: Date, from?: string, to?: string)
   switch (preset) {
     case '1h': return {from: new Date(now.getTime() - 3600000)};
     case '6h': return {from: new Date(now.getTime() - 6 * 3600000)};
-    case 'today': {const start = new Date(now); start.setHours(0, 0, 0, 0); return {from: start};}
+    case 'today': return {from: businessDayStart(now)};
     case '7d': return {from: new Date(now.getTime() - 7 * 86400000)};
-    case 'custom': return {from: parseLocal(from), to: parseLocal(to)};
+    case 'custom': return {from: parseBusinessInput(from), to: parseBusinessInput(to)};
     default: return {};
   }
 }

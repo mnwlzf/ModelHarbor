@@ -410,7 +410,9 @@ func TestMidnightAttemptSeedsBothDaysAndNewRequestsPreserveProgress(t *testing.T
 	s, _, _, _ := fixture(t, func(http.ResponseWriter, *http.Request) { t.Fatal("unexpected network") })
 	ctx := context.Background()
 	now := time.Date(2026, 12, 4, 0, 1, 0, 0, time.UTC)
-	billingExec(t, s, `UPDATE proxy_attempts SET data=json_set(data,'$.startedAt','2026-12-03T23:59:30Z','$.finishedAt','2026-12-04T00:00:30Z')`)
+	// The boundary is the business-zone midnight: 23:59:30 on the 3rd and
+	// 00:00:30 on the 4th local (+08:00) are the two days a task must be seeded for.
+	billingExec(t, s, `UPDATE proxy_attempts SET data=json_set(data,'$.startedAt','2026-12-03T15:59:30Z','$.finishedAt','2026-12-03T16:00:30Z')`)
 	if err := s.SeedBillingPending(ctx, now); err != nil {
 		t.Fatal(err)
 	}

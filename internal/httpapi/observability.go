@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/observability"
 	"modelharbor/internal/persistence"
 )
@@ -44,7 +45,7 @@ func obsStamp(t time.Time) string {
 	if t.IsZero() {
 		return ""
 	}
-	return t.In(time.Local).Format(time.RFC3339)
+	return bizclock.Stamp(t)
 }
 
 // obsWindow parses ?window= of /summary and /channels.
@@ -485,19 +486,19 @@ type obsBudgetDayView struct {
 }
 
 // obsBudgetDay resolves ?day=. Contract §4.5 documents `today`; an explicit
-// YYYY-MM-DD (UTC, like the scheduler's day bucket) is also accepted so an
+// YYYY-MM-DD (business zone, like the scheduler's day bucket) is also accepted so an
 // operator can look at yesterday without waiting for midnight.
 func obsBudgetDay(w http.ResponseWriter, r *http.Request, now time.Time) (time.Time, bool) {
 	raw := strings.TrimSpace(r.URL.Query().Get("day"))
 	if raw == "" || raw == "today" {
-		return now.UTC().Truncate(24 * time.Hour), true
+		return bizclock.DayStart(now), true
 	}
-	day, err := time.Parse("2006-01-02", raw)
+	day, err := bizclock.ParseDayKey(raw)
 	if err != nil {
 		problem(w, 400, "invalid_day", "日期需为 today 或 YYYY-MM-DD")
 		return time.Time{}, false
 	}
-	return day.UTC(), true
+	return day, true
 }
 
 func (s *Server) observabilityBudget(w http.ResponseWriter, r *http.Request) {
@@ -512,13 +513,13 @@ func (s *Server) observabilityBudget(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view := obsBudgetDayView{
-		Day:      budget.Day.Format("2006-01-02"),
+		Day:      bizclock.DayKey(budget.Day),
 		Items:    make([]obsBudgetItemView, 0, len(budget.Items)),
 		Paused:   budget.Paused,
 		PausedAt: obsStamp(budget.PausedAt),
-		// resetAt is the next automatic reset: the UTC day boundary the
+		// resetAt is the next automatic reset: the business day boundary the
 		// scheduler itself uses (§2.2 budget.pause day_rollover).
-		ResetAt: budget.Day.Add(24 * time.Hour).UTC().Format(time.RFC3339),
+		ResetAt: bizclock.Stamp(bizclock.NextDayStart(budget.Day)),
 	}
 	for _, item := range budget.Items {
 		view.Items = append(view.Items, obsBudgetItemView{
@@ -570,7 +571,7 @@ func (s *Server) observabilityBudgetReset(w http.ResponseWriter, r *http.Request
 		s.internal(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"ok": true, "day": day.Format("2006-01-02"), "tokenId": tokenID, "reset": reset})
+	write(w, 200, map[string]any{"ok": true, "day": bizclock.DayKey(day), "tokenId": tokenID, "reset": reset})
 }
 
 // ---------------------------------------------------------------------------

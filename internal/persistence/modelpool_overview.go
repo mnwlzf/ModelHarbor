@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 )
 
@@ -159,7 +160,7 @@ func (s *Store) ModelPoolOverviewReach(ctx context.Context, q PoolOverviewQuery)
 		if v <= 0 {
 			return ""
 		}
-		return time.Unix(v, 0).UTC().Format(time.RFC3339)
+		return bizclock.Stamp(time.Unix(v, 0))
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.name,s.id,a.id,s.name,a.name,s.enabled AND a.enabled AND t.enabled,t.credential<>'',COALESCE(c.config,''),COALESCE(c.last_refresh,0),COALESCE(c.last_error,''),COALESCE(g.settings,''),(SELECT COUNT(*) FROM token_models m WHERE m.token_id=t.id AND m.available=1)
  FROM account_tokens t JOIN accounts a ON a.id=t.account_id JOIN sites s ON s.id=a.site_id LEFT JOIN model_pool_config c ON c.token_id=t.id LEFT JOIN token_gateway_settings g ON g.token_id=t.id ORDER BY s.id,a.id,t.id`)

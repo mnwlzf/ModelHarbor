@@ -42,7 +42,11 @@ func TestBillingScopePagesExposeExactPositionsWithoutCredentials(t *testing.T) {
 			require.EqualValues(t, 100, item.CheckpointID, "exact anchor lost %v", item)
 			require.EqualValues(t, 200, item.HeadID, "exact anchor lost %v", item)
 			require.EqualValues(t, 150, item.TailID, "exact anchor lost %v", item)
-			require.EqualValues(t, "2026-12-03T09:30:00.123456789Z", item.CheckpointAt, "exact anchor lost %v", item)
+			// The anchor is rendered in the business zone; the instant is what must
+			// survive, so compare instants instead of literal offsets.
+			anchor, parseErr := time.Parse(time.RFC3339Nano, item.CheckpointAt)
+			require.NoError(t, parseErr, "exact anchor lost %v", item)
+			require.Equal(t, time.Unix(0, point).UTC(), anchor.UTC(), "exact anchor lost %v", item)
 			require.False(t, item.Model == "model-00" && item.Status != "boundary_missing", "boundary failure hidden %v", item)
 		}
 	}

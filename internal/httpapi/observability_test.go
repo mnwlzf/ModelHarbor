@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/observability"
 	"modelharbor/internal/persistence"
@@ -149,39 +150,43 @@ func obsDocumentOf(t *testing.T, raw string) map[string]any {
 }
 
 // assertRFC3339 checks the contract's time format for real: RFC3339 with an
-// explicit zone designator, the process zone, and the expected instant.
-//
-// Go spells a UTC instant as "Z" instead of "+00:00", and the deployment runs in
-// UTC (the image sets no TZ), so "Z" is the normal spelling there. Accepting only
-// a numeric offset made every Linux CI run fail while a UTC+8 workstation stayed
-// green.
+// explicit zone designator, the configured business zone, and the expected
+// instant. The process zone must not matter — the deployment image runs without
+// TZ (UTC) and a developer laptop may be anywhere.
 func assertRFC3339(t *testing.T, raw string, want time.Time) {
 	t.Helper()
 	stamp, err := time.Parse(time.RFC3339, raw)
 	require.NoError(t, err, "not RFC3339: %q", raw)
 	require.True(t, stamp.Equal(want), "instant mismatch: %q vs %s", raw, want)
-	_, wantOffset := want.In(time.Local).Zone()
+	wantOffset := bizclock.OffsetMinutes(want) * 60
 	_, gotOffset := stamp.Zone()
-	require.Equal(t, wantOffset, gotOffset, "时间必须使用本地时区: %q", raw)
+	require.Equal(t, wantOffset, gotOffset, "时间必须使用业务时区: %q", raw)
 	require.Regexp(t, `^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:[+-]\d{2}:\d{2}|Z)$`, raw)
 }
 
-// TestObservabilityStampsOnUTCServer pins the `at` shape on the zone the
-// deployment actually uses. The process is switched to UTC here because the
-// image runs without TZ: that is the condition that reproduced the CI failure,
-// and it must stay green without depending on the developer's own zone.
-func TestObservabilityStampsOnUTCServer(t *testing.T) {
+// TestObservabilityStampsUseBusinessZoneNotProcessZone pins the `at` shape on
+// MODELHARBOR_BUSINESS_ZONE. The same handler is read twice with two different
+// process zones: identical output is the point, because the old code rendered
+// time.Local and a UTC image and a Shanghai laptop disagreed.
+func TestObservabilityStampsUseBusinessZoneNotProcessZone(t *testing.T) {
 	original := time.Local
-	time.Local = time.UTC
 	t.Cleanup(func() { time.Local = original })
 
 	h, _, fixture := obsSeedFixture(t)
-	items := obsDocument(t, obsCall(t, h, "/api/v1/admin/observability/events?kind=probe.result"))["items"].([]any)
-	require.NotEmpty(t, items)
-	at, ok := items[0].(map[string]any)["at"].(string)
-	require.True(t, ok, "at 必须是字符串")
-	assertRFC3339(t, at, fixture.at)
-	require.True(t, strings.HasSuffix(at, "Z"), "UTC 进程输出应带 Z 时区标记: %q", at)
+	read := func() string {
+		items := obsDocument(t, obsCall(t, h, "/api/v1/admin/observability/events?kind=probe.result"))["items"].([]any)
+		require.NotEmpty(t, items)
+		at, ok := items[0].(map[string]any)["at"].(string)
+		require.True(t, ok, "at 必须是字符串")
+		return at
+	}
+	time.Local = time.UTC
+	inUTC := read()
+	time.Local = time.FixedZone("UTC+5", 5*60*60)
+	inPlus5 := read()
+	require.Equal(t, inUTC, inPlus5, "输出时区不得跟随进程 time.Local")
+	assertRFC3339(t, inUTC, fixture.at)
+	require.False(t, strings.HasSuffix(inUTC, "Z"), "默认业务时区是 Asia/Shanghai，不应输出 Z: %q", inUTC)
 }
 
 // §4.1 聚合指标：逐字段等于契约示例的形状。
@@ -308,12 +313,12 @@ func TestObservabilityTimelineShape(t *testing.T) {
 // §4.5 预算：当日计数、按触发拆分、暂停状态与下一次重置时刻。
 func TestObservabilityBudgetShape(t *testing.T) {
 	h, store, fixture := obsSeedFixture(t)
-	dayStart := fixture.at.UTC().Truncate(24 * time.Hour)
+	dayStart := bizclock.DayStart(fixture.at)
 	want := fmt.Sprintf(`{
 		"day":%q,
 		"items":[{"tokenId":%d,"used":2,"limit":48,"byTrigger":{"cold_warm":1,"recovery":1},"tokens":75,"rejected":1}],
 		"paused":false,"pausedAt":"","resetAt":%q
-	}`, dayStart.Format("2006-01-02"), fixture.token, dayStart.Add(24*time.Hour).UTC().Format(time.RFC3339))
+	}`, bizclock.DayKey(fixture.at), fixture.token, bizclock.Stamp(bizclock.NextDayStart(dayStart)))
 	got := obsDocument(t, obsCall(t, h, "/api/v1/admin/observability/budget?day=today"))
 	require.Equal(t, obsDocumentOf(t, want), got)
 

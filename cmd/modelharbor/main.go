@@ -13,8 +13,12 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	// Embed the IANA database so MODELHARBOR_BUSINESS_ZONE resolves on a minimal
+	// image too (alpine ships tzdata, a scratch/distroless build does not).
+	_ "time/tzdata"
 
 	"modelharbor/internal/billing"
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/config"
 	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/httpapi"
@@ -84,6 +88,12 @@ func run(logger *slog.Logger) (runErr error) {
 	if err != nil {
 		return err
 	}
+	// One business zone for the whole process: day boundaries, API timestamps
+	// and the console all read it, so "today" cannot mean three things.
+	if err = bizclock.Configure(cfg.BusinessZone); err != nil {
+		return err
+	}
+	logger.Info("timezone.configured", "business_zone", bizclock.Name(), "offset_minutes", bizclock.OffsetMinutes(time.Now()))
 	stage = "initialize_services"
 	bot, err := qqbot.New(cfg.NapCatURL, cfg.NapCatToken)
 	if err != nil {

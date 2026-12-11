@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 
 	"github.com/stretchr/testify/require"
@@ -156,7 +157,7 @@ func TestAttachBillingDoesNotCertifyTotalAcrossUnsupportedPlatform(t *testing.T)
 	attachSeedRequest(t, s, key, "mixed-platform",
 		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
 		domain.ProxyAttempt{Sequence: 2, TokenID: otherToken, UpstreamModel: "m"})
-	day := time.Now().UTC().Format("2006-01-02")
+	day := bizclock.DayKey(time.Now())
 	attachInsertBilling(t, s, "mixed-platform", 1, account, "matched", day,
 		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.5"), CostSource: "actual_cost"})
 	detail, err := s.ProxyRequestDetail(ctx, "mixed-platform")
@@ -183,7 +184,7 @@ func TestAttachBillingKeepsDerivedSourceWhenAmountIncomplete(t *testing.T) {
 		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
 		domain.ProxyAttempt{Sequence: 2, TokenID: token, UpstreamModel: "m"},
 		domain.ProxyAttempt{Sequence: 3, TokenID: otherToken, UpstreamModel: "m"})
-	day := time.Now().UTC().Format("2006-01-02")
+	day := bizclock.DayKey(time.Now())
 	attachInsertBilling(t, s, "mixed-incomplete", 1, account, "matched", day,
 		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.5"), CostSource: "actual_cost"})
 	attachInsertBilling(t, s, "mixed-incomplete", 2, account, "matched", day,
@@ -207,7 +208,7 @@ func TestAttachBillingPreservesDerivedCostSourceInMixedTotals(t *testing.T) {
 	attachSeedRequest(t, s, key, "mixed-source",
 		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
 		domain.ProxyAttempt{Sequence: 2, TokenID: token, UpstreamModel: "m"})
-	day := time.Now().UTC().Format("2006-01-02")
+	day := bizclock.DayKey(time.Now())
 	attachInsertBilling(t, s, "mixed-source", 1, account, "matched", day,
 		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.5"), CostSource: "actual_cost"})
 	attachInsertBilling(t, s, "mixed-source", 2, account, "matched", day,
@@ -232,7 +233,7 @@ func TestAttachBillingSumsFullyMatchedRequest(t *testing.T) {
 	attachSeedRequest(t, s, key, "all-matched",
 		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
 		domain.ProxyAttempt{Sequence: 2, TokenID: token, UpstreamModel: "m"})
-	day := time.Now().UTC().Format("2006-01-02")
+	day := bizclock.DayKey(time.Now())
 	attachInsertBilling(t, s, "all-matched", 1, account, "matched", day,
 		domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", ActualCostUSD: money("0.5"), CostSource: "actual_cost"})
 	attachInsertBilling(t, s, "all-matched", 2, account, "matched", day,
@@ -257,7 +258,7 @@ func TestAttachBillingKeepsAllRejectionsNotApplicable(t *testing.T) {
 	attachSeedRequest(t, s, key, "all-rejected",
 		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
 		domain.ProxyAttempt{Sequence: 2, TokenID: token, UpstreamModel: "m"})
-	day := time.Now().UTC().Format("2006-01-02")
+	day := bizclock.DayKey(time.Now())
 	for _, sequence := range []int{1, 2} {
 		attachInsertBilling(t, s, "all-rejected", sequence, account, "not_applicable", day,
 			domain.UpstreamBilling{Status: "not_applicable", ActualCostUSD: money("0"), CostSource: "explicit_rejection"})
@@ -280,7 +281,7 @@ func TestAttachBillingReportsUnfinishedAttemptOverNotQueued(t *testing.T) {
 	attachSeedRequest(t, s, key, "not-queued-with-pending",
 		domain.ProxyAttempt{Sequence: 1, TokenID: token, UpstreamModel: "m"},
 		domain.ProxyAttempt{Sequence: 2, TokenID: token, UpstreamModel: "m"})
-	attachInsertBilling(t, s, "not-queued-with-pending", 2, account, "pending", time.Now().UTC().Format("2006-01-02"),
+	attachInsertBilling(t, s, "not-queued-with-pending", 2, account, "pending", bizclock.DayKey(time.Now()),
 		domain.UpstreamBilling{Status: "pending", Source: "sub2api_usage_log"})
 	detail, err := s.ProxyRequestDetail(ctx, "not-queued-with-pending")
 	require.NoError(t, err)

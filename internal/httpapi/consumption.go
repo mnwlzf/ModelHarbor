@@ -6,25 +6,27 @@ import (
 	"strings"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/persistence"
 )
 
 // consumptionFilter reads the operator's window from the query string. The
-// provider ledger is queried per UTC day, so the page never guesses a local day
-// boundary. Nothing here triggers a provider request.
+// provider ledger is queried per business-zone day (bizclock), so the day an
+// operator sees on the page is the day the report is bucketed by. Nothing here
+// triggers a provider request.
 func consumptionFilter(w http.ResponseWriter, r *http.Request) (persistence.ConsumptionFilter, time.Time, bool) {
 	now := time.Now()
 	q := r.URL.Query()
 	f := persistence.ConsumptionFilter{Start: q.Get("start"), End: q.Get("end"), Model: strings.TrimSpace(q.Get("model"))}
 	if f.Start == "" {
-		f.Start = now.UTC().Format("2006-01-02")
+		f.Start = bizclock.DayKey(now)
 	}
 	if f.End == "" {
 		f.End = f.Start
 	}
 	normalized, _, err := f.Normalize(now)
 	if err != nil {
-		problem(w, 400, "invalid_range", "日期范围无效：请选择最近 31 天内且不晚于今天的 UTC 日期")
+		problem(w, 400, "invalid_range", "日期范围无效：请选择最近 31 天内且不晚于今天（"+bizclock.Name()+"）的日期")
 		return f, now, false
 	}
 	f = normalized

@@ -4,26 +4,27 @@ import {Alert,Button,Card,Descriptions,Empty,Input,Select,Space,Table,Tabs,Tag,T
 import {ArrowRightOutlined,ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
 import {api,type Account,type BillingSyncAccount,type ConsumptionDay,type ConsumptionGroup,type ConsumptionRecord,type ConsumptionRecordPage,type ConsumptionReport,type Site} from '../../api';
-import {compactTokens as tokens,coverage,freshnessState,freshnessText,pauseSummary,presetRange,rateLabel,shiftDay,usd,usdPrecise,utcToday} from '../../consumption';
-import {formatTime} from '../../time';
+import {businessToday,compactTokens as tokens,coverage,freshnessState,freshnessText,pauseSummary,presetRange,rateLabel,shiftDay,usd,usdPrecise} from '../../consumption';
+import {businessZoneName,formatTime} from '../../time';
 import {refreshEvery,updatedLabel} from '../../refresh';
 
 const count=(n:number)=>n.toLocaleString('zh-CN');
-const presets=[{value:'today',label:'今日（UTC）'},{value:'yesterday',label:'昨日（UTC）'},{value:'7d',label:'近 7 天'},{value:'30d',label:'近 30 天'},{value:'custom',label:'自定义'}];
+// 预设窗口按服务端配置的业务时区切日，标签同时写出时区名，避免“今日”被读成浏览器本地日。
+const presets=()=>[{value:'today',label:'今日（'+businessZoneName()+'）'},{value:'yesterday',label:'昨日（'+businessZoneName()+'）'},{value:'7d',label:'近 7 天'},{value:'30d',label:'近 30 天'},{value:'custom',label:'自定义'}];
 const dayStates:Record<string,[string,string]>= {settled:['已结清','green'],partial:['有待补账','orange'],today:['今日进行中','blue'],empty:['无记录','default']};
 const statusLabels:Record<string,[string,string]>={matched:['已对账','green'],pending:['待补账','blue'],expired:['超出回补期','orange'],unmatchable:['无法对账','orange'],detached:['已隔离','orange'],not_applicable:['无需对账','default']};
 
 // embedded：被「流量与金额」页签嵌入时只藏页头（标题 + 新鲜度 + 刷新 + 账单补全入口），
 // 其余查询、筛选、表格与口径说明一行不动；独立访问时表现不变。
 export default function Consumption({embedded=false}:{embedded?:boolean}){
- // today 只算一次会停在打开页面那天：按分钟推进一个 tick，跨 UTC 零点后"今日/近 7 天"
+ // today 只算一次会停在打开页面那天：按分钟推进一个 tick，跨业务时区零点后"今日/近 7 天"
  // 必须跟着换日期，否则页面会静默查询旧的一天。
  const[tick,setTick]=useState(()=>Date.now());
  useEffect(()=>{const timer=setInterval(()=>setTick(Date.now()),60000);return()=>clearInterval(timer)},[]);
- const today=useMemo(()=>utcToday(new Date(tick)),[tick]);
- // Land on the last seven UTC days: "today" is often empty right after the UTC
- // boundary, and an empty first paint makes the page look broken.
- const[range,setRange]=useState(()=>{const next=presetRange('7d',utcToday());return{preset:'7d',start:next?.start||utcToday(),end:next?.end||utcToday()}});
+ const today=useMemo(()=>businessToday(new Date(tick)),[tick]);
+ // Land on the last seven business days: "today" is often empty right after the
+ // zone's midnight, and an empty first paint makes the page look broken.
+ const[range,setRange]=useState(()=>{const next=presetRange('7d',businessToday());return{preset:'7d',start:next?.start||businessToday(),end:next?.end||businessToday()}});
  const[siteId,setSiteId]=useState<number>();
  const[accountId,setAccountId]=useState<number>();
  const[accountLabel,setAccountLabel]=useState('');
@@ -33,7 +34,7 @@ export default function Consumption({embedded=false}:{embedded?:boolean}){
  const[keyLabel,setKeyLabel]=useState('');
  const[page,setPage]=useState(1);
  const[dimension,setDimension]=useState('models');
- // 预设窗口跟着 UTC 日期滚动：跨零点后按新的 today 重新取整，而不是继续查旧的 7 天。
+ // 预设窗口跟着业务日期滚动：跨零点后按新的 today 重新取整，而不是继续查旧的 7 天。
  useEffect(()=>{
   if(range.preset==='custom')return;
   const next=presetRange(range.preset,today);
@@ -103,10 +104,10 @@ export default function Consumption({embedded=false}:{embedded?:boolean}){
  const rows=dims.find(([key])=>key===dimension)?.[2]||[];
  return <Space orientation="vertical" size={16} style={{width:'100%'}}>
  {!embedded&&<div className="page-heading"><div><div className="eyebrow">UPSTREAM LEDGER</div><h1>金额数据</h1><p>Sub2API 上游日志级实际消费，按请求精确对账，最多延迟约 5 分钟。</p></div><Space><span className="muted">{updatedLabel(report.dataUpdatedAt, refreshEvery.report)}</span><Button icon={<ReloadOutlined/>} loading={report.isFetching} onClick={()=>{setTick(Date.now());report.refetch();records.refetch();}}>刷新</Button><Link to="/traffic?tab=billing"><Button type="primary" ghost icon={<ArrowRightOutlined/>}>账单补全</Button></Link></Space></div>}
- <Alert type="info" showIcon title="金额只来自上游日志，不用本地估算补齐" description="按账号 + X-Client-Request-ID + 模型精确关联上游 usage 记录；待补账、无法对账单独计数，不按 0 参与合计。美元账单与本地记账单位额度分开展示，互不冲抵。日账按 UTC 划分，与上游查询口径一致（东八区自然日以本地 08:00 为界）。"/>
+ <Alert type="info" showIcon title="金额只来自上游日志，不用本地估算补齐" description="按账号 + X-Client-Request-ID + 模型精确关联上游 usage 记录；待补账、无法对账单独计数，不按 0 参与合计。美元账单与本地记账单位额度分开展示，互不冲抵。日账按业务时区划分，与上游查询时带的时区一致。"/>
  {report.error&&<Alert type="error" showIcon title={report.error.message}/>}
  <Space wrap size={12} className="consumption-filters">
-  <Select value={range.preset} options={presets} style={{width:118}} onChange={pickPreset}/>
+  <Select value={range.preset} options={presets()} style={{width:150}} onChange={pickPreset}/>
   {range.preset==='custom'&&<Space size={6}><Input type="date" value={range.start} min={shiftDay(today,-30)} max={range.end>today?today:range.end} onChange={e=>pickStart(e.target.value)}/><span className="muted">至</span><Input type="date" value={range.end} min={range.start} max={today} onChange={e=>{setPage(1);setRange({...range,end:e.target.value})}}/></Space>}
   <Select allowClear placeholder="全部站点" style={{width:160}} value={siteId} options={siteOptions} onChange={pickSite}/>
   <Select allowClear showSearch optionFilterProp="label" placeholder="全部账号" style={{width:170}} value={accountId} options={accountOptions} onChange={pickAccount}/>

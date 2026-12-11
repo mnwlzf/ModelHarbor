@@ -7,7 +7,7 @@ import {api,num,protocolOptions,reasonLabels,reasonText,type Account,type Accoun
 import {attemptCandidate,billingFilterOptions,comparedRate,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBoundsRecorded,rateLimitState,rateLimitText,rateNumber,rateText,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters} from '../../log-view';
 import {DecisionTable} from '../routing/RouteGateway';
 import BillingPanel,{BillAmount,BillUsage,CostBreakdown} from './BillingPanel';
-import {EMPTY_TIME,formatClock,formatDate,formatTime} from '../../time';
+import {EMPTY_TIME,businessZoneName,formatClock,formatDate,formatTime} from '../../time';
 import {refreshEvery,updatedLabel} from '../../refresh';
 
 const REFRESH_MS=refreshEvery.traffic;
@@ -253,7 +253,7 @@ export default function Logs({embedded=false}:{embedded?:boolean}){
           <div className="log-filters-head"><span className="log-filters-title">筛选条件{tags.length>0&&<Tag color="blue">{tags.length}</Tag>}</span><Button type="link" size="small" onClick={()=>setFiltersOpen(v=>!v)}>{filtersOpen?'收起':'展开'}</Button></div>
           {filtersOpen&&<div className="log-filter-grid">
             <label className="log-filter"><span>时间</span><Select value={get('time')} options={timePresets} onChange={v=>setFilter({time:v||undefined,from:undefined,to:undefined})}/></label>
-            {get('time')==='custom'&&<label className="log-filter log-filter-wide"><span>起止时间（本地）</span><Space size={6}><Input type="datetime-local" value={get('from')} onChange={e=>setFilter({from:e.target.value||undefined})}/><span className="muted">至</span><Input type="datetime-local" value={get('to')} onChange={e=>setFilter({to:e.target.value||undefined})}/></Space></label>}
+            {get('time')==='custom'&&<label className="log-filter log-filter-wide"><span>起止时间（{businessZoneName()}）</span><Space size={6}><Input type="datetime-local" value={get('from')} onChange={e=>setFilter({from:e.target.value||undefined})}/><span className="muted">至</span><Input type="datetime-local" value={get('to')} onChange={e=>setFilter({to:e.target.value||undefined})}/></Space></label>}
             <label className="log-filter"><span>分发 Key</span><Select allowClear showSearch optionFilterProp="label" placeholder="全部" value={filters.keyId} options={options(keys.data,filters.keyId,'分发 Key')} onChange={v=>setFilter({keyId:v?String(v):undefined})}/></label>
             <label className="log-filter"><span>状态</span><Select allowClear placeholder="全部" value={filters.status} options={Object.entries(statusMeta).map(([value,meta])=>({value,label:meta.label}))} onChange={v=>setFilter({status:v})}/></label>
             <label className="log-filter"><span>模型（精确）</span><Input.Search placeholder="回车应用" allowClear value={modelDraft} onChange={e=>setModelDraft(e.target.value)} onSearch={v=>setFilter({model:v.trim()||undefined})}/></label>

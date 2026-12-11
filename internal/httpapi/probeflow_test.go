@@ -20,6 +20,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/secure"
@@ -434,36 +435,30 @@ func TestProbeFlowOverviewRateCountsTheWholeOrigin(t *testing.T) {
 	require.EqualValues(t, 5, keys[otherToken].RateUsedLastMinute, "a different origin keeps its own budget")
 }
 
-// TestProbeFlowOverviewDiscoveryUsesUTCDayAndDiscoveryLane: the scheduler bounds
-// the discovery quota by the UTC day and counts only the 'probe' lane. The page
-// used the local day and mixed 'first_probe' in, so it reported a spend the
-// scheduler never made.
-func TestProbeFlowOverviewDiscoveryUsesUTCDayAndDiscoveryLane(t *testing.T) {
+// TestProbeFlowOverviewDiscoveryUsesBusinessDayAndDiscoveryLane: the scheduler
+// bounds the discovery quota by the business day and counts only the 'probe'
+// lane. The page used a different day boundary and mixed 'first_probe' in, so it
+// reported a spend the scheduler never made.
+func TestProbeFlowOverviewDiscoveryUsesBusinessDayAndDiscoveryLane(t *testing.T) {
 	h, store := handler(t)
 	ensureProbeFlowSchema(t, store)
 	seed := seedProbeFlowKey(t, store, "quota")
 	now := time.Now()
 	enableProbeFlowPool(t, store, seed, nil)
-	utcStart := now.UTC().Truncate(24 * time.Hour).Unix()
+	dayStart := bizclock.DayStart(now).Unix()
 	visit := func(kind string, at int64, count int) {
 		_, err := store.DB.Exec(`INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,?,?,?,?)`,
 			seed.token, "http://localhost:1", at, kind, count)
 		require.NoError(t, err)
 	}
-	visit("probe", utcStart+1, 2)
-	visit("first_probe", utcStart+2, 5)
-	visit("revalidation", utcStart+3, 3)
-	visit("probe", utcStart-1, 7)
+	visit("probe", dayStart+1, 2)
+	visit("first_probe", dayStart+2, 5)
+	visit("revalidation", dayStart+3, 3)
+	visit("probe", dayStart-1, 7)
 	keys := fetchProbeFlowOverview(t, h)
 	key := keys[seed.token]
-	require.EqualValues(t, 2, key.DiscoveryUsed, "only the discovery lane of the current UTC day counts")
+	require.EqualValues(t, 2, key.DiscoveryUsed, "only the discovery lane of the current business day counts")
 	require.EqualValues(t, 3, key.RevalidationToday)
-	localStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location()).Unix()
-	if localStart != utcStart {
-		// A local day that starts before the UTC day must not resurrect yesterday's
-		// probes: the row at utcStart-1 sits inside the local day.
-		require.EqualValues(t, 2, key.DiscoveryUsed)
-	}
 }
 
 // TestProbeFlowOverviewKeepsTheRealBlocker: a stale decision row used to overwrite

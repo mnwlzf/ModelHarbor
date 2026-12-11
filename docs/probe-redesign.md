@@ -319,7 +319,7 @@ ModelHarbor 有协议转换层，能改请求体，所以可以做"降级重试"
 ### 6.4 账本与重置
 
 - **记账**：复用 `probe_events`（每次探测一行，含 usage / HTTP 状态 / 耗时 / 触发档位）与 `model_pool_probes.usage`。
-- **日界**：按 UTC 00:00 切日（与现有每日配额一致）；页面按本地时区展示。
+- **日界**：按业务时区 00:00 切日（与现有每日配额、账单补全同一口径），页面也按这个时区展示。
 - **不做预扣**：探测是后台低价值流量，用"事后累计 + 到点停"比预扣简单，也不会因为一次异常把额度永久卡死。
 
 ### 6.5 预算耗尽时的行为（最重要的一条）
@@ -356,7 +356,8 @@ ModelHarbor 有协议转换层，能改请求体，所以可以做"降级重试"
 | `probe.budget.hourlyPerOrigin` | 30 | 每源站每小时上限 |
 | `probe.budget.perMinutePerOrigin` | 2 | 每源站每分钟上限 |
 | `probe.budget.warnRatio` | 0.8 | 用到 80% 时在页面告警 |
-| `probe.budget.resetTz` | `Asia/Shanghai` | 页面展示时区（账本仍按 UTC 切日） |
+
+> 时区不是探测预算的配置项：日界与展示都统一由 `MODELHARBOR_BUSINESS_ZONE` 决定（默认 `Asia/Shanghai`，见 [business-timezone.md](business-timezone.md)），账本存 UTC 时刻、按业务日聚合。
 
 ### 6.8 与现有字段的关系
 

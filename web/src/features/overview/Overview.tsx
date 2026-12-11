@@ -12,7 +12,7 @@ import {
   buildIssues, dayBars, keySummary, poolSummary, probeSummary, routeSummary, trafficSummary,
   TRAFFIC_WINDOW_MS, type Tone,
 } from '../../overview';
-import { coverage, freshnessState, freshnessText, presetRange, usd, utcToday } from '../../consumption';
+import { businessToday, coverage, freshnessState, freshnessText, presetRange, usd } from '../../consumption';
 // 刷新节律只有一个出处：refresh.ts。页面里不再出现 10000/15000/30000 这类魔法数字。
 import { refreshEvery, updatedLabel } from '../../refresh';
 import { elapsed, protocolName, statusInfo } from '../../log-view';
@@ -35,11 +35,11 @@ const guides = [
 type Kpi = { key: string; label: string; value: string; note: string; tone: Tone; to: string; icon: ReactNode };
 
 export default function Overview() {
-  // 页面会长时间开着：按分钟推进一个 tick，跨 UTC 零点后"近 7 天"必须跟着换日期，
+  // 页面会长时间开着：按分钟推进一个 tick，跨业务时区零点后"近 7 天"必须跟着换日期，
   // 否则会静默查询旧的一天；分发 Key 的到期判断也按当前时刻重算。
   const [tick, setTick] = useState(() => Date.now());
   useEffect(() => { const timer = setInterval(() => setTick(Date.now()), 60000); return () => clearInterval(timer); }, []);
-  const today = useMemo(() => utcToday(new Date(tick)), [tick]);
+  const today = useMemo(() => businessToday(new Date(tick)), [tick]);
   const range = useMemo(() => presetRange('7d', today) ?? { start: today, end: today }, [today]);
   // 24 小时窗口的起点按分钟取整：查询键不会每次渲染都变，刷新间隔内复用同一份结果。
   const from = useMemo(() => new Date(Math.floor(tick / 60000) * 60000 - TRAFFIC_WINDOW_MS).toISOString(), [tick]);

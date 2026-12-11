@@ -19,6 +19,8 @@ import {
   type ProbeFlowEvent,type ProbeFlowKeySummary,type ProbeFlowOverview,type ProbeFlowTimeline,type ProbeFlowTimelineItem,
 } from '../../api';
 import {refreshEvery,updatedLabel} from '../../refresh';
+// 文件名里的日期也要按业务时区：用 toISOString 会给出 UTC 日期，北京时间凌晨导出会差一天。
+import {formatDate} from '../../time';
 import {
   logRangeMs,logRangeText,observabilityEventsQuery,parseProbeFlowQuery,probeFlowTimelineQuery,probeTimestamp,type LogRange,
 } from '../../probeFlowText';
@@ -136,7 +138,7 @@ export default function Runtime(){
     setExporting(true);
     try{
       const blob=await apiBlob('/probe-flow/export?'+probeFlowTimelineQuery(timelineFilters));const url=URL.createObjectURL(blob);const link=document.createElement('a');
-      link.href=url;link.download=`运行记录-${new Date().toISOString().slice(0,10)}.csv`;document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);
+      link.href=url;link.download=`运行记录-${formatDate(Date.now())}.csv`;document.body.appendChild(link);link.click();link.remove();URL.revokeObjectURL(url);
       message.success('已导出当前筛选条件下的检查记录');
     }catch(error){message.error((error as Error).message);}finally{setExporting(false);}
   };

@@ -4,17 +4,18 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"modelharbor/internal/bizclock"
 )
 
-// operatorZone is the wall-clock zone every operator-facing time is written and
-// read in. The gateway stores RFC3339 instants (they sort and compare), but a
-// human types "2027-01-01 00:00:00" and means Shanghai time, so the conversion
-// happens once, at this boundary.
-var operatorZone = time.FixedZone("UTC+8", 8*60*60)
-
 // operatorTimeLayouts are the forms an operator actually types. They carry no
-// zone, so they are read as UTC+8; RFC3339 input is accepted too and only
-// re-rendered in +08:00, which keeps the stored value canonical.
+// zone, so they are read in the configured business zone; RFC3339 input is
+// accepted too and only re-rendered in that zone, which keeps the stored value
+// canonical.
+//
+// The zone is not hard coded any more (it used to be a fixed UTC+8): the whole
+// product reads one configured zone, so a deployment that sets
+// MODELHARBOR_BUSINESS_ZONE=UTC also types deadlines in UTC.
 var operatorTimeLayouts = []string{
 	"2006-01-02 15:04:05",
 	"2006-01-02 15:04",
@@ -29,13 +30,37 @@ func NormalizeOperatorTime(raw string) (string, error) {
 	if trimmed == "" {
 		return "", nil
 	}
+	zone := bizclock.Location()
 	if parsed, err := time.Parse(time.RFC3339Nano, trimmed); err == nil {
-		return parsed.In(operatorZone).Format(time.RFC3339), nil
+		return parsed.In(zone).Format(time.RFC3339), nil
 	}
 	for _, layout := range operatorTimeLayouts {
-		if parsed, err := time.ParseInLocation(layout, trimmed, operatorZone); err == nil {
+		if parsed, err := time.ParseInLocation(layout, trimmed, zone); err == nil {
 			return parsed.Format(time.RFC3339), nil
 		}
 	}
-	return "", fmt.Errorf("时间格式无效：请使用 2027-01-01 00:00:00（UTC+8）")
+	example := "2027-01-01 00:00:00"
+	if suffix := operatorZoneSuffix(); suffix != "" {
+		example += "（" + suffix + "）"
+	}
+	return "", fmt.Errorf("时间格式无效：请使用 %s", example)
+}
+
+// operatorZoneSuffix names the configured zone the way the input hint should:
+// "UTC+8" reads better than an IANA name for a wall-clock form, while a zero
+// offset is spelled UTC+0.
+func operatorZoneSuffix() string {
+	offset := bizclock.OffsetMinutes(time.Now())
+	if offset == 0 {
+		return "UTC+0"
+	}
+	sign := "+"
+	if offset < 0 {
+		sign, offset = "-", -offset
+	}
+	hours, minutes := offset/60, offset%60
+	if minutes == 0 {
+		return fmt.Sprintf("UTC%s%d", sign, hours)
+	}
+	return fmt.Sprintf("UTC%s%d:%02d", sign, hours, minutes)
 }

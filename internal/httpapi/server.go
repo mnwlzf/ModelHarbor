@@ -17,7 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/catalog"
 	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
@@ -231,7 +233,19 @@ func (s *Server) auth(next http.Handler) http.Handler {
 }
 
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
-	write(w, 200, map[string]any{"name": "ModelHarbor", "version": "0.1.0-dev", "database": "ready", "capabilities": platform.Capabilities()})
+	now := time.Now()
+	write(w, 200, map[string]any{
+		"name": "ModelHarbor", "version": "0.1.0-dev", "database": "ready",
+		"capabilities": platform.Capabilities(),
+		// The console renders every timestamp in this zone and derives "today"
+		// from it, so the server's configured zone must not be guessed client
+		// side. offsetMinutes is the current offset (a DST zone changes it).
+		"timeZone": map[string]any{
+			"name":          bizclock.Name(),
+			"offsetMinutes": bizclock.OffsetMinutes(now),
+			"today":         bizclock.DayKey(now),
+		},
+	})
 }
 func (s *Server) internal(w http.ResponseWriter, err error) {
 	var sqliteError interface{ Code() int }

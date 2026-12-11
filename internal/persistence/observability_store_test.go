@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
 
@@ -200,7 +201,7 @@ func TestObservabilityBudgetCountsAndResetsToday(t *testing.T) {
 	store, token := observabilityStore(t)
 	ctx := context.Background()
 	now := time.Now()
-	dayStart := now.UTC().Truncate(24 * time.Hour)
+	dayStart := bizclock.DayStart(now)
 	_, err := store.DB.Exec(`INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,?,?,'probe',1)`, token, "https://example.test", now.Unix())
 	require.NoError(t, err)
 	_, err = store.DB.Exec(`INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,?,?,'recovery',1)`, token, "https://example.test", now.Unix())

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 )
 
@@ -182,7 +183,7 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 		// paid visit kind counts, exactly as in the maintenance lane: a key that
 		// already spent its day on re-checks must not get a second budget here.
 		var usedToday, models int
-		if e = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN ('probe','first_probe','recovery','revalidation','manual') AND at>=?`, token, now.UTC().Truncate(24*time.Hour).Unix()).Scan(&usedToday); e != nil {
+		if e = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN ('probe','first_probe','recovery','revalidation','manual') AND at>=?`, token, bizclock.DayStart(now).Unix()).Scan(&usedToday); e != nil {
 			return w, false, e
 		}
 		if e = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM token_models WHERE token_id=? AND available=1 AND enabled=1 AND manual_disabled=0`, token).Scan(&models); e != nil {

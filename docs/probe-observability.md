@@ -221,7 +221,7 @@ CREATE INDEX IF NOT EXISTS idx_obs_request  ON observability_events(request_id);
 - 两个来源各自排序（时间线按时间、事件流按插入顺序），合并后在前端按时间重排。
 - 时间线一次最多 1000 条且不能往回翻；事件流按游标往回翻。「加载更早发生的事」两边一起加。
 - 额度重置按 Key 生效：`POST /observability/budget/reset?tokenId=`。
-- 时间一律本地时区展示，接口返回 RFC3339。
+- 时间一律按 `MODELHARBOR_BUSINESS_ZONE`（默认 `Asia/Shanghai`）渲染，接口返回带偏移的 RFC3339；进程时区与浏览器时区都不参与。
 
 ### 5.1 深链接
 

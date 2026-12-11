@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 )
@@ -138,7 +139,7 @@ func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, 
 	seen := make(map[int64]bool, len(records))
 	for i, r := range records {
 		at, e := billingPosition(r)
-		if e != nil || r.Model != t.Model || time.Unix(0, at).UTC().Format("2006-01-02") != t.Day || seen[r.ID] || i > 0 && !positionBefore(at, r.ID, lastTime, lastID) {
+		if e != nil || r.Model != t.Model || bizclock.DayKey(time.Unix(0, at)) != t.Day || seen[r.ID] || i > 0 && !positionBefore(at, r.ID, lastTime, lastID) {
 			return fmt.Errorf("invalid billing page order or scope")
 		}
 		seen[r.ID] = true

@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/observability"
 )
@@ -311,7 +312,7 @@ func normalizePoolConfig(v *domain.ModelPoolConfig) {
 // legacyProbeDailyLimit is the pre-tier default of ProbeDailyLimit.
 const legacyProbeDailyLimit = 12
 
-// probeSafetyLimit is the hard number of paid probes one key may issue per UTC
+// probeSafetyLimit is the hard number of paid probes one key may issue per
 // day. It is a ceiling, not a per-catalog allowance: the old "three probes per
 // enabled model" growth let a forty-model key spend 120 probes a day, which is
 // exactly the runaway the budget exists to stop. The inherited default (48) is
@@ -361,7 +362,7 @@ type ProbeBudgetStatus struct {
 }
 
 // budgetPauseMark remembers that this process reported a budget pause for one
-// key on one UTC day. The pause itself is derived from the ledger (see
+// business day. The pause itself is derived from the ledger (see
 // ProbeBudget), so a restart or the day rollover resumes probing without any
 // bookkeeping here; the mark only keeps budget.pause from being emitted on every
 // scheduler tick, and lets the first granted probe of a new day report
@@ -389,7 +390,7 @@ func markProbeBudgetPaused(token int64, day string) bool {
 }
 
 // resumeProbeBudget reports whether this key was paused on an earlier day: the
-// first probe of a new UTC day is the automatic rollover.
+// first probe of a new business day is the automatic rollover.
 func resumeProbeBudget(token int64, day string) bool {
 	probeBudgetPause.Lock()
 	defer probeBudgetPause.Unlock()
@@ -411,12 +412,12 @@ func clearProbeBudgetPaused(token int64) bool {
 	return was && mark.paused
 }
 
-// budgetDayStart is the UTC midnight of now. The ledger always rolls over at
-// UTC 00:00, exactly like the daily gateway quota; the page may display local
-// time.
-func budgetDayStart(now time.Time) time.Time { return now.UTC().Truncate(24 * time.Hour) }
+// budgetDayStart is the first instant of now's business day. The ledger, the
+// scheduler and the page all roll over at the same configured midnight
+// (bizclock), so "today" means one thing everywhere.
+func budgetDayStart(now time.Time) time.Time { return bizclock.DayStart(now) }
 
-// probeBudgetStart is the instant today's probe usage is counted from: UTC
+// probeBudgetStart is the instant today's probe usage is counted from: business
 // midnight, moved forward by the last manual reset. A reset recorded on a
 // previous day is ignored, so the automatic rollover always wins.
 func probeBudgetStart(cfg domain.ModelPoolConfig, now time.Time) int64 {
@@ -442,9 +443,9 @@ func probeBudgetUsed(ctx context.Context, db queryRower, token int64, cfg domain
 
 // ProbeBudget reports the ledger and the gates of one key. Paused is derived:
 // probing stops when today's paid visits reach the daily cap, and it resumes at
-// UTC midnight or after ResetProbeBudget. Business traffic is never affected.
+// business midnight or after ResetProbeBudget. Business traffic is never affected.
 func (s *Store) ProbeBudget(ctx context.Context, token int64, now time.Time) (ProbeBudgetStatus, error) {
-	v := ProbeBudgetStatus{Day: budgetDayStart(now).Format("2006-01-02"), HourlyLimit: originHourlyProbeLimit, PerMinuteLimit: originMinuteProbeLimit}
+	v := ProbeBudgetStatus{Day: bizclock.DayKey(now), HourlyLimit: originHourlyProbeLimit, PerMinuteLimit: originMinuteProbeLimit}
 	cfg, err := s.PoolConfig(ctx, token)
 	if err != nil {
 		return v, err
@@ -478,7 +479,7 @@ func (s *Store) ProbeBudget(ctx context.Context, token int64, now time.Time) (Pr
 // ResetProbeBudget clears today's probe spend for one key. It is the operator's
 // "the fault is fixed, probe now" button: the recorded visits stay (the history
 // is the audit trail), but the ledger is counted from this instant on, so the
-// scheduler resumes immediately instead of waiting for UTC midnight.
+// scheduler resumes immediately instead of waiting for the next midnight.
 //
 // The config row is updated with json_set so the optimistic version is
 // untouched: an in-flight worker must not be discarded just because the
@@ -499,7 +500,7 @@ func (s *Store) ResetProbeBudgetAt(ctx context.Context, tokenID int64, now time.
 	if err != nil {
 		return 0, err
 	}
-	res, err := s.DB.ExecContext(ctx, `UPDATE model_pool_config SET config=json_set(config,'$.budgetResetAt',?) WHERE token_id=?`, now.UTC().Format(time.RFC3339), tokenID)
+	res, err := s.DB.ExecContext(ctx, `UPDATE model_pool_config SET config=json_set(config,'$.budgetResetAt',?) WHERE token_id=?`, bizclock.Stamp(now), tokenID)
 	if err != nil {
 		return 0, err
 	}
@@ -550,10 +551,10 @@ func emitBudgetReject(ctx context.Context, w PoolWork, reason string) {
 }
 
 // emitBudgetPause reports the transition into "active probing stopped". It is
-// emitted once per key per UTC day: the rank and file of the refusals are
+// emitted once per key per business day: the rank and file of the refusals are
 // budget.reject events, and repeating the pause on every tick would bury them.
 func emitBudgetPause(ctx context.Context, w PoolWork, now time.Time, used, limit int) {
-	day := budgetDayStart(now).Format("2006-01-02")
+	day := bizclock.DayKey(now)
 	if !markProbeBudgetPaused(w.TokenID, day) {
 		return
 	}
@@ -568,9 +569,9 @@ func emitBudgetPause(ctx context.Context, w PoolWork, now time.Time, used, limit
 }
 
 // emitBudgetResume reports the automatic day rollover: the key was paused when
-// the previous UTC day ended, and a probe has just been granted.
+// the previous business day ended, and a probe has just been granted.
 func emitBudgetResume(ctx context.Context, w PoolWork, now time.Time) {
-	day := budgetDayStart(now).Format("2006-01-02")
+	day := bizclock.DayKey(now)
 	if !resumeProbeBudget(w.TokenID, day) {
 		return
 	}
@@ -889,12 +890,12 @@ func (s *Store) PoolConfig(ctx context.Context, token int64) (domain.ModelPoolCo
 	v.LastError = lastError
 	normalizePoolConfig(&v)
 	if next > 0 {
-		v.NextRefresh = time.Unix(next, 0).UTC().Format(time.RFC3339)
+		v.NextRefresh = bizclock.Stamp(time.Unix(next, 0))
 	}
 	if last > 0 {
-		v.LastRefresh = time.Unix(last, 0).UTC().Format(time.RFC3339)
+		v.LastRefresh = bizclock.Stamp(time.Unix(last, 0))
 	}
-	start := time.Now().UTC().Truncate(24 * time.Hour).Unix()
+	start := bizclock.DayStart(time.Now()).Unix()
 	err = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind IN ('probe','revalidation','recovery','manual','first_probe') AND at>=?`, token, start).Scan(&v.TodayProbeRequests)
 	return v, err
 }
@@ -984,7 +985,7 @@ func (s *Store) PoolStatus(ctx context.Context, token int64) (domain.ModelPoolSt
 		if n == 0 {
 			return ""
 		}
-		return time.Unix(n, 0).UTC().Format(time.RFC3339)
+		return bizclock.Stamp(time.Unix(n, 0))
 	}
 	for rows.Next() {
 		var p domain.ModelPoolProbe
@@ -1173,7 +1174,7 @@ func (s *Store) PoolTokens(ctx context.Context) ([]int64, error) {
 // re-checks that keep the models already in service alive. Per-origin pacing,
 // the per-minute rate and the hourly read cap throttle new probes only: a
 // cooldown expiry or an overdue re-check must never wait behind them, which is
-// what previously deadlocked maintenance until the UTC day rolled over.
+// what previously deadlocked maintenance until the day rolled over.
 func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string, now time.Time) (PoolWork, bool, error) {
 	w := PoolWork{TokenID: token, Origin: origin}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -1447,7 +1448,7 @@ func (s *Store) probeDecisionChanged(ctx context.Context, d ProbeDecision) (bool
 // still more useful than no row at all.
 func (s *Store) poolDecisionCounters(ctx context.Context, token int64, now time.Time) (due, discovery, revalidation int64) {
 	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND (p.next_at<=? OR p.valid_until<=?)`, token, now.Unix(), now.Unix()).Scan(&due)
-	dayStart := now.UTC().Truncate(24 * time.Hour).Unix()
+	dayStart := bizclock.DayStart(now).Unix()
 	_ = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='probe' AND at>=?`, token, dayStart).Scan(&discovery)
 	_ = s.DB.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE token_id=? AND kind='revalidation' AND at>=?`, token, dayStart).Scan(&revalidation)
 	return due, discovery, revalidation

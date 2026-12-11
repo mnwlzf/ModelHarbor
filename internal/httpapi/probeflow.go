@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 )
@@ -180,7 +181,7 @@ func probeFlowStamp(v int64) string {
 	if v <= 0 {
 		return ""
 	}
-	return time.Unix(v, 0).In(time.Local).Format(time.RFC3339)
+	return bizclock.Stamp(time.Unix(v, 0))
 }
 
 // probeFlowEnv captures what this database can answer. It is resolved once per
@@ -426,7 +427,7 @@ func (s *Server) probeFlowOverview(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, err)
 		return
 	}
-	write(w, 200, probeFlowOverviewView{GeneratedAt: env.now.In(time.Local).Format(time.RFC3339), Keys: keys})
+	write(w, 200, probeFlowOverviewView{GeneratedAt: bizclock.Stamp(env.now), Keys: keys})
 }
 
 func (s *Server) probeFlowKeys(ctx context.Context, env probeFlowEnv) ([]probeFlowKeyView, error) {
@@ -532,11 +533,11 @@ func (s *Server) probeFlowKeys(ctx context.Context, env probeFlowEnv) ([]probeFl
 	if err != nil {
 		return nil, err
 	}
-	// The scheduler bounds the discovery quota by the UTC day (ReservePoolWork:
-	// now.UTC().Truncate(24h)) and counts only the 'probe' lane. A local day and
+	// The scheduler bounds the discovery quota by the business day (ReservePoolWork:
+	// bizclock.DayStart(now)) and counts only the 'probe' lane. A local day and
 	// the 'first_probe' lane used to leak in here, so the page reported a quota
 	// the scheduler never spent.
-	dayStart := env.now.UTC().Truncate(24 * time.Hour).Unix()
+	dayStart := bizclock.DayStart(env.now).Unix()
 	visits, err := probeFlowRows(ctx, s.Store.DB, `SELECT token_id,
 		COALESCE(SUM(CASE WHEN kind='probe' THEN request_count ELSE 0 END),0),
 		COALESCE(SUM(CASE WHEN kind='revalidation' THEN request_count ELSE 0 END),0)

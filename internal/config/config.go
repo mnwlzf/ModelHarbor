@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Config struct {
@@ -25,7 +26,15 @@ type Config struct {
 	ProbeEventRetentionHours    int64
 	ProbeDecisionRetentionHours int64
 	ProbePruneIntervalMinutes   int64
+	// BusinessZone is the one zone every operator-facing time is written,
+	// rendered and bucketed in (docs/business-timezone.md). Instants stay UTC in
+	// the store; only the day boundary and the rendering move.
+	BusinessZone string
 }
+
+// DefaultBusinessZone mirrors bizclock.DefaultName. It is duplicated here so
+// configuration validation does not need the process-wide clock package.
+const DefaultBusinessZone = "Asia/Shanghai"
 
 func Load() (Config, error) {
 	c := Config{
@@ -61,7 +70,29 @@ func Load() (Config, error) {
 	if c.ProbePruneIntervalMinutes, err = count("MODELHARBOR_PROBE_PRUNE_INTERVAL_MINUTES", 60); err != nil {
 		return c, err
 	}
+	if c.BusinessZone, err = businessZone("MODELHARBOR_BUSINESS_ZONE"); err != nil {
+		return c, err
+	}
 	return c, nil
+}
+
+// businessZone validates the configured IANA zone at startup. A typo must fail
+// the boot: falling back to a default would silently move every day boundary by
+// hours, and the bills would be filed under the wrong date.
+func businessZone(key string) (string, error) {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return DefaultBusinessZone, nil
+	}
+	if strings.EqualFold(raw, "Local") {
+		return "", fmt.Errorf("%s must be an IANA zone name such as %s, not Local", key, DefaultBusinessZone)
+	}
+	if !strings.EqualFold(raw, "UTC") {
+		if _, err := time.LoadLocation(raw); err != nil {
+			return "", fmt.Errorf("%s must be an IANA zone name such as %s: %w", key, DefaultBusinessZone, err)
+		}
+	}
+	return raw, nil
 }
 
 func value(key, fallback string) string {

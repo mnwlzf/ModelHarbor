@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 )
 
@@ -43,8 +44,8 @@ func TestConsumptionAdminReadsAreLocalAndValidated(t *testing.T) {
 	require.NoError(t, err)
 	key, _, err := s.CreateDownstreamKey(ctx, domain.KeyPolicy{Name: "client key"})
 	require.NoError(t, err)
-	now := time.Now().UTC()
-	day := now.Format("2006-01-02")
+	now := time.Now()
+	day := bizclock.DayKey(now)
 	_, err = s.DB.Exec(`INSERT INTO proxy_requests(id,key_id,route_id,started_at,status,data) VALUES('r1',?,0,?,'succeeded','{}')`, key.ID, day+"T00:00:00Z")
 	require.NoError(t, err)
 	_, err = s.DB.Exec(`INSERT INTO proxy_attempts(request_id,sequence,token_id,channel_id,status,data) VALUES('r1',1,?,0,'succeeded','{}')`, token)
@@ -62,7 +63,7 @@ func TestConsumptionAdminReadsAreLocalAndValidated(t *testing.T) {
 	require.EqualValues(t, 1, report.Totals.Matched, "totals=%+v", report.Totals)
 	require.EqualValues(t, day, report.Window.Start, "window=%+v", report.Window)
 	require.EqualValues(t, day, report.Window.End, "window=%+v", report.Window)
-	require.EqualValues(t, "UTC", report.Window.TimeZone, "window=%+v", report.Window)
+	require.EqualValues(t, bizclock.Name(), report.Window.TimeZone, "window=%+v", report.Window)
 	require.EqualValues(t, 1, len(report.Models), "groups=%+v %+v", report.Models, report.Keys)
 	require.EqualValues(t, "gpt", report.Models[0].Name, "groups=%+v %+v", report.Models, report.Keys)
 	require.EqualValues(t, 1, len(report.Keys), "groups=%+v %+v", report.Models, report.Keys)
