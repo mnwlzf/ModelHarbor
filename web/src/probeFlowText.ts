@@ -374,32 +374,33 @@ export const observabilityTabs: ProbeFlowTab[] = ['obs-overview', 'obs-events', 
 // （/routing 的模型池矩阵）维护一份，探测页不再画第二遍，因此没有 matrix 页签。
 export const probeFlowTabs: { key: ProbeFlowTab; label: string }[] = [
   { key: 'overview', label: 'Key 状态' },
-  { key: 'timeline', label: '时间线' },
-  { key: 'obs-overview', label: '汇总' },
-  { key: 'obs-events', label: '事件流' },
-  { key: 'obs-channels', label: '渠道健康' },
-  { key: 'obs-budget', label: '预算' },
+  { key: 'timeline', label: '检查记录' },
+  { key: 'obs-overview', label: '运行概况' },
+  { key: 'obs-events', label: '运行记录' },
+  { key: 'obs-channels', label: '线路状态' },
+  { key: 'obs-budget', label: '检查额度' },
 ];
 
 // 六个页签原来平铺在一排，「总览」和「观测总览」、「时间线」和「事件流」并排时没人
-// 分得清谁是谁。分成两组：先选"看调度器在做什么"还是"看观测事件流"，再选具体视角。
+// 分得清谁是谁。分成两组：先选"看系统现在在检查什么"还是"看已经发生过什么"，再选具体视角。
+// 页签 key 不变（旧深链接继续有效），只把说法换成普通运维能读懂的。
 export type ProbeFlowGroupKey = 'execute' | 'observe';
 
 export const probeFlowGroups: { key: ProbeFlowGroupKey; label: string; description: string; tabs: ProbeFlowTab[] }[] = [
-  { key: 'execute', label: '探测执行', description: '调度器现在在做什么：每把 Key 处于什么状态、为什么没在跑、还要等多久，以及最近一次探测事件；按模型看每把 Key 的可达性请到「分发 → 模型池与路由」。', tabs: ['overview', 'timeline'] },
-  { key: 'observe', label: '运行观测', description: '同一套观测事件流的四个视角：所选时间窗的汇总、逐条事件、每条渠道（上游 Key × 协议）的健康与冷却、探测预算。', tabs: ['obs-overview', 'obs-events', 'obs-channels', 'obs-budget'] },
+  { key: 'execute', label: '自动检查', description: '系统现在在给哪些 Key 做检查、哪些需要你处理；按模型看每把 Key 能用哪些模型，请到「分发 → 模型池与路由」。', tabs: ['overview', 'timeline'] },
+  { key: 'observe', label: '运行情况', description: '已经发生过的事：检查结果、请求有没有找到可用线路、每条线路（一把 Key + 一种协议）的状态，以及今天的检查额度。', tabs: ['obs-overview', 'obs-events', 'obs-channels', 'obs-budget'] },
 ];
 
 export const probeFlowGroupOf = (tab: ProbeFlowTab): ProbeFlowGroupKey => (observabilityTabs.includes(tab) ? 'observe' : 'execute');
 
 // 每个页签回答什么问题；放在页签内容顶部，替掉原来那一大段说明文字。
 export const probeFlowTabHints: Record<ProbeFlowTab, string> = {
-  overview: '每把 Key 一张卡：现在处于什么状态、为什么没在跑、还要等多久，以及今天已经用了多少额度。',
-  timeline: '按时间看：真实探测事件与调度决策合并成一条流水，探测事件可展开看请求与响应摘要。',
-  'obs-overview': '所选时间窗内的探测、选路、渠道与预算汇总，点卡片下钻到事件流。',
-  'obs-events': '逐条观测事件（探测结果、选路决策、降级重试），可按类型、结果、Key、请求号筛选。',
-  'obs-channels': '每条渠道（上游 Key × 协议）的健康状态、冷却与最近的状态变化。',
-  'obs-budget': '探测预算：每天的新模型发现额度、每分钟的站点速率，以及被拦截的原因。',
+  overview: '每把 Key 一张卡：现在要不要你处理、为什么、下一步做什么。',
+  timeline: '每次自动检查的结果，按时间倒序；默认只看真实检查，打开右上角「技术细节」可看系统的调度记录。',
+  'obs-overview': '所选时间范围内的整体情况：检查成功率、有没有请求找不到可用线路、线路状态和检查额度。',
+  'obs-events': '运行中发生的每一件事：检查结果、请求选线路、自动换线路重试。',
+  'obs-channels': '每条线路（一把 Key + 一种协议）的状态、暂停到什么时候、最近的成败。',
+  'obs-budget': '今天每把 Key 还能自动检查多少次；额度用完只暂停自动检查，不影响正常转发。',
 };
 
 export const probeFlowTab = (value?: string | null): ProbeFlowTab =>

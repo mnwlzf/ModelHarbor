@@ -140,7 +140,7 @@ test('探测页不再画第二份矩阵，只把用户引到分发页', () => {
   }
   // Key 卡片上的入口改成指向分发页，文案与 title 说明为什么过去。
   assert.match(flow, /<Link to="\/routing"/);
-  assert.match(flow, /去分发页看模型状态/);
+  assert.match(flow, /看它能用哪些模型/);
   assert.match(flow, /title="模型 × Key 的可达性矩阵只在分发页维护，这里不重复"/);
   assert.doesNotMatch(flow, /probeFlowLink\(\{tab:'matrix'/, '不得再链接到已删除的 matrix 页签');
   // 「已跳过」压暗样式属于时间线，不能被一起删掉。
@@ -179,7 +179,7 @@ test('菜单、路由、页签与导出按钮都已接上', () => {
   assert.match(flow, /probeFlowTabs/);
   assert.match(flow, /parseProbeFlowQuery/);
   assert.match(flow, /apiBlob/);
-  assert.match(flow, /状态机说明/);
+  assert.match(flow, /怎么读这页/);
   assert.match(flow, /该筛选条件下暂无记录/);
 });
 

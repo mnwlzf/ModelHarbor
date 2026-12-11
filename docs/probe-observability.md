@@ -210,6 +210,15 @@ CREATE INDEX IF NOT EXISTS idx_obs_request  ON observability_events(request_id);
 - 状态色：`healthy` 绿、`degraded` 橙、`failed` 红、`unknown` 灰、`paused` 紫。
 - 时间一律本地时区展示，接口返回 RFC3339。
 
+### 5.1 通俗模式（2026-12-11）
+
+这页的读者是普通运维，不是开发。页面上新增一个整页共享的「技术细节」开关（默认关，偏好记在 `localStorage` 的 `modelharbor.runtime.details`）：
+
+- **关闭时（默认）**：只回答「要不要人管、为什么、下一步做什么」。渠道叫「线路」，预算叫「检查额度」，探针叫「检查」；表格只留时间、对象、结果、原因；不展示 HTTP 状态码、耗时、token、档位、调度决策与原始 `fields`。
+- **打开时**：恢复本节描述的原始口径与全部字段，供定位问题的人使用。
+
+通俗说法集中在 `web/src/runtime-plain.ts`（纯函数，无 React 依赖，测试见 `web/tests/runtime-plain.test.mjs`）；`probeFlowText.ts` 的契约文案不变，两套并行、互不覆盖。页签 key 与深链接参数全部不变。
+
 ## 6. 兼容性
 
 - 现有 `/probe-flow/*` 接口**保持不变**（矩阵、时间线、概览继续可用）。

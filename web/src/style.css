@@ -317,7 +317,28 @@
 @media(max-width:1250px){.ov-main{grid-template-columns:1fr}}
 @media(max-width:760px){.ov-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.ov-kpi{padding:13px 14px 12px;gap:7px}.ov-kpi-value{font-size:22px}.ov-panel .ant-card-body{padding:12px 12px 14px}.ov-updated{white-space:normal}.ov-chart .consumption-day-track{height:72px}}
 
-/* 探测流程：三步说明、分组切换、页签提示、Key 卡片、时间线筛选条 */
+/* 探测与观测：三步说明、分组切换、页签提示、Key 卡片、检查记录筛选条 */
+.rt-details{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#526873;cursor:pointer}
+/* 顶部结论：先说要不要人管，再列需要处理的 Key。颜色只在有问题时出现。 */
+.rt-summary{margin-bottom:14px;padding:14px 16px;background:#f2faf5;border:1px solid #cfe9d6;border-radius:12px}
+.rt-summary.is-wait{background:#fffaf0;border-color:#ffe2b0}
+.rt-summary.is-act{background:#fff5f4;border-color:#ffd8d2}
+.rt-summary-main{display:flex;align-items:flex-start;gap:10px}
+.rt-summary-dot{flex:none;width:9px;height:9px;margin-top:6px;border-radius:50%;background:#45aa86}
+.rt-summary.is-wait .rt-summary-dot{background:#e0913a}
+.rt-summary.is-act .rt-summary-dot{background:#d9534f}
+.rt-summary-main strong{display:block;font-size:15px;font-weight:600;line-height:1.5;color:#23394c}
+.rt-summary.is-act .rt-summary-main strong{color:#a8071a}
+.rt-summary-main p{margin:2px 0 0;font-size:12px;line-height:1.6;color:#7c8997}
+.rt-summary-list{list-style:none;margin:12px 0 0;padding:0;border-top:1px solid #ffffff99}
+.rt-summary-list li{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:8px 0;border-bottom:1px solid #ffffff99;font-size:12px}
+.rt-summary-list li:last-child{border-bottom:0;padding-bottom:0}
+.rt-summary-key{flex:none;min-width:180px}
+.rt-summary-key strong{font-weight:600;color:#23394c}
+.rt-summary-key em{display:block;font-style:normal;font-size:11px;color:#96a3ac}
+.rt-summary-reason{flex:1;min-width:200px;color:#526873}
+.rt-summary-list a{flex:none;color:#176a61;font-weight:550;white-space:nowrap}
+.rt-summary-more{color:#96a3ac}
 .pf-guide{margin-bottom:14px;background:#fff;border:1px solid #e7ebef;border-radius:12px;box-shadow:0 3px 8px #1c324503}
 .pf-guide.is-closed{background:#f8fafb;box-shadow:none}
 .pf-guide-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 10px 8px 16px;font-size:12px;color:#526873}
@@ -343,25 +364,35 @@
 .pf-key-title strong{font-size:14px;font-weight:600;color:#23394c;overflow-wrap:anywhere}
 .pf-key-title .muted{margin-top:0;font-size:11px}
 .pf-key-head .ant-tag{margin:0;flex:none}
+.pf-key-tier{flex:none;font-size:11px;color:#96a3ac;white-space:nowrap}
 .pf-key-state{display:flex;gap:10px;margin:12px 0;padding:10px 12px;border:1px solid #e7ebef;border-radius:10px;background:#f8fafb}
 .pf-state-dot{flex:none;width:8px;height:8px;margin-top:5px;border-radius:50%;background:#9aa4af}
 .pf-key-state strong{display:block;font-size:13px;font-weight:600;line-height:1.5;color:#23394c}
-.pf-key-state p{margin:3px 0 0;font-size:11px;line-height:1.6;color:#7c8997}
-.pf-key-state.is-stopped{background:#fff5f4;border-color:#ffd8d2}
-.pf-key-state.is-stopped .pf-state-dot{background:#d9534f}
-.pf-key-state.is-stopped strong{color:#a8071a}
-.pf-key-state.is-waiting{background:#fffaf0;border-color:#ffe2b0}
-.pf-key-state.is-waiting .pf-state-dot{background:#e0913a}
-.pf-key-state.is-waiting strong{color:#ad4e00}
-.pf-key-state.is-working{background:#f2faf5;border-color:#cfe9d6}
-.pf-key-state.is-working .pf-state-dot{background:#45aa86}
-.pf-key-state.is-working strong{color:#1a7f3c}
+.pf-key-state p{margin:3px 0 0;font-size:12px;line-height:1.6;color:#526873}
+.pf-key-state .pf-key-advice{color:#7c8997}
+/* 需要处理 = 红、等待中 = 橙、正常 = 绿；「等待中」是自动继续，不是故障。 */
+.pf-key-state.is-act{background:#fff5f4;border-color:#ffd8d2}
+.pf-key-state.is-act .pf-state-dot{background:#d9534f}
+.pf-key-state.is-act strong{color:#a8071a}
+.pf-key-state.is-wait{background:#fffaf0;border-color:#ffe2b0}
+.pf-key-state.is-wait .pf-state-dot{background:#e0913a}
+.pf-key-state.is-wait strong{color:#ad4e00}
+.pf-key-state.is-ok{background:#f2faf5;border-color:#cfe9d6}
+.pf-key-state.is-ok .pf-state-dot{background:#45aa86}
+.pf-key-state.is-ok strong{color:#1a7f3c}
 .pf-key-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .pf-key-metrics>div{min-width:0;padding:8px 10px;background:#f8fafb;border:1px solid #eef1f4;border-radius:8px}
 .pf-key-metrics span{display:block;font-size:11px;color:#96a3ac}
 .pf-key-metrics b{display:block;margin-top:2px;font-size:14px;font-weight:600;color:#23394c;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .pf-key-metrics b.is-overdue{color:#cf1322}
 .pf-key-metrics em{display:block;margin-top:2px;font-style:normal;font-size:11px;line-height:1.5;color:#96a3ac}
+/* 技术细节里的调度口径单独占满一行，避免和通俗指标挤在一起。 */
+.pf-key-metrics .pf-key-tech{grid-column:1/-1}
+.pf-event-plain{font-size:13px;font-weight:550;color:#23394c}
+.rt-deep>summary{cursor:pointer;font-size:13px;font-weight:600;color:#526873}
+.rt-trace-summary{padding:12px 14px;background:#f4f8f6;border:1px solid #e0eae5;border-radius:10px}
+.rt-trace-summary strong{display:block;font-size:14px;font-weight:600;color:#23394c}
+.rt-trace-summary p{margin:4px 0 0;font-size:12px;line-height:1.7;color:#5f726b}
 .pf-key-foot{display:flex;justify-content:space-between;gap:4px 12px;flex-wrap:wrap;margin-top:10px;font-size:11px;color:#8b95a1}
 .pf-key-foot .is-failed{color:#b66d1e}
 .pf-key-actions{display:flex;gap:14px;margin-top:8px;padding-top:6px;border-top:1px solid #eef1f4}
