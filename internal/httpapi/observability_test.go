@@ -37,6 +37,10 @@ type obsFixture struct {
 // obsSeedFixture creates one key through the admin API (so the budget limit comes
 // from a real pool configuration) and writes a fixed event/attempt/visit sample.
 //
+// The key keeps the default pool configuration, so its daily probe limit is 0
+// ("不限"): the field must still be present in every payload — the page renders
+// "（不限）" for it — but it is no longer the old 48 safety valve.
+//
 // Every event carries the same second as `at`: the observation windows and the
 // UTC budget day are then inclusive by construction, and the order inside a
 // payload is decided by id, which keeps the assertions deterministic at any hour.
@@ -200,7 +204,7 @@ func TestObservabilitySummaryShape(t *testing.T) {
 		"probes":{"total":2,"healthy":1,"failed":1,"byTrigger":{"cold_warm":1,"recovery":1},"tokens":75,"avgDurationMs":656,"droppedEvents":%d},
 		"gate":{"requests":1,"noCandidate":0,"degradedFallback":0,"rejectedReasons":{"cooldown_active":1}},
 		"channels":{"total":1,"healthy":1,"degraded":0,"failed":0,"unknown":0},
-		"budget":{"used":2,"limit":48,"rejected":1,"paused":false},
+		"budget":{"used":2,"limit":0,"rejected":1,"paused":false},
 		"degrade":{"retries":1,"success":1,"blockedCapabilities":1}
 	}`, dropped)
 	got := obsDocument(t, obsCall(t, h, "/api/v1/admin/observability/summary?window=24h"))
@@ -265,7 +269,7 @@ func TestObservabilityChannelsShape(t *testing.T) {
 		"lastProbeAt":%q,"lastSuccessAt":%q,"lastFailureAt":%q,
 		"probes":{"total":2,"failed":1},
 		"requests":{"total":4,"failed":1,"successRate":0.75},
-		"budget":{"used":2,"limit":48}
+		"budget":{"used":2,"limit":0}
 	}]}`, fixture.token, fixture.tokenName, at, at, at)
 	got := obsDocument(t, obsCall(t, h, "/api/v1/admin/observability/channels?window=24h"))
 	require.Equal(t, obsDocumentOf(t, want), got)
@@ -316,7 +320,7 @@ func TestObservabilityBudgetShape(t *testing.T) {
 	dayStart := bizclock.DayStart(fixture.at)
 	want := fmt.Sprintf(`{
 		"day":%q,
-		"items":[{"tokenId":%d,"used":2,"limit":48,"byTrigger":{"cold_warm":1,"recovery":1},"tokens":75,"rejected":1}],
+		"items":[{"tokenId":%d,"used":2,"limit":0,"byTrigger":{"cold_warm":1,"recovery":1},"tokens":75,"rejected":1}],
 		"paused":false,"pausedAt":"","resetAt":%q
 	}`, bizclock.DayKey(fixture.at), fixture.token, bizclock.Stamp(bizclock.NextDayStart(dayStart)))
 	got := obsDocument(t, obsCall(t, h, "/api/v1/admin/observability/budget?day=today"))

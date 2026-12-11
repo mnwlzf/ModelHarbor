@@ -300,23 +300,54 @@ func TestReserveSkipsNonTextModels(t *testing.T) {
 
 // P1-1: the first-discovery lane shares the daily paid-probe budget instead of
 // multiplying it, so a key cannot spend four times its configured cap.
+//
+// The cap is no longer the default (0 = 不限), so the shared valve is asserted
+// with an explicit operator limit. The ledger row is written under another
+// origin on purpose: the per-origin hourly gate would otherwise reject the
+// reservation first, and the case would pass without the daily valve ever
+// being exercised.
 func TestFirstLaneSharesDailyProbeBudget(t *testing.T) {
 	s, _, _, token, _ := modelStore(t)
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
-	poolSetup(t, s, token, "chat")
+	cfg := poolSetup(t, s, token, "chat")
 	firstBilling(t, s, token, now)
 	firstQueueSetup(t, s, token, now)
+	cfg.ProbeDailyLimit = 2 // 显式额度：两条车道必须共用这一个每日阀门
+	cfg.ProbeRatePerMinute = 60
+	require.NoError(t, s.SetPoolConfig(ctx, token, cfg))
 	cfg, err := s.PoolConfig(ctx, token)
 	require.NoError(t, err)
+	require.Equal(t, 2, cfg.ProbeDailyLimit, "显式额度必须原样读回")
 	catalog := firstReserve(t, s, token, now)
 	err = s.CommitPoolCatalog(ctx, catalog, []string{"m"}, now)
 	require.NoError(t, err)
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'https://first.example',?,'probe',?)`, token, now.Unix(), cfg.ProbeDailyLimit)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'https://elsewhere.example',?,'probe',?)`, token, now.Unix(), cfg.ProbeDailyLimit)
 	require.NoError(t, err)
 	if _, ok, e := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now.Add(time.Second)); e != nil || ok {
 		t.Fatalf("first lane bypassed shared daily budget: ok=%v err=%v", ok, e)
 	}
+}
+
+// 默认配置不再带每日额度（0 = 不限）：即使这把 Key 今天已经花掉很多次付费探测，
+// 首检车道也不该被每日阀门挡住——此时只剩每分钟/每小时与站点 pacing 三道闸。
+func TestFirstLaneUnlimitedWithoutDailyCap(t *testing.T) {
+	s, _, _, token, _ := modelStore(t)
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	cfg := poolSetup(t, s, token, "chat")
+	firstBilling(t, s, token, now)
+	firstQueueSetup(t, s, token, now)
+	require.Zero(t, cfg.ProbeDailyLimit, "新 Key 默认不设每日额度")
+	catalog := firstReserve(t, s, token, now)
+	require.NoError(t, s.CommitPoolCatalog(ctx, catalog, []string{"m"}, now))
+	// 另一站点的账本：计入这把 Key 的当日花费，但不触发 first.example 的每小时闸。
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO model_pool_visits(token_id,origin,at,kind,request_count) VALUES(?,'https://elsewhere.example',?,'probe',500)`, token, now.Unix())
+	require.NoError(t, err)
+	job, ok, err := s.ReserveFirstPoolWork(ctx, token, "https://first.example", now.Add(time.Second))
+	require.NoError(t, err)
+	require.True(t, ok, "0 = 不限时，首检车道不应被每日阀门挡住")
+	require.Equal(t, "m", job.Model)
 }
 
 // P1-5: the first half of reasoning_tools only opens the chain. It must not

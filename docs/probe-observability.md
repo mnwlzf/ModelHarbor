@@ -136,7 +136,7 @@ CREATE INDEX IF NOT EXISTS idx_obs_request  ON observability_events(request_id);
   "probes": {"total": 12, "healthy": 10, "failed": 2, "byTrigger": {"cold_warm": 3, "recovery": 9}, "tokens": 1240, "avgDurationMs": 830, "droppedEvents": 0},
   "gate": {"requests": 4210, "noCandidate": 0, "degradedFallback": 3, "rejectedReasons": {"cooldown_active": 12}},
   "channels": {"total": 6, "healthy": 5, "degraded": 0, "failed": 1, "unknown": 0},
-  "budget": {"used": 12, "limit": 48, "rejected": 0, "paused": false},
+  "budget": {"used": 12, "limit": 0, "rejected": 0, "paused": false},
   "degrade": {"retries": 7, "success": 6, "blockedCapabilities": 1}
 }
 ```
@@ -159,7 +159,7 @@ CREATE INDEX IF NOT EXISTS idx_obs_request  ON observability_events(request_id);
   "cooldownUntil":"","reason":"","lastProbeAt":"2026-12-07T11:12:03+08:00",
   "lastSuccessAt":"2026-12-07T11:20:41+08:00","lastFailureAt":"",
   "probes":{"total":3,"failed":0},"requests":{"total":210,"failed":4,"successRate":0.981},
-  "budget":{"used":3,"limit":48}
+  "budget":{"used":3,"limit":0}
 }]}
 ```
 
@@ -177,8 +177,10 @@ CREATE INDEX IF NOT EXISTS idx_obs_request  ON observability_events(request_id);
 
 `GET /budget?day=today`
 
+`limit` 是每日付费探测阀门（与调度用的 `probeSafetyLimit` 同一个值）。`0` 表示**不限**——新 Key 的默认值，页面渲染成「（不限）」；字段始终存在，操作员显式配置了额度时才出现分母。
+
 ```json
-{"day":"2026-12-07","items":[{"tokenId":8,"used":12,"limit":48,"byTrigger":{"cold_warm":2,"recovery":10},"tokens":1240,"rejected":0}],
+{"day":"2026-12-07","items":[{"tokenId":8,"used":12,"limit":0,"byTrigger":{"cold_warm":2,"recovery":10},"tokens":1240,"rejected":0}],
  "paused":false,"pausedAt":"","resetAt":"2026-12-08T00:00:00Z"}
 ```
 
