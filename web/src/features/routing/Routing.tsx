@@ -1,5 +1,5 @@
 import {useState,type KeyboardEvent} from 'react';
-import {Link,useSearchParams} from 'react-router-dom';
+import {Link,Navigate,useSearchParams} from 'react-router-dom';
 import {Alert,App,Button,ConfigProvider,Descriptions,Drawer,Empty,Input,Modal,Pagination,Popconfirm,Select,Switch,Tabs,Tag,Tooltip} from 'antd';
 import {ApiOutlined,AppstoreOutlined,ArrowRightOutlined,BranchesOutlined,DeleteOutlined,KeyOutlined,ReloadOutlined,ThunderboltOutlined,WarningOutlined} from '@ant-design/icons';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
@@ -11,7 +11,6 @@ import ModelPoolMatrix,{matrixLegend} from './ModelPoolMatrix';
 import RouteGateway from './RouteGateway';
 import RouteHealth from './RouteHealth';
 import RouteRuntimePreview from './RouteRuntimePreview';
-import DownstreamKeys from './DownstreamKeys';
 
 type Reach='ready'|'unreachable';
 
@@ -21,19 +20,13 @@ type Reach='ready'|'unreachable';
 const poolTheme={token:{colorPrimary:'#3b5bdb',colorInfo:'#3b5bdb',borderRadius:9}};
 
 export default function Routing(){
-  const[params,setParams]=useSearchParams();
-  // 页签放 URL：/routing?tab=keys 是「分发 Key」的固定入口（旧 /keys 重定向到这里），
-  // 其余任何值一律视为「模型与路由」——非法值不能让页面变成空白。
-  const tab=params.get('tab')==='keys'?'keys':'models';
-  // 只改 tab，其它查询参数原样保留；replace 是为了不在后退键里堆一串页签切换。
-  const pickTab=(key:string)=>setParams(next=>{const query=new URLSearchParams(next);if(key==='keys')query.set('tab','keys');else query.delete('tab');return query},{replace:true});
+  const[params]=useSearchParams();
+  // 分发 Key 现在是独立页面（与「模型池与路由」平级）：旧的 /routing?tab=keys 只做一次跳转，
+  // 其它任何 tab 值都留在本页——非法值不能让页面变成空白。
+  if(params.get('tab')==='keys')return <Navigate to="/keys" replace/>;
   return <ConfigProvider theme={poolTheme}>
-  <div className="page-heading pool-heading"><div><div className="eyebrow">MODEL ROUTING</div><h1>模型池与路由</h1><p>路由只由上游模型发现与探测自动生成；此处维护候选优先级、启停、健康与分发调度。</p></div><Button icon={<KeyOutlined/>} onClick={()=>pickTab('keys')}>分发 Key</Button></div>
-  {/* 分发 Key 并进本页做页签，不再是一次跳转：模型与路由、分发 Key 是同一个模型池的两面。 */}
-  <Tabs className="routing-tabs" activeKey={tab} onChange={pickTab} items={[
-    {key:'models',label:'模型与路由',children:<AutomaticPools/>},
-    {key:'keys',label:'分发 Key',children:<DownstreamKeys embedded/>},
-  ]}/>
+  <div className="page-heading pool-heading"><div><div className="eyebrow">MODEL ROUTING</div><h1>模型池与路由</h1><p>路由只由上游模型发现与探测自动生成；此处维护候选优先级、启停、健康与分发调度。</p></div><Link to="/keys"><Button icon={<KeyOutlined/>}>分发 Key</Button></Link></div>
+  <AutomaticPools/>
   </ConfigProvider>;
 }
 
@@ -88,7 +81,7 @@ function AutomaticPools(){
     {data&&data.models.length===0&&!overview.isPending?empty:<ModelPoolMatrix models={data?.models||[]} sources={sources} siteId={siteId} loading={overview.isPending} showReasons={reach==='unreachable'} onSchedule={model=>{setRouteDirty(false);setRouteTab('preview');setRouteID(model.routeId)}}/>}
     <Pagination className="pool-pagination" current={page} pageSize={pageSize} total={data?.total||0} showSizeChanger={false} onChange={setPage} showTotal={total=>`共 ${total} 个模型`}/>
    </section>
-   <div className="pool-footer-note">通道有效不代表每个分发 Key 都能调用；来源、倍率、预算、协议和实时健康仍参与筛选。<Link to="/routing?tab=keys">管理分发 Key <ArrowRightOutlined/></Link></div>
+   <div className="pool-footer-note">通道有效不代表每个分发 Key 都能调用；来源、倍率、预算、协议和实时健康仍参与筛选。<Link to="/keys">管理分发 Key <ArrowRightOutlined/></Link></div>
    {/* 反向入口：/probe-flow?tab=timeline&model={name} */}
    <Drawer title={route?`${route.name} · 调度与分发`:'模型调度'} width={1180} open={!!routeID} onClose={closeRoute} destroyOnHidden>{routes.error&&<Alert type="error" title={routes.error.message}/>} {route?<>{route.channels.length===0&&<Alert type="warning" showIcon title="当前没有自动候选" description="来源恢复并探测通过后会自动汇入；也可以先查看这个模型的探测记录，确认卡在哪一步。" action={<Link to={probeFlowLink({tab:'timeline',model:route.name})}><Button size="small">查看探测</Button></Link>}/>}<div className="route-drawer-head"><Descriptions size="small" column={3} items={[{key:'model',label:'模型',children:route.name},{key:'sources',label:'当前通道',children:route.channels.length},{key:'strategy',label:'调度策略',children:strategies.find(v=>v.value===route.strategy)?.label||route.strategy}]}/><div className="route-drawer-controls"><span>入口状态</span><Switch checked={route.enabled} checkedChildren="启用" unCheckedChildren="停用" loading={state.isPending} disabled={routeDirty||remove.isPending} onChange={enabled=>state.mutate({route,enabled})}/><Tag>v{route.version}</Tag><span className="route-drawer-spacer"/><Popconfirm title={'删除路由 '+route.name+'？'} description="删除后停止接受新请求，保留历史与名称墓碑，自动发现不会重新创建此路由。" okText="删除路由" cancelText="取消" okButtonProps={{danger:true}} onConfirm={()=>remove.mutateAsync(route)}><Button danger icon={<DeleteOutlined/>} disabled={routeDirty||state.isPending} loading={remove.isPending}>删除路由</Button></Popconfirm></div></div><Tabs className="route-drawer-tabs" activeKey={routeTab} onChange={changeTab} destroyOnHidden items={[
     {key:'preview',label:'分发预演',children:<RouteRuntimePreview route={route} healthRevision={healthRevision}/>},

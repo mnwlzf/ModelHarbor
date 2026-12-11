@@ -176,7 +176,7 @@ P4 bootstrap   首屏预热（受速率限制，不受发现配额）
 | `DiscoveryDailyLimit` | `12` | 每 Key 每日「新模型发现」上限（**不再是总上限**） |
 | `RevalidateBeforeHours` | `0` | 0 表示用 `validity/3` 作为提前量 |
 
-`ProbeDailyLimit` 保留为安全阀（默认 `模型数×3`，最低 48），仅防无限循环。
+`ProbeDailyLimit` 保留为安全阀，但默认改为 **0（不限）**：频率（每分钟/每小时）才是约束，操作员不再需要维护每日额度；旧库里写下的 12 会抬到 48，避免升级后探测被静默锁死。
 
 ---
 

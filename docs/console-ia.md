@@ -197,6 +197,16 @@
 **验证**：前端 `npx tsc --noEmit` 0 错、`npm test` **170/170**、`npm run build` 通过。
 **Go 侧未在本机编译**：这台机器没有 Go 工具链（`go`、`docker`、WSL 均不可用），改动是按代码审读交付的；合入前请在装有 Go 的环境执行 `go build ./... && go vet ./... && go test ./internal/scheduler/... ./internal/httpapi/...`。
 
+### 第四批（2026-12-11，已落地）
+
+| 项 | 内容 | 落点 |
+|---|---|---|
+| 分发 Key 独立成页 | 与「模型池与路由」平级：`/keys` 是真实页面，侧栏「分发」分组下两条入口；`/routing?tab=keys` 只做一次跳转到 `/keys`，路由页不再嵌 Keys 页签 | `web/src/App.tsx`、`features/routing/Routing.tsx` |
+| 探测只留频率 | 探测设置去掉「每日真实探测次数上限」，改为「探测频率（每分钟，站点级）」；保存时写 `probeDailyLimit: 0`（不限），今日探测只报次数不报分母 | `features/upstream/ModelPool.tsx`、`web/src/api.ts` |
+| 后端每日额度改为不限 | `ProbeDailyLimit=0` 表示不限（`normalizePoolConfig` 保留旧库 12→48 的抬升）；新 Key 默认 0；调度只保留每分钟/每小时与站点 pacing 两道闸；观测预算页对 0 显示「（不限）」 | `internal/persistence/modelpool.go`、`modelpool_first.go`、`features/runtime/Runtime.tsx` |
+
+**验证**：前端 `tsc --noEmit` 0 错、`npm test` 202/202、`npm run build` 通过（新增 `web/tests/probe-frequency.test.mjs` 与导航 7 条断言）；Go 侧本机无工具链，需 CI 复核 `go test ./...`。
+
 ### 第三批（2026-12-10，已落地）
 
 | 项 | 内容 | 落点 |

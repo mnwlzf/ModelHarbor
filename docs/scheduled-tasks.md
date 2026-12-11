@@ -38,7 +38,7 @@
 ### 2.2 每秒：1 s
 
 - **首批发现车道**。扫 `model_pool_first_queue`（`status='pending'`、未过期、凭据未变），一次只跑一个执行体，避免把整站打满。队列 24 小时过期（`internal/persistence/modelpool_first.go:15-18`、`:21`），创建点在导入与站点配置变更时（`internal/persistence/import_defaults.go:91`、`internal/persistence/site_options.go:173`）。
-  这条车道有自己的同源门 `model_pool_first_gates`：1 秒间隔、5 分钟租约、每分钟 rate 预算只统计本车道（`internal/persistence/modelpool_first.go:80-110`、`:272-276`）。**免费**的首次目录读取不计预算；**付费**的首次探测共享该 Key 的每日安全阀 `probeSafetyLimit`，但不消耗「发现配额」，且每个（模型 × 协议）只尝试一次（`:185-201`、`:234`）。计费确认临时过期时不烧掉这次机会，而是 15 分钟后再试（`:142-150`）。
+  这条车道有自己的同源门 `model_pool_first_gates`：1 秒间隔、5 分钟租约、每分钟 rate 预算只统计本车道（`internal/persistence/modelpool_first.go:80-110`、`:272-276`）。**免费**的首次目录读取不计预算；**付费**的首次探测共享该 Key 的每日安全阀 `probeSafetyLimit`（默认 0 = 不限），但不消耗「发现配额」，且每个（模型 × 协议）只尝试一次（`:185-201`、`:234`）。计费确认临时过期时不烧掉这次机会，而是 15 分钟后再试（`:142-150`）。
 
 ### 2.3 10 秒：账单对账
 
@@ -110,7 +110,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | P2 | revalidation / cold warm | 规划复查时间已到；或证据 >24h 且无真实流量 | 受 pacing，不受发现配额 |
 | P3 | discovery | `tested_at=0` 的从未验证模型 | 受 pacing + 发现配额（12/日） |
 
-再加三道闸：每分钟 `ProbeRatePerMinute`（默认 2，站点级）、每小时 30、每日安全阀 48（`internal/domain/modelpool.go:48-51`、`internal/persistence/modelpool.go:335-337`）。`pacing = 60s / rate` 并叠加 ≤5s 抖动，写进 `model_pool_gates` 且用 `MAX()` 更新——**手动/恢复探测也不许把这个站点门往后"拨近"**（`:1356-1363`）。
+再加两道闸：每分钟 `ProbeRatePerMinute`（默认 2，站点级）与每小时 30（`internal/persistence/modelpool.go:335-337`）。每日额度默认取消（`ProbeDailyLimit=0` 表示不限），频率才是约束；旧库里的 12 仍抬到 48 以免被静默锁死。`pacing = 60s / rate` 并叠加 ≤5s 抖动，写进 `model_pool_gates` 且用 `MAX()` 更新——**手动/恢复探测也不许把这个站点门往后"拨近"**（`:1356-1363`）。
 
 一个通过探测的通道**不再计划复查**（`valid_until` 直接写成 2100 年），健康由真实流量与失败后的恢复阶梯负责（`:2019-2028`）。这与旧文档"每 24 小时全市重测"相反，是当前最大的行为差异。
 
@@ -252,7 +252,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 - 抽 `Budget` 接口：`Allow(scope origin|account|token, kind probe|billing, now)`。
 - 探测与账单共用一张 `origin_reads`（或至少让账单读之前也检查 `model_pool_gates`），把"同源 30/时"变成真正的一个数，而不是两个各自 30。
-- 每日安全阀、发现配额、账单页预算保留各自额度，但走同一套业务日翻页与抖动函数。
+- 发现配额与账单页预算保留各自额度（每日探测额度已取消），但走同一套业务日翻页与抖动函数。
 - 验收：新增用例锁住"探测 + 账单合计不超过 30/时/源"，并保留现有 `p5_*`、`billing_*` 回归。
 
 ### 阶段 4：可观测与开关（让"混乱"变成可查）
@@ -307,7 +307,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 **U1 模型目录**：`ModelsForSite` 20s 总超时、4 MiB 上限；`/v1/models` 返回空或 400/401/403/404/405 时才回退到 Anthropic/Gemini 形状（`internal/platform/models.go:54-118`）。目录读取计费为零但**计入站点 30/小时桶**（与 U2 共用，`internal/persistence/modelpool.go:1252`、`:1266`）。触发器三处：维护 tick、首批车道、`POST /tokens/{id}/models`（`internal/httpapi/server.go:129`）。
 
-**U2 主动探测**：每次访问 45s 超时、并发 3；默认路径是**一道随机算术题**（一次证明对话 + 流式），`coding` 档才逐维探测（`internal/modelpool/worker.go:206-255`）。这是**唯一付费的只读操作**：受每分钟 2、每小时 30、每日 48、发现 12 四层约束（`internal/persistence/modelpool.go:1247-1277`、`:1655-1660`）。可省空间：首次发现与恢复探测无法省；冷启动预热可继续降低（现在 24h 无流量才补一次）。
+**U2 主动探测**：每次访问 45s 超时、并发 3；默认路径是**一道随机算术题**（一次证明对话 + 流式），`coding` 档才逐维探测（`internal/modelpool/worker.go:206-255`）。这是**唯一付费的只读操作**：受每分钟 2、每小时 30、发现 12 三层约束（每日 48 已取消；`internal/persistence/modelpool.go:1247-1277`、`:1655-1660`）。可省空间：首次发现与恢复探测无法省；冷启动预热可继续降低（现在 24h 无流量才补一次）。
 
 **U3 管理快照**：一次成功同步 = 5 类 GET，其中 `/keys`、`/groups/available` 是分页（每页 100、最多 100 页、总计 ≤10000；`internal/platform/management.go:203-248`）。平台层整体 60s 超时（`:40`）、单请求 15s（`internal/platform/site_options.go:329`）、响应 4 MiB 上限（`internal/platform/management.go:20`）。**没有任何站点级预算**——这是当前最明显的缺口：账号多时每账号每小时 5+ 个 GET，完全在 30/h 桶之外（`internal/httpapi/management.go:83-123`）。可省空间：`/usage/dashboard/stats` 的"今日/累计"与 U5 的逐条账本口径不同，若页面允许用账本聚合，可省掉这一次（以及 timezone 参数带来的困惑，`internal/platform/management.go:100-105`）。
 
@@ -368,7 +368,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | 同步间隔默认 **60** 分钟 | **30** 分钟 | `internal/persistence/management.go:97`（`ManagementState` 默认 `IntervalMinutes: 30`）、`:65`（存储默认 JSON 也是 30） |
 | 快照整体超时 60s | 平台层 60s，**上层 90s**（`SyncManagement` 的 ctx） | `internal/platform/management.go:40`、`internal/httpapi/management.go:45` |
 | 到期复检：有效期 24h、临期提前 1/3 | **通过即永久**；只剩首次、恢复、冷启动 | `internal/domain/modelpool.go:67`、`internal/persistence/modelpool.go:2019-2028` |
-| "首次队列不占每日配额" | 首次**目录读**不占；首次**付费探测**共享每日安全阀 | `internal/persistence/modelpool_first.go:185-196` |
+| "首次队列不占每日配额" | 首次**目录读**不占；首次**付费探测**共享每日安全阀（默认不限） | `internal/persistence/modelpool_first.go:185-196` |
 | 一次快照约 5 个 GET | 5 类 + 分页（`/keys`、`/groups/available` 每页 100，最多 100 页） | `internal/platform/management.go:60`、`:108`、`:203-248` |
 | 站点门抖动 0–4s | `visitID % 5` 秒（确定性，非随机） | `internal/persistence/modelpool.go:1359` |
 
@@ -395,7 +395,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | 工作租约 | 5min | `internal/persistence/modelpool.go:1353` |
 | 每分钟探测 | 2（默认） | `internal/domain/modelpool.go:48` |
 | 每小时探测 | 30 | `internal/persistence/modelpool.go:336` |
-| 每日安全阀 | 48 | `internal/domain/modelpool.go:51` |
+| 每日安全阀 | 0（不限）；旧库的 12 抬到 48 | `internal/persistence/modelpool.go:296-310` |
 | 发现配额 | 12/日 | `internal/domain/modelpool.go:49` |
 | 通道恢复 | 10/20/40/60min | `internal/persistence/modelpool.go:172-183` |
 | 账号退避 | 15min | `:159` |

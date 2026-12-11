@@ -189,10 +189,8 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 		if e = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM token_models WHERE token_id=? AND available=1 AND enabled=1 AND manual_disabled=0`, token).Scan(&models); e != nil {
 			return w, false, e
 		}
-		// probeSafetyLimit, not the raw cap: the maintenance lane lifts the daily
-		// valve to three probes per enabled model, and a lower ceiling here starved
-		// the one-time check of a catalog the other lane may still verify.
-		if usedToday+1 > probeSafetyLimit(w.Config, models) {
+		// probeSafetyLimit, not the raw cap: 0 means「不限」，否则两条车道用同一个每日阀门。
+		if limit := probeSafetyLimit(w.Config, models); limit > 0 && usedToday+1 > limit {
 			return finish()
 		}
 		rows, e := tx.QueryContext(ctx, `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND p.tested_at=0 AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND NOT EXISTS(SELECT 1 FROM model_pool_first_attempts f WHERE f.token_id=p.token_id AND f.model=p.model AND f.protocol=p.protocol) ORDER BY p.model,p.protocol`, token)

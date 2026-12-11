@@ -1,24 +1,24 @@
-﻿import { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, Navigate, Route as PageRoute, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { App as AntApp, Button, Card, Empty, Form, Input, Layout, Menu, type MenuProps, Tag, Typography } from 'antd';
-import { ApiOutlined, ApartmentOutlined, ArrowRightOutlined, DashboardOutlined, FileSearchOutlined, LogoutOutlined, RadarChartOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons';
+import { ApiOutlined, ApartmentOutlined, ArrowRightOutlined, DashboardOutlined, FileSearchOutlined, KeyOutlined, LineChartOutlined, LogoutOutlined, RadarChartOutlined, SafetyCertificateOutlined, SettingOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { api, session, type Status } from './api';
 import { setBusinessZone } from './time';
 import Overview from './features/overview/Overview';
 import Sites from './features/upstream/Sites';
 import Routing from './features/routing/Routing';
+import DownstreamKeys from './features/routing/DownstreamKeys';
 import Traffic from './features/traffic/Traffic';
 import Runtime from './features/runtime/Runtime';
 import Settings from './features/settings/Settings';
 
-// 侧栏按「我要回答的问题」分组（docs/console-ia.md §3）：六个分组，但每组只留一条入口，
-// 因为旧路径（/sites、/keys、/logs、/consumption、/probe-flow）已经收敛成新页面上的
-// 页签或别名——菜单是入口清单，不该把同一屏再列一遍。
+// 侧栏按「我要回答的问题」分组（docs/console-ia.md §3）：六个分组。分发 Key 与
+// 模型池与路由是同一层级的两个页面——一个管「哪些模型能被送出去」，一个管「谁能调用」。
 const navGroups=[
   {label:'总览',children:[{key:'/',icon:<DashboardOutlined/>,label:'运行概览'}]},
   {label:'上游',children:[{key:'/upstream',icon:<ApiOutlined/>,label:'站点与账号'}]},
-  {label:'分发',children:[{key:'/routing',icon:<ApartmentOutlined/>,label:'模型池与路由'}]},
+  {label:'分发',children:[{key:'/routing',icon:<ApartmentOutlined/>,label:'模型池与路由'},{key:'/keys',icon:<KeyOutlined/>,label:'分发 Key'}]},
   {label:'流量',children:[{key:'/traffic',icon:<FileSearchOutlined/>,label:'流量与金额'}]},
   {label:'运行',children:[{key:'/runtime',icon:<RadarChartOutlined/>,label:'探测与观测'}]},
   {label:'设置',children:[{key:'/settings',icon:<SettingOutlined/>,label:'全局设置'}]},
@@ -51,5 +51,5 @@ export default function App(){
   useEffect(()=>{if(!logged)return;let live=true;api<Status>('/status').then(s=>{if(!live||!s.timeZone)return;setBusinessZone(s.timeZone.offsetMinutes,s.timeZone.name);setZoneKey(k=>k+1);}).catch(()=>{});return()=>{live=false};},[logged]);
   const login=async(v:{token:string})=>{setPending(true);session.set(v.token);try{const status=await api<Status>('/status');if(status.timeZone)setBusinessZone(status.timeZone.offsetMinutes,status.timeZone.name);setLogged(true);}catch(e){session.clear();message.error((e as Error).message);}finally{setPending(false);}};
   if(!logged)return <div className="login"><div className="login-story"><div className="brand"><span className="brand-icon">M</span>ModelHarbor</div><span className="eyebrow">ONE ENTRANCE. MANY POSSIBILITIES.</span><h1>让每一次调用，<br/>都有清晰的去向。</h1><p>连接分散的上游站点，统一管理模型与路由。<br/>从一个入口，掌握每一条调用链路。</p><div className="login-lines"><span>01 · 连接站点</span><span>02 · 配置路由</span><span>03 · 追踪调用</span></div></div><Card className="login-card"><Tag color="green">本地管理控制台</Tag><Typography.Title level={2}>欢迎回来</Typography.Title><Typography.Paragraph type="secondary">输入管理员令牌，进入你的模型工作台。</Typography.Paragraph><Form layout="vertical" onFinish={login}><Form.Item name="token" label="管理员令牌" rules={[{required:true,message:'请输入管理员令牌'}]}><Input.Password size="large" placeholder="查看数据目录中的 admin.token" autoComplete="current-password"/></Form.Item><Button block size="large" type="primary" htmlType="submit" loading={pending}>进入控制台 <ArrowRightOutlined/></Button></Form><p className="login-note"><SafetyCertificateOutlined/> 凭证加密存储 · 默认仅监听本机</p></Card></div>;
-  return <Layout className="shell"><Layout.Sider width={224} className="sidebar" breakpoint="lg" collapsedWidth={66}><Link to="/" className="brand"><span className="brand-icon">M</span><span className="brand-name">ModelHarbor</span></Link><div className="nav-section">工作空间</div><Menu theme="dark" mode="inline" selectedKeys={[location.pathname]} items={menuItems} onClick={({key})=>navigate(key)}/><div className="sidebar-bottom"><span className="status-dot"/> 开发预览 · 0.1.0</div></Layout.Sider><Layout><header className="topbar"><div><span className="breadcrumb">工作空间</span><span className="breadcrumb-slash">/</span>{nav.find(n=>n.key===location.pathname)?.label||'控制台'}</div><Button type="text" icon={<LogoutOutlined/>} onClick={()=>{session.clear();setLogged(false);client.clear();}}>退出</Button></header><main className="content" key={zoneKey}><Routes><PageRoute path="/" element={<Overview/>}/><PageRoute path="/upstream" element={<Sites/>}/><PageRoute path="/routing" element={<Routing/>}/><PageRoute path="/traffic" element={<Traffic/>}/><PageRoute path="/runtime" element={<Runtime/>}/><PageRoute path="/settings" element={<Settings/>}/><PageRoute path="/sites" element={<Legacy to="/upstream"/>}/><PageRoute path="/keys" element={<Legacy to="/routing?tab=keys"/>}/><PageRoute path="/logs" element={<Legacy to="/traffic?tab=requests"/>}/><PageRoute path="/consumption" element={<Legacy to="/traffic?tab=cost"/>}/><PageRoute path="/probe-flow" element={<Legacy to="/runtime"/>}/><PageRoute path="*" element={<Empty description="页面不存在"><Link to="/">返回概览</Link></Empty>}/></Routes></main></Layout></Layout>;
+  return <Layout className="shell"><Layout.Sider width={224} className="sidebar" breakpoint="lg" collapsedWidth={66}><Link to="/" className="brand"><span className="brand-icon">M</span><span className="brand-name">ModelHarbor</span></Link><div className="nav-section">工作空间</div><Menu theme="dark" mode="inline" selectedKeys={[location.pathname]} items={menuItems} onClick={({key})=>navigate(key)}/><div className="sidebar-bottom"><span className="status-dot"/> 开发预览 · 0.1.0</div></Layout.Sider><Layout><header className="topbar"><div><span className="breadcrumb">工作空间</span><span className="breadcrumb-slash">/</span>{nav.find(n=>n.key===location.pathname)?.label||'控制台'}</div><Button type="text" icon={<LogoutOutlined/>} onClick={()=>{session.clear();setLogged(false);client.clear();}}>退出</Button></header><main className="content" key={zoneKey}><Routes><PageRoute path="/" element={<Overview/>}/><PageRoute path="/upstream" element={<Sites/>}/><PageRoute path="/routing" element={<Routing/>}/><PageRoute path="/keys" element={<DownstreamKeys/>}/><PageRoute path="/traffic" element={<Traffic/>}/><PageRoute path="/runtime" element={<Runtime/>}/><PageRoute path="/settings" element={<Settings/>}/><PageRoute path="/sites" element={<Legacy to="/upstream"/>}/><PageRoute path="/logs" element={<Legacy to="/traffic?tab=requests"/>}/><PageRoute path="/consumption" element={<Legacy to="/traffic?tab=cost"/>}/><PageRoute path="/probe-flow" element={<Legacy to="/runtime"/>}/><PageRoute path="*" element={<Empty description="页面不存在"><Link to="/">返回概览</Link></Empty>}/></Routes></main></Layout></Layout>;
 }

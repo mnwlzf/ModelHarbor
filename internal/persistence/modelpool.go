@@ -300,11 +300,9 @@ func normalizePoolConfig(v *domain.ModelPoolConfig) {
 	if v.DiscoveryDailyLimit <= 0 {
 		v.DiscoveryDailyLimit = domain.DefaultDiscoveryDailyLimit
 	}
-	// 12 is the value every configuration written before the tier split carries.
-	// It used to be the hard total cap, which is what made a 16-model catalog
-	// impossible to verify; as a safety valve it is lifted to the floor. Any
-	// other explicit value is the operator's own budget and stays as it is.
-	if v.ProbeDailyLimit <= 0 || v.ProbeDailyLimit == legacyProbeDailyLimit {
+	// 0 表示「不限」：是否探测由站点级每分钟/每小时门控决定，操作员不再需要再设一个
+	// 每日额度。12 是分层之前写下的旧默认，仍抬到安全阀，否则老库会被静默锁死。
+	if v.ProbeDailyLimit < 0 || v.ProbeDailyLimit == legacyProbeDailyLimit {
 		v.ProbeDailyLimit = domain.MinProbeDailySafetyLimit
 	}
 }
@@ -312,12 +310,14 @@ func normalizePoolConfig(v *domain.ModelPoolConfig) {
 // legacyProbeDailyLimit is the pre-tier default of ProbeDailyLimit.
 const legacyProbeDailyLimit = 12
 
-// probeSafetyLimit is the hard number of paid probes one key may issue per
-// day. It is a ceiling, not a per-catalog allowance: the old "three probes per
-// enabled model" growth let a forty-model key spend 120 probes a day, which is
-// exactly the runaway the budget exists to stop. The inherited default (48) is
-// the floor through normalizePoolConfig; an operator who configured something
-// else keeps that deliberate spend cap.
+// probeSafetyLimit is the hard number of paid probes one key may issue per day,
+// or 0 when the operator removed the ceiling (the UI no longer sets one; pacing
+// and the per-hour gate are then the only bounds).
+//
+// It is a ceiling, not a per-catalog allowance: the old "three probes per enabled
+// model" growth let a forty-model key spend 120 probes a day, which is exactly the
+// runaway the budget existed to stop. The legacy default (12) is lifted to the
+// floor through normalizePoolConfig; any other explicit value is deliberate.
 //
 // The models argument is retained so the two scheduling lanes keep one call
 // shape; it no longer influences the cap.
@@ -832,7 +832,9 @@ func defaultPoolConfig() domain.ModelPoolConfig {
 	// All three text protocols are discovery candidates: first contact probes each
 	// one, and a protocol that answers becomes permanently supported while the
 	// others are marked unsupported and retried only after the recheck delay.
-	return domain.ModelPoolConfig{Version: 1, RefreshMinutes: 30, ProbeDailyLimit: domain.MinProbeDailySafetyLimit, ProbeValidityHours: 24,
+	// ProbeDailyLimit=0 表示不限：频率由 ProbeRatePerMinute 与站点每小时门控决定，
+	// 新 Key 不再默认带一个每日额度。
+	return domain.ModelPoolConfig{Version: 1, RefreshMinutes: 30, ProbeDailyLimit: 0, ProbeValidityHours: 24,
 		ProbeRatePerMinute: domain.DefaultProbeRatePerMinute, DiscoveryDailyLimit: domain.DefaultDiscoveryDailyLimit,
 		Protocols: []string{"chat", "messages", "responses"}, Strategy: "balanced"}
 }
@@ -847,7 +849,7 @@ func ValidPoolConfig(v domain.ModelPoolConfig) bool {
 	if v.ProbeProfile != "" && v.ProbeProfile != "basic" && v.ProbeProfile != "coding" {
 		return false
 	}
-	if v.Version < 1 || v.RefreshMinutes < 5 || v.RefreshMinutes > 1440 || v.ProbeDailyLimit < 1 || v.ProbeDailyLimit > 100 || v.ProbeValidityHours < 1 || v.ProbeValidityHours > 168 || !routeStrategyValid(v.Strategy) || len(v.Protocols) == 0 || len(v.Protocols) > 4 {
+	if v.Version < 1 || v.RefreshMinutes < 5 || v.RefreshMinutes > 1440 || v.ProbeDailyLimit < 0 || v.ProbeDailyLimit > 100 || v.ProbeValidityHours < 1 || v.ProbeValidityHours > 168 || !routeStrategyValid(v.Strategy) || len(v.Protocols) == 0 || len(v.Protocols) > 4 {
 		return false
 	}
 	if v.ProbeRatePerMinute < 0 || v.ProbeRatePerMinute > 60 || v.DiscoveryDailyLimit < 0 || v.DiscoveryDailyLimit > 200 || v.RevalidateBeforeHours < 0 || v.RevalidateBeforeHours >= v.ProbeValidityHours {
@@ -1653,10 +1655,13 @@ func admitProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, b p
 		if w.Tier != TierRecovery && b.throttled {
 			return false, throttleGate(b), nil
 		}
-		if w.Tier == TierDiscovery && b.discoveryUsed+1 > w.Config.DiscoveryDailyLimit {
-			return false, gateDiscovery, nil
+		if w.Tier == TierDiscovery {
+			if limit := w.Config.DiscoveryDailyLimit; limit > 0 && b.discoveryUsed+1 > limit {
+				return false, gateDiscovery, nil
+			}
 		}
-		if b.used+1 > probeSafetyLimit(w.Config, b.models) {
+		// 每日上限 0 表示不限：此时只有每分钟/每小时与站点 pacing 在约束频率。
+		if limit := probeSafetyLimit(w.Config, b.models); limit > 0 && b.used+1 > limit {
 			return false, gateDaily, nil
 		}
 	}

@@ -25,26 +25,33 @@ test('the breadcrumb still resolves labels from the flattened children',()=>{
   assert.match(app,/onClick=\{\(\{key\}\)=>navigate\(key\)\}/,'点击仍按 key 导航');
 });
 
-test('the menu is down to six entries, and /settings is routed',()=>{
-  // 入口收敛：每个分组只留一条，旧页面已经并进新页面的页签或别名。
-  const labels=[['/','运行概览'],['/upstream','站点与账号'],['/routing','模型池与路由'],['/traffic','流量与金额'],['/runtime','探测与观测'],['/settings','全局设置']];
+test('the menu has seven entries, and /settings is routed',()=>{
+  // 「分发 Key」与「模型池与路由」平级：一个管哪些模型能送出去，一个管谁能调用。
+  const labels=[['/','运行概览'],['/upstream','站点与账号'],['/routing','模型池与路由'],['/keys','分发 Key'],['/traffic','流量与金额'],['/runtime','探测与观测'],['/settings','全局设置']];
   for(const [path,label] of labels){
     assert.ok(app.includes(`{key:'${path}',`),`${path} 必须仍在菜单里`);
     assert.ok(app.includes(`label:'${label}'`),`${path} 的文案不得改名：${label}`);
   }
-  assert.equal((app.match(/\{key:'/g)||[]).length,6,'菜单只能有 6 条入口，多一条就说明旧路径又被塞回菜单');
+  assert.equal((app.match(/\{key:'/g)||[]).length,7,'菜单只能有 7 条入口');
   assert.match(app,/import Settings from '\.\/features\/settings\/Settings'/);
   assert.match(app,/<PageRoute path="\/settings" element=\{<Settings\/>\}\/>/);
+  // 分发 Key 是独立页面，不再挂在 /routing 的页签里。
+  assert.match(app,/import DownstreamKeys from '\.\/features\/routing\/DownstreamKeys'/);
+  assert.match(app,/<PageRoute path="\/keys" element=\{<DownstreamKeys\/>\}\/>/);
+  const routing=source('features/routing/Routing.tsx');
+  assert.match(routing,/Navigate to="\/keys"/,'旧的 ?tab=keys 必须跳到新页面');
+  assert.match(routing,/get\('tab'\)==='keys'/);
+  assert.doesNotMatch(routing,/DownstreamKeys/,'分发 Key 不得再嵌在路由页');
 });
 
-test('the five old URLs are redirects that keep the query string',()=>{
+test('the four old URLs are redirects that keep the query string',()=>{
   // 旧地址不再有独立页面：同一个 Legacy 工具做 replace 跳转，
   // 查询串整段带过去（/probe-flow?tab=obs-events&trace=x 不能丢掉定位信息）。
   assert.match(app,/const Legacy=/);
   assert.match(app,/<Navigate to=\{/,'必须用 Navigate 做重定向，而不是再渲染一次页面');
   assert.match(app,/useLocation\(\)/);
   assert.match(app,/new URLSearchParams\(search\)/,'旧查询串要逐项合并：目标自带 tab 时不能出现两个 tab');
-  const legacy=[['/sites','/upstream'],['/keys','/routing?tab=keys'],['/logs','/traffic?tab=requests'],['/consumption','/traffic?tab=cost'],['/probe-flow','/runtime']];
+  const legacy=[['/sites','/upstream'],['/logs','/traffic?tab=requests'],['/consumption','/traffic?tab=cost'],['/probe-flow','/runtime']];
   for(const [from,to] of legacy){
     assert.ok(app.includes(`path="${from}"`),`${from} 必须保留为重定向路由`);
     assert.ok(app.includes(`<Legacy to="${to}"/>`),`${from} 必须跳到 ${to}`);

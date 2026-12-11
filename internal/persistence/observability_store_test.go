@@ -222,7 +222,7 @@ func TestObservabilityBudgetCountsAndResetsToday(t *testing.T) {
 	item := budget.Items[0]
 	require.EqualValues(t, token, item.TokenID)
 	require.EqualValues(t, 2, item.Used, "today's probe + recovery visits")
-	require.EqualValues(t, domain.MinProbeDailySafetyLimit, item.Limit, "the safety valve is the contract's 48")
+	require.EqualValues(t, 0, item.Limit, "默认不再设每日额度：0 表示不限，频率由每分钟/每小时门控")
 	require.EqualValues(t, 2, item.ByTrigger["cold_warm"])
 	require.EqualValues(t, 120, item.Tokens)
 	require.EqualValues(t, 1, item.Rejected)

@@ -83,7 +83,7 @@
 
 - 端点：站点推理接口（默认 random arithmetic challenge，一次证明对话+流式）；`coding` profile 走 9 维能力探测；continuation 走续接探测。
 - 超时：单次访问 45s；并发上限 3。
-- 预算：Key 日上限 `ProbeDailyLimit`（默认 48）；站点 **2/分钟**（可配，`ProbeRatePerMinute`）、**30/小时**；站点 `next_at = 60s/rate + 0–4s` 抖动；账号级拒绝（401/402/429）退避 ≥15min。
+- 预算：Key 日上限已取消（`ProbeDailyLimit=0` 不限）；站点 **2/分钟**（可配，`ProbeRatePerMinute`）、**30/小时**；站点 `next_at = 60s/rate + 0–4s` 抖动；账号级拒绝（401/402/429）退避 ≥15min。
 - 非文本：模型名关键词（`dall-e`/`sora`/`tts`/`embedding`…）与分组名/平台关键词命中即**不探测**（`internal/persistence/probe_filter.go`）。
 - 代码：`internal/modelpool/{worker,challenge,coding,continuation}.go`、`internal/persistence/modelpool.go`。
 
