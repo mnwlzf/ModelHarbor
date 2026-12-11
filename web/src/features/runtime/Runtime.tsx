@@ -1,22 +1,25 @@
-// 「探测与观测」：先看总览，再点进一把 Key 看它的故事线。
+// 「探测与观测」：四个视图共用一份数据，点进一把 Key 看它的诊断。
 //
-//   总览   整体怎么样、哪几把 Key 要紧：按状态 / 站点 / 账号筛选，按站点 / 账号 / 状态分组，
-//          每把 Key 一行写明现在的情况、为什么、线路与最近成败；顶部一句话汇总这段时间的检查与故障。
-//   详情   选中某把 Key 后：当前状态卡（情况 / 原因 / 影响 / 要不要人管）、每条线路的状态条，
-//          以及从早到晚的故事线——一件事一张卡，检查与请求拆成带状态的节点，最后落到「现在」。
+//   态势大盘   现在哪里坏了、影响多大、是不是多个站点同时坏（站点健康矩阵 + 需要处理 + 故障时间带）。
+//   Key 列表   每把 Key 一行写明现在的情况、为什么、线路与最近成败；可按状态 / 站点 / 账号筛选与分组。
+//   请求可用性 我的请求为什么失败：漏斗、按小时的选路结果、路由可用性、失败请求与单条请求的决策链。
+//   调度与额度 探测在做什么、钱花在哪、为什么被拦。
+//   Key 诊断   选中某把 Key 后：当前状态卡、事故卡片、每条线路的状态条，以及从早到晚的故事线。
 //
 // 记录先归一成统一日志（runtime-log.ts），再还原成故事（runtime-story.ts）；总览的筛选、
-// 分组与计数在 runtime-overview.ts。三者都是纯函数，测试见 web/tests/。
-// 深链接见 probeFlowText.ts 的 parseProbeFlowQuery。
+// 分组与计数在 runtime-overview.ts。四个视图共用的聚合在 runtime-board.ts /
+// runtime-requests.ts / runtime-schedule.ts / runtime-incidents.ts / runtime-cooling.ts，
+// 都是纯函数，测试见 web/tests/。
+// 深链接见 probeFlowText.ts 的 parseProbeFlowQuery；视图由 ?view= 决定。
 import {useEffect,useMemo,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
-import {Alert,App,Button,Descriptions,Drawer,Empty,Input,Popconfirm,Segmented,Select,Skeleton,Space,Switch,Tag,Tooltip,Typography} from 'antd';
+import {Alert,App,Button,Descriptions,Drawer,Empty,Input,Popconfirm,Segmented,Select,Skeleton,Space,Switch,Tabs,Tag,Tooltip,Typography} from 'antd';
 import {DownloadOutlined,InfoCircleOutlined,LeftOutlined,ReloadOutlined,RightOutlined} from '@ant-design/icons';
 import {useMutation,useQuery,useQueryClient} from '@tanstack/react-query';
 import {
   api,apiBlob,observability,observabilityPost,reasonText,
   type ObservabilityBudget,type ObservabilityChannel,type ObservabilityEvent,type ObservabilityEventsPage,type ObservabilityTrace,
-  type ProbeFlowEvent,type ProbeFlowKeySummary,type ProbeFlowOverview,type ProbeFlowTimeline,type ProbeFlowTimelineItem,
+  type ProbeFlowEvent,type ProbeFlowKeySummary,type ProbeFlowTimeline,type ProbeFlowTimelineItem,
 } from '../../api';
 import {refreshEvery,updatedLabel} from '../../refresh';
 // 文件名里的日期也要按业务时区：用 toISOString 会给出 UTC 日期，北京时间凌晨导出会差一天。
@@ -30,6 +33,23 @@ import {
 } from '../../runtime-log';
 import {isRoutine,lineSegments,requestStory,toStories,type Story} from '../../runtime-story';
 import {filterKeys,groupKeys,keyOptions,overviewCounts,toneText,type KeyFilter,type KeyGroupBy} from '../../runtime-overview';
+import {coolingByToken} from '../../runtime-cooling';
+import {keyIncidents} from '../../runtime-incidents';
+import {windowCounts} from '../../runtime-board';
+import {useRuntimeData} from './useRuntimeData';
+import BoardView from './BoardView';
+import RequestsView from './RequestsView';
+import SchedulerView from './SchedulerView';
+import KeyIncidents from './KeyIncidents';
+
+type RuntimeView = 'board' | 'keys' | 'requests' | 'scheduler';
+const VIEWS: {value: RuntimeView; label: string}[] = [
+  {value: 'board', label: '态势大盘'},
+  {value: 'keys', label: 'Key 列表'},
+  {value: 'requests', label: '请求可用性'},
+  {value: 'scheduler', label: '调度与额度'},
+];
+const parseView = (value: string | null): RuntimeView => (VIEWS.some(view => view.value === value) ? value as RuntimeView : 'board');
 
 // 调试细节：默认关。打开后每张卡多出 HTTP、耗时、token、档位、请求号等原始字段。
 const DETAILS_KEY='modelharbor.runtime.details';
@@ -80,11 +100,13 @@ export default function Runtime(){
   const selectKey=(tokenId?:number)=>update({tokenId,model:'',status:'',failureClass:'',requestId:''});
   const refresh=()=>{setAnchor(Date.now());client.invalidateQueries({queryKey:['probe-flow']});client.invalidateQueries({queryKey:['observability']});};
 
-  const overview=useQuery({queryKey:['probe-flow','overview'],queryFn:()=>api<ProbeFlowOverview>('/probe-flow/overview'),refetchInterval:refreshEvery.runtime});
-  const channels=useQuery({queryKey:['observability','channels'],queryFn:()=>observability<{items:ObservabilityChannel[]}>('/observability/channels'),refetchInterval:refreshEvery.runtime});
-  const budget=useQuery({queryKey:['observability','budget'],queryFn:()=>observability<ObservabilityBudget>('/observability/budget?day=today'),refetchInterval:refreshEvery.runtime,enabled:!!query.tokenId});
+  // 四个视图共用的数据（总览、线路、额度、汇总、选路 / 状态 / 额度事件、探测与调度）。
+  const data=useRuntimeData(query.range,anchor);
+  // 流量页的「查看决策链」只带请求号进来：直接落到请求可用性并弹出这条请求的决策链。
+  const view=query.requestId&&!query.tokenId?'requests':parseView(params.get('view'));
   const timelineFilters={tokenId:query.tokenId,model:query.model||undefined,status:query.status||undefined,failureClass:query.failureClass||undefined,from,to,limit:Math.min(TIMELINE_MAX,TIMELINE_STEP*step)};
-  const timeline=useQuery({queryKey:['probe-flow','timeline',timelineFilters],queryFn:()=>api<ProbeFlowTimeline>('/probe-flow/timeline?'+probeFlowTimelineQuery(timelineFilters)),refetchInterval:refreshEvery.runtime});
+  // 故事线只在选中某把 Key 时才需要：没选中时不拉，省掉两次大查询。
+  const timeline=useQuery({queryKey:['probe-flow','timeline',timelineFilters],queryFn:()=>api<ProbeFlowTimeline>('/probe-flow/timeline?'+probeFlowTimelineQuery(timelineFilters)),refetchInterval:refreshEvery.runtime,enabled:!!query.tokenId});
   // 观测事件按游标往回翻（后端按插入顺序倒序），一次取 step 页；合并时再按时间重排。
   const eventsFilters={tokenId:query.tokenId,requestId:query.requestId||undefined,from,to,limit:EVENTS_PAGE};
   const events=useQuery({queryKey:['observability','events',eventsFilters,step],queryFn:async()=>{
@@ -95,15 +117,16 @@ export default function Runtime(){
       if(!cursor){exhausted=true;break;}
     }
     return {items,exhausted};
-  },refetchInterval:refreshEvery.runtime});
+  },refetchInterval:refreshEvery.runtime,enabled:!!query.tokenId});
 
-  const keys=overview.data?.keys||[];
+  const keys=data.keys;
   const names=useMemo(()=>new Map(keys.map(key=>[key.tokenId,key.tokenName])),[keys]);
-  const allLines=useMemo(()=>channels.data?.items||[],[channels.data]);
+  const allLines=data.lines;
   const selected=query.tokenId?keys.find(key=>key.tokenId===query.tokenId):undefined;
   const lines=useMemo(()=>allLines.filter(line=>line.tokenId===query.tokenId),[allLines,query.tokenId]);
-  const budgetItem=useMemo(()=>(budget.data?.items||[]).find(item=>item.tokenId===query.tokenId),[budget.data,query.tokenId]);
+  const budgetItem=useMemo(()=>(data.budget.data?.items||[]).find(item=>item.tokenId===query.tokenId),[data.budget.data,query.tokenId]);
   const diagnosis=useMemo(()=>selected?plainKeyDiagnosis({key:selected,lines}):undefined,[selected,lines]);
+  const incidents=useMemo(()=>selected?keyIncidents({key:selected,lines,cooling:coolingByToken(data.gate).get(selected.tokenId),transitions:data.transitions,probeItems:data.probeItems,budgetEvents:data.budgetEvents}):[],[selected,lines,data.gate,data.transitions,data.probeItems,data.budgetEvents]);
 
   const probeEntries=useMemo(()=>(timeline.data?.items||[]).map(item=>probeEntry(item,reasonText)),[timeline.data]);
   const obsEntries=useMemo(()=>dropDuplicateProbes(probeEntries,(events.data?.items||[]).map(event=>observabilityEntry(event,reasonText))),[events.data,probeEntries]);
@@ -127,7 +150,7 @@ export default function Runtime(){
   const hiddenRoutine=useMemo(()=>scoped.filter(isRoutine).length,[scoped]);
   const canLoadMore=!events.data?.exhausted||timelineFilters.limit<TIMELINE_MAX;
   const loading=timeline.isPending||events.isPending;
-  const updatedAt=Math.max(timeline.dataUpdatedAt||0,events.dataUpdatedAt||0);
+  const updatedAt=Math.max(timeline.dataUpdatedAt||0,events.dataUpdatedAt||0,data.updatedAt);
 
   const resetBudget=useMutation({
     mutationFn:(tokenId:number)=>observabilityPost<{ok:boolean;day:string;tokenId:number;reset:number}>('/observability/budget/reset?tokenId='+tokenId),
@@ -147,29 +170,31 @@ export default function Runtime(){
   const filtered=useMemo(()=>filterKeys(keys,filter),[keys,tone,query.siteId,query.accountId,text]);
   const groups=useMemo(()=>groupKeys(filtered,groupBy),[filtered,groupBy]);
   const options=useMemo(()=>keyOptions(keys),[keys]);
-  const counts=useMemo(()=>overviewCounts(stories,allLines),[stories,allLines]);
+  // Key 列表顶部那句话：没选中 Key 时故事线没有数据，改用四个视图共用的聚合来数。
+  const counts=useMemo(()=>selected?overviewCounts(stories,allLines):windowCounts({probeItems:data.probeItems,gate:data.gate,lines:allLines}),[selected,stories,allLines,data.probeItems,data.gate]);
   const keyStates=useMemo(()=>keys.map(key=>({key,state:plainKeyState(key)})),[keys]);
   const act=keyStates.filter(item=>item.state.tone==='act').length;
   const wait=keyStates.filter(item=>item.state.tone==='wait').length;
   const position=selected?filtered.findIndex(key=>key.tokenId===selected.tokenId):-1;
   const help=params.get('help')==='1';
+  const viewLabel=VIEWS.find(item=>item.value===view)?.label||'态势大盘';
 
   return <>
     <div className="page-heading">
-      <div><div className="eyebrow">自动巡检 · 总览与故事线</div><h1>探测与观测</h1><p>系统自动检查每把上游 Key 上的模型还能不能用。先看总览知道哪几把要紧，再点进去看它从开始到结束发生了什么。</p></div>
+      <div><div className="eyebrow">自动巡检 · 态势与诊断</div><h1>探测与观测</h1><p>系统自动检查每把上游 Key 上的模型还能不能用。先看大盘知道哪里坏了、影响多大，再点进一把 Key 看它从开始到结束发生了什么。</p></div>
       <Space wrap>
+        <Select value={query.range} style={{width:130}} options={rangeOptions} onChange={value=>update({range:value})}/>
         <Tooltip title="打开后每张卡多出 HTTP 状态码、耗时、token、档位、请求号"><span className="rt-details"><Switch size="small" checked={details} onChange={toggleDetails}/>调试细节</span></Tooltip>
         <Button icon={<InfoCircleOutlined/>} onClick={()=>update({help:'1'})}>怎么读这页</Button>
         <Button icon={<ReloadOutlined/>} onClick={refresh}>刷新</Button>
       </Space>
     </div>
     <div className="rt-main">
-      {overview.error&&<Alert type="error" showIcon title="读取 Key 状态失败" description={overview.error.message} action={<Button size="small" onClick={()=>overview.refetch()}>重试</Button>}/>}
-      {channels.error&&<Alert type="error" showIcon title="读取线路状态失败" description={channels.error.message} action={<Button size="small" onClick={()=>channels.refetch()}>重试</Button>}/>}
+      {data.error&&<Alert type="error" showIcon title="读取运行数据失败" description={data.error.message} action={<Button size="small" onClick={refresh}>重试</Button>}/>}
       {selected&&diagnosis
         ?<>
           <div className="rt-detail-bar">
-            <button type="button" className="rt-link" onClick={()=>selectKey(undefined)}><LeftOutlined/> 返回总览</button>
+            <button type="button" className="rt-link" onClick={()=>selectKey(undefined)}><LeftOutlined/> 返回{viewLabel}</button>
             {position>=0&&<span className="muted">当前筛选下第 {position+1} / {filtered.length} 把</span>}
             <span className="rt-detail-bar-end">
               <Button size="small" icon={<LeftOutlined/>} disabled={position<=0} onClick={()=>selectKey(filtered[position-1]?.tokenId)}>上一把</Button>
@@ -177,9 +202,9 @@ export default function Runtime(){
             </span>
           </div>
           <KeyStatus key={selected.tokenId} data={selected} diagnosis={diagnosis} budgetItem={budgetItem} onReset={()=>resetBudget.mutate(selected.tokenId)} resetting={resetBudget.isPending}/>
+          <KeyIncidents incidents={incidents} pending={data.pending.gate||data.pending.transitions||data.pending.probes}/>
           {lines.length>0&&<LineStrips lines={lines} entries={entries} from={fromMs} to={toMs}/>}
           <div className="rt-logbar">
-            <Select value={query.range} style={{width:130}} options={rangeOptions} onChange={value=>update({range:value})}/>
             <Input allowClear placeholder="搜索模型或请求号" style={{width:220}} value={search} onChange={event=>setSearch(event.target.value)}/>
             <Segmented value={onlyProblems?'problems':'all'} onChange={value=>setOnlyProblems(value==='problems')} options={[{value:'all',label:`全部 ${stories.length}`},{value:'problems',label:`只看有问题的 ${problemCount}`}]}/>
             <Tooltip title="正常请求（选中了线路、成功转发）每一条都有记录，但它们没有故事可讲"><span className="rt-details"><Switch size="small" checked={showRoutine} onChange={setShowRoutine}/>显示正常请求{!showRoutine&&hiddenRoutine>0?`（已隐藏 ${hiddenRoutine} 条）`:''}</span></Tooltip>
@@ -218,11 +243,18 @@ export default function Runtime(){
                 {stories.length?<Button onClick={()=>setOnlyProblems(false)}>看全部</Button>:query.range!=='7d'?<Button onClick={()=>update({range:'7d'})}>看近 7 天</Button>:null}
               </Empty>}
         </>
-        :<Overview keys={keys} loading={overview.isPending} groups={groups} options={options} counts={counts} act={act} wait={wait} lines={allLines}
-          tone={tone} onTone={setTone} text={text} onText={setText} groupBy={groupBy} onGroupBy={setGroupBy}
-          siteId={query.siteId} accountId={query.accountId} onScope={patch=>update(patch)}
-          collapsed={collapsed} onToggle={key=>setCollapsed(prev=>({...prev,[key]:!prev[key]}))}
-          range={query.range} onRange={value=>update({range:value})} onOpen={selectKey} onReset={()=>{setTone('all');setText('');update({siteId:'',accountId:''});}}/>}
+        :<>
+          <Tabs className="rt-tabs" activeKey={view} onChange={value=>update({view:value==='board'?'':value})} items={VIEWS.map(item=>({key:item.value,label:item.label}))}/>
+          {view==='board'&&<BoardView data={data} range={query.range} onOpenKey={selectKey}/>}
+          {view==='keys'&&<Overview keys={keys} loading={data.loading} groups={groups} options={options} counts={counts} act={act} wait={wait} lines={allLines}
+            tone={tone} onTone={setTone} text={text} onText={setText} groupBy={groupBy} onGroupBy={setGroupBy}
+            siteId={query.siteId} accountId={query.accountId} onScope={patch=>update(patch)}
+            collapsed={collapsed} onToggle={key=>setCollapsed(prev=>({...prev,[key]:!prev[key]}))}
+            range={query.range} onRange={value=>update({range:value})} onOpen={selectKey} onReset={()=>{setTone('all');setText('');update({siteId:'',accountId:''});}}/>}
+          {view==='requests'&&<RequestsView data={data} range={query.range} requestId={query.requestId} onClearRequest={()=>update({requestId:''})}/>}
+          {view==='scheduler'&&<SchedulerView data={data} range={query.range} onOpenKey={selectKey}/>}
+          <div className="rt-foot"><span className="muted">{updatedLabel(data.updatedAt||undefined,refreshEvery.runtime)}</span></div>
+        </>}
     </div>
     <HelpDrawer open={help} onClose={()=>update({help:''})}/>
   </>;

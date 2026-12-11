@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {pageSource} from './page-paths.mjs';
+import {pageSource, runtimeSources} from './page-paths.mjs';
 import {
   observabilityAttemptStatusLabel,
   observabilityBudgetReasonText,
@@ -134,12 +134,12 @@ test('事件流查询串只带已设置的条件', () => {
 });
 
 test('运行页接上观测接口，并给每种视图加载、错误与空态', () => {
-  const runtime = page('Runtime.tsx');
+  const runtime = runtimeSources();
   for (const endpoint of ['/observability/events', '/observability/channels', '/observability/budget', '/observability/budget/reset', '/observability/requests/']) {
     assert.ok(runtime.includes(endpoint), `运行页必须调用 ${endpoint}`);
   }
-  // 汇总接口属于旧的「运行概况」页签；现在整页只有一条日志，概况由日志自己数出来。
-  assert.ok(!runtime.includes('/observability/summary'), '运行页不再单独拉汇总');
+  // 汇总接口只有 1h / 24h / 7d 三档，和页面选的范围对不上，顶部指标改用范围内的事件自己数。
+  assert.ok(!runtime.includes('/observability/summary?window='), '运行页不再拉三档汇总');
   // 枚举一律走中文映射（请求步骤里的尝试状态与能力名在故事模型里）。
   const story = readFileSync(new URL('../src/runtime-story.ts', import.meta.url), 'utf8');
   for (const label of ['observabilityAttemptStatusLabel', 'observabilityCapabilityLabel']) {
@@ -147,7 +147,7 @@ test('运行页接上观测接口，并给每种视图加载、错误与空态',
   }
   // 预算重置按 Key 生效，不是一刀切清空所有 Key。
   assert.match(runtime, /\/observability\/budget\/reset\?tokenId=/);
-  assert.ok((runtime.match(/type="error"/g) || []).length >= 4, '时间线、事件流、检查详情都要有错误态');
+  assert.ok((runtime.match(/type="error"/g) || []).length >= 4, '共用数据、故事线、事件流、失败请求都要有错误态');
   assert.ok((runtime.match(/<Empty /g) || []).length >= 1, '日志为空时要有空态');
   assert.match(runtime, /<Skeleton active/, '加载态用骨架屏');
   assert.match(runtime, /JSON\.stringify\(value,null,2\)/, '展开行要能看原始数据');
@@ -161,8 +161,9 @@ test('观测接口只走真实请求，离线夹具不会再回来', () => {
   assert.match(api, /export type ObservabilitySummary=/);
   assert.match(api, /export type ObservabilityTrace=/);
   assert.match(api, /export type ObservabilityChannelTimeline=/);
-  // 请求列表里给出选路过程入口：旧链接 ?tab=obs-events&trace= 仍然落到运行日志。
+  // 请求列表里给出选路过程入口：旧的 ?tab=obs-events&trace= 改成直接带请求号，运行页会打开请求可用性并弹出决策链。
   const logs = page('Logs.tsx');
-  assert.match(logs, /\/runtime\?tab=obs-events&trace=/);
+  assert.match(logs, /\/runtime\?requestId=/);
   assert.match(logs, /查看决策链/);
+  assert.match(runtimeSources(), /requestId&&!query\.tokenId\?'requests'/);
 });

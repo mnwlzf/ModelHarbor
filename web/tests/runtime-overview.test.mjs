@@ -94,8 +94,8 @@ test('运行页默认进总览，点一把 Key 才进故事线', () => {
   assert.match(runtime, /className="rt-ov-bar"/);
   assert.match(runtime, /按站点分组/);
   assert.match(runtime, /rt-ov-row/);
-  // 详情：返回总览与上一把 / 下一把。
-  assert.match(runtime, /返回总览/);
+  // 详情：返回原来的视图与上一把 / 下一把。
+  assert.match(runtime, /返回\{viewLabel\}/);
   assert.match(runtime, /上一把/);
   assert.match(runtime, /下一把/);
   // 左边的 Key 列表已经删掉，不再需要一个个翻。

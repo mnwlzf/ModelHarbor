@@ -18,7 +18,7 @@ import {
 
 import {poolState} from '../src/pool-status.ts';
 import {reasonText} from '../src/api.ts';
-import {pageSource} from './page-paths.mjs';
+import {pageSource, runtimeSources} from './page-paths.mjs';
 
 const source = (name) => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8');
 const page=pageSource;
@@ -145,7 +145,7 @@ test('菜单、路由与导出都已接上', () => {
   assert.match(app, /<PageRoute path="\/probe-flow" element=\{<Legacy to="\/runtime"\/>\}\/>/);
   assert.match(app, /RadarChartOutlined/);
 
-  const page_ = page('Runtime.tsx');
+  const page_ = runtimeSources();
   for (const endpoint of ['/probe-flow/overview', '/probe-flow/timeline', '/probe-flow/export', '/probe-flow/events/']) {
     assert.ok(page_.includes(endpoint), `运行页必须调用 ${endpoint}`);
   }
@@ -156,12 +156,13 @@ test('菜单、路由与导出都已接上', () => {
   assert.match(page_, /怎么读这页/);
 });
 
-test('运行页只有一条日志，不再有页签与按页签轮询', () => {
-  const runtime = page('Runtime.tsx');
-  assert.doesNotMatch(runtime, /<Tabs/, '页签已删除');
-  assert.doesNotMatch(runtime, /enabled:active/, '没有页签后不再需要按页签启停查询');
+test('运行页的四个视图共用一份数据与同一节拍，页签不各自轮询', () => {
+  const runtime = runtimeSources();
+  assert.match(runtime, /<Tabs/, '四个视图用页签切换');
+  for (const label of ['态势大盘', 'Key 列表', '请求可用性', '调度与额度']) assert.ok(runtime.includes(label), `必须有「${label}」视图`);
+  assert.doesNotMatch(runtime, /enabled:active/, '页签不启停查询：四个视图共用同一份数据');
   // 每一处轮询都取自 refresh.ts 的统一节律。
-  const polls = runtime.match(/refetchInterval:refreshEvery\.runtime/g) || [];
+  const polls = runtime.match(/refetchInterval:\s*refreshEvery\.runtime/g) || [];
   assert.ok(polls.length >= 4, `总览、线路、额度、时间线、事件流共用同一节拍，实际 ${polls.length}`);
   assert.match(runtime, /updatedLabel\(/);
   // 检查详情用探测状态与中文错误码。

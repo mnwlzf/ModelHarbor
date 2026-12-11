@@ -129,7 +129,7 @@ test('运行页默认用通俗说法，调试细节由一个开关统一控制',
   assert.match(runtime, /plainKeyDiagnosis\(\{key:selected,lines\}\)/);
   assert.match(runtime, /plainKeyState\(key\)/);
   assert.match(runtime, /怎么读这页/);
-  // 旧的三步说明、页签与卡片墙都不再存在。
+  // 旧的三步说明与卡片墙都不再存在；页签只用来切换四个视图。
   assert.doesNotMatch(runtime, /三步读懂这页/);
-  assert.doesNotMatch(runtime, /<Tabs/);
+  assert.match(runtime, /VIEWS\.map\(item=>\(\{key:item\.value,label:item\.label\}\)\)/);
 });

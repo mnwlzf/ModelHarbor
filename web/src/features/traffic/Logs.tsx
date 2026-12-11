@@ -299,7 +299,7 @@ export default function Logs({embedded=false}:{embedded?:boolean}){
       {/* 从一行证据回到同类样本：看这条请求是不是孤例，不用重新设一遍筛选。 */}
       <Button size="small" onClick={()=>{setFilter({keyId:String(detail.data.request.keyId)});setSelected(undefined)}}>只看该 Key</Button>
       <Button size="small" onClick={()=>{setFilter({model:detail.data.request.model});setSelected(undefined)}}>只看该模型</Button>
-      <Link to={'/runtime?tab=obs-events&trace='+encodeURIComponent(detail.data.request.id)}><Button size="small">查看决策链</Button></Link>
+      <Link to={'/runtime?requestId='+encodeURIComponent(detail.data.request.id)}><Button size="small">查看决策链</Button></Link>
     </Space>:undefined}>
       {detail.error&&<Alert type="error" showIcon title="读取请求链路失败" description={detail.error.message} action={<Button size="small" onClick={()=>detail.refetch()}>重试</Button>} style={{marginBottom:16}}/>}
       {detail.isPending?<Skeleton active paragraph={{rows:10}}/>:detail.data&&<RequestDetailView detail={detail.data} keyName={detail.data.request.keyName}/>}
