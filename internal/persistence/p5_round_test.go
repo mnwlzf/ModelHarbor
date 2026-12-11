@@ -243,7 +243,12 @@ func TestFirstLaneHonoursPerMinuteRate(t *testing.T) {
 	s, _, _, token, _ := modelStore(t)
 	ctx := context.Background()
 	now := time.Now().Truncate(time.Second)
-	poolSetup(t, s, token, "chat") // ProbeRatePerMinute defaults to 2
+	poolSetup(t, s, token, "chat")
+	// 默认配置已经「不设上限」（rate 0），这个用例要测的是显式写了 2 之后的行为。
+	cfg, err := s.PoolConfig(ctx, token)
+	require.NoError(t, err)
+	cfg.ProbeRatePerMinute = 2
+	require.NoError(t, s.SetPoolConfig(ctx, token, cfg))
 	firstBilling(t, s, token, now)
 	firstQueueSetup(t, s, token, now)
 	catalog := firstReserve(t, s, token, now)

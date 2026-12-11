@@ -176,7 +176,7 @@ P4 bootstrap   首屏预热（受速率限制，不受发现配额）
 | `DiscoveryDailyLimit` | `12` | 每 Key 每日「新模型发现」上限（**不再是总上限**） |
 | `RevalidateBeforeHours` | `0` | 0 表示用 `validity/3` 作为提前量 |
 
-`ProbeDailyLimit` 保留为安全阀，但默认改为 **0（不限）**：频率（每分钟/每小时）才是约束，操作员不再需要维护每日额度；旧库里写下的 12 会抬到 48，避免升级后探测被静默锁死。
+`ProbeDailyLimit` 保留字段但**默认 0（不限）**。整个探测预算线都已取消：每日、发现配额、每小时（`originHourlyProbeLimit=0`）与每分钟（`ProbeRatePerMinute` 默认 0）都不设上限，`pacing` 只在频率为正数时才写；迁移 `probe_limits_off_v1` 清零存量配置。仍生效的是失败退避与冷却，不是额度。
 
 ---
 

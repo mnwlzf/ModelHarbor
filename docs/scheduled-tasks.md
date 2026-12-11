@@ -110,7 +110,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | P2 | revalidation / cold warm | 规划复查时间已到；或证据 >24h 且无真实流量 | 受 pacing，不受发现配额 |
 | P3 | discovery | `tested_at=0` 的从未验证模型 | 受 pacing + 发现配额（12/日） |
 
-再加两道闸：每分钟 `ProbeRatePerMinute`（默认 2，站点级）与每小时 30（`internal/persistence/modelpool.go:335-337`）。每日额度默认取消（`ProbeDailyLimit=0` 表示不限），频率才是约束；旧库里的 12 仍抬到 48 以免被静默锁死。`pacing = 60s / rate` 并叠加 ≤5s 抖动，写进 `model_pool_gates` 且用 `MAX()` 更新——**手动/恢复探测也不许把这个站点门往后"拨近"**（`:1356-1363`）。
+默认**不设任何上限**：`ProbeRatePerMinute`、每小时、每日、发现配额都是 0（不限），迁移 `probe_limits_off_v1` 会把存量配置一起清零；只有操作员后来显式写回正数，才重新按 `rate` 做每分钟判定与 `pacing = 60s / rate`（+≤5s 抖动，写 `model_pool_gates` 且用 `MAX()` 更新）。仍生效的只有失败退避——**手动/恢复探测也不许把这个站点门往后"拨近"**。
 
 一个通过探测的通道**不再计划复查**（`valid_until` 直接写成 2100 年），健康由真实流量与失败后的恢复阶梯负责（`:2019-2028`）。这与旧文档"每 24 小时全市重测"相反，是当前最大的行为差异。
 
@@ -307,7 +307,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 **U1 模型目录**：`ModelsForSite` 20s 总超时、4 MiB 上限；`/v1/models` 返回空或 400/401/403/404/405 时才回退到 Anthropic/Gemini 形状（`internal/platform/models.go:54-118`）。目录读取计费为零但**计入站点 30/小时桶**（与 U2 共用，`internal/persistence/modelpool.go:1252`、`:1266`）。触发器三处：维护 tick、首批车道、`POST /tokens/{id}/models`（`internal/httpapi/server.go:129`）。
 
-**U2 主动探测**：每次访问 45s 超时、并发 3；默认路径是**一道随机算术题**（一次证明对话 + 流式），`coding` 档才逐维探测（`internal/modelpool/worker.go:206-255`）。这是**唯一付费的只读操作**：受每分钟 2、每小时 30、发现 12 三层约束（每日 48 已取消；`internal/persistence/modelpool.go:1247-1277`、`:1655-1660`）。可省空间：首次发现与恢复探测无法省；冷启动预热可继续降低（现在 24h 无流量才补一次）。
+**U2 主动探测**：每次访问 45s 超时、并发 3；默认路径是**一道随机算术题**（一次证明对话 + 流式），`coding` 档才逐维探测（`internal/modelpool/worker.go:206-255`）。这是**唯一付费的只读操作**：默认**不受任何额度限制**（频率/每小时/每日/发现配额均为 0 = 不限），节奏由调度轮次与失败退避决定（`internal/persistence/modelpool.go:1247-1300`、`:1650-1670`）。可省空间：首次发现与恢复探测无法省；冷启动预热可继续降低（现在 24h 无流量才补一次）。
 
 **每次探测的消耗会被记账**：事件行直接保存输入/输出/缓存 token 与上游返回的 client request id；探测完成后为「账号 × 小写模型 × 业务日」补一条账单任务（不改动已有任务的页码），对账命中后把**账本实报金额与倍率**写回事件（cost_source=actual）。未命中时保持空金额，页面显示「金额待对账」，不会显示 0。实现见 internal/persistence/probe_billing.go，页面在「运行 → 一次检查的细节」与 CSV 导出里可见。
 
@@ -397,7 +397,7 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 | 工作租约 | 5min | `internal/persistence/modelpool.go:1353` |
 | 每分钟探测 | 2（默认） | `internal/domain/modelpool.go:48` |
 | 每小时探测 | 30 | `internal/persistence/modelpool.go:336` |
-| 每日安全阀 | 0（不限）；旧库的 12 抬到 48 | `internal/persistence/modelpool.go:296-310` |
+| 每日 / 每小时 / 每分钟 / 发现配额 | 全部 0（不限）；迁移 `probe_limits_off_v1` 清零存量 | `internal/persistence/modelpool.go:296-310`、`probe_limit.go` |
 | 发现配额 | 12/日 | `internal/domain/modelpool.go:49` |
 | 通道恢复 | 10/20/40/60min | `internal/persistence/modelpool.go:172-183` |
 | 账号退避 | 15min | `:159` |

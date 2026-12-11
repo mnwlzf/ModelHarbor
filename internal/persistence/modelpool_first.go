@@ -85,10 +85,8 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	if gate > now.Unix() || originLease > now.Unix() {
 		return w, false, nil
 	}
-	// The first-discovery lane shares the site's hourly visit budget with normal
-	// maintenance; without this a single key could fire thousands of paid probes.
-	// Every paid visit kind counts, not just the ones this lane writes: a key that
-	// spent its hour in the maintenance lane must not get a second budget here.
+	// 站点额度默认不设：`originHourlyProbeLimit` 为 0 时下面这段完全不生效，首检车道
+	// 只受 1 秒循环间距与账号退避约束。保留计数是为了操作员显式写回正数时的兼容。
 	var hourly, retained int
 	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>=? AND kind IN ('catalog','probe','recovery','revalidation','manual','first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&hourly); err != nil {
 		return w, false, err
@@ -102,25 +100,20 @@ func (s *Store) ReserveFirstPoolWork(ctx context.Context, token int64, origin st
 	if retained > hourly {
 		hourly = retained
 	}
-	if hourly >= 30 {
+	// 预算类闸门已全部取消（0 = 不限）：这里的每小时/每分钟检查只在操作员显式写了
+	// 正数时生效。默认配置两者都是 0，首检车道只受 1 秒循环间距与账号退避约束。
+	if originHourlyProbeLimit > 0 && hourly >= originHourlyProbeLimit {
 		return w, false, nil
 	}
-	// The per-minute rate is a budget, not a spacing rule: this lane may burst, but
-	// it may not exceed the configured probes-per-minute for its own visits. Counting
-	// only first-lane kinds keeps the lane's budget independent from a normal visit
-	// burst that already spent the origin's minute (that independence is what makes a
-	// fresh key's one-time check possible at all), while still bounding the
-	// one-per-second loop this lane used to run.
 	rate := w.Config.ProbeRatePerMinute
-	if rate <= 0 {
-		rate = domain.DefaultProbeRatePerMinute
-	}
-	var lastMinute int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('first_catalog','first_probe')`, origin, now.Add(-time.Minute).Unix()).Scan(&lastMinute); err != nil {
-		return w, false, err
-	}
-	if lastMinute >= rate {
-		return w, false, nil
+	if rate > 0 {
+		var lastMinute int
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('first_catalog','first_probe')`, origin, now.Add(-time.Minute).Unix()).Scan(&lastMinute); err != nil {
+			return w, false, err
+		}
+		if lastMinute >= rate {
+			return w, false, nil
+		}
 	}
 	// An account the upstream just rate-limited or rejected must not be probed by
 	// this lane either: it used to bypass the account backoff entirely.

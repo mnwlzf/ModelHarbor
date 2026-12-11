@@ -290,20 +290,19 @@ func ClassifyProbeFailure(httpStatus int, errorCode string) string {
 	return FailureTransport
 }
 
-// normalizePoolConfig fills the scheduling defaults into configurations that
-// predate them. Without this an upgraded database would read zero and either
-// skip probing forever (rate 0) or treat every key as out of budget.
+// normalizePoolConfig 只做「旧配置合法化」：0 是合法值（= 不限），负数按未设置处理。
+// 它不再把 0 补成默认额度——补了就等于替操作员偷偷设回一个上限。
 func normalizePoolConfig(v *domain.ModelPoolConfig) {
-	if v.ProbeRatePerMinute <= 0 {
-		v.ProbeRatePerMinute = domain.DefaultProbeRatePerMinute
+	// 探测已经没有任何预算上限：负数是「未设置」，0 是「不限」，正数只有在上层
+	// 显式启用时才参与 pacing。这里不再把 0 补成默认额度——补了就等于偷偷设回上限。
+	if v.ProbeRatePerMinute < 0 {
+		v.ProbeRatePerMinute = 0
 	}
-	if v.DiscoveryDailyLimit <= 0 {
-		v.DiscoveryDailyLimit = domain.DefaultDiscoveryDailyLimit
+	if v.DiscoveryDailyLimit < 0 {
+		v.DiscoveryDailyLimit = 0
 	}
-	// 0 表示「不限」：是否探测由站点级每分钟/每小时门控决定，操作员不再需要再设一个
-	// 每日额度。12 是分层之前写下的旧默认，仍抬到安全阀，否则老库会被静默锁死。
-	if v.ProbeDailyLimit < 0 || v.ProbeDailyLimit == legacyProbeDailyLimit {
-		v.ProbeDailyLimit = domain.MinProbeDailySafetyLimit
+	if v.ProbeDailyLimit < 0 {
+		v.ProbeDailyLimit = 0
 	}
 }
 
@@ -330,12 +329,11 @@ func probeSafetyLimit(cfg domain.ModelPoolConfig, models int) int {
 // Data budget (§6 of the redesign): three gates, one ledger, one pause switch.
 // ---------------------------------------------------------------------------
 
-// Per-source gates. They bound the burst a single site can receive regardless
-// of how many keys point at it. The configured ProbeRatePerMinute can only make
-// the minute gate stricter.
+// 探测不再设预算上限：站点级的每小时/每分钟闸门都取消（0 = 不限）。保留这两个名字
+// 是为了让拒绝理由与文档引用还能编译；真正仍生效的只有上游拒绝后的失败退避。
 const (
-	originHourlyProbeLimit = 30
-	originMinuteProbeLimit = 2
+	originHourlyProbeLimit = 0
+	originMinuteProbeLimit = 0
 )
 
 // probeVisitKinds is the paid-probe ledger: every kind of paid visit counts
@@ -832,10 +830,11 @@ func defaultPoolConfig() domain.ModelPoolConfig {
 	// All three text protocols are discovery candidates: first contact probes each
 	// one, and a protocol that answers becomes permanently supported while the
 	// others are marked unsupported and retried only after the recheck delay.
-	// ProbeDailyLimit=0 表示不限：频率由 ProbeRatePerMinute 与站点每小时门控决定，
-	// 新 Key 不再默认带一个每日额度。
+	// 探测默认不设任何额度：每日、发现配额、每分钟、每小时都是 0（不限）。
+	// 新 Key 拿到的是「没有上限」的配置；只有操作员显式写正数才会重新变成上限。
 	return domain.ModelPoolConfig{Version: 1, RefreshMinutes: 30, ProbeDailyLimit: 0, ProbeValidityHours: 24,
-		ProbeRatePerMinute: domain.DefaultProbeRatePerMinute, DiscoveryDailyLimit: domain.DefaultDiscoveryDailyLimit,
+		// 频率与发现配额也默认 0（不限）：探测不设上限，节奏只由调度轮次与失败退避决定。
+		ProbeRatePerMinute: 0, DiscoveryDailyLimit: 0,
 		Protocols: []string{"chat", "messages", "responses"}, Strategy: "balanced"}
 }
 func ValidPoolConfig(v domain.ModelPoolConfig) bool {
@@ -1247,35 +1246,36 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return w, false, err
 	}
+	// 默认配置不设任何上限（0 = 不限）：每分钟、每小时、每日、发现配额与 pacing 全部
+	// 只在操作员显式写了正数时才生效。迁移会把存量配置清零，所以「升级后还撞上限」
+	// 只可能来自有人后来显式写回了一个数字。
 	rate := w.Config.ProbeRatePerMinute
-	if rate <= 0 {
-		rate = domain.DefaultProbeRatePerMinute
+	var reads, lastMinute int
+	if rate > 0 || originHourlyProbeLimit > 0 {
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('catalog','probe','recovery','revalidation','manual','first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&reads); err != nil {
+			return w, false, err
+		}
+		var retained int
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_origin_reads WHERE origin=? AND at>?`, origin, now.Add(-time.Hour).Unix()).Scan(&retained); err != nil {
+			return w, false, err
+		}
+		if retained > reads {
+			reads = retained
+		}
+		if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('catalog','probe','recovery','revalidation','manual','first_catalog','first_probe')`, origin, now.Add(-time.Minute).Unix()).Scan(&lastMinute); err != nil {
+			return w, false, err
+		}
 	}
-	var reads int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('catalog','probe','recovery','revalidation','manual','first_catalog','first_probe')`, origin, now.Add(-time.Hour).Unix()).Scan(&reads); err != nil {
-		return w, false, err
-	}
-	var retained int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_origin_reads WHERE origin=? AND at>?`, origin, now.Add(-time.Hour).Unix()).Scan(&retained); err != nil {
-		return w, false, err
-	}
-	if retained > reads {
-		reads = retained
-	}
-	var lastMinute int
-	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(request_count),0) FROM model_pool_visits WHERE origin=? AND at>? AND kind IN ('catalog','probe','recovery','revalidation','manual','first_catalog','first_probe')`, origin, now.Add(-time.Minute).Unix()).Scan(&lastMinute); err != nil {
-		return w, false, err
-	}
-	throttled := !manual && (gate > now.Unix() || lastMinute >= rate || reads >= originHourlyProbeLimit)
+	throttled := !manual && (gate > now.Unix() || (rate > 0 && lastMinute >= rate) || (originHourlyProbeLimit > 0 && reads >= originHourlyProbeLimit))
 	// throttleReason names the *budget* gate that stopped a probe, so a refusal
 	// can be reported as budget.reject. Plain pacing (the origin gate) is not a
 	// budget: it is the ordinary spacing between two visits.
 	throttleReason := ""
 	if !manual {
 		switch {
-		case lastMinute >= rate || lastMinute >= originMinuteProbeLimit:
+		case rate > 0 && lastMinute >= rate:
 			throttleReason = "per_minute"
-		case reads >= originHourlyProbeLimit:
+		case originHourlyProbeLimit > 0 && reads >= originHourlyProbeLimit:
 			throttleReason = "hourly"
 		}
 	}
@@ -1356,15 +1356,16 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	if _, err = tx.ExecContext(ctx, `UPDATE model_pool_config SET lease_until=?,lease_visit=? WHERE token_id=?`, now.Add(5*time.Minute).Unix(), w.VisitID, token); err != nil {
 		return w, false, err
 	}
-	// Pacing spaces new probes across this origin's accounts: two per minute by
-	// default, so a key that shares a site cannot consume its sibling's turn.
-	pacing := time.Minute / time.Duration(rate)
-	jitter := time.Duration(w.VisitID%5) * time.Second
-	// MAX, not assignment: a manual/recovery reservation must never shorten a
-	// 15-60 minute site backoff back to the ~30 second probe cadence, because that
-	// reopened the origin for every account on it.
-	if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=MAX(next_at,excluded.next_at)`, origin, now.Add(pacing+jitter).Unix()); err != nil {
-		return w, false, err
+	// 频率为 0（默认，也是「不设上限」）时不再写站点 spacing：成功探测不制造额外
+	// 等待；失败退避仍由失败写入的 model_pool_gates 挡住整站。只有操作员显式写了
+	// 正数频率，才保留原来的每分钟间距。
+	if rate > 0 {
+		pacing := time.Minute / time.Duration(rate)
+		jitter := time.Duration(w.VisitID%5) * time.Second
+		// MAX, not assignment: a reservation must never shorten a site backoff.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO model_pool_gates(origin,next_at) VALUES(?,?) ON CONFLICT(origin) DO UPDATE SET next_at=MAX(next_at,excluded.next_at)`, origin, now.Add(pacing+jitter).Unix()); err != nil {
+			return w, false, err
+		}
 	}
 	_, err = tx.ExecContext(ctx, `DELETE FROM model_pool_visits WHERE at<?`, now.Add(-48*time.Hour).Unix())
 	if err != nil {
@@ -1642,16 +1643,14 @@ func reportBudgetRefusal(ctx context.Context, w *PoolWork, b probeBudget, gate p
 	return decisionReason(gate)
 }
 
-// admitProbe applies the daily budgets and the cooldown guard to a candidate.
-// The discovery quota only bounds new models; the daily ceiling bounds every
-// automatic probe, recovery included, because that is what stops a runaway
-// loop from a site-wide outage. Manual work is exempt: an operator who asked for
-// a probe has already accepted the spend.
+// admitProbe 默认只保留两道真实条件：站点退避与冷却/恢复证据。
+//
+// 预算类上限（每日、发现配额、每小时、每分钟）默认全部取消：`0 = 不限`，迁移会把
+// 存量配置清零。只有操作员后来显式写回正数时，这些额度才重新参与判定。
 func admitProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, b probeBudget) (bool, probeGate, error) {
 	if !b.manual {
-		// The pre-warm and discovery bands queue behind the per-source gates.
-		// Recovery is exempt from pacing: an expired cooldown can only be cleared
-		// by a probe, and a key stuck there serves nothing at all.
+		// Recovery is exempt from the backoff gate: an expired cooldown can only
+		// be cleared by a probe, and a key stuck there serves nothing at all.
 		if w.Tier != TierRecovery && b.throttled {
 			return false, throttleGate(b), nil
 		}
@@ -1660,7 +1659,6 @@ func admitProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, b p
 				return false, gateDiscovery, nil
 			}
 		}
-		// 每日上限 0 表示不限：此时只有每分钟/每小时与站点 pacing 在约束频率。
 		if limit := probeSafetyLimit(w.Config, b.models); limit > 0 && b.used+1 > limit {
 			return false, gateDaily, nil
 		}

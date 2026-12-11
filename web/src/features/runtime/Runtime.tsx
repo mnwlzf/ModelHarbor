@@ -320,7 +320,7 @@ function KeyStatus({data,diagnosis,budgetItem,onReset,resetting}:{data:ProbeFlow
       <div><dt>为什么</dt><dd>{diagnosis.cause}</dd></div>
       <div><dt>影响</dt><dd>{diagnosis.impact}</dd></div>
       <div><dt>要你做什么</dt><dd>{diagnosis.action||'不用处理'}</dd></div>
-      <div><dt>额度与排队</dt><dd>今天检查新模型 {data.discoveryUsed} / {data.discoveryLimit} · 本分钟 {data.rateUsedLastMinute} / {data.ratePerMinute} · 排队 {data.queueLen} 个模型{data.overdueCount?`（${data.overdueCount} 个已过计划时间）`:''} · 下次检查 {next}{budgetItem?` · 今日检查 ${budgetItem.used} 次${budgetItem.limit>0?` / ${budgetItem.limit}`:'（不限）'}`:''}</dd></div>
+      <div><dt>额度与排队</dt><dd>今天检查新模型 {data.discoveryUsed}{data.discoveryLimit>0?` / ${data.discoveryLimit}`:'（不限）'} · 本分钟 {data.rateUsedLastMinute}{data.ratePerMinute>0?` / ${data.ratePerMinute}`:'（不限）'} · 排队 {data.queueLen} 个模型{data.overdueCount?`（${data.overdueCount} 个已过计划时间）`:''} · 下次检查 {next}{budgetItem?` · 今日检查 ${budgetItem.used} 次${budgetItem.limit>0?` / ${budgetItem.limit}`:'（不限）'}`:''}</dd></div>
     </dl>
   </section>;
 }

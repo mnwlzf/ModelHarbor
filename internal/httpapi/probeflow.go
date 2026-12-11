@@ -31,8 +31,8 @@ const (
 	probeFlowMaxLimit     = 1000
 	// probeFlowDefaultRate and probeFlowDefaultDiscovery mirror the contract
 	// defaults (§4.4) for a key whose configuration predates those fields.
-	probeFlowDefaultRate      = 2
-	probeFlowDefaultDiscovery = 12
+	probeFlowDefaultRate      = 0
+	probeFlowDefaultDiscovery = 0
 )
 
 // probeFlowText is the shared Chinese mapping of contract §6. The UI must never
