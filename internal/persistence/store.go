@@ -305,6 +305,10 @@ func (s *Store) Sites(ctx context.Context) ([]domain.Site, error) {
 	for i := range items {
 		var balance, today float64
 		foundBalance, foundToday, partial := false, false, false
+		// 余额合计的新鲜度由最旧的那份快照决定：只要有一个账号很久没同步，
+		// 这个总数就已经不可信，时间必须按最早的显示。
+		var earliest time.Time
+		balanceAccounts := 0
 		for _, cost := range costs {
 			if cost.siteID != items[i].ID {
 				continue
@@ -312,6 +316,10 @@ func (s *Store) Sites(ctx context.Context) ([]domain.Site, error) {
 			if cost.balance != nil {
 				balance += *cost.balance
 				foundBalance = true
+				balanceAccounts++
+				if !cost.syncedAt.IsZero() && (earliest.IsZero() || cost.syncedAt.Before(earliest)) {
+					earliest = cost.syncedAt
+				}
 			}
 			if cost.today != nil {
 				today += *cost.today
@@ -322,6 +330,10 @@ func (s *Store) Sites(ctx context.Context) ([]domain.Site, error) {
 		}
 		if foundBalance {
 			items[i].Balance = &balance
+			items[i].BalanceAccounts = balanceAccounts
+			if !earliest.IsZero() {
+				items[i].BalanceSyncedAt = earliest.UTC().Format(time.RFC3339Nano)
+			}
 		}
 		if foundToday {
 			items[i].TodayCost = &today
@@ -336,6 +348,8 @@ func (s *Store) Sites(ctx context.Context) ([]domain.Site, error) {
 type accountCost struct {
 	siteID         int64
 	balance, today *float64
+	// syncedAt 是这份快照的抓取时间；站点余额的「获取时间」取参与合计的账号里最早的一个。
+	syncedAt time.Time
 }
 
 func (s *Store) accountCosts(ctx context.Context) (map[int64]accountCost, error) {
@@ -360,10 +374,14 @@ func (s *Store) accountCosts(ctx context.Context) (map[int64]accountCost, error)
 				Usage struct {
 					TodayActualCost *float64 `json:"todayActualCost"`
 				} `json:"usage"`
+				SyncedAt string `json:"syncedAt"`
 			}
 			if json.Unmarshal([]byte(raw.String), &snap) == nil {
 				cost.balance = snap.Profile.Balance
 				cost.today = snap.Usage.TodayActualCost
+				if at, e := time.Parse(time.RFC3339Nano, snap.SyncedAt); e == nil {
+					cost.syncedAt = at
+				}
 			}
 		}
 		out[id] = cost
@@ -435,6 +453,10 @@ func (s *Store) Accounts(ctx context.Context, siteID int64) ([]domain.Account, e
 		if cost, ok := costs[items[i].ID]; ok {
 			items[i].Balance = cost.balance
 			items[i].TodayCost = cost.today
+			// 账号行也要能说明「这个余额是什么时候的」，否则列表里只有一个数字。
+			if !cost.syncedAt.IsZero() {
+				items[i].CostSyncedAt = cost.syncedAt.UTC().Format(time.RFC3339Nano)
+			}
 		}
 	}
 	return items, nil

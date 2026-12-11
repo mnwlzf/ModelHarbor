@@ -10,6 +10,10 @@ type Site struct {
 	AccountCount    int      `json:"accountCount"`
 	KeyCount        int      `json:"keyCount"`
 	Balance         *float64 `json:"balance"`
+	// BalanceSyncedAt / BalanceAccounts 说明「总余额」是什么时候、由多少个账号得来的：
+	// 余额合计只能和其中**最旧**的一次快照一样新，所以时间取最早的那个。
+	BalanceSyncedAt string `json:"balanceSyncedAt"`
+	BalanceAccounts int    `json:"balanceAccounts"`
 	TodayCost       *float64 `json:"todayCost"`
 	TodayCostPartly bool     `json:"todayCostPartial"`
 	CreatedAt       string   `json:"createdAt"`

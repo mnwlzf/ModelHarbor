@@ -77,7 +77,7 @@ const syncErrorLabels:Record<string,string>={sync_busy:'该账号正在同步，
 export const syncErrorText=(v?:string)=>v?(syncErrorLabels[v]||v):'未知原因';
 
 export type SiteOptions = {proxyUrl:string;apiEndpoints:{url:string;enabled:boolean}[];customHeaders:{key:string;value:string}[];customHeadersOverrideRequestHeaders:boolean;paramOverride:Record<string,unknown>|null;globalWeight:number;autoProbeDefault?:boolean};
-export type Site = SiteOptions & { id:number;name:string;platform:string;baseUrl:string;enabled:boolean;accountCount:number;keyCount:number;balance:number|null;todayCost:number|null;todayCostPartial:boolean;createdAt:string };
+export type Site = SiteOptions & { id:number;name:string;platform:string;baseUrl:string;enabled:boolean;accountCount:number;keyCount:number;balance:number|null;balanceSyncedAt:string;balanceAccounts:number;todayCost:number|null;todayCostPartial:boolean;createdAt:string };
 export type Account = {id:number;siteId:number;name:string;enabled:boolean;hasManagementToken:boolean;keyCount:number;balance:number|null;todayCost:number|null;costSyncedAt:string;createdAt:string};
 export type AccountToken = {id:number;accountId:number;name:string;enabled:boolean;isDefault:boolean;hasKey:boolean;secretHint:string;siteName:string;groupId:number|null;groupName:string;groupPlatform:string;groupRate:number|null;upstreamId:number;upstreamStatus:string;upstreamExpiresAt:string;quota:number|null;quotaUsed:number|null;upstreamSyncedAt:string;updatedAt:string;createdAt:string};
 export type TokenModel = {name:string;enabled:boolean;available:boolean};
