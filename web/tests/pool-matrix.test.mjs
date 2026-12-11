@@ -93,7 +93,7 @@ test('key columns keep the API order and group by site',()=>{
   assert.deepEqual(groups.map(g=>g.siteName),['A','B']);
 });
 
-test('a collapsed site column counts its keys by verdict and the four add up',()=>{
+test('a collapsed site column divides by the keys that carry the model',()=>{
   const m=model('m',[
     source(1,true,[probe('chat','ready')]),
     source(2,true,[probe('chat','probe_required')]),
@@ -101,12 +101,12 @@ test('a collapsed site column counts its keys by verdict and the four add up',()
     source(4,false,[]),
   ],{readySources:1,holderSources:3});
   const reach=siteReach(m,[key(1),key(2),key(3),key(4)]);
-  assert.deepEqual(reach,{ready:1,unverified:1,blocked:1,absent:1,total:4,holders:3});
-  assert.equal(reach.ready+reach.unverified+reach.blocked+reach.absent,reach.total);
-  assert.match(siteReachText('主力站 A',reach),/主力站 A：1 可用 · 1 未验证 · 1 受阻 · 1 不含/);
+  assert.deepEqual(reach,{ready:1,unverified:1,blocked:1,absent:1,total:3,holders:3,keys:4});
+  assert.equal(reach.ready+reach.unverified+reach.blocked,reach.total,'分母只数提供该模型的 Key');
+  assert.match(siteReachText('主力站 A',reach),/主力站 A：1 可用 · 1 未验证 · 1 受阻（共 3 把 Key 提供该模型 · 另有 1 把 Key 不含此模型或已停用）/);
   // A key the model has no row for is 不含, never silently dropped from the count.
   const missing=siteReach(m,[key(9)]);
-  assert.deepEqual(missing,{ready:0,unverified:0,blocked:0,absent:1,total:1,holders:0});
+  assert.deepEqual(missing,{ready:0,unverified:0,blocked:0,absent:1,total:0,holders:0,keys:1});
 });
 
 test('the per-key columns open by default only while the key count stays readable',()=>{

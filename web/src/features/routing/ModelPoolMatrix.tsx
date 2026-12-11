@@ -93,8 +93,13 @@ export default function ModelPoolMatrix({ models, sources, siteId, loading, show
             const reach = siteReach(model, group.keys);
             return <Tooltip title={siteReachText(group.siteName, reach) + '（点击展开 Key）'}>
               <button type="button" className="pool-site-cell" onClick={() => toggleSite(group.siteId)} aria-label={`${group.siteName}：${reach.ready} 把 Key 可用，点击展开`}>
-                <span className="pool-site-num"><strong>{reach.ready}</strong><em>/ {reach.total}</em></span>
-                <span className="pool-site-bar">{TONES.map(tone => reach[tone] ? <i key={tone} className={`tone-${tone}`} style={{ flex: reach[tone] }}/> : null)}</span>
+                {reach.holders === 0
+                  ? <span className="muted">不含</span>
+                  : <>
+                    <span className="pool-site-num"><strong>{reach.ready}</strong><em>/ {reach.total}</em></span>
+                    {/* 分母只数提供该模型的 Key，所以堆叠条也只画这三类，不含「不含」 */}
+                    <span className="pool-site-bar">{TONES.map(tone => tone !== 'absent' && reach[tone] ? <i key={tone} className={`tone-${tone}`} style={{ flex: reach[tone] }}/> : null)}</span>
+                  </>}
               </button>
             </Tooltip>;
           },

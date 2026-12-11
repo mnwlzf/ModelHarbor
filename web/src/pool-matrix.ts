@@ -146,22 +146,38 @@ export const keyTitle = (key: { tokenId: number; tokenName?: string }) => key.to
  */
 export const KEY_COLUMN_LIMIT = 12;
 
-export type SiteReach = Record<MatrixTone, number> & { total: number; holders: number };
+export type SiteReach = Record<MatrixTone, number> & {
+  /** 提供该模型、且没被停用的 Key 数：站点汇总格的分母只能数这些。 */
+  total: number;
+  holders: number;
+  /** 该站点的全部 Key（含不含此模型、已停用的），只在提示里说明差额。 */
+  keys: number;
+};
 
 /**
  * One site's keys for one model, counted by verdict. This is what a collapsed
- * site column shows, so the four numbers must add up to the site's key count.
+ * site column shows.
+ *
+ * 分母是「提供这个模型且没被停用」的 Key（backend 的 `holds`：available &&
+ * enabled && active && hasKey），不是站点全部 Key——把跟这个模型无关的 Key 算进来，
+ * 会把「3 把里 1 把可用」错读成「14 把里 1 把可用」。不含此模型/已停用的 Key 仍然
+ * 计数在 absent 里，只用于提示里的差额说明。
  */
 export const siteReach = (model: PoolModelSummary, keys: PoolSourceSummary[]): SiteReach => {
-  const out: SiteReach = { ready: 0, unverified: 0, blocked: 0, absent: 0, total: keys.length, holders: 0 };
+  const out: SiteReach = { ready: 0, unverified: 0, blocked: 0, absent: 0, total: 0, holders: 0, keys: keys.length };
   const byToken = new Map(model.sources.map(s => [s.tokenId, s]));
   for (const key of keys) {
     const cell = keyCell(byToken.get(key.tokenId), key);
     out[cell.tone]++;
-    if (cell.holds) out.holders++;
+    if (cell.holds) {
+      out.holders++;
+      out.total++;
+    }
   }
   return out;
 };
 
-export const siteReachText = (siteName: string, reach: SiteReach) =>
-  `${siteName}：${reach.ready} 可用 · ${reach.unverified} 未验证 · ${reach.blocked} 受阻 · ${reach.absent} 不含`;
+export const siteReachText = (siteName: string, reach: SiteReach) => {
+  const extra = reach.keys > reach.holders ? ` · 另有 ${reach.keys - reach.holders} 把 Key 不含此模型或已停用` : '';
+  return `${siteName}：${reach.ready} 可用 · ${reach.unverified} 未验证 · ${reach.blocked} 受阻（共 ${reach.holders} 把 Key 提供该模型${extra}）`;
+};
