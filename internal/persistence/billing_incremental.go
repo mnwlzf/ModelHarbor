@@ -162,7 +162,8 @@ func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, 
 	if len(records) > 0 && (tailID == 0 || positionBefore(lastTime, lastID, tailTime, tailID)) {
 		tailTime, tailID = lastTime, lastID
 	}
-	if err = matchBillingCache(ctx, tx, now, trace); err != nil {
+	drifts, err := matchBillingCache(ctx, tx, now, trace)
+	if err != nil {
 		return err
 	}
 	if err = pruneBillingCache(ctx, tx, now); err != nil {
@@ -220,6 +221,7 @@ func (s *Store) applyIncrementalBillingPage(ctx context.Context, t BillingTask, 
 		return err
 	}
 	trace.Flush()
+	emitRateDrifts(ctx, drifts)
 	return nil
 }
 
@@ -260,7 +262,8 @@ func (s *Store) MatchCachedBilling(ctx context.Context, now time.Time) error {
 	if _, err = tx.ExecContext(ctx, `DELETE FROM billing_ledger WHERE expires_at<=?`, now.Unix()); err != nil {
 		return err
 	}
-	if err = matchBillingCache(ctx, tx, now, trace); err != nil {
+	drifts, err := matchBillingCache(ctx, tx, now, trace)
+	if err != nil {
 		return err
 	}
 	// 探测与业务请求共用同一份账本缓存：这里把已读到的行对回探测事件。
@@ -274,12 +277,15 @@ func (s *Store) MatchCachedBilling(ctx context.Context, now time.Time) error {
 		return err
 	}
 	trace.Flush()
+	emitRateDrifts(ctx, drifts)
 	return nil
 }
 
-func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *diagnostics.Batch) error {
+func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *diagnostics.Batch) ([]RateDrift, error) {
+	drifts := []RateDrift{}
 	for {
-		rows, err := tx.QueryContext(ctx, `SELECT l.account_id,l.external_id,l.request_id,l.record,p.request_id,p.sequence
+		rows, err := tx.QueryContext(ctx, `SELECT l.account_id,l.external_id,l.request_id,l.record,l.occurred_at,p.request_id,p.sequence,
+ (SELECT a.token_id FROM proxy_attempts a WHERE a.request_id=p.request_id AND a.sequence=p.sequence)
  FROM billing_ledger l JOIN billing_pending p ON p.account_id=l.account_id AND p.upstream_id=l.request_id AND p.model=l.model JOIN accounts a ON a.id=l.account_id AND a.management_epoch=p.account_epoch
  WHERE p.status='pending' AND l.expires_at>? AND l.conflicted=0
  AND (SELECT COUNT(*) FROM billing_pending b WHERE b.account_id=l.account_id AND b.account_epoch=p.account_epoch AND b.upstream_id=l.request_id AND b.model=l.model)=1
@@ -287,34 +293,37 @@ func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *di
  AND NOT EXISTS(SELECT 1 FROM billing_matches b WHERE (b.account_id=l.account_id AND b.account_epoch=p.account_epoch AND b.external_id=l.external_id) OR (b.request_id=p.request_id AND b.sequence=p.sequence))
  ORDER BY l.expires_at,l.account_id,l.external_id LIMIT 100`, now.Unix())
 		if err != nil {
-			return err
+			return nil, err
 		}
 		type item struct {
 			account, external int64
 			upstream, raw, id string
 			seq               int
+			occurred, token   int64
 		}
 		items := make([]item, 0, 100)
 		for rows.Next() {
 			var v item
-			if err = rows.Scan(&v.account, &v.external, &v.upstream, &v.raw, &v.id, &v.seq); err != nil {
+			var token sql.NullInt64
+			if err = rows.Scan(&v.account, &v.external, &v.upstream, &v.raw, &v.occurred, &v.id, &v.seq, &token); err != nil {
 				rows.Close()
-				return err
+				return nil, err
 			}
+			v.token = token.Int64
 			items = append(items, v)
 		}
 		err = rows.Err()
 		rows.Close()
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if len(items) == 0 {
-			return nil
+			return drifts, nil
 		}
 		for _, v := range items {
 			var r cachedBillingValues
 			if err = json.Unmarshal([]byte(v.raw), &r); err != nil {
-				return err
+				return nil, err
 			}
 			b := domain.UpstreamBilling{Status: "matched", Source: "sub2api_usage_log", RequestID: v.upstream, MatchedAt: now.UTC().Format(time.RFC3339Nano),
 				Input: r.Input, Output: r.Output, CacheRead: r.CacheRead, CacheCreation: r.CacheCreation,
@@ -332,16 +341,33 @@ func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *di
 			}
 			data, err := json.Marshal(b)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if _, err = tx.ExecContext(ctx, `INSERT INTO billing_matches(account_id,external_id,request_id,sequence,account_epoch) VALUES(?,?,?,?,(SELECT management_epoch FROM accounts WHERE id=?))`, v.account, v.external, v.id, v.seq, v.account); err != nil {
-				return err
+				return nil, err
 			}
 			if _, err = tx.ExecContext(ctx, `UPDATE billing_pending SET status='matched',billing=?,matched_at=? WHERE request_id=? AND sequence=?`, string(data), now.Unix(), v.id, v.seq); err != nil {
-				return err
+				return nil, err
 			}
 			if _, err = tx.ExecContext(ctx, `DELETE FROM billing_ledger WHERE account_id=? AND external_id=?`, v.account, v.external); err != nil {
-				return err
+				return nil, err
+			}
+			// The matched row is also this key's price evidence: what the provider
+			// charged for it is the only rate that does not have to be guessed. A
+			// row that cannot be priced, or an attempt without a key, says nothing
+			// and must leave the previously recorded rate alone.
+			if v.token > 0 && v.occurred > 0 {
+				if rate, ok := ledgerRate(r); ok {
+					drift, written, rateErr := recordTokenLogRate(ctx, tx, v.account, v.token, rate, v.occurred, now, v.id)
+					if rateErr != nil {
+						return nil, rateErr
+					}
+					// A structural disagreement repeats on every matched row; the
+					// event is for a new one, not for the thousandth confirmation.
+					if written && drift.Drift && (drift.GateCreated || drift.RateChanged) {
+						drifts = append(drifts, drift)
+					}
+				}
 			}
 			trace.Add("request_id", v.id, "attempt", v.seq, "account_id", v.account, "billing_ref", diagnostics.Ref(v.upstream), "cost_source", b.CostSource, "cost_present", b.ActualCostUSD != nil, "input_tokens", b.Input, "output_tokens", b.Output, "cache_read_tokens", b.CacheRead, "cache_write_tokens", b.CacheCreation)
 		}

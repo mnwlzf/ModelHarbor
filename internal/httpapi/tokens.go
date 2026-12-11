@@ -29,6 +29,19 @@ func (s *Server) enrichAccountTokens(ctx context.Context, accountID int64, items
 			items[i].SecretHint = maskSecret(secret)
 		}
 	}
+	// The ledger rate and the snapshot rate decide whether a downstream key's
+	// rate window admits a key, so they are listed beside the group rate. A
+	// failed read only costs the column, never the list.
+	if rateFacts, err := s.Store.TokenRateFacts(ctx, accountID); err == nil {
+		for i := range items {
+			facts, ok := rateFacts[items[i].ID]
+			if !ok {
+				continue
+			}
+			items[i].LogRate, items[i].LogRateAt, items[i].LogRateMatchedAt = facts.LogRate, facts.LogRateAt, facts.LogRateMatchedAt
+			items[i].SnapshotRate, items[i].RateDrift = facts.SnapshotRate, facts.Drift
+		}
+	}
 	state, err := s.Store.ManagementState(ctx, accountID)
 	if err != nil || state.Snapshot == nil {
 		return

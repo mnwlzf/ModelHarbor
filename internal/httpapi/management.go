@@ -147,7 +147,47 @@ func (s *Server) syncDue(ctx context.Context) error {
 			_ = s.SyncManagement(ctx, account.ID)
 		}
 	}
+	s.syncRateDrift(ctx)
 	return nil
+}
+
+// syncRateDrift refreshes the snapshots that a disagreement between the provider
+// ledger and the snapshot asked for.
+//
+// It refreshes the management snapshot only. A per-key billing inspection
+// answers a different question — what does this key cost right now — and the
+// ledger row that raised the alarm already answered it; re-inspecting every key
+// of the account would spend upstream calls on a fact already in hand.
+func (s *Server) syncRateDrift(ctx context.Context) {
+	due, err := s.Store.DueRateDriftSyncs(ctx, time.Now())
+	if err != nil {
+		return
+	}
+	for _, accountID := range due {
+		if ctx.Err() != nil {
+			return
+		}
+		now := time.Now()
+		syncErr := s.SyncManagement(ctx, accountID)
+		resolved, resolveErr := s.Store.RateDriftResolved(ctx, accountID)
+		switch {
+		case syncErr != nil && (errors.Is(syncErr, managementauth.ErrDisabled) || errors.Is(syncErr, managementauth.ErrUnsupported)):
+			// No refresh can resolve this while the account is disabled or its
+			// platform has no management API: treat it like an unresolved drift
+			// instead of retrying every cooldown forever.
+			_ = s.Store.BackoffRateDriftSync(ctx, accountID, now)
+		case syncErr != nil || resolveErr != nil:
+			// The refresh never ran (or the comparison could not be read): retry
+			// after the cooldown without escalating. A transient upstream error
+			// is not evidence that the disagreement persists.
+			_ = s.Store.RetryRateDriftSync(ctx, accountID, now)
+		case resolved:
+			_ = s.Store.ResolveRateDriftSync(ctx, accountID, now)
+		default:
+			_ = s.Store.BackoffRateDriftSync(ctx, accountID, now)
+		}
+		s.Logger.Info("billing.rate_drift_sync", "account_id", accountID, "resolved", syncErr == nil && resolveErr == nil && resolved, "error_class", diagnostics.ErrorClass(syncErr))
+	}
 }
 
 func (s *Server) managementState(w http.ResponseWriter, r *http.Request) {

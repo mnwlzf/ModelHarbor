@@ -236,10 +236,41 @@ export function rateLimitText(min: number | null | undefined, max: number | null
   return low != null ? `下限 ×${low}` : `上限 ×${high}`;
 }
 
-// 拿哪个倍率去和上下限比：网关用实际倍率；导入的 Key 往往只带分组倍率（实际倍率未知），
-// 这时退回分组倍率，页面必须写明按哪个值比较，不能把"未知"当成"在范围内"。
-export const comparedRate = (settings: {effectiveRate?: number | null; groupRate?: number | null}): number | null =>
-  bound(settings.effectiveRate) ?? bound(settings.groupRate);
+// 日志倍率的信任窗口：与后端 domain.LogRateFreshWindow 一致（24 小时，按那笔上游调用的
+// 时间算）。超过后倍率窗口退回快照倍率。
+export const LOG_RATE_FRESH_MS = 24 * 60 * 60 * 1000;
+
+export const logRateFresh = (logRateAt?: string | null, now: number = Date.now()): boolean => {
+  if (!logRateAt) return false;
+  const at = Date.parse(logRateAt);
+  return Number.isFinite(at) && now - at <= LOG_RATE_FRESH_MS;
+};
+
+export type RateBasisSettings = {
+  billingSource?: string;
+  effectiveRate?: number | null;
+  groupRate?: number | null;
+  logRate?: number | null;
+  logRateAt?: string;
+  snapshotRate?: number | null;
+};
+
+export type RateBasis = { rate: number | null; source: 'log' | 'effective' | 'snapshot' | 'group' | 'unknown' };
+
+// 拿哪个倍率去和上下限比：口径与后端 TokenGatewaySettings.WindowRate 一致——
+// 24 小时内的日志倍率 → 操作员手动锁定的实际倍率 → 快照倍率 → 实际倍率。
+// 早于日志倍率与快照倍率字段的旧记录没有这两个值，退回当时的显示口径（实际倍率，
+// 未知再退回分组倍率）；页面必须写明按哪个值比较，不能把"未知"当成"在范围内"。
+export function rateBasis(settings: RateBasisSettings): RateBasis {
+  if (bound(settings.logRate) != null && logRateFresh(settings.logRateAt)) return { rate: bound(settings.logRate), source: 'log' };
+  if (settings.billingSource === 'manual' && bound(settings.effectiveRate) != null) return { rate: bound(settings.effectiveRate), source: 'effective' };
+  if (bound(settings.snapshotRate) != null) return { rate: bound(settings.snapshotRate), source: 'snapshot' };
+  if (bound(settings.effectiveRate) != null) return { rate: bound(settings.effectiveRate), source: 'effective' };
+  if (bound(settings.groupRate) != null) return { rate: bound(settings.groupRate), source: 'group' };
+  return { rate: null, source: 'unknown' };
+}
+
+export const comparedRate = (settings: RateBasisSettings): number | null => rateBasis(settings).rate;
 
 // 快照里有没有上下限：后端规划时总会写上 rateBounds（min/max 为 null 表示当时没设）；
 // 早于该快照的旧记录整段没有这个字段。前端只能据此区分，不能拿 Key 当前的设置去补，

@@ -5,6 +5,8 @@ import { ArrowLeftOutlined, CopyOutlined, PlusOutlined, ReloadOutlined } from '@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, syncErrorText, type Site, type Account, type AccountToken } from '../../api';
 import { formatTime } from '../../time';
+import { logRateFresh } from '../../log-view';
+import { refreshEvery } from '../../refresh';
 import ModelPanel from './TokenModels';
 import ModelPool from './ModelPool';
 import TokenGateway from './TokenGateway';
@@ -29,6 +31,19 @@ const quotaText = (key: AccountToken) => {
  return `$${(key.quotaUsed ?? 0).toFixed(2)} / $${key.quota.toFixed(2)}`;
 };
 const expiryText = (key: AccountToken) => key.upstreamExpiresAt ? formatTime(key.upstreamExpiresAt) : key.upstreamSyncedAt ? '长期有效' : '—';
+// 日志倍率：上游用量日志里最近一笔匹配成功的那一行实际按什么倍率计费。倍率窗口就是按
+// 它（24 小时内）判定的，所以这里必须同时给出「什么时候获取到的」，不能只给一个数字。
+const logRateText = (key: AccountToken) => key.logRate == null ? '—' : `×${key.logRate}`;
+const logRateTip = (key: AccountToken) => {
+  if (key.logRate == null) return '还没有匹配到带倍率的上游用量日志；倍率窗口此时按快照倍率判断';
+  const fresh = logRateFresh(key.logRateAt);
+  return [
+    `上游调用于 ${formatTime(key.logRateAt)}，对账匹配于 ${formatTime(key.logRateMatchedAt)}`,
+    `快照倍率 ×${key.snapshotRate ?? '未知'}`,
+    key.rateDrift ? '与快照倍率不一致：已触发账号数据更新，倍率窗口按日志倍率判断' : '与快照倍率一致',
+    fresh ? '24 小时内，倍率窗口按日志倍率判断' : '已超过 24 小时，倍率窗口退回快照倍率',
+  ].join('；');
+};
 
 export default function Sites() {
   const [params, setParams] = useSearchParams();
@@ -45,6 +60,9 @@ export default function Sites() {
   const [editing, setEditing] = useState<Site | Account | null>(null);
   const [keyEditing, setKeyEditing] = useState<KeyRow | null>(null);
   const [groupCreatorFor, setGroupCreatorFor] = useState<Account | null>(null);
+  // 调用 Key 管理默认每 5 秒刷新一次：日志倍率来自对账（每 10 秒一拍），操作员要能看着
+  // 这一列跟上最新一次匹配，而不是手动刷新。
+  const [autoRefresh, setAutoRefresh] = useState(true);
   const [form] = Form.useForm();
   const client = useQueryClient();
   const { message } = App.useApp();
@@ -54,6 +72,7 @@ export default function Sites() {
   const keys = useQuery({
     queryKey: ['site-keys', siteId, accounts.data?.map(a => `${a.id}:${a.enabled}`).join(',')],
     enabled: !!site && !!accounts.data,
+    refetchInterval: autoRefresh ? refreshEvery.keys : false,
     queryFn: async () => (await Promise.all(accounts.data!.map(async account => (await api<AccountToken[]>(`/accounts/${account.id}/tokens`)).map(token => ({ ...token, account }))))).flat(),
   });
   const navigate = (next: URLSearchParams) => { setSearch(''); setStatus('all'); setAccountFilter(undefined); setModelKey(null); setParams(next); };
@@ -148,6 +167,10 @@ export default function Sites() {
       ? <Tooltip title="点击复制完整密钥"><button type="button" className="key-secret" disabled={copySecret.isPending && copySecret.variables === k.id} onClick={() => copySecret.mutate(k.id)}><CopyOutlined />{copySecret.isPending && copySecret.variables === k.id ? '复制中…' : k.secretHint || '已配置'}</button></Tooltip>
       : <span className="muted">未配置</span> },
     { title: '分组', width: 270, render: (_, k) => k.groupName ? <span className="key-group"><span className="key-group-name" title={k.groupName}>{k.groupName}</span>{k.groupPlatform && <span className="key-group-platform">{k.groupPlatform}</span>}{k.groupRate !== null && <span className="key-group-rate">×{k.groupRate}</span>}</span> : <span className="muted">未同步</span> },
+    { title: '日志倍率', width: 190, render: (_, k) => <Tooltip title={logRateTip(k)}><div>
+        <div>{logRateText(k)}{k.rateDrift && <Tag color="warning" style={{ marginLeft: 6 }}>倍率与日志不符</Tag>}{k.logRate != null && !logRateFresh(k.logRateAt) && <Tag style={{ marginLeft: 6 }}>已过期</Tag>}</div>
+        {k.logRate != null && <div className="muted">获取于 {formatTime(k.logRateMatchedAt)}</div>}
+      </div></Tooltip> },
     { title: '上游状态', width: 92, render: (_, k) => { const state = upstreamState(k.upstreamStatus); return <Tooltip title={k.upstreamSyncedAt ? `上游快照同步于 ${formatTime(k.upstreamSyncedAt)}` : '尚未同步上游账号，状态未知'}><Tag color={state.color}>{state.label}</Tag></Tooltip>; } },
     { title: '有效期', width: 110, render: (_, k) => <span className="muted">{expiryText(k)}</span> },
     { title: '额度', width: 100, render: (_, k) => <Tooltip title={k.quota === 0 ? '上游额度 0 表示不限，不是已用完' : k.quota == null ? '尚未同步上游额度' : '已用 / 总额度'}><span className={k.quota == null ? 'muted' : undefined}>{quotaText(k)}</span></Tooltip> },
@@ -163,7 +186,7 @@ export default function Sites() {
     {siteId > 0 && !site && !sites.isPending ? <Empty description="站点不存在或已移除" /> : <>
       {site && <Tabs activeKey={segment} onChange={value => navigate(new URLSearchParams({ siteId: String(siteId), segment: value }))} items={[{ key: 'accounts', label: `账号管理 (${accounts.data?.length ?? 0})` }, { key: 'keys', label: `调用 Key 管理 (${keys.data?.length ?? 0})` }]} />}
       <div className="connection-list-toolbar"><Input.Search aria-label="搜索列表" placeholder={site ? segment === 'accounts' ? '搜索账号名称' : '搜索 Key 或账号名称' : '搜索站点名称或地址'} value={search} onChange={e => setSearch(e.target.value)} allowClear style={{ width: 320, maxWidth: '100%' }} />
-        <Space wrap><Select aria-label="筛选启停状态" value={status} onChange={setStatus} options={[{ value: 'all', label: '全部状态' }, { value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }]} />{site && segment === 'keys' && <Select aria-label="筛选账号" placeholder="全部账号" allowClear value={accountFilter} onChange={setAccountFilter} options={accounts.data?.map(a => ({ value: a.id, label: a.name }))} style={{ minWidth: 160 }} />}</Space>
+        <Space wrap><Select aria-label="筛选启停状态" value={status} onChange={setStatus} options={[{ value: 'all', label: '全部状态' }, { value: 'enabled', label: '已启用' }, { value: 'disabled', label: '已停用' }]} />{site && segment === 'keys' && <Select aria-label="筛选账号" placeholder="全部账号" allowClear value={accountFilter} onChange={setAccountFilter} options={accounts.data?.map(a => ({ value: a.id, label: a.name }))} style={{ minWidth: 160 }} />}{site && segment === 'keys' && <Tooltip title={`每 ${refreshEvery.keys / 1000} 秒重新读取一次调用 Key（含日志倍率），取最新一次日志匹配到的倍率`}><Switch checked={autoRefresh} onChange={setAutoRefresh} checkedChildren="自动刷新" unCheckedChildren="手动刷新" /></Tooltip>}</Space>
       </div>
       <div className="table-panel">
         {!site ? <Table<Site> rowKey="id" loading={sites.isPending} dataSource={sites.data?.filter(s => matches(s.name + ' ' + s.baseUrl, s.enabled))} scroll={{ x: 920 }} pagination={{ pageSize: 15 }} columns={[
@@ -192,7 +215,7 @@ export default function Sites() {
             const isCollapsed = !!collapsed[account.id];
             return <Card key={account.id} size="small" className="key-group-card" title={<Space wrap size={8}><strong>{account.name}</strong>{account.enabled ? <Tag color="green">启用</Tag> : <Tag>已停用</Tag>}<span className="muted">{rows.length} 个 Key · {enabled} 个启用</span>{account.balance != null && <span className="muted">余额 ${account.balance.toFixed(2)}</span>}{account.todayCost != null && <span className="cost-red">今日 -${account.todayCost.toFixed(2)}</span>}</Space>}
               extra={<Space size={4} wrap={false}><Button type="link" size="small" onClick={() => setManagementAccount(account)}>同步与设置</Button><Button type="link" size="small" onClick={() => { form.resetFields(); form.setFieldsValue({ accountId: account.id, isDefault: false }); setCreateKind('key'); }}>添加 Key</Button><Button type="link" size="small" onClick={() => setCollapsed(c => ({ ...c, [account.id]: !c[account.id] }))}>{isCollapsed ? '展开' : '收起'}</Button></Space>}>
-              {!isCollapsed && (rows.length ? <Table<KeyRow> rowKey="id" size="small" loading={keys.isPending} dataSource={rows} pagination={false} scroll={{ x: 1112 }} columns={keyColumns} /> : <Empty description="该账号还没有调用 Key" />)}
+              {!isCollapsed && (rows.length ? <Table<KeyRow> rowKey="id" size="small" loading={keys.isPending} dataSource={rows} pagination={false} scroll={{ x: 1302 }} columns={keyColumns} /> : <Empty description="该账号还没有调用 Key" />)}
             </Card>;
           })}
         </div>}

@@ -557,6 +557,11 @@ func (s *Server) tokenGateway(w http.ResponseWriter, r *http.Request) {
 	}
 	// An operator assertion remains visibly manual, never represented as discovery.
 	v.BillingSource = "manual"
+	// Evidence is never accepted from the request body: the snapshot price and
+	// the ledger rate are read from storage. A form that echoes a fetched
+	// settings object must not be able to write either one.
+	v.SnapshotRate = nil
+	v.LogRate, v.LogRateAt, v.LogRateMatchedAt = nil, "", ""
 	if err = s.Store.SetTokenGatewaySettings(r.Context(), id, v); err != nil {
 		s.internal(w, err)
 		return
@@ -564,7 +569,12 @@ func (s *Server) tokenGateway(w http.ResponseWriter, r *http.Request) {
 	// Billing mode and rate are part of a source's visibility, so the snapshot that
 	// caches them must not survive this write.
 	s.bumpCatalog()
-	write(w, 200, v)
+	stored, err := s.Store.TokenGatewaySettings(r.Context(), id)
+	if err != nil {
+		s.internal(w, err)
+		return
+	}
+	write(w, 200, stored)
 }
 func (s *Server) routeGateway(w http.ResponseWriter, r *http.Request) {
 	id, ok := parseID(w, r)

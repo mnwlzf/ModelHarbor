@@ -389,8 +389,8 @@ function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,cat
         <Form.Item label="调度策略" name="strategy"><Select options={[{value:'',label:'跟随路由'},...strategies]}/></Form.Item>
       </div>
       <div className="form-two">
-        <Form.Item label="实际倍率下限" name="minRate" extra="留空不限；填了范围就要求上游 Key 的实际倍率已确认（未确认按超范围处理）"><InputNumber min={0} max={100000}/></Form.Item>
-        <Form.Item label="实际倍率上限" name="maxRate" extra="留空不限；填了范围就要求上游 Key 的实际倍率已确认（未确认按超范围处理）"><InputNumber min={0} max={100000}/></Form.Item>
+        <Form.Item label="实际倍率下限" name="minRate" extra="留空不限；按「24 小时内的日志倍率 → 快照倍率 → 实际倍率」比较，三者都未知按超范围处理"><InputNumber min={0} max={100000}/></Form.Item>
+        <Form.Item label="实际倍率上限" name="maxRate" extra="留空不限；按「24 小时内的日志倍率 → 快照倍率 → 实际倍率」比较，三者都未知按超范围处理"><InputNumber min={0} max={100000}/></Form.Item>
       </div>
     </section>
     <section className="key-form-section">

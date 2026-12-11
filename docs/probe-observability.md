@@ -60,6 +60,9 @@ type Event struct {
 | `capability.block` | 能力软熔断 | `blocked` | 触发错误码 | — |
 | `budget.reject` | 预算拒绝一次探测 | `rejected` | `daily` / `hourly` / `per_minute` | 被拒的 trigger |
 | `budget.pause` / `budget.resume` | 预算耗尽/恢复 | `paused` / `resumed` | `daily_exhausted` / `manual_reset` / `day_rollover` | — |
+| `billing.rate_drift` | 对账匹配到的一行上游用量日志，其倍率与管理快照里该 Key 所在分组的倍率不一致（只在首次发现或日志倍率变化时写，不随每一行重复） | `drift` | `rate_mismatch` | `billing_match` |
+
+`billing.rate_drift` 的 `Fields`：`accountId`（账号）、`snapshotRate`（快照倍率）、`logRate`（日志倍率）、`gateCreated`（这次发现是否排入了账号同步）。它在匹配事务提交之后才投递；同一账号的同步由 `rate_drift_gates` 控制节奏（冷却 15 分钟，同步后仍不一致则退避 30 分钟 → 1 小时 → 4 小时）。
 
 `gate.decision` 的 `Fields` 必须带候选快照：
 

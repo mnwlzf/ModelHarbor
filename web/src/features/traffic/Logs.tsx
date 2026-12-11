@@ -4,7 +4,7 @@ import {Alert,Button,Card,Descriptions,Drawer,Empty,Input,Select,Skeleton,Space,
 import {ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
 import {api,num,protocolOptions,reasonLabels,reasonText,type Account,type AccountToken,type GatewayCandidate,type GatewayDecision,type KeyPolicy,type ProxyAttempt,type ProxyRequest,type RequestDetail,type RequestPage,type RequestSummary,type Site,type SyncJob,type Usage} from '../../api';
-import {attemptCandidate,billingFilterOptions,comparedRate,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBoundsRecorded,rateLimitState,rateLimitText,rateNumber,rateText,requestFilterQuery,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters} from '../../log-view';
+import {attemptCandidate,billingFilterOptions,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBasis,rateBoundsRecorded,rateLimitState,rateLimitText,rateNumber,rateText,requestFilterQuery,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters,type RateBasis} from '../../log-view';
 import {DecisionTable} from '../routing/RouteGateway';
 import BillingPanel,{BillAmount,BillUsage,CostBreakdown} from './BillingPanel';
 import RequestSummaryStrip from './RequestSummaryStrip';
@@ -55,10 +55,12 @@ function LogUsage({request}:{request:ProxyRequest}){
 function RateCell({candidate,decision,keyName,missing}:{candidate?:GatewayCandidate;decision?:GatewayDecision;keyName?:string;missing:string}){
   if(!candidate)return <span className="log-secondary">{missing}</span>;
   const settings=candidate.tokenSettings;
-  // 网关用实际倍率与上下限比较；实际倍率未知（导入的 Key 只带分组倍率）时退回分组倍率，
-  // 并在悬浮说明里写明按哪个值比较，避免把"未知"画成"在范围内"。
-  const compared=comparedRate(settings);
-  const byGroup=settings.effectiveRate==null&&settings.groupRate!=null;
+  // 网关把当时真正用来比较的倍率记在候选快照里（windowRate / windowRateSource）；旧记录
+  // 没有这两个字段，才按同一口径从快照里的三种倍率重算，并写明按哪个值比较。
+  const recordedBasis=candidate.windowRateSource?{rate:candidate.windowRate??null,source:(candidate.windowRateSource as RateBasis['source'])}:null;
+  const basis=recordedBasis??rateBasis(settings);
+  const compared=basis.rate;
+  const sourceLabel=basis.source==='log'?'日志倍率':basis.source==='effective'?'实际倍率':basis.source==='snapshot'?'快照倍率':basis.source==='group'?'分组倍率':'倍率';
   const recorded=rateBoundsRecorded(decision);
   const min=recorded?decision?.rateBounds?.min??null:null;
   const max=recorded?decision?.rateBounds?.max??null:null;
@@ -72,13 +74,15 @@ function RateCell({candidate,decision,keyName,missing}:{candidate?:GatewayCandid
     :state==='above'?`高于上限 ${rateText(max)}`
     :state==='unknown'?'倍率未知'
     :limit;
-  const which=byGroup?'分组倍率':differs?'实际倍率':'分组倍率';
   const keyLabel=keyName?`分发 Key「${keyName}」`:'分发 Key';
   return <Tooltip title={<>
     <div>分组倍率 {rateText(settings.groupRate)}{settings.groupId?`（上游分组 #${settings.groupId}）`:''}</div>
-    <div>实际倍率 {rateText(settings.effectiveRate)}{byGroup?'（未知，按分组倍率比较）':''}</div>
+    <div>快照倍率 {rateText(settings.snapshotRate)}</div>
+    <div>实际倍率 {rateText(settings.effectiveRate)}</div>
+    <div>日志倍率 {rateText(settings.logRate)}{settings.logRateAt?`（上游调用于 ${formatTime(settings.logRateAt)}）`:''}</div>
+    <div>判定依据：{sourceLabel} {rateText(compared)}{recordedBasis?'（网关当时记录）':'（按快照重算）'}</div>
     <div>{recorded?`${keyLabel}当时的上下限：${limit}`:'此请求早于上下限快照，未记录当时的上下限'}</div>
-    <div>{state==null?'未记录上下限，不做比较':state==='within'?`${which}在上下限内`:state==='below'?`${which}低于下限`:state==='above'?`${which}高于上限`:state==='unlimited'?'当时未设上下限，不做比较':'倍率未知，无法比较'}</div>
+    <div>{state==null?'未记录上下限，不做比较':state==='within'?`${sourceLabel}在上下限内`:state==='below'?`${sourceLabel}低于下限`:state==='above'?`${sourceLabel}高于上限`:state==='unlimited'?'当时未设上下限，不做比较':'倍率未知，无法比较'}</div>
     <div>倍率与上下限都取自请求当时的选路快照，之后修改上游倍率或这把 Key 的上下限不会改写这一行。</div>
   </>}>
     <span className={`log-rate log-numeric ${tone}`}>

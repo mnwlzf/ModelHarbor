@@ -19,6 +19,7 @@ export default function TokenGateway({token}:{token:AccountToken}){
  <Card title="Sub2API 自动核验"><Typography.Paragraph type="secondary">填写站点中的 Key 编号，使用本账号管理凭证核对完整 Key 身份和分组；身份无法验证时不更新。New API 暂用下方人工确认。</Typography.Paragraph><Space><InputNumber min={1} precision={0} value={upstreamId} onChange={setUpstreamId} placeholder="上游 Key 编号"/><Button loading={inspect.isPending} disabled={!upstreamId} onClick={()=>inspect.mutate()}>核验此 Key</Button></Space></Card>
  {q.error&&<Alert type="error" title={q.error.message}/>}
  {q.data&&<Form form={form} key={token.id} layout="vertical" initialValues={shown(q.data)} onFinish={v=>save.mutate(v)}>
+  <Typography.Paragraph type="secondary">倍率窗口的判定依据：24 小时内的日志倍率 {q.data.logRate??'暂无'}{q.data.logRateAt?`（上游调用于 ${formatTime(q.data.logRateAt)}）`:''} → 快照倍率 {q.data.snapshotRate??'未知'} → 实际倍率 {q.data.effectiveRate??'未知'}。人工保存只写实际倍率，不会改动日志倍率与快照倍率。</Typography.Paragraph>
  <Typography.Paragraph>当前来源：<strong>{q.data.billingSource}</strong>；有效期：{q.data.validUntil?formatTime(q.data.validUntil):'尚未确认'}</Typography.Paragraph>
  <Form.Item name="billingMode" label="计费类型" rules={[{required:true}]}><Select options={[{value:'unknown',label:'未知（不参与）'},{value:'balance',label:'余额消耗'},{value:'subscription',label:'订阅（仅预留，不参与）'}]}/></Form.Item>
  <Form.Item name="groupId" label="上游分组编号"><Input/></Form.Item>

@@ -70,6 +70,7 @@ test('an unknown or missing state is unverified, never raw English', () => {
 
 test('the refresh cadence has exactly one source', () => {
   assert.deepEqual(Object.keys(refreshEvery).sort(), [
+    'keys',
     'overview',
     'report',
     'routing',
@@ -81,6 +82,7 @@ test('the refresh cadence has exactly one source', () => {
   assert.equal(refreshEvery.traffic, 10000);
   assert.equal(refreshEvery.routing, 15000);
   assert.equal(refreshEvery.overview, 30000);
+  assert.equal(refreshEvery.keys, 5000, 'the key list follows the latest matched ledger rate');
   assert.equal(refreshEvery.settings, 0, 'settings never polls');
   assert.equal(everyLabel(refreshEvery.routing), '每 15 秒');
   assert.equal(everyLabel(refreshEvery.settings), '手动刷新');

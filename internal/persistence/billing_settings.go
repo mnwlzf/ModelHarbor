@@ -132,13 +132,23 @@ func (s *Store) ApplyBillingInspection(ctx context.Context, tokenID int64, next 
 			}
 			// Concurrency limits are operator policy, including an explicit 0.
 			next.MaxAccountInflight, next.MaxKeyInflight = current.MaxAccountInflight, current.MaxKeyInflight
+			// The snapshot rate belongs to the snapshot, not to the inspection:
+			// an inspection answers "what does this key cost now" and knows
+			// nothing about the group price a rate window falls back to.
+			next.SnapshotRate = current.SnapshotRate
 		}
 	}
-	encoded, err := json.Marshal(next)
+	var rate sql.NullFloat64
+	var occurredAt, matchedAt sql.NullInt64
+	if err = tx.QueryRowContext(ctx, `SELECT rate,occurred_at,matched_at FROM token_log_rates WHERE token_id=?`, tokenID).Scan(&rate, &occurredAt, &matchedAt); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return domain.TokenGatewaySettings{}, err
+	}
+	applyTokenLogRate(&next, rate, occurredAt, matchedAt)
+	encoded, err := marshalTokenSettings(next)
 	if err != nil {
 		return domain.TokenGatewaySettings{}, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings`, tokenID, string(encoded)); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings`, tokenID, encoded); err != nil {
 		return domain.TokenGatewaySettings{}, err
 	}
 	return next, tx.Commit()

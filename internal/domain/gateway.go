@@ -50,6 +50,20 @@ type TokenGatewaySettings struct {
 	ValidUntil         string   `json:"validUntil"`
 	MaxAccountInflight int      `json:"maxAccountInflight"`
 	MaxKeyInflight     int      `json:"maxKeyInflight"`
+	// LogRate is the rate the provider actually applied to the latest matched
+	// usage row of this key; LogRateAt is when that upstream call happened and
+	// LogRateMatchedAt is when reconciliation matched the row. They are written
+	// by billing reconciliation alone: a sync, an inspection and an operator
+	// edit never produce or erase them, because only the provider's ledger can
+	// report what was charged.
+	LogRate          *float64 `json:"logRate,omitempty"`
+	LogRateAt        string   `json:"logRateAt,omitempty"`
+	LogRateMatchedAt string   `json:"logRateMatchedAt,omitempty"`
+	// SnapshotRate is the rate the last management snapshot reports for the key's
+	// group (per-user override, else group rate, raised to the peak multiplier
+	// while peak pricing is on). It is the rate-window fallback when no fresh
+	// ledger rate exists.
+	SnapshotRate *float64 `json:"snapshotRate,omitempty"`
 }
 
 type ChannelGatewaySettings struct {
@@ -90,6 +104,12 @@ type GatewayCandidate struct {
 	Eligible      bool                   `json:"eligible"`
 	Reason        string                 `json:"reason"`
 	Score         float64                `json:"score"`
+	// WindowRate is the rate this candidate was judged against when the key has a
+	// min/max window, and WindowRateSource says where it came from (log, snapshot
+	// or effective). Both are part of the snapshot: a reader shows what decided
+	// this request instead of recomputing it from numbers that have since moved.
+	WindowRate       *float64 `json:"windowRate,omitempty"`
+	WindowRateSource string   `json:"windowRateSource,omitempty"`
 	// ImageRank orders the candidates of a request that carries inline images:
 	// 2 means this exact (key, model, protocol) chain already carried one, 1 means
 	// the same site proved it on another key, 0 means unverified. A fresh failure

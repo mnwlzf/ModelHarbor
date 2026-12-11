@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {attemptCandidate,comparedRate,dateLabel,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBoundsRecorded,rateLimitState,rateLimitText,rateText,requestQuery,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timeRange,tokenText,usageOf} from '../src/log-view.ts';
+import {attemptCandidate,comparedRate,dateLabel,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBasis,rateBoundsRecorded,rateLimitState,rateLimitText,rateText,requestQuery,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timeRange,tokenText,usageOf} from '../src/log-view.ts';
 import {formatClock,formatDate} from '../src/time.ts';
 
 const page=()=>readFileSync(new URL('../src/features/traffic/Logs.tsx',import.meta.url),'utf8');
@@ -174,11 +174,26 @@ test('rates render without invented precision and the optional bounds read natur
   assert.equal(rateLimitText(0.05,0.2),'×0.05 ～ ×0.2');
 });
 
-test('the rate compared against the bounds is the effective one, falling back to the group rate',()=>{
+test('the rate compared against the bounds follows the gateway: fresh ledger, then snapshot, then effective',()=>{
+  const now=Date.parse('2026-12-11T12:00:00Z');
+  const fresh=new Date(now-2*3600*1000).toISOString();
+  const stale=new Date(now-25*3600*1000).toISOString();
+  // Old records carry neither the ledger nor the snapshot rate and keep the
+  // effective → group fallback they were judged with.
   assert.equal(comparedRate({effectiveRate:0.05,groupRate:0.08}),0.05,'a discount wins: the gateway compares the effective rate');
   assert.equal(comparedRate({effectiveRate:null,groupRate:0.05}),0.05,'imported keys only carry the group rate');
   assert.equal(comparedRate({effectiveRate:null,groupRate:null}),null);
   assert.equal(comparedRate({}),null);
+  // A fresh ledger row is what the provider actually charged and wins.
+  assert.deepEqual(rateBasis({logRate:0.12,logRateAt:fresh,snapshotRate:0.05,effectiveRate:0.165},now),{rate:0.12,source:'log'});
+  // A stale or undated row is no longer evidence about today.
+  assert.deepEqual(rateBasis({logRate:0.12,logRateAt:stale,snapshotRate:0.05,effectiveRate:0.165},now),{rate:0.05,source:'snapshot'});
+  assert.deepEqual(rateBasis({logRate:0.12,snapshotRate:0.05},now),{rate:0.05,source:'snapshot'});
+  // A rate the operator pinned outranks the snapshot.
+  assert.deepEqual(rateBasis({billingSource:'manual',effectiveRate:0.5,snapshotRate:0.1},now),{rate:0.5,source:'effective'});
+  // A key the snapshot does not price still speaks through its confirmed rate.
+  assert.deepEqual(rateBasis({billingSource:'sub2api_management_import',effectiveRate:0.165},now),{rate:0.165,source:'effective'});
+  assert.deepEqual(rateBasis({billingSource:'sub2api_management_import'},now),{rate:null,source:'unknown'});
 });
 
 test('the list row finds the candidate of its last attempt and never substitutes another one',()=>{

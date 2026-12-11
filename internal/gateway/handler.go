@@ -1672,13 +1672,16 @@ func (e *Engine) modelVisibility(ctx context.Context, p domain.KeyPolicy, route 
 			continue
 		}
 		if p.MinRate != nil || p.MaxRate != nil {
-			if ts.EffectiveRate == nil {
+			// Same basis as the planner (TokenGatewaySettings.WindowRate): the
+			// listing must not advertise a model the request path would refuse.
+			rate, _ := ts.WindowRate(time.Now())
+			if rate == nil {
 				continue
 			}
-			if p.MinRate != nil && *ts.EffectiveRate < *p.MinRate {
+			if p.MinRate != nil && *rate < *p.MinRate {
 				continue
 			}
-			if p.MaxRate != nil && *ts.EffectiveRate > *p.MaxRate {
+			if p.MaxRate != nil && *rate > *p.MaxRate {
 				continue
 			}
 		}

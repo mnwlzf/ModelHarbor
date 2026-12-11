@@ -19,7 +19,7 @@ export type DownstreamKey = KeyPolicy & {hasSecret:boolean;requestCount:number;u
 
 // —— 模型目录 / 预览 / 来源树（分发 Key 页，契约见任务书） ——
 // 模型目录：一次拉全量，前端按来源选择和模型规则本地实时求值，输入过程中不发请求。
-export type ModelCatalogSource = {tokenId:number;accountId:number;siteId:number;tokenName:string;accountName:string;siteName:string;enabled:boolean;hasKey:boolean;modelEnabled:boolean;modelAvailable:boolean;billingValid:boolean;effectiveRate:number|null;protocols?:string[];streaming?:boolean};
+export type ModelCatalogSource = {tokenId:number;accountId:number;siteId:number;tokenName:string;accountName:string;siteName:string;enabled:boolean;hasKey:boolean;modelEnabled:boolean;modelAvailable:boolean;billingValid:boolean;effectiveRate:number|null;windowRate?:number|null;windowRateSource?:string;protocols?:string[];streaming?:boolean};
 export type ModelCatalogEntry = {name:string;routeId:number;enabled:boolean;sources?:ModelCatalogSource[]};
 export type ModelCatalog = {version:number;builtAt?:string;models:ModelCatalogEntry[]};
 // 预览：服务端用同一套规则算出可见 / 不可见模型，visible.tokens 是该模型可用的上游 Key。
@@ -33,13 +33,17 @@ export type KeySourceToken = {id:number;name:string;enabled:boolean;hasKey:boole
 export type KeySourceAccount = {id:number;name:string;enabled:boolean;tokens?:KeySourceToken[]};
 export type KeySourceSite = {id:number;name:string;enabled:boolean;platform?:string;accounts?:KeySourceAccount[]};
 export type KeySources = {sites:KeySourceSite[]};
-export type TokenGatewaySettings = {billingMode:string;billingSource:string;groupId:string;groupRate:number|null;effectiveRate:number|null;validUntil:string;maxAccountInflight:number;maxKeyInflight:number};
+// logRate / logRateAt / logRateMatchedAt 是上游用量日志对账得到的实际倍率（logRateAt 是
+// 那笔上游调用的时间，logRateMatchedAt 是对账匹配到它的时间）；snapshotRate 是最近一次
+// 管理快照里该 Key 所在分组的价格。倍率窗口按「日志倍率（24 小时内）→ 快照倍率 → 实际倍率」
+// 判定，口径见 internal/domain/ratewindow.go。
+export type TokenGatewaySettings = {billingMode:string;billingSource:string;groupId:string;groupRate:number|null;effectiveRate:number|null;validUntil:string;maxAccountInflight:number;maxKeyInflight:number;logRate?:number|null;logRateAt?:string;logRateMatchedAt?:string;snapshotRate?:number|null};
 export type ChannelGatewaySettings = {channelId:number;protocol:string;protocols?:string[];weight:number;inputPriceMicro:number|null;outputPriceMicro:number|null;cacheReadPriceMicro:number|null;cacheWritePriceMicro:number|null;priceValidUntil:string;priceSource:string};
 export type RouteGatewaySettings = {version:number;allowConversion:boolean;allowContinuation?:boolean;maxContextTokens?:number;strategy:string;maxAttempts:number;timeoutSeconds:number;channels:ChannelGatewaySettings[]};
 export type GatewayCooldown={scope:string;until:string;reason:string};
 export type CooldownReset={id:number;routeId:number;channelId:number;scope:string;until:string;reason:string;resetAt:string};
 export type RouteHealthResult={decision:GatewayDecision;resets:CooldownReset[]};
-export type GatewayCandidate = {cooldowns?:GatewayCooldown[];conversion?:boolean;pinned?:boolean;upstreamProtocol:string;channel:Channel;settings:ChannelGatewaySettings;tokenSettings:TokenGatewaySettings;eligible:boolean;reason:string;score:number;expectedMicro:number|null;reserveMicro:number|null;successRate:number;samples:number;averageTtftMs:number;inflight:number;cooldownUntil:string};
+export type GatewayCandidate = {cooldowns?:GatewayCooldown[];conversion?:boolean;pinned?:boolean;upstreamProtocol:string;channel:Channel;settings:ChannelGatewaySettings;tokenSettings:TokenGatewaySettings;eligible:boolean;reason:string;score:number;expectedMicro:number|null;reserveMicro:number|null;successRate:number;samples:number;averageTtftMs:number;inflight:number;cooldownUntil:string;windowRate?:number|null;windowRateSource?:string};
 // rateBounds 是这把分发 Key 在请求当时的实际倍率上下限（随决策一起落库），min/max 为 null
 // 表示当时没设。整段缺失表示这条记录早于该快照：前端显示「上下限未记录」，绝不用 Key
 // 当前的设置去补。
@@ -83,7 +87,7 @@ export const syncErrorText=(v?:string)=>v?(syncErrorLabels[v]||v):'未知原因'
 export type SiteOptions = {proxyUrl:string;apiEndpoints:{url:string;enabled:boolean}[];customHeaders:{key:string;value:string}[];customHeadersOverrideRequestHeaders:boolean;paramOverride:Record<string,unknown>|null;globalWeight:number;autoProbeDefault?:boolean};
 export type Site = SiteOptions & { id:number;name:string;platform:string;baseUrl:string;enabled:boolean;accountCount:number;keyCount:number;balance:number|null;balanceSyncedAt:string;balanceAccounts:number;todayCost:number|null;todayCostPartial:boolean;createdAt:string };
 export type Account = {id:number;siteId:number;name:string;enabled:boolean;hasManagementToken:boolean;keyCount:number;balance:number|null;todayCost:number|null;costSyncedAt:string;createdAt:string};
-export type AccountToken = {id:number;accountId:number;name:string;enabled:boolean;isDefault:boolean;hasKey:boolean;secretHint:string;siteName:string;groupId:number|null;groupName:string;groupPlatform:string;groupRate:number|null;upstreamId:number;upstreamStatus:string;upstreamExpiresAt:string;quota:number|null;quotaUsed:number|null;upstreamSyncedAt:string;updatedAt:string;createdAt:string};
+export type AccountToken = {id:number;accountId:number;name:string;enabled:boolean;isDefault:boolean;hasKey:boolean;secretHint:string;siteName:string;groupId:number|null;groupName:string;groupPlatform:string;groupRate:number|null;upstreamId:number;upstreamStatus:string;upstreamExpiresAt:string;quota:number|null;quotaUsed:number|null;upstreamSyncedAt:string;updatedAt:string;createdAt:string;logRate:number|null;logRateAt:string;logRateMatchedAt:string;snapshotRate:number|null;rateDrift:boolean};
 export type TokenModel = {name:string;enabled:boolean;available:boolean};
 export type TokenModelCatalog = {models:string[];entries:TokenModel[]};
 export type Channel = {autoManaged?:boolean;verifiedProtocols?:string[];disabled:boolean;position:number;id?:number;tokenId:number;siteId:number;accountId:number;siteName:string;accountName:string;tokenName:string;upstreamModel:string;priority:number};

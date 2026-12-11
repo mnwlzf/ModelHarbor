@@ -328,7 +328,12 @@ func (e *Engine) Plan(ctx context.Context, p domain.KeyPolicy, route domain.Rout
 			}
 			v.ImageRank = rank
 		}
-		rate := ts.EffectiveRate
+		// The window basis follows TokenGatewaySettings.WindowRate: a fresh ledger
+		// rate first, the snapshot second, a confirmed effective rate last. The
+		// chosen number is recorded on the candidate so the log shows what judged
+		// this request, not what the key happens to look like now.
+		rate, rateSource := ts.WindowRate(time.Now())
+		v.WindowRate, v.WindowRateSource = rate, rateSource
 		switch {
 		case !p.Enabled || p.Revoked || p.ExpiresAt != "" && !fresh(p.ExpiresAt):
 			v.Reason = "downstream_key_disabled"

@@ -66,11 +66,11 @@ func initializeImportedKeyDefaults(ctx context.Context, tx *sql.Tx, tokenID int6
 	}
 	intervalMinutes := billingPolicy(ctx, tx, tokenID)
 	billing := importedKeyBilling(key, snapshot, now, intervalMinutes)
-	raw, err = json.Marshal(billing)
+	settingsJSON, err := marshalTokenSettings(billing)
 	if err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO NOTHING`, tokenID, string(raw)); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO NOTHING`, tokenID, settingsJSON); err != nil {
 		return err
 	}
 	status := "pending"
@@ -136,11 +136,11 @@ func refreshImportedKeyBilling(ctx context.Context, tx *sql.Tx, tokenID int64, k
 			next.GroupID = current.GroupID
 		}
 	}
-	encoded, err := json.Marshal(next)
+	encoded, err := marshalTokenSettings(next)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings`, tokenID, string(encoded))
+	_, err = tx.ExecContext(ctx, `INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings`, tokenID, encoded)
 	return err
 }
 
@@ -400,6 +400,16 @@ func importedKeyBilling(key domain.ManagementKey, snapshot domain.ManagementSnap
 	if rate := billingAnchorRate(*group); rate != nil {
 		v.GroupRate = rate
 	}
+	// The snapshot's own price for this group is what a rate window falls back to
+	// when no fresh ledger rate exists, so it is recorded at every sync. Per-item
+	// groups (image, video, audio, ...) are not token-billed and are left
+	// unpriced: a number that cannot be compared with a per-token ledger rate
+	// would only ever produce false drift.
+	if v.BillingMode == "balance" {
+		if excluded, _ := ProbeGroupExcluded(*group); !excluded {
+			v.SnapshotRate = domain.SnapshotWindowRate(*group)
+		}
+	}
 	// Account-specific and peak multipliers are not token billing evidence.
 	// Leave EffectiveRate unknown rather than manufacturing an effective price.
 	v.ValidUntil = until.UTC().Format(time.RFC3339)
@@ -477,11 +487,11 @@ func rescheduleAccountBillingWindows(ctx context.Context, tx *sql.Tx, accountID 
 			until = parsed
 		}
 		settings.ValidUntil = until.UTC().Format(time.RFC3339)
-		encoded, encodeErr := json.Marshal(settings)
+		encoded, encodeErr := marshalTokenSettings(settings)
 		if encodeErr != nil {
 			return encodeErr
 		}
-		updates = append(updates, billingUpdate{tokenID: tokenID, settings: string(encoded)})
+		updates = append(updates, billingUpdate{tokenID: tokenID, settings: encoded})
 	}
 	err = rows.Err()
 	rows.Close()

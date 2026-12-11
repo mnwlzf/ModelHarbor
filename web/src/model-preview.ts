@@ -50,11 +50,13 @@ export type RateWindow = {minRate?: number | null; maxRate?: number | null};
 const CLIENT_PROTOCOLS = ['chat', 'messages', 'responses', 'gemini'];
 
 // 与后端 rateWithin 同构：设了窗口而来源倍率未确认，按超范围处理（未知不等于在范围内）。
+// 判定用的倍率是服务端给出的 windowRate（24 小时内的日志倍率 → 快照倍率 → 实际倍率）；
+// 早于该字段的目录快照没有它，退回 effectiveRate，两边才对得上。
 export function rateWithin(source:ModelCatalogSource, rate?:RateWindow):boolean {
   const min = rate?.minRate ?? null;
   const max = rate?.maxRate ?? null;
   if (min == null && max == null) return true;
-  const value = source.effectiveRate;
+  const value = source.windowRateSource === undefined ? source.effectiveRate : source.windowRate ?? null;
   if (value == null) return false;
   if (min != null && value < min) return false;
   if (max != null && value > max) return false;

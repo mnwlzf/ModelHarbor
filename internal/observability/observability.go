@@ -46,6 +46,9 @@ const (
 	KindBudgetReject    = "budget.reject"
 	KindBudgetPause     = "budget.pause"
 	KindBudgetResume    = "budget.resume"
+	// KindBillingRateDrift reports that a matched provider usage row charged a
+	// rate the management snapshot does not report for that key.
+	KindBillingRateDrift = "billing.rate_drift"
 )
 
 // Sink 负责把一批事件落到存储。实现方自己保证幂等与错误容忍。

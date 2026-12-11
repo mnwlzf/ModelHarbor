@@ -54,8 +54,14 @@ type catalogSourceView struct {
 	ModelAvailable bool     `json:"modelAvailable"`
 	BillingValid   bool     `json:"billingValid"`
 	EffectiveRate  *float64 `json:"effectiveRate"`
-	Protocols      []string `json:"protocols"`
-	Streaming      bool     `json:"streaming"`
+	// WindowRate is the rate a rate window judges this source by, and
+	// WindowRateSource says where it came from. The client re-evaluates its draft
+	// locally with the same yardstick the preview uses, so the two can only
+	// disagree for reasons the catalog cannot see.
+	WindowRate       *float64 `json:"windowRate"`
+	WindowRateSource string   `json:"windowRateSource"`
+	Protocols        []string `json:"protocols"`
+	Streaming        bool     `json:"streaming"`
 }
 
 type catalogModelView struct {
@@ -117,6 +123,7 @@ func buildModelCatalog(ctx context.Context, facts *catalog.Facts) modelCatalogRe
 			}
 			if tokenSettings, err := facts.TokenSettings(ctx, channel.TokenID); err == nil {
 				source.EffectiveRate = tokenSettings.EffectiveRate
+				source.WindowRate, source.WindowRateSource = tokenSettings.WindowRate(now)
 				source.BillingValid = billingValid(tokenSettings, now)
 			}
 			source.Streaming = streamingProven(ctx, facts, channel.TokenID, channel.UpstreamModel, catalogClients, setting, allowConversion)
@@ -499,7 +506,10 @@ func channelStage(ctx context.Context, facts *catalog.Facts, draft domain.KeyPol
 	if err != nil || !billingValid(tokenSettings, now) {
 		return channelVerdict{stage: stageBillingInvalid, reason: reasonBillingInvalid}
 	}
-	if !rateWithin(draft, tokenSettings.EffectiveRate) {
+	// Same basis as the planner and the listing (TokenGatewaySettings.WindowRate):
+	// a fresh ledger rate, else the snapshot, else a confirmed effective rate.
+	windowRate, _ := tokenSettings.WindowRate(now)
+	if !rateWithin(draft, windowRate) {
 		return channelVerdict{stage: stageRateOutOfRange, reason: reasonRateOutOfRange}
 	}
 	if !usableUpstreams(setting, clients, allowConversion) {

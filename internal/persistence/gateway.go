@@ -55,6 +55,8 @@ func (s *Store) migrateGateway() error {
 		// default (balanced) is "no row at all" and an operator rollback is a
 		// single delete.
 		`CREATE TABLE IF NOT EXISTS gateway_settings(name TEXT PRIMARY KEY,value TEXT NOT NULL)`,
+		tokenLogRatesDDL,
+		rateDriftGatesDDL,
 	} {
 		if _, err = tx.Exec(q); err != nil {
 			return err
@@ -409,23 +411,34 @@ func (s *Store) SetDownstreamState(ctx context.Context, id int64, enabled *bool,
 func (s *Store) TokenGatewaySettings(ctx context.Context, id int64) (domain.TokenGatewaySettings, error) {
 	var v domain.TokenGatewaySettings
 	var raw string
-	err := s.DB.QueryRowContext(ctx, "SELECT settings FROM token_gateway_settings WHERE token_id=?", id).Scan(&raw)
-	if errors.Is(err, sql.ErrNoRows) {
+	var rate sql.NullFloat64
+	var occurredAt, matchedAt sql.NullInt64
+	// One row whatever exists: a key can carry a ledger rate without a settings
+	// row (never synced, never inspected), and the request path must not need a
+	// second query to find that out.
+	err := s.DB.QueryRowContext(ctx, `SELECT COALESCE(g.settings,''),l.rate,l.occurred_at,l.matched_at
+	 FROM (SELECT ? AS token_id) k
+	 LEFT JOIN token_gateway_settings g ON g.token_id=k.token_id
+	 LEFT JOIN token_log_rates l ON l.token_id=k.token_id`, id).Scan(&raw, &rate, &occurredAt, &matchedAt)
+	if err != nil {
+		return v, err
+	}
+	if raw == "" {
 		// No stored settings means no operator-declared concurrency cap: 0 is the
 		// documented "unlimited" value, so an unconfigured key must not be capped.
-		return domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "unverified", MaxAccountInflight: 0, MaxKeyInflight: 0}, nil
+		v = domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "unverified", MaxAccountInflight: 0, MaxKeyInflight: 0}
+	} else if err = json.Unmarshal([]byte(raw), &v); err != nil {
+		return v, err
 	}
-	if err == nil {
-		err = json.Unmarshal([]byte(raw), &v)
-	}
-	return v, err
+	applyTokenLogRate(&v, rate, occurredAt, matchedAt)
+	return v, nil
 }
 func (s *Store) SetTokenGatewaySettings(ctx context.Context, id int64, v domain.TokenGatewaySettings) error {
-	raw, err := json.Marshal(v)
+	raw, err := marshalTokenSettings(v)
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, "INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings", id, string(raw))
+	_, err = s.DB.ExecContext(ctx, "INSERT INTO token_gateway_settings(token_id,settings) VALUES(?,?) ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings", id, raw)
 	return err
 }
 func (s *Store) RouteGatewaySettings(ctx context.Context, r domain.Route) (domain.RouteGatewaySettings, error) {

@@ -2,18 +2,18 @@ package domain
 
 type Site struct {
 	SiteOptions
-	ID              int64    `json:"id"`
-	Name            string   `json:"name"`
-	Platform        string   `json:"platform"`
-	BaseURL         string   `json:"baseUrl"`
-	Enabled         bool     `json:"enabled"`
-	AccountCount    int      `json:"accountCount"`
-	KeyCount        int      `json:"keyCount"`
-	Balance         *float64 `json:"balance"`
+	ID           int64    `json:"id"`
+	Name         string   `json:"name"`
+	Platform     string   `json:"platform"`
+	BaseURL      string   `json:"baseUrl"`
+	Enabled      bool     `json:"enabled"`
+	AccountCount int      `json:"accountCount"`
+	KeyCount     int      `json:"keyCount"`
+	Balance      *float64 `json:"balance"`
 	// BalanceSyncedAt / BalanceAccounts 说明「总余额」是什么时候、由多少个账号得来的：
 	// 余额合计只能和其中**最旧**的一次快照一样新，所以时间取最早的那个。
-	BalanceSyncedAt string `json:"balanceSyncedAt"`
-	BalanceAccounts int    `json:"balanceAccounts"`
+	BalanceSyncedAt string   `json:"balanceSyncedAt"`
+	BalanceAccounts int      `json:"balanceAccounts"`
 	TodayCost       *float64 `json:"todayCost"`
 	TodayCostPartly bool     `json:"todayCostPartial"`
 	CreatedAt       string   `json:"createdAt"`
@@ -45,7 +45,16 @@ type AccountToken struct {
 	GroupName     string   `json:"groupName"`
 	GroupPlatform string   `json:"groupPlatform"`
 	GroupRate     *float64 `json:"groupRate"`
-	UpstreamID    int64    `json:"upstreamId"`
+	// Rates that decide whether a downstream key's rate window admits this key:
+	// the latest matched provider ledger row (with the time of that call and the
+	// time reconciliation matched it), the rate the last snapshot reports for the
+	// key's group, and whether the two disagree.
+	LogRate          *float64 `json:"logRate"`
+	LogRateAt        string   `json:"logRateAt"`
+	LogRateMatchedAt string   `json:"logRateMatchedAt"`
+	SnapshotRate     *float64 `json:"snapshotRate"`
+	RateDrift        bool     `json:"rateDrift"`
+	UpstreamID       int64    `json:"upstreamId"`
 	// Upstream facts come from the last management snapshot only; they are never
 	// fetched live, and an empty UpstreamStatus means "not synced yet" rather
 	// than "healthy".
