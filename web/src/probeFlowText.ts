@@ -503,7 +503,7 @@ export const formatProbeCountdown = (nextActionAt?: string | null, now = Date.no
   return `${Math.floor(hours / 24)} 天 ${hours % 24} 小时后`;
 };
 
-// 时间一律由 time.ts 渲染（UTC+8 的 `YYYY-MM-DD HH:mm:ss`），这里只保留页面需要的兜底文案：
+// 时间一律由 time.ts 渲染（业务时区的 `YYYY-MM-DD HH:mm:ss`），这里只保留页面需要的兜底文案：
 // 空值给「—」，不可解析给「时间待确认」，绝不把 ISO 的 T 或 UTC 时间直接铺到界面上。
 export const probeTimestamp = (value?: string | null) => {
   if (!value) return '—';

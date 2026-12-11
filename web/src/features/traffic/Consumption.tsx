@@ -132,7 +132,7 @@ export default function Consumption({embedded=false}:{embedded?:boolean}){
   <p className="muted" style={{margin:'10px 0 0'}}>四段之和 = 标准费用 {usdPrecise(data?.totals.listedUsd)}，标准费用 × 记录倍率 = 实际费用 {usdPrecise(data?.totals.actualUsd)}；任一段为 — 表示上游没有提供，不按 0 补齐。</p>
  </Card>
  <Freshness data={data} reason={pauseText}/>
- <Card title="每日实际消费" extra={<Tag color="green">UTC 日账</Tag>}>
+ <Card title="每日实际消费" extra={<Tag color="green">{businessZoneName()+' 日账'}</Tag>}>
   <p className="muted" style={{margin:'0 0 12px'}}>点击日期查看当天明细。未拿到上游金额的日期保留空缺，不按 0 绘制。</p>
   <DailyTrend days={data?.days||[]} onPick={day=>{setPage(1);setRange({preset:'custom',start:day,end:day})}}/>
  </Card>

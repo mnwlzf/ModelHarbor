@@ -271,7 +271,7 @@ export default function Overview() {
               : <>
                 <div className="ov-cost-head">
                   <strong>{usd(report?.totals.actualUsd)}</strong>
-                  <span className="muted">实际消费 · USD · UTC 日账</span>
+                  <span className="muted">实际消费 · USD · 业务日账</span>
                 </div>
                 {costBars.length
                   ? <div className="consumption-chart ov-chart" style={{ gridTemplateColumns: `repeat(${costBars.length},minmax(0,1fr))` }}>

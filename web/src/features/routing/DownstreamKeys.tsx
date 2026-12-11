@@ -10,7 +10,7 @@ import {emptyRules,emptySelection,indexSources,selectionPayload,sourceCoverage,t
 import SourceTreePicker,{SourceTreeView} from '../../components/SourceTreePicker';
 import ModelScopeEditor from '../../components/ModelScopeEditor';
 import {statusInfo} from '../../log-view';
-import {formatDuration,formatTime,inputTime,relativeTime,TIME_PLACEHOLDER,toApiTime} from '../../time';
+import {businessZoneSuffix,formatDuration,formatTime,inputTime,relativeTime,TIME_PLACEHOLDER,toApiTime} from '../../time';
 
 // 额度占用：预算为空表示不限；预算 0 表示拒绝任何消费，两者不能混为一谈。
 function UsageCell({value}:{value:DownstreamKey}){
@@ -161,7 +161,7 @@ export default function DownstreamKeys({embedded=false}:{embedded?:boolean}){
     const normalized=normalizeScope(scope);
     if(normalized.error||!normalized.scope){message.error(normalized.error||'模型范围无效');return;}
     const finalScope=normalized.scope;
-    // 到期时间在表单里是给人看的 `2027-01-01 00:00:00`（UTC+8）：没被改过就原样回传服务端
+    // 到期时间在表单里是给人看的 `2027-01-01 00:00:00`（按业务时区解释）：没被改过就原样回传服务端
     // 返回的值（不改变语义），改过才转成 RFC3339，格式不对就就地报错并阻止提交。
     const rawExpires=editor.row?.expiresAt??'';
     const typed=(values.expiresAt??'').trim();
@@ -370,7 +370,7 @@ function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,cat
         <Form.Item label="单请求费用上限（含尝试）" name="requestBudget" extra="填 0 会让每个请求都超限被拒；留空才是不限"><InputNumber min={0} max={1000000000} precision={6} placeholder="留空不限"/></Form.Item>
       </div>
       <div className="form-two">
-        <Form.Item label="到期时间（含时区，选填）" name="expiresAt"><Input placeholder={TIME_PLACEHOLDER+'（UTC+8）'}/></Form.Item>
+        <Form.Item label="到期时间（含时区，选填）" name="expiresAt"><Input placeholder={TIME_PLACEHOLDER+'（'+businessZoneSuffix()+'）'}/></Form.Item>
         <Form.Item label="调度策略" name="strategy"><Select options={[{value:'',label:'跟随路由'},...strategies]}/></Form.Item>
       </div>
       <div className="form-two">

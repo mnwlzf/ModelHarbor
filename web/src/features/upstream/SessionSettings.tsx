@@ -5,7 +5,7 @@ import { refreshTokenHelp } from '../../credential-help';
 import { formatTime } from '../../time';
 
 export type SessionState = {hasRefreshToken:boolean;tokenExpiresAt:number|null;upstreamUserId:number|null;status:string;statusMessage:string;lastRefreshAt?:string;lastRefreshAttemptAt?:string;lastRefreshError?:string;refreshRetryAt?:number|null;refreshFailCount?:number;accessState?:string};
-// 空白状态保留原来的中文文案（「尚无记录」），只有值存在时才换成 UTC+8 的绝对时间。
+// 空白状态保留原来的中文文案（「尚无记录」），只有值存在时才换成业务时区的绝对时间。
 const date=(v?:string|number|null)=>v?formatTime(v):'尚无记录';
 export default function SessionSettings({accountId}:{accountId:number}){
  const client=useQueryClient();const{message}=App.useApp();const[form]=Form.useForm();

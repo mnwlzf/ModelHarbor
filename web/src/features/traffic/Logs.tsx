@@ -13,7 +13,7 @@ import {refreshEvery,updatedLabel} from '../../refresh';
 const REFRESH_MS=refreshEvery.traffic;
 // 筛选条件全部写在 URL 上，刷新和分享链接都能落回同一组条件。
 const FILTER_KEYS=['time','from','to','keyId','status','model','siteId','accountId','tokenId','protocol','stream','billing','errorCode','q','switched'];
-// 时间列第二行的日期同样按 UTC+8 取：同年只写月-日，跨年才带年份（与第一行的时钟同一时区）。
+// 时间列第二行的日期同样按业务时区取：同年只写月-日，跨年才带年份（与第一行的时钟同一时区）。
 const dayLabel=(value?:string)=>{
   const day=formatDate(value);
   if(day===EMPTY_TIME)return '';

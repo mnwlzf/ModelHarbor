@@ -9,7 +9,7 @@ export default function TokenGateway({token}:{token:AccountToken}){
  // inspected one; the state initializer alone only covers the first mount.
  useEffect(()=>{setUpstreamId(token.upstreamId>0?token.upstreamId:null)},[token.id,token.upstreamId]);
  const q=useQuery({queryKey:['token-gateway',token.id],queryFn:()=>api<TokenGatewaySettings>('/tokens/'+token.id+'/gateway')});
- // 表单回显给人看的是 `2027-01-01 00:00:00`（UTC+8），接口返回的 RFC3339 只在这里转换。
+ // 表单回显给人看的是 `2027-01-01 00:00:00`（按业务时区解释），接口返回的 RFC3339 只在这里转换。
  const shown=(v:TokenGatewaySettings)=>({...v,validUntil:inputTime(v.validUntil)});
  const refresh=(v:TokenGatewaySettings)=>{client.setQueryData(['token-gateway',token.id],v);client.invalidateQueries({queryKey:['model-pools']});form.setFieldsValue(shown(v));message.success('计费信息已保存');};
  // 提交前把人工填写的时间规整成 RFC3339；格式不对就抛错，由 onError 就地提示并阻止保存。

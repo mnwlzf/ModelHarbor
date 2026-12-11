@@ -130,6 +130,23 @@ test('filters never keep a stale key, a bare deleted-site id or an empty start d
  assert.match(page,/presets=\(\)=>\[\{value:'today'/,'the preset labels must read the server zone instead of a hard coded UTC');
 });
 
+test('no page keeps claiming its days are UTC',()=>{
+ // The ledger day is the configured business day now; a stray "UTC 日账" label
+ // makes the operator read the numbers in the wrong zone.
+ for (const file of ['../src/features/traffic/Consumption.tsx','../src/features/traffic/BillingScopes.tsx','../src/features/overview/Overview.tsx']) {
+  const source=readFileSync(new URL(file,import.meta.url),'utf8');
+  assert.doesNotMatch(source,/UTC\s*日账|UTC日期/,`${file} still labels the ledger as UTC`);
+ }
+ const consumption=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
+ assert.match(consumption,/businessZoneName\(\)\+' 日账'/,'the daily-cost tag must name the server zone');
+});
+
+test('the CSV filename follows the business day, not the UTC one',()=>{
+ const runtime=readFileSync(new URL('../src/features/runtime/Runtime.tsx',import.meta.url),'utf8');
+ assert.match(runtime,/link\.download=`运行记录-\$\{formatDate\(Date\.now\(\)\)\}\.csv`/,'export filenames are dated in the business zone');
+ assert.doesNotMatch(runtime,/toISOString\(\)\.slice\(0,10\)/,'toISOString would stamp the UTC date');
+});
+
 test('navigation and routing expose the consumption page',()=>{
  const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
  assert.match(app,/path="\/traffic" element=\{<Traffic\/>\}/,'金额页现在挂在 /traffic 的金额页签下');
