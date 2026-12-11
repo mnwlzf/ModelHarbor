@@ -40,6 +40,13 @@ type ProbeEvent struct {
 	StateBefore, StateAfter                          string
 	Detail                                           string
 	VisitID                                          int64
+	// ExternalID 是上游返回的 client request id：探测也是真实计费调用，账本用
+	// `client:<id>` 关联这一笔，所以命中后能把实报金额写回这条事件。
+	ExternalID string
+	// 每次探测的消耗。token 来自上游响应；CostUSD 只有在对账命中后才非空
+	// （cost_source=actual），否则页面只能显示 token。
+	InputTokens, OutputTokens, CacheReadTokens, CacheWriteTokens int64
+	CostUSD, RateMultiplier, CostSource                          string
 }
 
 // ProbeDecision records why the scheduler did (or did not) start a probe for a
@@ -143,6 +150,52 @@ func (s *Store) migrateProbeEvents() error {
 	})
 }
 
+// migrateProbeCostColumns 给探测事件补上「消耗」列，并从已有 detail JSON 回填一次。
+//
+// 为什么单独做：detail 里的 usage 一直是给页面看的 JSON，无法按时间聚合，也没法
+// 与账单对账结果并排查询。列化之后，每次探测的 token 与实报费用都能直接查。
+// 费用不回填：当时的价格与账本已经不可考，宁可留空也不编一个数字。
+func (s *Store) migrateProbeCostColumns() error {
+	if err := s.requireColumns("model_pool_probe_events", map[string]string{
+		"external_id":       "TEXT NOT NULL DEFAULT ''",
+		"input_tokens":      "INTEGER NOT NULL DEFAULT 0",
+		"output_tokens":     "INTEGER NOT NULL DEFAULT 0",
+		"cache_read_tokens": "INTEGER NOT NULL DEFAULT 0",
+		"cache_write_tokens": "INTEGER NOT NULL DEFAULT 0",
+		"cost_usd":          "TEXT NOT NULL DEFAULT ''",
+		"rate_multiplier":   "TEXT NOT NULL DEFAULT ''",
+		"cost_source":       "TEXT NOT NULL DEFAULT ''",
+	}); err != nil {
+		return err
+	}
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var applied int
+	if err = tx.QueryRow(`SELECT COUNT(*) FROM schema_migrations WHERE name='probe_cost_v1'`).Scan(&applied); err != nil {
+		return err
+	}
+	if applied > 0 {
+		return nil
+	}
+	// 只回填 token 与关联 id；费用（cost_*）保持空，等对账命中再写。
+	if _, err = tx.Exec(`UPDATE model_pool_probe_events SET
+		external_id=COALESCE(json_extract(detail,'$.upstreamClientRequestId'),''),
+		input_tokens=COALESCE(json_extract(detail,'$.usage.input'),0),
+		output_tokens=COALESCE(json_extract(detail,'$.usage.output'),0),
+		cache_read_tokens=COALESCE(json_extract(detail,'$.usage.cacheRead'),0),
+		cache_write_tokens=COALESCE(json_extract(detail,'$.usage.cacheWrite'),0)
+		WHERE detail<>'' AND json_valid(detail) AND external_id=''`); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO schema_migrations(name) VALUES('probe_cost_v1')`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // probeExecer is the subset of *sql.DB / *sql.Tx an event write needs. The
 // scheduler writes its event inside the same transaction as the evidence it
 // describes, so a crash can never leave a probe row without its trace or a
@@ -151,7 +204,7 @@ type probeExecer interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }
 
-const insertProbeEventSQL = `INSERT INTO model_pool_probe_events(site_id,account_id,token_id,model,upstream_protocol,client_protocol,feature,tier,started_at,finished_at,status,http_status,error_code,failure_class,duration_ms,request_bytes,response_bytes,state_before,state_after,detail,visit_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+const insertProbeEventSQL = `INSERT INTO model_pool_probe_events(site_id,account_id,token_id,model,upstream_protocol,client_protocol,feature,tier,started_at,finished_at,status,http_status,error_code,failure_class,duration_ms,request_bytes,response_bytes,state_before,state_after,detail,visit_id,external_id,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,cost_usd,rate_multiplier,cost_source) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
 
 // RecordProbeEvent stores one probe attempt and returns its row id, which the
 // scheduler keeps as model_pool_probes.last_event_id.
@@ -161,7 +214,8 @@ func (s *Store) RecordProbeEvent(ctx context.Context, ev ProbeEvent) (int64, err
 
 func recordProbeEvent(ctx context.Context, db probeExecer, ev ProbeEvent) (int64, error) {
 	res, err := db.ExecContext(ctx, insertProbeEventSQL,
-		ev.SiteID, ev.AccountID, ev.TokenID, ev.Model, ev.UpstreamProtocol, ev.ClientProtocol, ev.Feature, ev.Tier, ev.StartedAt, ev.FinishedAt, ev.Status, ev.HTTPStatus, ev.ErrorCode, ev.FailureClass, ev.DurationMS, ev.RequestBytes, ev.ResponseBytes, ev.StateBefore, ev.StateAfter, clampProbeDetail(ev.Detail), ev.VisitID)
+		ev.SiteID, ev.AccountID, ev.TokenID, ev.Model, ev.UpstreamProtocol, ev.ClientProtocol, ev.Feature, ev.Tier, ev.StartedAt, ev.FinishedAt, ev.Status, ev.HTTPStatus, ev.ErrorCode, ev.FailureClass, ev.DurationMS, ev.RequestBytes, ev.ResponseBytes, ev.StateBefore, ev.StateAfter, clampProbeDetail(ev.Detail), ev.VisitID,
+		ev.ExternalID, ev.InputTokens, ev.OutputTokens, ev.CacheReadTokens, ev.CacheWriteTokens, ev.CostUSD, ev.RateMultiplier, ev.CostSource)
 	if err != nil {
 		return 0, err
 	}

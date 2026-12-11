@@ -309,6 +309,8 @@ DB 里每个（Key × 模型 × 协议）一行，`next_at` 是"下一次可以�
 
 **U2 主动探测**：每次访问 45s 超时、并发 3；默认路径是**一道随机算术题**（一次证明对话 + 流式），`coding` 档才逐维探测（`internal/modelpool/worker.go:206-255`）。这是**唯一付费的只读操作**：受每分钟 2、每小时 30、发现 12 三层约束（每日 48 已取消；`internal/persistence/modelpool.go:1247-1277`、`:1655-1660`）。可省空间：首次发现与恢复探测无法省；冷启动预热可继续降低（现在 24h 无流量才补一次）。
 
+**每次探测的消耗会被记账**：事件行直接保存输入/输出/缓存 token 与上游返回的 client request id；探测完成后为「账号 × 小写模型 × 业务日」补一条账单任务（不改动已有任务的页码），对账命中后把**账本实报金额与倍率**写回事件（cost_source=actual）。未命中时保持空金额，页面显示「金额待对账」，不会显示 0。实现见 internal/persistence/probe_billing.go，页面在「运行 → 一次检查的细节」与 CSV 导出里可见。
+
 **U3 管理快照**：一次成功同步 = 5 类 GET，其中 `/keys`、`/groups/available` 是分页（每页 100、最多 100 页、总计 ≤10000；`internal/platform/management.go:203-248`）。平台层整体 60s 超时（`:40`）、单请求 15s（`internal/platform/site_options.go:329`）、响应 4 MiB 上限（`internal/platform/management.go:20`）。**没有任何站点级预算**——这是当前最明显的缺口：账号多时每账号每小时 5+ 个 GET，完全在 30/h 桶之外（`internal/httpapi/management.go:83-123`）。可省空间：`/usage/dashboard/stats` 的"今日/累计"与 U5 的逐条账本口径不同，若页面允许用账本聚合，可省掉这一次（以及 timezone 参数带来的困惑，`internal/platform/management.go:100-105`）。
 
 **U4 账单核验**：先 `GET /api/v1/keys/{id}` 取分组与倍率，并用常量时间比较确认返回的 `key` 就是本地密文（`internal/platform/billing.go:67-90`）；再 `GET /v1/sub2api/billing` 取 **effective_rate_multiplier**（`schema_version=1`、`billing_scope=token` 才采信，`:108-122`）。第二次失败不致命，只保留分组倍率。触发点：手动同步时的逐 Key 确认（`internal/httpapi/sitesync.go` `confirmAccountBilling`）与 `POST /tokens/{id}/inspect-billing`（`internal/httpapi/server.go:164`）。**浪费点**：U3 的 `/keys` 已经给了 `group_id`、`quota`、`status`，理论上第一次 GET 只在"需要确认 Key 密钥归属"时才必要。

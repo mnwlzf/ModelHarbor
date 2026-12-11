@@ -137,7 +137,7 @@ export type ProbeFlowOverview = {generatedAt:string;keys:ProbeFlowKeySummary[]};
 export type ProbeFlowMatrixAccount = {accountId:number;name:string;tokenIds:number[]};
 export type ProbeFlowMatrixCell = {model:string;accountId:number;tokenId:number;state:string;failureClass:string;lastError:string;errorText:string;verifiedAt:string;dueAt:string};
 export type ProbeFlowMatrix = {models:string[];accounts:ProbeFlowMatrixAccount[];cells:ProbeFlowMatrixCell[]};
-export type ProbeFlowTimelineItem = {kind:string;at:string;tokenId:number;tokenName:string;model:string;tier:string;status:string;httpStatus:number;failureClass:string;errorCode:string;durationMs:number;decision:string;reason:string;reasonText:string;queueLen:number;id:number};
+export type ProbeFlowTimelineItem = {kind:string;at:string;tokenId:number;tokenName:string;model:string;tier:string;status:string;httpStatus:number;failureClass:string;errorCode:string;durationMs:number;decision:string;reason:string;reasonText:string;queueLen:number;id:number;inputTokens:number;outputTokens:number;cacheReadTokens:number;cacheWriteTokens:number;costUsd:string;rateMultiplier:string;costSource:string};
 export type ProbeFlowTimeline = {items:ProbeFlowTimelineItem[]};
 export type ProbeFlowEvent = ProbeFlowTimelineItem & {siteId?:number;accountId?:number;upstreamProtocol?:string;clientProtocol?:string;feature?:string;startedAt?:string;finishedAt?:string;requestBytes?:number;responseBytes?:number;stateBefore?:string;stateAfter?:string;visitId?:number;detail:string};
 

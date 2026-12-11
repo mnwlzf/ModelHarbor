@@ -263,6 +263,10 @@ func (s *Store) MatchCachedBilling(ctx context.Context, now time.Time) error {
 	if err = matchBillingCache(ctx, tx, now, trace); err != nil {
 		return err
 	}
+	// 探测与业务请求共用同一份账本缓存：这里把已读到的行对回探测事件。
+	if err = matchProbeBilling(ctx, tx, now); err != nil {
+		return err
+	}
 	if err = pruneBillingCache(ctx, tx, now); err != nil {
 		return err
 	}

@@ -2170,12 +2170,33 @@ func (s *Store) recordProbeOutcome(ctx context.Context, tx *sql.Tx, w PoolWork, 
 		HTTPStatus: obs.HTTPStatus, ErrorCode: code, FailureClass: ClassifyProbeFailure(obs.HTTPStatus, code),
 		DurationMS: obs.DurationMs, StateBefore: stateBefore, StateAfter: status,
 		Detail: probeEventDetail(usage, obs), VisitID: w.VisitID,
+		ExternalID:       obs.UpstreamClientRequestID,
+		InputTokens:      tokenPtr(usage.Input),
+		OutputTokens:     tokenPtr(usage.Output),
+		CacheReadTokens:  tokenPtr(usage.CacheRead),
+		CacheWriteTokens: tokenPtr(usage.CacheWrite),
 	})
 	if err != nil {
 		return err
 	}
+	// 探测是真实计费调用：拿到 client id 就让对账 worker 也扫一次这个范围，
+	// 命中后实报金额会写回这条事件（见 matchProbeBilling）。
+	if obs.UpstreamClientRequestID != "" {
+		if err = ensureProbeBillingTask(ctx, tx, w, now); err != nil {
+			return err
+		}
+	}
 	_, err = tx.ExecContext(ctx, `UPDATE model_pool_probes SET last_event_id=? WHERE token_id=? AND model=? AND protocol=?`, eventID, w.TokenID, w.Model, w.Protocol)
 	return err
+}
+
+// tokenPtr 把可空的 token 计数转成 0：列是 NOT NULL，「上游没报」与「0 token」
+// 在消耗统计里没有区别。
+func tokenPtr(v *int64) int64 {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 // probeEventDetail summarizes an attempt for the timeline. It carries the token

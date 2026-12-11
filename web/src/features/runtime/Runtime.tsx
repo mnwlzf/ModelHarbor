@@ -399,6 +399,21 @@ function LogDetail({entry,names}:{entry:LogEntry;names:Map<number,string>}){
   </div>;
 }
 
+// 一次探测的消耗：token 来自上游响应，金额来自上游账本。没有账本证据时说「待对账」，
+// 不显示 0——0 会被读成「这次没花钱」。
+function probeCostText(event:ProbeFlowEvent){
+  const tokens=[];
+  if(event.inputTokens||event.outputTokens)tokens.push(`输入 ${event.inputTokens.toLocaleString('zh-CN')} / 输出 ${event.outputTokens.toLocaleString('zh-CN')} token`);
+  if(event.cacheReadTokens)tokens.push(`缓存读 ${event.cacheReadTokens.toLocaleString('zh-CN')}`);
+  if(event.cacheWriteTokens)tokens.push(`缓存写 ${event.cacheWriteTokens.toLocaleString('zh-CN')}`);
+  const usage=tokens.length?tokens.join(' · '):'token 未记录';
+  if(event.costSource==='actual'&&event.costUsd){
+    const rate=event.rateMultiplier?`，倍率 ×${event.rateMultiplier}`:'';
+    return `${usage} · 账本实报 $${event.costUsd}${rate}`;
+  }
+  return `${usage} · 金额待对账`;
+}
+
 // 一次检查的完整细节：开始、结束、用时、HTTP、协议、状态变化、原始详情。
 function ProbeDetail({id}:{id:number}){
   const detail=useQuery({queryKey:['probe-flow','event',id],queryFn:()=>api<ProbeFlowEvent>('/probe-flow/events/'+id)});
@@ -416,6 +431,8 @@ function ProbeDetail({id}:{id:number}){
       <div><dt>状态变化</dt><dd>{plainProbeResultLabel(event.stateBefore)} → {plainProbeResultLabel(event.stateAfter)}</dd></div>
       <div><dt>问题出在哪</dt><dd>{plainFailureLabel(event.failureClass)}</dd></div>
       <div><dt>请求 / 响应字节</dt><dd>{event.requestBytes??'—'} / {event.responseBytes??'—'}</dd></div>
+      {/* 探测是真实计费调用：token 一直有，金额要等上游账本对回来（costSource=actual）。 */}
+      <div><dt>这次消耗</dt><dd>{probeCostText(event)}</dd></div>
     </dl>
     <RawData label="原始数据" value={raw}/>
   </>;

@@ -1627,6 +1627,15 @@ type probeFlowItem struct {
 	ReasonText       string `json:"reasonText"`
 	QueueLen         int    `json:"queueLen"`
 	ID               int64  `json:"id"`
+	// 每次探测的消耗：token 来自上游响应，CostUSD 只有对账命中（costSource=actual）
+	// 后才有值；costSource 为空表示还没有账本证据，页面不要把它显示成 0。
+	InputTokens      int64  `json:"inputTokens"`
+	OutputTokens     int64  `json:"outputTokens"`
+	CacheReadTokens  int64  `json:"cacheReadTokens"`
+	CacheWriteTokens int64  `json:"cacheWriteTokens"`
+	CostUSD          string `json:"costUsd"`
+	RateMultiplier   string `json:"rateMultiplier"`
+	CostSource       string `json:"costSource"`
 }
 
 func (s *Server) probeFlowTimeline(w http.ResponseWriter, r *http.Request) {
@@ -1650,12 +1659,14 @@ func (s *Server) probeFlowItems(ctx context.Context, filter probeFlowFilter) ([]
 	items := make([]probeFlowItem, 0, filter.limit)
 	if env.hasEvents {
 		where, args := filter.eventClause()
-		events, err := probeFlowRows(ctx, s.Store.DB, `SELECT e.id,e.started_at,e.token_id,COALESCE(t.name,''),e.model,e.tier,e.status,e.http_status,e.failure_class,e.error_code,e.duration_ms
+		events, err := probeFlowRows(ctx, s.Store.DB, `SELECT e.id,e.started_at,e.token_id,COALESCE(t.name,''),e.model,e.tier,e.status,e.http_status,e.failure_class,e.error_code,e.duration_ms,
+			e.input_tokens,e.output_tokens,e.cache_read_tokens,e.cache_write_tokens,e.cost_usd,e.rate_multiplier,e.cost_source
 			FROM model_pool_probe_events e LEFT JOIN account_tokens t ON t.id=e.token_id WHERE 1=1`+where+` ORDER BY e.started_at DESC,e.id DESC LIMIT ?`,
 			func(rows *sql.Rows) (probeFlowItem, error) {
 				var item probeFlowItem
 				var at int64
-				err := rows.Scan(&item.ID, &at, &item.TokenID, &item.TokenName, &item.Model, &item.Tier, &item.Status, &item.HTTPStatus, &item.FailureClass, &item.ErrorCode, &item.DurationMs)
+				err := rows.Scan(&item.ID, &at, &item.TokenID, &item.TokenName, &item.Model, &item.Tier, &item.Status, &item.HTTPStatus, &item.FailureClass, &item.ErrorCode, &item.DurationMs,
+					&item.InputTokens, &item.OutputTokens, &item.CacheReadTokens, &item.CacheWriteTokens, &item.CostUSD, &item.RateMultiplier, &item.CostSource)
 				item.Kind = "event"
 				item.At = probeFlowStamp(at)
 				return item, err
@@ -1800,6 +1811,14 @@ type probeFlowEventView struct {
 	StateAfter       string `json:"stateAfter"`
 	Detail           string `json:"detail"`
 	VisitID          int64  `json:"visitId"`
+	// 每次探测的消耗：token 一直有；CostUSD 来自上游账本，costSource=actual 之前为空。
+	InputTokens      int64  `json:"inputTokens"`
+	OutputTokens     int64  `json:"outputTokens"`
+	CacheReadTokens  int64  `json:"cacheReadTokens"`
+	CacheWriteTokens int64  `json:"cacheWriteTokens"`
+	CostUSD          string `json:"costUsd"`
+	RateMultiplier   string `json:"rateMultiplier"`
+	CostSource       string `json:"costSource"`
 }
 
 func (s *Server) probeFlowEvent(w http.ResponseWriter, r *http.Request) {
@@ -1820,11 +1839,13 @@ func (s *Server) probeFlowEvent(w http.ResponseWriter, r *http.Request) {
 	var view probeFlowEventView
 	var started, finished int64
 	err = s.Store.DB.QueryRowContext(ctx, `SELECT e.id,e.site_id,e.account_id,e.token_id,COALESCE(t.name,''),e.model,e.upstream_protocol,e.client_protocol,e.feature,
-		e.tier,e.started_at,e.finished_at,e.status,e.http_status,e.error_code,e.failure_class,e.duration_ms,e.request_bytes,e.response_bytes,e.state_before,e.state_after,e.detail,e.visit_id
+		e.tier,e.started_at,e.finished_at,e.status,e.http_status,e.error_code,e.failure_class,e.duration_ms,e.request_bytes,e.response_bytes,e.state_before,e.state_after,e.detail,e.visit_id,
+		e.input_tokens,e.output_tokens,e.cache_read_tokens,e.cache_write_tokens,e.cost_usd,e.rate_multiplier,e.cost_source
 		FROM model_pool_probe_events e LEFT JOIN account_tokens t ON t.id=e.token_id WHERE e.id=?`, id).Scan(
 		&view.ID, &view.SiteID, &view.AccountID, &view.TokenID, &view.TokenName, &view.Model, &view.UpstreamProtocol, &view.ClientProtocol, &view.Feature,
 		&view.Tier, &started, &finished, &view.Status, &view.HTTPStatus, &view.ErrorCode, &view.FailureClass, &view.DurationMs, &view.RequestBytes, &view.ResponseBytes,
-		&view.StateBefore, &view.StateAfter, &view.Detail, &view.VisitID)
+		&view.StateBefore, &view.StateAfter, &view.Detail, &view.VisitID,
+		&view.InputTokens, &view.OutputTokens, &view.CacheReadTokens, &view.CacheWriteTokens, &view.CostUSD, &view.RateMultiplier, &view.CostSource)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem(w, 404, "event_not_found", "探测事件不存在")
 		return
@@ -1894,7 +1915,7 @@ func (s *Server) probeFlowExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := csv.NewWriter(w)
-	_ = out.Write([]string{"时间", "类型", "Key", "模型", "档位", "状态", "HTTP 状态", "失败归属", "错误码", "耗时(毫秒)", "决策", "原因", "队列长度", "记录编号"})
+	_ = out.Write([]string{"时间", "类型", "Key", "模型", "档位", "状态", "HTTP 状态", "失败归属", "错误码", "耗时(毫秒)", "输入token", "输出token", "缓存读token", "实报金额(USD)", "倍率", "决策", "原因", "队列长度", "记录编号"})
 	for _, item := range items {
 		kind := "探测事件"
 		if item.Kind == "decision" {
@@ -1915,6 +1936,11 @@ func (s *Server) probeFlowExport(w http.ResponseWriter, r *http.Request) {
 			item.FailureClassText,
 			item.ErrorCode,
 			strconv.FormatInt(item.DurationMs, 10),
+			strconv.FormatInt(item.InputTokens, 10),
+			strconv.FormatInt(item.OutputTokens, 10),
+			strconv.FormatInt(item.CacheReadTokens, 10),
+			item.CostUSD,
+			item.RateMultiplier,
 			decision,
 			item.ReasonText,
 			strconv.Itoa(item.QueueLen),
