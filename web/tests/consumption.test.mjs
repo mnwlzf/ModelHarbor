@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {existsSync,readFileSync} from 'node:fs';
 import {billingUnmatchableText,billingZeroUsage,combinedTokens,compactTokens,coverage,freshnessState,freshnessText,pauseReason,pauseSummary,presetRange,probeCallText,probeTokens,shiftDay,usd,businessToday} from '../src/consumption.ts';
 
 test('provider USD keeps its decimals and never becomes a rounded float',()=>{
@@ -88,7 +88,7 @@ test('paused accounts name their concrete reason instead of a bare count',()=>{
 
 test('the page reads only the local ledger and labels unknown amounts',()=>{
  const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
- assert.match(page,/金额数据/);
+ assert.match(page,/金额与消费/);
  assert.match(page,/api<ConsumptionReport>\('\/consumption\?'\+query\)/);
  assert.match(page,/api<ConsumptionRecordPage>\('\/consumption\/records\?'\+query/);
  assert.match(page,/refetchInterval:refreshEvery\.report/,'the cadence comes from refresh.ts, not a literal');
@@ -165,7 +165,7 @@ test('the headline numbers compare against the previous equal-length window',()=
 
 test('the bill rows link back to the request list',()=>{
  const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
- assert.match(page,/\/traffic\?tab=requests&q=/,'a bill must reach the request that produced it');
+ assert.match(page,/\/requests\?q=/,'a bill must reach the request that produced it');
  assert.match(page,/encodeURIComponent\(v\.requestId\)/);
 });
 
@@ -200,17 +200,17 @@ test('the CSV filename follows the business day, not the UTC one',()=>{
  assert.doesNotMatch(runtime,/toISOString\(\)\.slice\(0,10\)/,'toISOString would stamp the UTC date');
 });
 
-test('navigation and routing expose the consumption page',()=>{
+test('navigation and routing expose the log and cost pages separately',()=>{
  const app=readFileSync(new URL('../src/App.tsx',import.meta.url),'utf8');
- assert.match(app,/path="\/traffic" element=\{<Traffic\/>\}/,'金额页现在挂在 /traffic 的金额页签下');
- assert.ok(app.includes('<Legacy to="/traffic?tab=cost"/>'),'/consumption 只保留为重定向，且必须落到金额页签');
- assert.ok(!app.includes('path="/consumption" element={<Consumption/>}'),'旧路由不能再有自己的页面');
- const traffic=readFileSync(new URL('../src/features/traffic/Traffic.tsx',import.meta.url),'utf8');
- assert.match(traffic,/import Consumption from '\.\/Consumption'/);
- assert.match(traffic,/<Consumption embedded\/>/);
+ assert.match(app,/<PageRoute path="\/requests" element=\{<Logs\/>\}\/>/,'请求日志是独立页面');
+ assert.match(app,/<PageRoute path="\/cost" element=\{<Consumption\/>\}\/>/,'金额是独立页面');
+ assert.match(app,/<PageRoute path="\/traffic" element=\{<LegacyTraffic\/>\}\/>/,'旧 /traffic 只保留重定向');
+ assert.ok(app.includes('<Legacy to="/cost"/>'),'/consumption 落到金额页');
+ assert.match(app,/<PageRoute path="\/logs" element=\{<Legacy to="\/requests"\/>\}\/>/,'/logs 落到日志页');
+ assert.ok(!existsSync(new URL('../src/features/traffic/Traffic.tsx',import.meta.url)),'不再有 Traffic 汇总页');
  const logs=readFileSync(new URL('../src/features/traffic/Logs.tsx',import.meta.url),'utf8');
  assert.match(logs,/useSearchParams/);
- assert.match(logs,/activeKey=\{tab\}/);
+ assert.match(logs,/vendorOptions/,'日志页必须能按平台类型筛选');
 });
 
 test('未收到响应与缺少关联头分开说，0 用量单独标注',()=>{

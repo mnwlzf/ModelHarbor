@@ -137,7 +137,7 @@ test('菜单、路由与导出都已接上', () => {
   const app = source('App.tsx');
   // 菜单顺序：/ → /upstream → /routing → /traffic → /runtime → /settings。
   const routing = app.indexOf("{key:'/routing'");
-  const traffic = app.indexOf("{key:'/traffic'");
+  const traffic = app.indexOf("{key:'/requests'");
   const runtime = app.indexOf("{key:'/runtime'");
   assert.ok(routing > 0 && traffic > routing && runtime > traffic, '「探测与观测」必须排在「模型池与路由」「流量与金额」之后');
   assert.match(app, /<PageRoute path="\/runtime" element=\{<Runtime\/>\}\/>/);

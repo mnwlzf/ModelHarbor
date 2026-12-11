@@ -74,7 +74,7 @@
 | 1 | **总览** `/` | 今天有没有事要我做？ | 3 个 KPI（可达模型 / 异常通道 / 今日花费）+ 需要关注（可点）+ 最近失败 5 条 | 一键去处理；进入配置向导（空库时） | 每个红点 → 对应列表并带筛选 |
 | 2 | **上游** `/upstream` | 上游连得上吗、Key 还活着吗？ | 站点卡（含余额、快照新鲜度、同步状态）→ 账号 → 上游 Key → 模型目录 | 同步、续期、导入/新建 Key、探测参数、计费确认 | Key → `/runtime?tab=timeline&tokenId=` |
 | 3 | **分发** `/routing` | 哪些模型能被哪些 Key 送出去？ | 可达/不可达 tab + **唯一的**模型×Key 矩阵 + 下游 Key 列表 | 路由启停/策略、下游 Key 签发与模型范围 | 单元格 → 证据时间线；Key → 调用日志筛选 |
-| 4 | **流量** `/traffic` | 这次调用/这笔钱到账了吗？ | 请求列表（10s）+ 详情抽屉（冷却、候选、账单） | 筛选、查看决策链、按请求对账 | 请求 → `/runtime?tab=trace`；未匹配账单 → 账单任务过滤 |
+| 4 | **用量与费用** `/requests`、`/cost` | 这次调用/这笔钱到账了吗？ | 请求日志（10s）+ 详情抽屉（冷却、候选、账单）；金额页用同一份上游账本按模型/站点/账号/Key 分组 | 日志按 密钥/站点/平台类型/状态/协议/账单 多维筛选；金额按窗口与维度查看并回跳请求 | 请求 → `/runtime`；未匹配账单 → 金额页「账单补全」跳到日志页的待入账筛选 |
 | 5 | **运行** `/runtime` | 现在有没有问题、哪几把 Key 要紧、问题出在哪一步？ | 总览：一句话结论 + 筛选（状态 / 站点 / 账号 / 名字）与分组（站点 / 账号 / 状态），每把 Key 一行 → 点进去：当前状态卡、线路状态条、从早到晚的故事线（检查与请求拆成带状态的节点），最后落到「现在」 | 筛选与分组；只看有问题的；显示正常请求；上一把 / 下一把；重置该 Key 今日额度；「调试细节」开关 | Key → `/runtime?tokenId=`；站点 → `/runtime?siteId=`；请求 → `/runtime?requestId=` |
 | 6 | **设置** `/settings` | 全局策略怎么定？ | 网关准入策略、能力软熔断窗口、保留期、后台任务开关、管理员令牌 | 保存并在页内显示生效值 | 显示"哪些页面受此影响" |
 
@@ -139,7 +139,7 @@
 |---|---|---|---|
 | 1 | **术语与状态统一**：修 `pool-status` 文案、把 ProbeFlow/Observability 的 tone 映射到 3 值 + 原因码、删 `?mock=1` | 纯前端，无接口变更 | `pool-status` 测试转绿；三页对同一通道显示同一句话 |
 | 2 | **矩阵合并**：只保留一个"模型 × Key"组件，另一个入口改为"带筛选复用" | 前端 | 两处单元格数量/颜色一致；分页与搜索行为一致 |
-| 3 | **导航重组 + 重定向**：`/sites→/upstream`、`/keys→/routing?tab=keys`、`/probe-flow→/runtime`（保留 `tab` 映射）、`/logs→/traffic?tab=requests`、`/consumption→/traffic?tab=billing` | 需要同步文档与 `acceptance/` 脚本里的 URL | 旧链接全部 302；`probeFlowLink()` 生成的深链仍可打开 |
+| 3 | **导航重组 + 重定向**：`/sites→/upstream`、`/keys→/routing?tab=keys`、`/probe-flow→/runtime`（保留 `tab` 映射）、`/logs→/requests`、`/consumption→/cost`、`/traffic→/requests`（`tab=cost` 去 `/cost`） | 需要同步文档与 `acceptance/` 脚本里的 URL | 旧链接全部 302；`probeFlowLink()` 生成的深链仍可打开 |
 | 4 | **新增运行→任务 与 设置**：依赖后端 `GET /admin/scheduler`、`GET/PUT /admin/settings/gateway` | 后端 + 前端 | 关闭某个 worker 后，任务卡显示"已停用"且不再刷新 |
 | 5 | **目录重排**：`pages/` → `features/<domain>/`，只移动不改逻辑 | 纯文件移动 | `tsc --noEmit`、`npm run build` 通过；无 import 循环 |
 
@@ -197,6 +197,14 @@
 **验证**：前端 `npx tsc --noEmit` 0 错、`npm test` **170/170**、`npm run build` 通过。
 **Go 侧未在本机编译**：这台机器没有 Go 工具链（`go`、`docker`、WSL 均不可用），改动是按代码审读交付的；合入前请在装有 Go 的环境执行 `go build ./... && go vet ./... && go test ./internal/scheduler/... ./internal/httpapi/...`。
 
+### 第五批（2026-12-12，已落地）
+
+| 项 | 内容 | 落点 |
+|---|---|---|
+| 菜单改名 | 分组「流量」→「用量与费用」：日志与钱是两种问题，分组名要能同时容纳它们 | `web/src/App.tsx` |
+| 页面拆分 | 删除 `Traffic` 汇总页：`/requests` 只放请求日志，`/cost` 只放金额；`/traffic` 只做一次跳转（`tab=cost` → `/cost`，其余 → `/requests`，其它参数原样带走） | `web/src/App.tsx`、`features/traffic/Logs.tsx`、`features/traffic/Consumption.tsx` |
+| 日志筛选 | 新增「平台类型」维度（OpenAI / DeepSeek / Kimi / Anthropic / Google / 通义 / 智谱 / xAI / Llama / Mistral / 豆包），与已有的 密钥、站点、账号、状态、模型、协议、方式、账单、原因 叠加；服务端按模型名前缀过滤，列表与概览条共用同一条件 | `web/src/log-view.ts`、`features/traffic/Logs.tsx`、`internal/domain/vendor.go`、`internal/persistence/gateway.go` |
+
 ### 第四批（2026-12-11，已落地）
 
 | 项 | 内容 | 落点 |
@@ -211,7 +219,7 @@
 
 | 项 | 内容 | 落点 |
 |---|---|---|
-| 路由重组 | 一级入口收敛为 6 条并改名：`/` 运行概览、`/upstream` 站点与账号、`/routing` 模型池与路由（`?tab=keys` 为分发 Key）、`/traffic` 流量与金额（`?tab=requests|cost`）、`/runtime` 探测与观测、`/settings` 全局设置 | `web/src/App.tsx` |
+| 路由重组 | 一级入口收敛并改名：`/` 运行概览、`/upstream` 站点与账号、`/routing` 模型池与路由、`/keys` 分发 Key、`/traffic` 流量与金额（当时为 `?tab=requests|cost`，第五批拆成 `/requests` 与 `/cost`）、`/runtime` 探测与观测、`/settings` 全局设置 | `web/src/App.tsx` |
 | 旧路径重定向 | `/sites`、`/probe-flow`、`/keys`、`/logs`、`/consumption` 全部 `Legacy` 重定向，查询串逐项合并（`?tab=billing` 仍能落到 Logs 的账单页签） | 同上 |
 | 矩阵合并 | 删除探测页的第二份「模型 × Key」矩阵（`MatrixTab`/`ModelKeyCards`/`MatrixCellDrawer` 与 `matrixTone` 系列导出），入口改为指向 `/routing`；`?tab=matrix` 旧深链回落到 `overview` | `features/runtime/ProbeFlow.tsx`、`probeFlowText.ts` |
 | 页面合并 | 新页 `Traffic`：页签「请求」= 内嵌 `Logs`、「金额」= 内嵌 `Consumption`；`Logs`/`Consumption`/`DownstreamKeys` 增加 `embedded` 开关（只隐藏各自 page-heading，嵌入态的分发 Key 仍保留签发按钮） | `features/traffic/Traffic.tsx` 等 |

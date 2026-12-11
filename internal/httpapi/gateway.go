@@ -714,6 +714,13 @@ func (s *Server) requestQuery(w http.ResponseWriter, r *http.Request) (page, siz
 		problem(w, 400, "invalid_model", "模型名称无效")
 		return 0, 0, 0, "", persistence.RequestFilter{}, false
 	}
+	if vendor := strings.TrimSpace(r.URL.Query().Get("vendor")); vendor != "" {
+		if !domain.ValidVendor(vendor) {
+			problem(w, 400, "invalid_vendor", "平台类型无效")
+			return 0, 0, 0, "", persistence.RequestFilter{}, false
+		}
+		filter.Vendor = vendor
+	}
 	query := r.URL.Query()
 	for _, item := range []struct {
 		name   string

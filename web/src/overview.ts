@@ -424,9 +424,9 @@ export function buildIssues(input: IssueInput): Issue[] {
     if (freshness.pausedAccounts > 0) {
       const paused = pausedAccounts(input.billing);
       const reason = pauseSummary(paused.map(account => account.code));
-      add('bad', 'billing-paused', `${freshness.pausedAccounts} 个账号补账已暂停`, reason ? `${reason}：${nameList(paused.map(account => account.name))}` : '站点级暂停会停用该站点全部账号', '/traffic?tab=cost', '去处理');
+      add('bad', 'billing-paused', `${freshness.pausedAccounts} 个账号补账已暂停`, reason ? `${reason}：${nameList(paused.map(account => account.name))}` : '站点级暂停会停用该站点全部账号', '/cost', '去处理');
     }
-    if (freshness.pending > 0) add('info', 'billing-pending', `${freshness.pending} 条账单待补账`, '上游日志尚未入账，暂不计入金额合计', '/traffic?tab=cost', '去查看');
+    if (freshness.pending > 0) add('info', 'billing-pending', `${freshness.pending} 条账单待补账`, '上游日志尚未入账，暂不计入金额合计', '/cost', '去查看');
   }
 
   // 调用
@@ -435,9 +435,9 @@ export function buildIssues(input: IssueInput): Issue[] {
     const scope = traffic.partial ? `近 24 小时最近 ${traffic.sampled} 条` : `近 24 小时 ${traffic.sampled} 次调用`;
     if (traffic.failed) {
       const detail = traffic.failures.map(item => `${input.reasonText(item.code)} ×${item.count}`).join('、');
-      add(traffic.successRate != null && traffic.successRate < 0.8 ? 'bad' : 'warn', 'traffic-failed', `${scope}中有 ${traffic.failed} 次失败`, detail, '/traffic?tab=requests', '去查看');
+      add(traffic.successRate != null && traffic.successRate < 0.8 ? 'bad' : 'warn', 'traffic-failed', `${scope}中有 ${traffic.failed} 次失败`, detail, '/requests', '去查看');
     }
-    if (traffic.unknown) add('warn', 'traffic-unknown', `${scope}中有 ${traffic.unknown} 次结果未知`, '请求已发出但没有收到可判定的响应，是否计费同样未知', '/traffic?tab=requests', '去查看');
+    if (traffic.unknown) add('warn', 'traffic-unknown', `${scope}中有 ${traffic.unknown} 次结果未知`, '请求已发出但没有收到可判定的响应，是否计费同样未知', '/requests', '去查看');
   }
 
   // Array.prototype.sort 是稳定排序：同一严重程度内保持上面的检查顺序。

@@ -11,7 +11,7 @@ const settings=source('features/settings/Settings.tsx');
 
 test('the sidebar is grouped, in the order the IA asks for',()=>{
   const groups=[...app.matchAll(/\{label:'([^']+)',children:\[/g)].map(match=>match[1]);
-  assert.deepEqual(groups,['总览','上游','分发','流量','运行','设置'],'六个分组，顺序固定');
+  assert.deepEqual(groups,['总览','上游','分发','用量与费用','运行','设置'],'六个分组，顺序固定');
   assert.match(app,/type:'group'/,'菜单项必须是 antd 的分组类型');
   assert.match(app,/items=\{menuItems\}/,'Menu 必须渲染分组后的 items');
 });
@@ -27,12 +27,12 @@ test('the breadcrumb still resolves labels from the flattened children',()=>{
 
 test('the menu has seven entries, and /settings is routed',()=>{
   // 「分发 Key」与「模型池与路由」平级：一个管哪些模型能送出去，一个管谁能调用。
-  const labels=[['/','运行概览'],['/upstream','站点与账号'],['/routing','模型池与路由'],['/keys','分发 Key'],['/traffic','流量与金额'],['/runtime','探测与观测'],['/settings','全局设置']];
+  const labels=[['/','运行概览'],['/upstream','站点与账号'],['/routing','模型池与路由'],['/keys','分发 Key'],['/requests','请求日志'],['/cost','金额与消费'],['/runtime','探测与观测'],['/settings','全局设置']];
   for(const [path,label] of labels){
     assert.ok(app.includes(`{key:'${path}',`),`${path} 必须仍在菜单里`);
     assert.ok(app.includes(`label:'${label}'`),`${path} 的文案不得改名：${label}`);
   }
-  assert.equal((app.match(/\{key:'/g)||[]).length,7,'菜单只能有 7 条入口');
+  assert.equal((app.match(/\{key:'/g)||[]).length,8,'菜单只能有 8 条入口');
   assert.match(app,/import Settings from '\.\/features\/settings\/Settings'/);
   assert.match(app,/<PageRoute path="\/settings" element=\{<Settings\/>\}\/>/);
   // 分发 Key 是独立页面，不再挂在 /routing 的页签里。
@@ -51,23 +51,31 @@ test('the four old URLs are redirects that keep the query string',()=>{
   assert.match(app,/<Navigate to=\{/,'必须用 Navigate 做重定向，而不是再渲染一次页面');
   assert.match(app,/useLocation\(\)/);
   assert.match(app,/new URLSearchParams\(search\)/,'旧查询串要逐项合并：目标自带 tab 时不能出现两个 tab');
-  const legacy=[['/sites','/upstream'],['/logs','/traffic?tab=requests'],['/consumption','/traffic?tab=cost'],['/probe-flow','/runtime']];
+  const legacy=[['/sites','/upstream'],['/logs','/requests'],['/consumption','/cost'],['/probe-flow','/runtime']];
   for(const [from,to] of legacy){
     assert.ok(app.includes(`path="${from}"`),`${from} 必须保留为重定向路由`);
     assert.ok(app.includes(`<Legacy to="${to}"/>`),`${from} 必须跳到 ${to}`);
   }
 });
 
-test('/traffic is registered and hosts both embedded pages',()=>{
-  assert.match(app,/import Traffic from '\.\/features\/traffic\/Traffic'/);
-  assert.match(app,/<PageRoute path="\/traffic" element=\{<Traffic\/>\}\/>/);
-  const traffic=source('features/traffic/Traffic.tsx');
-  assert.match(traffic,/refreshEvery\.traffic/,'刷新节律只来自 refresh.ts');
-  assert.match(traffic,/<Logs embedded\/>/);
-  assert.match(traffic,/<Consumption embedded\/>/);
-  // 页签写回 URL，刷新/分享不丢；非法值回落 requests。
-  assert.match(traffic,/useSearchParams/);
-  assert.match(traffic,/query\.set\('tab',key\)/);
+test('the log and cost pages are separate top-level pages',()=>{
+  // 「日志是日志，金额是金额」：两者不再挤在 /traffic 的页签里，各自是导航里的平级入口。
+  assert.match(app,/import Logs from '\.\/features\/traffic\/Logs'/);
+  assert.match(app,/import Consumption from '\.\/features\/traffic\/Consumption'/);
+  assert.match(app,/<PageRoute path="\/requests" element=\{<Logs\/>\}\/>/);
+  assert.match(app,/<PageRoute path="\/cost" element=\{<Consumption\/>\}\/>/);
+  assert.ok(!app.includes("features/traffic/Traffic"),'不再有 Traffic 汇总页');
+  // 旧 /traffic 只保留一次跳转：tab=cost 去金额，其余去日志。
+  assert.match(app,/<PageRoute path="\/traffic" element=\{<LegacyTraffic\/>\}\/>/);
+  assert.match(app,/query.get\('tab'\)==='cost'\?'\/cost':'\/requests'/);
+  // 日志页只放日志，并且能按 密钥 / 站点 / 平台类型 多维筛选。
+  const logs=source('features/traffic/Logs.tsx');
+  assert.match(logs,/<h1>请求日志<\/h1>/);
+  assert.ok(!logs.includes('Consumption'),'日志页不得再嵌入金额');
+  assert.match(logs,/vendorOptions/,'日志页必须能按平台类型筛选');
+  for(const field of ['keyId','siteId','vendor']){
+    assert.ok(logs.includes(`${field}:get('${field}')`)||logs.includes(`${field}:id('${field}')`),`缺少筛选维度 ${field}`);
+  }
 });
 
 test('the settings page reads both new admin endpoints',()=>{
@@ -130,7 +138,7 @@ test('every background task explains what it does, what it serves and what stops
   const links=[...catalog.matchAll(/to: '(\/[^']*)'/g)].map(match=>match[1]);
   assert.ok(links.length>=8,`服务于的链接太少：${links.length}`);
   for(const link of links){
-    assert.match(link,/^\/(upstream|routing|traffic|runtime|settings)(\?|$)/,`链接必须指向现有路由：${link}`);
+    assert.match(link,/^\/(upstream|routing|keys|requests|cost|runtime|settings)(\?|$)/,`链接必须指向现有路由：${link}`);
   }
   // 表格回答「跑没跑」，展开行回答「做什么、产出什么、停掉怎样」。
   assert.match(settings,/expandedRowRender/,'职责与影响面放在展开行');

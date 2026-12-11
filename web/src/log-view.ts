@@ -165,8 +165,26 @@ export function timeRange(preset: string, now: Date, from?: string, to?: string)
 export type LogFilters = {
   keyId?: number; status?: string; model?: string; siteId?: number; accountId?: number; tokenId?: number;
   protocol?: string; stream?: string; billing?: string; errorCode?: string; q?: string; switched?: boolean;
+  // 厂商（平台类型）：按模型名前缀归组，与服务端 domain.ModelVendors 同一份清单。
+  vendor?: string;
   from?: Date; to?: Date;
 };
+
+// 与 internal/domain/vendor.go 的 ModelVendors 保持一致：键是 URL 参数值，标签是下拉文案。
+// 加厂商时两边一起改；web/tests 会比对两份清单的键集合。
+export const vendorOptions = [
+  {value: 'openai', label: 'OpenAI'},
+  {value: 'deepseek', label: 'DeepSeek'},
+  {value: 'kimi', label: 'Kimi / Moonshot'},
+  {value: 'anthropic', label: 'Anthropic'},
+  {value: 'google', label: 'Google'},
+  {value: 'qwen', label: '通义千问'},
+  {value: 'zhipu', label: '智谱 GLM'},
+  {value: 'xai', label: 'xAI'},
+  {value: 'meta', label: 'Meta Llama'},
+  {value: 'mistral', label: 'Mistral'},
+  {value: 'bytedance', label: '字节豆包'},
+];
 
 // 只发送真正设置了的条件；空值不参与查询键，避免同一个结果重复取数。
 export function requestQuery(filters: LogFilters, page: number, pageSize: number): string {
@@ -182,6 +200,7 @@ export function requestFilterQuery(filters: LogFilters): string {
   if (filters.keyId) q.set('keyId', String(filters.keyId));
   if (filters.status) q.set('status', filters.status);
   if (filters.model) q.set('model', filters.model);
+  if (filters.vendor) q.set('vendor', filters.vendor);
   if (filters.siteId) q.set('siteId', String(filters.siteId));
   if (filters.accountId) q.set('accountId', String(filters.accountId));
   if (filters.tokenId) q.set('tokenId', String(filters.tokenId));

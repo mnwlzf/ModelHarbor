@@ -1451,6 +1451,9 @@ func (s *Store) RecentAccepted(ctx context.Context, keyID int64, since string) (
 // it touched.
 type RequestFilter struct {
 	Model, From, To string
+	// Vendor 按模型名前缀归组（openai / deepseek / kimi …），与 Model 互不影响：
+	// 厂商是筛选维度，不是精确模型匹配。
+	Vendor   string
 	Switched        bool
 	Protocol        string
 	Stream          *bool
@@ -1545,6 +1548,20 @@ func requestWhere(keyID int64, status string, filter RequestFilter) (string, []a
 	if f.Model != "" {
 		where += " AND json_extract(data,'$.model')=?"
 		args = append(args, f.Model)
+	}
+	if f.Vendor != "" {
+		// 模型名统一转小写再按前缀归组：目录里 DeepSeek-V4-Pro 与账本里的
+		// deepseek-v4-pro 必须落到同一个厂商。空前缀绝不会被追加，未知厂商由 HTTP
+		// 层挡掉，所以这里不会出现「无条件放行」。
+		prefixes := domain.VendorPrefixes(f.Vendor)
+		if len(prefixes) > 0 {
+			parts := make([]string, 0, len(prefixes))
+			for _, prefix := range prefixes {
+				parts = append(parts, "LOWER(json_extract(data,'$.model')) LIKE ?")
+				args = append(args, prefix+"%")
+			}
+			where += " AND (" + strings.Join(parts, " OR ") + ")"
+		}
 	}
 	if f.From != "" {
 		where += " AND started_at>=?"

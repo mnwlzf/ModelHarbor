@@ -4,7 +4,7 @@ import {Alert,Button,Card,Descriptions,Drawer,Empty,Input,Select,Skeleton,Space,
 import {ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
 import {api,num,protocolOptions,reasonLabels,reasonText,type Account,type AccountToken,type GatewayCandidate,type GatewayDecision,type KeyPolicy,type ProxyAttempt,type ProxyRequest,type RequestDetail,type RequestPage,type RequestSummary,type Site,type SyncJob,type Usage} from '../../api';
-import {attemptCandidate,billingFilterOptions,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBasis,rateBoundsRecorded,rateLimitState,rateLimitText,rateNumber,rateText,requestFilterQuery,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters,type RateBasis} from '../../log-view';
+import {attemptCandidate,billingFilterOptions,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBasis,rateBoundsRecorded,rateLimitState,rateLimitText,rateNumber,rateText,requestFilterQuery,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,vendorOptions,type LogFilters,type RateBasis} from '../../log-view';
 import {DecisionTable} from '../routing/RouteGateway';
 import BillingPanel,{BillAmount,BillUsage,CostBreakdown} from './BillingPanel';
 import RequestSummaryStrip from './RequestSummaryStrip';
@@ -13,7 +13,7 @@ import {refreshEvery,updatedLabel} from '../../refresh';
 
 const REFRESH_MS=refreshEvery.traffic;
 // 筛选条件全部写在 URL 上，刷新和分享链接都能落回同一组条件。
-const FILTER_KEYS=['time','from','to','keyId','status','model','siteId','accountId','tokenId','protocol','stream','billing','errorCode','q','switched'];
+const FILTER_KEYS=['time','from','to','keyId','status','model','vendor','siteId','accountId','tokenId','protocol','stream','billing','errorCode','q','switched'];
 // 时间列第二行的日期同样按业务时区取：同年只写月-日，跨年才带年份（与第一行的时钟同一时区）。
 const dayLabel=(value?:string)=>{
   const day=formatDate(value);
@@ -96,7 +96,7 @@ function RateCell({candidate,decision,keyName,missing}:{candidate?:GatewayCandid
 function Collection(){
   const jobs=useQuery({queryKey:['sync-jobs'],queryFn:()=>api<SyncJob[]>('/sync-jobs')});
   return <Space orientation="vertical" size={16} style={{width:'100%'}}>
-    <Alert type="info" showIcon title="上游历史采集独立于本地转发日志" description="分页遍历、事务检查点、断点续采和去重已有测试。Sub2API 按请求补账走「账单补全」标签页的独立任务；New API 与完整历史日志回填尚未接入。只有遍历到末页才会标记为「完整」，中途失败会保留检查点并标记「部分完成」。"/>
+    <Alert type="info" showIcon title="上游历史采集独立于本地转发日志" description="分页遍历、事务检查点、断点续采和去重已有测试。Sub2API 按请求补账走「账单补全」入口的独立任务；New API 与完整历史日志回填尚未接入。只有遍历到末页才会标记为「完整」，中途失败会保留检查点并标记「部分完成」。"/>
     <div className="log-toolbar"><span className="log-toolbar-meta">刷新本页只读取本地任务状态，不会触发上游采集</span><Button icon={<ReloadOutlined/>} loading={jobs.isFetching} onClick={()=>jobs.refetch()}>刷新采集任务</Button></div>
     {jobs.error&&<Alert type="error" showIcon title={jobs.error.message}/>}
     <Table<SyncJob> rowKey="id" loading={jobs.isPending} dataSource={jobs.data} scroll={{x:780}} locale={{emptyText:<Empty description="暂无采集任务；接入上游日志来源后会在这里显示进度"/>}} columns={[
@@ -175,7 +175,7 @@ function RequestDetailView({detail,keyName}:{detail:RequestDetail;keyName?:strin
 }
 
 // embedded：被「流量与金额」页签嵌入时只藏页头。页面自己的查询、筛选与页签逻辑一行不动，
-// 独立访问（/traffic 的请求页签就是嵌进去的，旧 /logs 重定向到那里）行为完全一致。
+// 独立页面（导航「请求日志」就是它，旧 /logs 与 /traffic 的请求页签都重定向到这里）行为完全一致。
 export default function Logs({embedded=false}:{embedded?:boolean}){
   const[params,setParams]=useSearchParams();
   const get=(k:string)=>params.get(k)||'';
@@ -198,7 +198,7 @@ export default function Logs({embedded=false}:{embedded?:boolean}){
   const setFilter=(patch:Record<string,string|undefined>)=>{const next=new URLSearchParams(params);for(const [k,v] of Object.entries(patch)){if(v)next.set(k,v);else next.delete(k)}next.delete('page');setParams(next,{replace:true})};
   const changeTab=(key:string)=>{const next=new URLSearchParams(params);next.set('tab',key);setParams(next,{replace:true});};
   const clearFilters=()=>{const next=new URLSearchParams(params);for(const k of FILTER_KEYS)next.delete(k);next.delete('page');setParams(next,{replace:true})};
-  const filters:LogFilters={keyId:id('keyId'),status:get('status')||undefined,model:get('model')||undefined,siteId:id('siteId'),accountId:id('accountId'),tokenId:id('tokenId'),protocol:get('protocol')||undefined,stream:get('stream')||undefined,billing:get('billing')||undefined,errorCode:get('errorCode')||undefined,q:get('q')||undefined,switched:get('switched')==='true',...timeRange(get('time'),new Date(tick),get('from')||undefined,get('to')||undefined)};
+  const filters:LogFilters={keyId:id('keyId'),status:get('status')||undefined,model:get('model')||undefined,vendor:get('vendor')||undefined,siteId:id('siteId'),accountId:id('accountId'),tokenId:id('tokenId'),protocol:get('protocol')||undefined,stream:get('stream')||undefined,billing:get('billing')||undefined,errorCode:get('errorCode')||undefined,q:get('q')||undefined,switched:get('switched')==='true',...timeRange(get('time'),new Date(tick),get('from')||undefined,get('to')||undefined)};
   const query=requestQuery(filters,page,pageSize);
   const logs=useQuery({queryKey:['requests',query],queryFn:()=>api<RequestPage>('/requests?'+query),refetchInterval:REFRESH_MS});
   // 概览条与表格读同一份筛选串（只是不带页码），所以页头的数字必然描述表里的行。
@@ -219,6 +219,7 @@ export default function Logs({embedded=false}:{embedded?:boolean}){
   if(filters.keyId)tags.push({key:'keyId',text:'分发 Key：'+nameOf(keys.data,filters.keyId,'分发 Key'),patch:{keyId:undefined}});
   if(filters.status)tags.push({key:'status',text:'状态：'+statusInfo(filters.status).label,patch:{status:undefined}});
   if(filters.model)tags.push({key:'model',text:'模型：'+filters.model,patch:{model:undefined}});
+  if(filters.vendor)tags.push({key:'vendor',text:'平台：'+(vendorOptions.find(o=>o.value===filters.vendor)?.label||filters.vendor),patch:{vendor:undefined}});
   if(filters.siteId)tags.push({key:'siteId',text:'站点：'+nameOf(sites.data,filters.siteId,'站点'),patch:{siteId:undefined,accountId:undefined,tokenId:undefined}});
   if(filters.accountId)tags.push({key:'accountId',text:'账号：'+nameOf(accounts.data,filters.accountId,'账号'),patch:{accountId:undefined,tokenId:undefined}});
   if(filters.tokenId)tags.push({key:'tokenId',text:'上游 Key：'+nameOf(tokens.data,filters.tokenId,'上游 Key'),patch:{tokenId:undefined}});
@@ -248,7 +249,7 @@ export default function Logs({embedded=false}:{embedded?:boolean}){
   ];
   return <>
     {/* 嵌入时只隐藏这一块：标题与刷新按钮由外层页头统一给，避免一屏两个「刷新」。 */}
-    {!embedded&&<div className="page-heading"><div><div className="eyebrow">REQUEST ROUTING TRACE</div><h1>调用日志</h1><p>从入口到每一次尝试，查看具体账号、Key、切换原因与关键数据。</p></div><Button icon={<ReloadOutlined/>} loading={logs.isFetching} onClick={()=>logs.refetch()}>刷新</Button></div>}
+    {!embedded&&<div className="page-heading"><div><div className="eyebrow">REQUEST LOG</div><h1>请求日志</h1><p>从入口到每一次尝试，查看具体账号、Key、切换原因与关键数据。</p></div><Button icon={<ReloadOutlined/>} loading={logs.isFetching} onClick={()=>logs.refetch()}>刷新</Button></div>}
     <Tabs activeKey={tab} onChange={changeTab} items={[
       {key:'requests',label:'转发请求',children:<>
         <details className="log-notes"><summary>读表说明：一条请求可能对应多次上游尝试</summary>
@@ -270,6 +271,7 @@ export default function Logs({embedded=false}:{embedded?:boolean}){
             <label className="log-filter"><span>分发 Key</span><Select allowClear showSearch optionFilterProp="label" placeholder="全部" value={filters.keyId} options={options(keys.data,filters.keyId,'分发 Key')} onChange={v=>setFilter({keyId:v?String(v):undefined})}/></label>
             <label className="log-filter"><span>状态</span><Select allowClear placeholder="全部" value={filters.status} options={Object.entries(statusMeta).map(([value,meta])=>({value,label:meta.label}))} onChange={v=>setFilter({status:v})}/></label>
             <label className="log-filter"><span>模型（精确）</span><Input.Search placeholder="回车应用" allowClear value={modelDraft} onChange={e=>setModelDraft(e.target.value)} onSearch={v=>setFilter({model:v.trim()||undefined})}/></label>
+            <label className="log-filter"><span>平台类型</span><Select allowClear placeholder="全部" value={filters.vendor} options={vendorOptions} onChange={v=>setFilter({vendor:v})}/></label>
             <label className="log-filter"><span>站点</span><Select allowClear showSearch optionFilterProp="label" placeholder="全部" value={filters.siteId} options={options(sites.data,filters.siteId,'站点')} onChange={v=>setFilter({siteId:v?String(v):undefined,accountId:undefined,tokenId:undefined})}/></label>
             <label className="log-filter"><span>账号</span><Select allowClear showSearch optionFilterProp="label" placeholder={filters.siteId?'全部':'先选站点'} disabled={!filters.siteId} value={filters.accountId} options={options(accounts.data,filters.accountId,'账号')} onChange={v=>setFilter({accountId:v?String(v):undefined,tokenId:undefined})}/></label>
             <label className="log-filter"><span>上游 Key</span><Select allowClear showSearch optionFilterProp="label" placeholder={filters.accountId?'全部':'先选账号'} disabled={!filters.accountId} value={filters.tokenId} options={options(tokens.data,filters.tokenId,'上游 Key')} onChange={v=>setFilter({tokenId:v?String(v):undefined})}/></label>

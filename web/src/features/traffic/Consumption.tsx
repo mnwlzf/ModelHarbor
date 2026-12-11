@@ -156,7 +156,7 @@ export default function Consumption({embedded=false}:{embedded?:boolean}){
   {key:'coverage',label:'数据覆盖',badge:'业务口径',value:coverage(data?.totals),loading:report.isPending,hint:'只统计下游业务账单：已匹配 = 上游日志里找到并精确对上的账单；待补账与无法对账算「应匹配」里还没拿到的部分。探测不进补账队列，故不参与这个比例。',note:`待补账 ${count(data?.totals.pending||0)} · 无法对账 ${count(data?.totals.unknown||0)} · 已对账 ${count(data?.totals.matched||0)} 条`},
  ];
  return <Space orientation="vertical" size={16} style={{width:'100%'}}>
- {!embedded&&<div className="page-heading"><div><div className="eyebrow">UPSTREAM LEDGER</div><h1>金额数据</h1><p>Sub2API 上游日志级实际消费，按请求精确对账，最多延迟约 5 分钟。</p></div><Space><span className="muted">{updatedLabel(report.dataUpdatedAt, refreshEvery.report)}</span><Button icon={<ReloadOutlined/>} loading={report.isFetching} onClick={()=>{setTick(Date.now());report.refetch();records.refetch();}}>刷新</Button><Link to="/traffic?tab=billing"><Button type="primary" ghost icon={<ArrowRightOutlined/>}>账单补全</Button></Link></Space></div>}
+ {!embedded&&<div className="page-heading"><div><div className="eyebrow">UPSTREAM LEDGER</div><h1>金额与消费</h1><p>Sub2API 上游日志级实际消费，按请求精确对账，最多延迟约 5 分钟。</p></div><Space><span className="muted">{updatedLabel(report.dataUpdatedAt, refreshEvery.report)}</span><Button icon={<ReloadOutlined/>} loading={report.isFetching} onClick={()=>{setTick(Date.now());report.refetch();records.refetch();}}>刷新</Button><Link to="/requests?billing=pending"><Button type="primary" ghost icon={<ArrowRightOutlined/>}>账单补全</Button></Link></Space></div>}
  <Alert type="info" showIcon title="金额只来自上游日志，不用本地估算补齐" description="按账号 + X-Client-Request-ID + 模型精确关联上游 usage 记录；待补账、无法对账单独计数，不按 0 参与合计。探测与业务共用同一份上游账本，所以实际消费是两者之和，卡片会分别标出。美元账单与本地记账单位额度分开展示，互不冲抵。日账按业务时区划分，与上游查询时带的时区一致。"/>
  {report.error&&<Alert type="error" showIcon title={report.error.message}/>}
  <Space wrap size={12} className="consumption-filters">
@@ -202,7 +202,7 @@ export default function Consumption({embedded=false}:{embedded?:boolean}){
    {title:<Tooltip title="这一行的计费倍率：标准费用 × 倍率 = 实际费用；— 表示上游没有给出">倍率</Tooltip>,width:76,render:(_,v)=><span className="log-numeric">{rateLabel(v.rateMultiplier)}</span>},
    {title:'用量 / 缓存',width:180,render:(_,v)=><span className="log-numeric">↑{tokens(v.input)} · ↓{tokens(v.output)}<div className="muted">读 {tokens(v.cacheRead)} · 写 {tokens(v.cacheCreation)}</div></span>},
    {title:'状态',width:96,render:(_,v)=><Tag color={statusLabels[v.status]?.[1]}>{statusLabels[v.status]?.[0]||v.status}</Tag>},
-   {title:'关联',width:170,render:(_,v)=><Tooltip title={'在请求列表里查 '+v.requestId}><Link className="log-wrap" to={'/traffic?tab=requests&q='+encodeURIComponent(v.requestId)}>{v.requestId.slice(0,12)}…</Link></Tooltip>}
+   {title:'关联',width:170,render:(_,v)=><Tooltip title={'在请求列表里查 '+v.requestId}><Link className="log-wrap" to={'/requests?q='+encodeURIComponent(v.requestId)}>{v.requestId.slice(0,12)}…</Link></Tooltip>}
   ]}/>
  </Card>
  <details className="consumption-notes"><summary>数据口径与边界</summary><ul>
@@ -232,7 +232,7 @@ function Freshness({data,reason}:{data?:ConsumptionReport;reason?:string}){
    <span>下次查询 <b>{formatTime(f.nextAttemptAt)}</b></span>
    <span>目标延迟 <b>≤ {Math.round(f.targetSeconds/60)} 分钟</b></span>
    {f.pausedAccounts>0&&<span className="cost-red">已暂停账号 {f.pausedAccounts}{reason?` · ${reason}`:' · 站点级暂停会停用该站点全部账号'}</span>}
-   <Link to="/traffic?tab=billing" className="muted">查看采集状态 ↗</Link>
+   <Link to="/requests?billing=pending" className="muted">查看采集状态 ↗</Link>
   </Space>
  </Card>;
 }

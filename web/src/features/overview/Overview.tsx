@@ -120,7 +120,7 @@ export default function Overview() {
       tone: keyStats.revoked || keyStats.expired || keyStats.budgetExhausted ? 'warn' : 'ok',
     },
     {
-      key: 'traffic', label: '近 24 小时调用', icon: <ThunderboltOutlined />, to: '/traffic?tab=requests',
+      key: 'traffic', label: '近 24 小时调用', icon: <ThunderboltOutlined />, to: '/requests',
       value: traffic.isPending || traffic.isError ? '—' : count(trafficStats.total),
       note: traffic.isError ? '读取失败' : traffic.isPending ? '读取中…'
         : trafficStats.sampled
@@ -129,7 +129,7 @@ export default function Overview() {
       tone: trafficStats.failed || trafficStats.unknown ? 'warn' : 'ok',
     },
     {
-      key: 'cost', label: '近 7 天费用', icon: <LineChartOutlined />, to: '/traffic?tab=cost',
+      key: 'cost', label: '近 7 天费用', icon: <LineChartOutlined />, to: '/cost',
       value: consumption.isError ? '—' : usd(report?.totals.combinedActualUsd),
       note: consumption.isError ? '读取失败' : consumption.isPending ? '读取中…'
         : `对账覆盖 ${coverage(report?.totals)} · 待补账 ${count(report?.freshness.pending || 0)}${report?.freshness.pausedAccounts ? ` · 暂停账号 ${count(report.freshness.pausedAccounts)}` : ''}`,
@@ -230,7 +230,7 @@ export default function Overview() {
             locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有连接任何上游站点"><Link to="/upstream"><Button>前往站点与账号</Button></Link></Empty> }} />
         </Card>
 
-        <Card size="small" className="ov-panel" title="最近调用" extra={<Link to="/traffic?tab=requests" className="ov-more">全部日志 <ArrowRightOutlined /></Link>}>
+        <Card size="small" className="ov-panel" title="最近调用" extra={<Link to="/requests" className="ov-more">全部日志 <ArrowRightOutlined /></Link>}>
           {traffic.error ? <Alert type="error" showIcon title={traffic.error.message} />
             : traffic.isPending ? <Skeleton active paragraph={{ rows: 5 }} />
               : recentCalls.length
@@ -239,7 +239,7 @@ export default function Overview() {
                     const info = statusInfo(request.status);
                     const failed = request.status !== 'succeeded' && request.status !== 'running' && request.status !== 'cancelled';
                     return (
-                      <Link to={`/traffic?tab=requests&q=${encodeURIComponent(request.id)}`} className="ov-call" key={request.id}>
+                      <Link to={`/requests?q=${encodeURIComponent(request.id)}`} className="ov-call" key={request.id}>
                         <span className="ov-call-dot" style={{ background: info.dot }} />
                         <div className="ov-call-main">
                           <div className="ov-call-title">
@@ -265,7 +265,7 @@ export default function Overview() {
       </div>
 
       <div className="ov-col">
-        <Card size="small" className="ov-panel" title="近 7 天费用" extra={<Link to="/traffic?tab=cost" className="ov-more">金额明细 <ArrowRightOutlined /></Link>}>
+        <Card size="small" className="ov-panel" title="近 7 天费用" extra={<Link to="/cost" className="ov-more">金额明细 <ArrowRightOutlined /></Link>}>
           {consumption.error ? <Alert type="error" showIcon title={consumption.error.message} />
             : consumption.isPending ? <Skeleton active paragraph={{ rows: 5 }} />
               : <>
