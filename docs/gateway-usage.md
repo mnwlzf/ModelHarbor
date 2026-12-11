@@ -93,7 +93,16 @@ docker compose logs --since 30m --no-color modelharbor > modelharbor-diagnostics
 
 Windows直接运行时可先设置`$env:MODELHARBOR_LOG_LEVEL='DEBUG'`，再将程序标准输出重定向至日志文件。Windows普通文件不会自动轮转，需要由启动脚本或运维工具管理保留期。排查材料建议包含：复现时间与时区、对应请求ID、相关日志时间窗口、入口协议/公开模型、预期和实际结果；正文与凭证无需提供。
 
-“转发请求”列表由服务端分页，支持分发 Key、状态、精确模型筛选，以及“仅看已切换”。管理 API 还支持 from（包含）/to（不包含）RFC3339 时间范围。
+“转发请求”列表由服务端分页，支持分发 Key、状态、精确模型筛选，以及“仅看已切换”。管理 API 还支持 from（包含）/to（不包含）RFC3339 时间范围。页码与每页条数也写在 URL 上（`page`/`pageSize`），换筛选条件时自动回到第 1 页。
+
+列表上方是**流量概览条**（`GET /requests/summary`），五张卡依次回答：请求总数、成功率、耗时 P50、候选切换、Token 合计；卡片下方是可直接点的状态、失败原因与模型 Top5 标签，点一下把该值变成筛选条件，再点一下取消。口径写清楚，避免同一个数被两种读法解读：
+
+- 概览与列表共用同一个 WHERE 构造器（`requestWhere`），所以页头的数字永远描述表里的那批行，不会出现“总数 100 但翻页只有 3 条”的错位。
+- 成功率 = 成功 ÷（成功 + 失败）。进行中还没有结论、客户端取消不是服务失败，两者都不进分母；取消与进行中仍计入总数并在注解里单列。
+- 耗时按已结束请求取最近秩分位（P50 = 第 `ceil(0.5n)` 条，P95 同理），`sampled` 是参与取值的条数；没有样本时显示 — 而不是 0。
+- 切换 = 换过上游候选的请求数，占比以总请求数为分母。
+- Token 合计只累加上游实报（`source=upstream_reported`）的输入 + 输出，另给出实报条数；未报告的请求不会按 0 计入。
+- 状态/原因/模型桶各取 Top5 并附计数，空原因码不占位。
 
 展开请求可看到：
 
@@ -120,6 +129,7 @@ Windows直接运行时可先设置`$env:MODELHARBOR_LOG_LEVEL='DEBUG'`，再将�
 | GET / PUT | /routes/{id}/gateway | 路由调度、协议和最终价格配置 |
 | POST | /routes/{id}/gateway-preview | 按 keyId、protocol、input、output 预演 |
 | GET | /requests | page、pageSize（最多 100）、keyId、status、model、switched、from、to |
+| GET | /requests/summary | 与 /requests 相同的筛选（不含分页），返回 total、switched、byStatus、reasons、models、durationMs、usage |
 | GET | /requests/{id} | 请求及全部尝试 |
 
 下游策略可用 PUT /downstream-keys/{id} 原地修改：密钥、前缀、签发时间、启停/吊销状态与历史请求都保留，无需重新分发。`models` 是模型级授权维度，空数组表示不限模型；非空时只允许名单内的路由名。来源范围由 ID 勾选（`siteIds`/`accountIds`/`tokenIds`）与名字规则（`sourceRules`：`site`/`account`/`token`）共同决定，**同一层级内与跨层级之间都取并集**——勾中的每个节点是一个独立分支，跨站点勾选不会互相排除，名字规则命中的新 Key 也会自动进入授权范围。模型规则、实际倍率窗口、预算、并发与冷却再与这个来源集取交集。

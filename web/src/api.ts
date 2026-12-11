@@ -55,6 +55,10 @@ export type RequestAttemptSummary = {siteName:string;accountName:string;tokenNam
 export type ProxyRequest = {routeSnapshot?:RouteGatewaySettings;lastAttempt?:RequestAttemptSummary;id:string;keyId:number;keyName:string;routeId:number;model:string;protocol:string;stream:boolean;status:string;httpStatus:number;errorCode:string;startedAt:string;finishedAt:string;durationMs:number;attemptCount:number;usage:Usage;upstreamBilling:UpstreamBilling;costMicro:number|null;costSource:string;reservedMicro:number;decision:GatewayDecision};
 export type ProxyAttempt = {upstreamProtocol:string;requestId:string;sequence:number;siteId:number;accountId:number;tokenId:number;channelId:number;siteName:string;accountName:string;tokenName:string;upstreamModel:string;protocol:string;status:string;httpStatus:number;reason:string;startedAt:string;finishedAt:string;durationMs:number;ttftMs:number|null;upstreamRequestId:string;upstreamClientRequestId:string;responseBytes:number;usage:Usage;upstreamBilling:UpstreamBilling;costMicro:number|null;costSource:string;decision:GatewayDecision};
 export type RequestPage = {items:ProxyRequest[];total:number;page:number;pageSize:number};
+// 与 /requests 同一套筛选的总览：状态分布、失败原因与模型前几名、耗时分位、
+// 上游实报的用量合计。后端只给原始计数，分类与文案在 web/src/request-summary.ts。
+export type RequestSummaryBucket = {name:string;count:number};
+export type RequestSummary = {total:number;switched:number;byStatus:RequestSummaryBucket[];reasons:RequestSummaryBucket[];models:RequestSummaryBucket[];durationMs:{p50:number;p95:number;max:number;sampled:number};usage:{input:number;output:number;cacheRead:number;cacheCreation:number;reported:number}};
 export type RequestDetail = {request:ProxyRequest;attempts:ProxyAttempt[]};
 export const strategies=[{value:'priority',label:'顺序优先'},{value:'round_robin',label:'分层轮询'},{value:'cost_first',label:'成本优先'},{value:'stable_first',label:'稳定优先'},{value:'balanced',label:'智能均衡'},{value:'fair_share',label:'均匀分摊（按请求）'}];
 export const protocolOptions=[{value:'chat',label:'Chat Completions'},{value:'messages',label:'Messages'},{value:'responses',label:'Responses'},{value:'gemini',label:'Gemini 原生'}];

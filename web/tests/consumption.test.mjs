@@ -89,12 +89,13 @@ test('paused accounts name their concrete reason instead of a bare count',()=>{
 test('the page reads only the local ledger and labels unknown amounts',()=>{
  const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
  assert.match(page,/金额数据/);
- assert.match(page,/api<ConsumptionReport>\('\/consumption\?'\+params\)/);
- assert.match(page,/api<ConsumptionRecordPage>\('\/consumption\/records\?'\+params/);
+ assert.match(page,/api<ConsumptionReport>\('\/consumption\?'\+query\)/);
+ assert.match(page,/api<ConsumptionRecordPage>\('\/consumption\/records\?'\+query/);
  assert.match(page,/refetchInterval:refreshEvery\.report/,'the cadence comes from refresh.ts, not a literal');
  assert.match(page,/updatedLabel\(report\.dataUpdatedAt, refreshEvery\.report\)/,'the header states when the ledger was read');
  assert.match(page,/不按 0 参与合计/);
- assert.match(page,/const\[range,setRange\]=useState\(\(\)=>\{const next=presetRange\('7d'/,'the page opens on a window that usually has data');
+ assert.match(page,/if\(preset!=='custom'\)\{const next=presetRange\(preset,today\)/,'a named preset is recomputed from today on every render');
+ assert.match(page,/const preset=presets\(\)\.some\(option=>option\.value===storedPreset\)\?storedPreset:\(costGet\('Start'\)&&costGet\('End'\)\?'custom':'7d'\)/,'an unknown or missing preset falls back to the last seven business days');
  assert.doesNotMatch(page,/\|\|\s*['"]0['"]\s*;/,'missing amounts must not fall back to a zero literal');
  assert.doesNotMatch(page,/Number\([^)]*actualUsd[^)]*\)\s*\|\|\s*0/);
  const paths=[...page.matchAll(/api<[^>]*>\('([^'?]+)/g)].map(match=>match[1]);
@@ -120,25 +121,52 @@ test('billing reason codes never leak as English keys on the logs page',()=>{
 
 test('filters never keep a stale key, a bare deleted-site id or an empty start day',()=>{
  const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
- assert.match(page,/const pickSite=\(value:number\|undefined\)=>\{setSiteId\(value\);setAccountId\(undefined\);setAccountLabel\(''\);setTokenId\(undefined\)/,'switching site must drop the upstream key of the old site');
- assert.match(page,/const pickAccount=.*setTokenId\(undefined\)/,'switching account must drop the upstream key too');
+ assert.match(page,/const pickSite=\(value:number\|undefined\)=>costSet\(\{SiteId:value\?String\(value\):undefined,AccountId:undefined,AccountLabel:undefined,TokenId:undefined/,'switching site must drop the upstream key of the old site');
+ assert.match(page,/const pickAccount=.*TokenId:undefined/,'switching account must drop the upstream key too');
  assert.equal((page.match(/optionFilterProp="label"/g)||[]).length,3,'Chinese search only matches when the filter prop is the label');
  assert.match(page,/min=\{shiftDay\(today,-30\)\}/,'the start day cannot leave the 31-day backend window');
- assert.match(page,/const pickStart=.*presetRange\('7d',today\)/,'clearing the start day falls back to the default range instead of an empty string');
+ assert.match(page,/const pickStart=\(value:string\)=>value\?costSet\(\{Preset:'custom',Start:value,Page:undefined\}\):costSet\(\{Preset:'7d'/,'clearing the start day falls back to the default range instead of an empty string');
  assert.match(page,/站点 #'\+siteId\+'（已删除）/,'a deleted site must not render as a bare numeric id');
  assert.match(page,/useMemo\(\(\)=>businessToday\(new Date\(tick\)\),\[tick\]\)/,'today must roll over the business-zone boundary');
  assert.match(page,/presets=\(\)=>\[\{value:'today'/,'the preset labels must read the server zone instead of a hard coded UTC');
 });
 
 test('no page keeps claiming its days are UTC',()=>{
- // The ledger day is the configured business day now; a stray "UTC 日账" label
- // makes the operator read the numbers in the wrong zone.
+ // The ledger day is the configured business day now; a stray "UTC 日账" or a
+ // "{day} · UTC" suffix makes the operator read the numbers in the wrong zone.
  for (const file of ['../src/features/traffic/Consumption.tsx','../src/features/traffic/BillingScopes.tsx','../src/features/overview/Overview.tsx']) {
   const source=readFileSync(new URL(file,import.meta.url),'utf8');
-  assert.doesNotMatch(source,/UTC\s*日账|UTC日期/,`${file} still labels the ledger as UTC`);
+  assert.doesNotMatch(source,/UTC\s*日账|UTC日期|·\s*UTC/,`${file} still labels the ledger as UTC`);
  }
  const consumption=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
  assert.match(consumption,/businessZoneName\(\)\+' 日账'/,'the daily-cost tag must name the server zone');
+ assert.match(consumption,/\{v\.day\} · \{businessZoneName\(\)\}/,'each ledger row states which zone its day key is in');
+});
+
+test('the ledger filters live in the URL under a cost prefix',()=>{
+ const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
+ // 与「请求」页签共用同一屏：不加前缀，两组筛选会互相覆盖。
+ assert.match(page,/const\[params,setParams\]=useSearchParams\(\)/,'filters must survive a refresh and a shared link');
+ assert.match(page,/params\.get\('cost'\+key\)/,'cost filters are namespaced so the request tab keeps its own');
+ assert.match(page,/next\.set\('cost'\+key,value\)/);
+ assert.match(page,/const page=Math\.max\(1,Number\(costGet\('Page'\)\)\|\|1\)/,'the page number is part of the shared state');
+ assert.match(page,/const dimension=DIMENSION_KEYS\.includes\(costGet\('Dim'\)\)\?costGet\('Dim'\):'models'/,'an unknown dimension falls back instead of rendering an empty table');
+});
+
+test('the headline numbers compare against the previous equal-length window',()=>{
+ const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
+ assert.match(page,/const previous=useMemo\(\(\)=>\{/,'the comparison window is derived, never stored');
+ assert.match(page,/return start>=shiftDay\(today,-30\)\?\{start,end:shiftDay\(range\.start,-1\)\}:null/,'no comparison when the previous window leaves the 31-day range');
+ assert.match(page,/enabled:!!previousQuery/,'the comparison is only fetched when it is meaningful');
+ assert.match(page,/changeText\(data\?\.totals\.actualUsd/);
+ assert.match(page,/changeText\(data\?\.totals\.requests/);
+ assert.match(page,/对比窗口：\$\{previous\.start\} 至 \$\{previous\.end\}/,'the tooltip names the window it compared');
+});
+
+test('the bill rows link back to the request list',()=>{
+ const page=readFileSync(new URL('../src/features/traffic/Consumption.tsx',import.meta.url),'utf8');
+ assert.match(page,/\/traffic\?tab=requests&q=/,'a bill must reach the request that produced it');
+ assert.match(page,/encodeURIComponent\(v\.requestId\)/);
 });
 
 test('the CSV filename follows the business day, not the UTC one',()=>{

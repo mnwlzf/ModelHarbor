@@ -87,6 +87,16 @@
 .consumption-freshness .ant-card-body{padding:10px 14px}.consumption-freshness .ant-space{font-size:12px;color:#5d6b78}.consumption-freshness b{color:#23394c;font-weight:600;font-variant-numeric:tabular-nums}.consumption-chart{display:grid;gap:8px;align-items:end;overflow-x:auto;padding-bottom:4px}.consumption-day{display:flex;flex-direction:column;align-items:center;gap:6px;background:none;border:0;padding:0;cursor:pointer;min-width:0}.consumption-day-value{font-size:11px;color:#5d6b78;font-variant-numeric:tabular-nums;white-space:nowrap}.consumption-day-track{position:relative;display:flex;align-items:flex-end;justify-content:center;width:100%;height:110px;background:#f2f6f5;border-radius:6px;overflow:hidden}.consumption-day-track>span{display:block;width:60%;background:linear-gradient(180deg,#3aa48f,#176a61);border-radius:5px 5px 0 0;min-height:2px}.consumption-day-track.is-missing{background:repeating-linear-gradient(135deg,#f4f6f7,#f4f6f7 5px,#eceff1 5px,#eceff1 10px)}.consumption-day-label{font-size:11px;color:#83909e}.consumption-day-state{font-size:10px;color:#9aa4af}.consumption-day-state.is-partial{color:#b66d1e}.consumption-day-state.is-today{color:#176a61}.consumption-day:hover .consumption-day-track{outline:2px solid #cfe3de;outline-offset:-2px}.consumption-share{display:block;height:6px;background:#eef2f4;border-radius:3px;overflow:hidden}.consumption-share>span{display:block;height:100%;background:#3aa48f;border-radius:3px}.consumption-notes{font-size:12px;color:#5d6b78;background:#fff;border:1px solid #e7ebef;border-radius:10px;padding:12px 16px}.consumption-notes summary{cursor:pointer;font-weight:550;color:#23394c}.consumption-notes ul{margin:10px 0 0;padding-left:18px;line-height:1.8}.consumption-notes code{background:#f3f6f7;padding:1px 4px;border-radius:4px;font-size:11px}@media(max-width:700px){.consumption-day-track{height:80px}.consumption-chart{gap:5px}.consumption-freshness .ant-space{font-size:11px;gap:10px!important}}
 
 /* 调用日志：筛选栏、读表说明、详情抽屉摘要 */
+/* 统计卡栅格：按卡片数量自适应列宽，五张卡不会挤成四列再换行一只孤零零的卡。 */
+.stat-grid{grid-template-columns:repeat(auto-fit,minmax(178px,1fr))}
+.stat-card.is-clickable{cursor:pointer;transition:border-color .15s ease}
+.stat-card.is-clickable:hover{border-color:#9dc0e8}
+.stat-card.is-active{border-color:#1677ff;box-shadow:0 0 0 1px #1677ff33}
+.stat-down{color:#2f8f6b}
+.stat-chips{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:12px 0 0}
+.stat-chips .ant-tag{margin:0;cursor:pointer}
+.stat-chips .ant-typography{font-size:11px}
+.stat-hints{display:flex;flex-wrap:wrap;gap:14px;margin:8px 0 14px}
 .log-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 14px;margin:14px 0;background:#fff;border:1px solid #e7ebef;border-radius:10px}
 .log-toolbar-meta{font-size:12px;color:#83909e}
 .log-filters{background:#fff;border:1px solid #e7ebef;border-radius:10px;padding:14px;margin:14px 0}

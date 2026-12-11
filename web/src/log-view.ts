@@ -171,6 +171,14 @@ export type LogFilters = {
 // 只发送真正设置了的条件；空值不参与查询键，避免同一个结果重复取数。
 export function requestQuery(filters: LogFilters, page: number, pageSize: number): string {
   const q = new URLSearchParams({page: String(page), pageSize: String(pageSize)});
+  // 筛选串由 requestFilterQuery 单独生成：列表与概览条必须共用同一份条件，
+  // 否则「总数」统计的行会和表格里的行悄悄不是同一批。
+  for (const [name, value] of new URLSearchParams(requestFilterQuery(filters))) q.set(name, value);
+  return q.toString();
+}
+
+export function requestFilterQuery(filters: LogFilters): string {
+  const q = new URLSearchParams();
   if (filters.keyId) q.set('keyId', String(filters.keyId));
   if (filters.status) q.set('status', filters.status);
   if (filters.model) q.set('model', filters.model);

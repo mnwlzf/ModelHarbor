@@ -3,10 +3,11 @@ import {Link,useSearchParams} from 'react-router-dom';
 import {Alert,Button,Card,Descriptions,Drawer,Empty,Input,Select,Skeleton,Space,Switch,Table,type TableColumnsType,Tabs,Tag,Timeline,Tooltip,Typography} from 'antd';
 import {ReloadOutlined} from '@ant-design/icons';
 import {useQuery} from '@tanstack/react-query';
-import {api,num,protocolOptions,reasonLabels,reasonText,type Account,type AccountToken,type GatewayCandidate,type GatewayDecision,type KeyPolicy,type ProxyAttempt,type ProxyRequest,type RequestDetail,type RequestPage,type Site,type SyncJob,type Usage} from '../../api';
-import {attemptCandidate,billingFilterOptions,comparedRate,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBoundsRecorded,rateLimitState,rateLimitText,rateNumber,rateText,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters} from '../../log-view';
+import {api,num,protocolOptions,reasonLabels,reasonText,type Account,type AccountToken,type GatewayCandidate,type GatewayDecision,type KeyPolicy,type ProxyAttempt,type ProxyRequest,type RequestDetail,type RequestPage,type RequestSummary,type Site,type SyncJob,type Usage} from '../../api';
+import {attemptCandidate,billingFilterOptions,comparedRate,elapsed,lastAttemptCandidate,protocolName,protocolPath,rateBoundsRecorded,rateLimitState,rateLimitText,rateNumber,rateText,requestFilterQuery,requestQuery,shortNumber,speedOf,statusInfo,statusMeta,syncJobError,syncJobStatus,timePresets,timeRange,tokenText,usageOf,type LogFilters} from '../../log-view';
 import {DecisionTable} from '../routing/RouteGateway';
 import BillingPanel,{BillAmount,BillUsage,CostBreakdown} from './BillingPanel';
+import RequestSummaryStrip from './RequestSummaryStrip';
 import {EMPTY_TIME,businessZoneName,formatClock,formatDate,formatTime} from '../../time';
 import {refreshEvery,updatedLabel} from '../../refresh';
 
@@ -176,7 +177,12 @@ export default function Logs({embedded=false}:{embedded?:boolean}){
   const get=(k:string)=>params.get(k)||'';
   const id=(k:string)=>{const v=Number(get(k));return Number.isInteger(v)&&v>0?v:undefined};
   const tab=get('tab')||'requests';
-  const[page,setPage]=useState(1);const[pageSize,setPageSize]=useState(20);const[selected,setSelected]=useState<string>();
+  // 页码与每页条数也写进 URL：分享「第 3 页、每页 50 条」的现场不会退回第一页。
+  const pageSizeOptions=[10,20,50,100];
+  const page=Math.max(1,Number(get('page'))||1);
+  const pageSize=pageSizeOptions.includes(Number(get('pageSize')))?Number(get('pageSize')):20;
+  const setPaging=(nextPage:number,nextSize:number)=>{const next=new URLSearchParams(params);next.set('page',String(nextPage));next.set('pageSize',String(nextSize));setParams(next,{replace:true})};
+  const[selected,setSelected]=useState<string>();
   // 窄屏上十三个条件会把表格挤到首屏之外，默认折叠；桌面默认展开。
   const[filtersOpen,setFiltersOpen]=useState(()=>typeof window==='undefined'||window.innerWidth>700);
   // 相对时间预设按分钟推进：页面停留跨过整点后，「今天 / 近 1 小时」要跟着走。
@@ -185,12 +191,15 @@ export default function Logs({embedded=false}:{embedded?:boolean}){
   // 模型和 ID 输入框在回车前只是草稿；URL 里的值才是已生效的条件。
   const[modelDraft,setModelDraft]=useState(get('model'));const[queryDraft,setQueryDraft]=useState(get('q'));
   useEffect(()=>{setModelDraft(get('model'));setQueryDraft(get('q'))},[params]);
-  const setFilter=(patch:Record<string,string|undefined>)=>{const next=new URLSearchParams(params);for(const [k,v] of Object.entries(patch)){if(v)next.set(k,v);else next.delete(k)}setParams(next,{replace:true});setPage(1)};
+  const setFilter=(patch:Record<string,string|undefined>)=>{const next=new URLSearchParams(params);for(const [k,v] of Object.entries(patch)){if(v)next.set(k,v);else next.delete(k)}next.delete('page');setParams(next,{replace:true})};
   const changeTab=(key:string)=>{const next=new URLSearchParams(params);next.set('tab',key);setParams(next,{replace:true});};
-  const clearFilters=()=>{const next=new URLSearchParams(params);for(const k of FILTER_KEYS)next.delete(k);setParams(next,{replace:true});setPage(1)};
+  const clearFilters=()=>{const next=new URLSearchParams(params);for(const k of FILTER_KEYS)next.delete(k);next.delete('page');setParams(next,{replace:true})};
   const filters:LogFilters={keyId:id('keyId'),status:get('status')||undefined,model:get('model')||undefined,siteId:id('siteId'),accountId:id('accountId'),tokenId:id('tokenId'),protocol:get('protocol')||undefined,stream:get('stream')||undefined,billing:get('billing')||undefined,errorCode:get('errorCode')||undefined,q:get('q')||undefined,switched:get('switched')==='true',...timeRange(get('time'),new Date(tick),get('from')||undefined,get('to')||undefined)};
   const query=requestQuery(filters,page,pageSize);
   const logs=useQuery({queryKey:['requests',query],queryFn:()=>api<RequestPage>('/requests?'+query),refetchInterval:REFRESH_MS});
+  // 概览条与表格读同一份筛选串（只是不带页码），所以页头的数字必然描述表里的行。
+  const filterQuery=requestFilterQuery(filters);
+  const summary=useQuery({queryKey:['request-summary',filterQuery],queryFn:()=>api<RequestSummary>('/requests/summary?'+filterQuery),refetchInterval:REFRESH_MS});
   const keys=useQuery({queryKey:['downstream-keys'],queryFn:()=>api<KeyPolicy[]>('/downstream-keys')});
   const sites=useQuery({queryKey:['sites'],queryFn:()=>api<Site[]>('/sites')});
   const accounts=useQuery({queryKey:['site-accounts',filters.siteId],queryFn:()=>api<Account[]>('/sites/'+filters.siteId+'/accounts'),enabled:!!filters.siteId});
@@ -276,14 +285,22 @@ export default function Logs({embedded=false}:{embedded?:boolean}){
           </div>
         </div>
         {logs.error&&<Alert type="error" showIcon title={logs.error.message}/>}
+        {summary.error&&<Alert type="error" showIcon title={'读取流量概览失败：'+summary.error.message}/>}
+        <RequestSummaryStrip summary={summary.data} loading={summary.isPending} status={filters.status} errorCode={filters.errorCode} model={filters.model}
+          onStatus={v=>setFilter({status:v})} onReason={v=>setFilter({errorCode:v})} onModel={v=>setFilter({model:v})}/>
         <Table<ProxyRequest> className="request-log-table log-rows-clickable log-align-middle" size="small" tableLayout="fixed" rowKey="id" dataSource={logs.data?.items} loading={logs.isPending} scroll={{x:1212}} onRow={v=>({onClick:()=>setSelected(v.id)})} rowClassName={v=>v.id===selected?'log-row-selected':''} locale={{emptyText:filtered
           ?<Empty description="没有符合筛选条件的请求"><Button onClick={clearFilters}>清除筛选</Button></Empty>
-          :<Empty description="暂无转发请求；先配置上游站点与路由，再签发分发 Key"/>}} pagination={{current:page,pageSize,total:logs.data?.total,showSizeChanger:true,pageSizeOptions:['10','20','50','100'],showTotal:t=>'共 '+num(t)+' 条',onChange:(p,s)=>{setPage(s!==pageSize?1:p);setPageSize(s)}}} columns={columns}/>
+          :<Empty description="暂无转发请求；先配置上游站点与路由，再签发分发 Key"/>}} pagination={{current:page,pageSize,total:logs.data?.total,showSizeChanger:true,pageSizeOptions:pageSizeOptions.map(String),showTotal:t=>'共 '+num(t)+' 条',onChange:(p,s)=>setPaging(s!==pageSize?1:p,s)}} columns={columns}/>
       </>},
       {key:'billing',label:'账单补全',children:<BillingPanel/>},
       {key:'collection',label:'历史采集内核',children:<Collection/>},
     ]}/>
-    <Drawer title="请求链路与账号切换" size="min(1200px, 100vw)" open={!!selected} onClose={()=>setSelected(undefined)} destroyOnHidden extra={detail.data?<Link to={'/runtime?tab=obs-events&trace='+encodeURIComponent(detail.data.request.id)}><Button size="small">查看决策链</Button></Link>:undefined}>
+    <Drawer title="请求链路与账号切换" size="min(1200px, 100vw)" open={!!selected} onClose={()=>setSelected(undefined)} destroyOnHidden extra={detail.data?<Space size={8}>
+      {/* 从一行证据回到同类样本：看这条请求是不是孤例，不用重新设一遍筛选。 */}
+      <Button size="small" onClick={()=>{setFilter({keyId:String(detail.data.request.keyId)});setSelected(undefined)}}>只看该 Key</Button>
+      <Button size="small" onClick={()=>{setFilter({model:detail.data.request.model});setSelected(undefined)}}>只看该模型</Button>
+      <Link to={'/runtime?tab=obs-events&trace='+encodeURIComponent(detail.data.request.id)}><Button size="small">查看决策链</Button></Link>
+    </Space>:undefined}>
       {detail.error&&<Alert type="error" showIcon title="读取请求链路失败" description={detail.error.message} action={<Button size="small" onClick={()=>detail.refetch()}>重试</Button>} style={{marginBottom:16}}/>}
       {detail.isPending?<Skeleton active paragraph={{rows:10}}/>:detail.data&&<RequestDetailView detail={detail.data} keyName={detail.data.request.keyName}/>}
     </Drawer>

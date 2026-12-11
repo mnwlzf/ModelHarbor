@@ -176,3 +176,31 @@ export function billingZeroUsage(b?:ZeroUsageBilling|null):string{
 export function billingUnmatchableText(reason?:string|null):string{
  return reason==='upstream_response_missing'?'未收到上游响应':'缺少关联 ID';
 }
+
+// 窗口天数：两个业务日键之间的闭区间天数，纯日期算术，不经过浏览器时区。
+export function dayCount(start:string,end:string):number{
+ const from=Date.parse(start+'T00:00:00Z');
+ const to=Date.parse(end+'T00:00:00Z');
+ if(!Number.isFinite(from)||!Number.isFinite(to))return 0;
+ return Math.round((to-from)/86400000)+1;
+}
+
+// 与当前窗口等长、紧邻其前的上一周期。它只用来回答「变好还是变坏」，
+// 不参与任何合计口径：两段窗口各算各的，绝不合并。
+export function previousRange(start:string,end:string):{start:string;end:string}{
+ const days=dayCount(start,end);
+ return{start:shiftDay(start,-days),end:shiftDay(start,-1)};
+}
+
+export type Change={text:string;tone:'up'|'down'|'flat'};
+
+// 增减文案：上一周期为 0 时只有「同为 0」说得清，其余情况不硬编 +100%；
+// 变化不足 0.05% 视为持平，免得四舍五入出的「+0%」被读成没变。
+export function changeText(current:number|null|undefined,previous:number|null|undefined):Change|null{
+ if(current==null||previous==null)return null;
+ if(previous===0)return current===0?{text:'与上期同为 0',tone:'flat'}:null;
+ const ratio=(current-previous)/previous;
+ if(Math.abs(ratio)<0.0005)return{text:'与上期持平',tone:'flat'};
+ const percent=Math.abs(ratio)*100;
+ return{text:`较上期 ${ratio>0?'+':'−'}${percent.toFixed(percent>=10?0:1)}%`,tone:ratio>0?'up':'down'};
+}
