@@ -85,9 +85,11 @@ test('name rules admit sources that did not exist when the policy was written', 
   assert.equal(selectionMatches(byKey, 7, 8, 14, {siteName: '备用站点', accountName: 'bk', tokenName: 'b1'}), false);
   // 以后新增的 Key 也会被同一条规则命中。
   assert.equal(selectionMatches(byKey, 9, 90, 900, {siteName: '新站', accountName: '新账号', tokenName: 'ds-v2'}), true);
-  // 正则规则与精确规则同语法：整串锚定，所以前缀要写 `re:^ds-.*`。精确名不做前缀匹配。
+  // 正则规则按搜索匹配（与 Go 的 MatchString 一致），所以 `re:^ds-` 也命中 ds-backup；
+  // 精确名仍然不做前缀匹配。
   assert.equal(selectionMatches({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['re:^ds-.*']}}, 3, 4, 11, {tokenName: 'ds-backup'}), true);
-  assert.equal(selectionMatches({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['re:^ds-']}}, 3, 4, 11, {tokenName: 'ds-backup'}), false);
+  assert.equal(selectionMatches({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['re:^ds-']}}, 3, 4, 11, {tokenName: 'ds-backup'}), true);
+  assert.equal(selectionMatches({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['re:^b1$']}}, 3, 4, 11, {tokenName: 'ds-backup'}), false);
   assert.equal(selectionMatches({siteIds: [], accountIds: [], tokenIds: [], rules: {token: ['ds']}}, 3, 4, 11, {tokenName: 'ds-backup'}), false);
   // 规则与 ID 并集：规则没命中的，ID 仍可授权。
   assert.equal(selectionMatches({siteIds: [7], accountIds: [], tokenIds: [], rules: {token: ['ds*']}}, 7, 8, 14, {tokenName: 'b1'}), true);

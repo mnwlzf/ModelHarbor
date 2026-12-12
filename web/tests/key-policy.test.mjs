@@ -34,6 +34,12 @@ test('downstream credentials scope models without re-binding routes or authorizi
  assert.match(editor, /本地实时预览/);
  assert.match(editor, /用服务端校验/);
  assert.match(editor, /以服务端为准/);
+ // 规则语法写在控件旁边，并能当场试算——运营不用猜 `re:` 到底认什么。
+ assert.match(editor, /看看支持哪些写法/);
+ assert.match(editor, /试算：输入一个模型名/);
+ assert.match(editor, /explainMatch/);
+ assert.match(editor, /PATTERN_SYNTAX_HINT/);
+ assert.match(editor, /zeroHitHint/);
  assert.match(keys, /<ModelScopeEditor/);
  assert.match(keys, /本地预览看到/);
  // 来源选择是三级树：勾父级只落库父级 ID，且能展开成显式 Key 列表。

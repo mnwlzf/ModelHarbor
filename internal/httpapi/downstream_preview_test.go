@@ -102,14 +102,16 @@ func TestPreviewDownstreamKeyReportsVisibleAndHiddenReasons(t *testing.T) {
 	require.Equal(t, "invalid_clients", problemCode(t, post(h, "/api/v1/admin/downstream-keys/preview", `{"name":"坏","clients":["grpc"]}`)))
 	require.Equal(t, "invalid_scope_models", problemCode(t, post(h, "/api/v1/admin/downstream-keys/preview", `{"name":"坏","scope":{"mode":"allow","allow":["re:("]}}`)))
 
-	// A rule copied from JavaScript is refused with a reason an operator can act
-	// on, not only the parser's English name for the construct.
+	// A rule copied from JavaScript is accepted as a literal; what it cannot keep
+	// is a construct RE2 does not have (the lookahead), and the refusal must name
+	// it instead of only quoting the parser.
 	w = post(h, "/api/v1/admin/downstream-keys/preview", `{"name":"坏","scope":{"mode":"allow","allow":["re:/^gpt-(?!.*image)/i"]}}`)
 	require.EqualValues(t, http.StatusBadRequest, w.Code, "%v %v", w.Code, w.Body.String())
 	require.Equal(t, "invalid_scope_models", problemCode(t, w))
-	for _, want := range []string{"无法编译", "JS 字面量", "RE2 正则不支持", "排除规则"} {
+	for _, want := range []string{"无法编译", "RE2 正则不支持", "排除规则"} {
 		require.Contains(t, w.Body.String(), want)
 	}
+	require.NotContains(t, w.Body.String(), "JS 字面量", "the `/…/i` wrapper is supported now")
 }
 
 // TestPreviewDownstreamKeyExplainsRateAndBilling pins the two reasons that depend

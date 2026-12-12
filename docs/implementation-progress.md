@@ -2,6 +2,14 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-12 · 模型范围规则：正则按搜索匹配、支持 `/…/` 字面量与行内标志
+
+- **起因**：运营写 `re:gpt-*` 得到「命中 0 个」，随后整份规则把所有模型都判成「不在授权范围」，并且无法从界面上知道 `re:` 到底认哪种正则。根因是 `re:` 被编译成 `^(?:…)$`——与任何正则工具的行为都不同；`/^gpt-/i` 这种从正则站点粘来的写法还会被当成语法错误拒绝。
+- **实现**：`domain.compilePattern` 里 glob/精确名仍然整串锚定，`re:` 改为按原样编译（`regexp.MatchString` 搜索，要整串须自己写 `^…$`）；新增 `splitRegexLiteral` / `regexpFlags` 拆掉 `/…/flags` 外壳（`i` 恒开、`m`/`s` 保留、`g`/`y`/`u`/`v`/`d` 忽略、其它 flags 字母报错）。`web/src/modelmatch.ts` 同构实现，并把 PCRE 常见的行内标志 `(?i)`/`(?im)` 挪进构造参数（浏览器不认、RE2 认）。来源名字规则共用同一编译器，语义随之一致。
+- **前端**：`ModelScopeEditor` 增加「看看支持哪些写法」语法表与「试算」输入框（`explainMatch`，与命中数、本地预览、网关共用一份判定）；命中 0 个的规则不再只标红，直接给可执行提示（`zeroHitHint`，专门点出 `re:gpt-*` 里的 `-*` 是量词而不是通配）；`SourceRulesEditor` 文案同步。
+- **验证**：`go test ./...` 全绿（domain / httpapi 复跑）；`go vet`、`gofmt -l` 干净；`web` 的 `tsc --noEmit`、`npm test` 250/250、`npm run build` 通过；新增回归覆盖搜索语义、字面量与 flags、行内标志、试算与 0 命中提示。
+- **影响**：已存但没写 `^…$` 的 `re:` 规则会从「整串」变成「搜索」，比原来放宽——本地预览与保存前的服务端校验都按新语义重算，编辑那份 Key 时能直接看到变化；[downstream-key-scope-redesign.md](downstream-key-scope-redesign.md) 4.1 已同步。
+
 ## 2026-12-09 · 上游账单按 Token 类拆分计价
 
 - **口径**：Sub2API usage 行除 `actual_cost` / `total_cost` 外还给出 `input_cost`、`output_cost`、`cache_read_cost`、`cache_creation_cost` 与 `rate_multiplier`。四段之和等于 `total_cost`（标准费用），`total_cost × rate_multiplier` 等于 `actual_cost`（实际计费）。本地记账/预算/预占本轮不参与这套计算，仍是独立账目。

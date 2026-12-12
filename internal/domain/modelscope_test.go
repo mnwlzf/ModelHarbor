@@ -46,7 +46,64 @@ func TestModelScopeRegexPattern(t *testing.T) {
 		t.Fatal("regex alternative must match")
 	}
 	if scope.Allows("qwen-max-preview") {
-		t.Fatal("regex patterns are anchored, so a suffix must not match")
+		t.Fatal("an explicit ^…$ pins the whole name, so a suffix must not match")
+	}
+}
+
+// A `re:` rule means what a regex means everywhere else: it searches the name.
+// The old behaviour compiled it as `^(?:…)$`, so `re:gpt-` silently matched
+// nothing and operators had to discover anchoring on their own.
+func TestModelScopeRegexSearchesLikeGrep(t *testing.T) {
+	scope := &ModelScope{Mode: ModelScopeAllow, Allow: []string{"re:gpt-"}}
+	for _, name := range []string{"gpt-6-astra", "openai-gpt-6.1-sol", "GPT-6-Astra"} {
+		if !scope.Allows(name) {
+			t.Fatalf("%s contains `gpt-`, so the regex must match it", name)
+		}
+	}
+	if scope.Allows("qwen-72") {
+		t.Fatal("a search pattern must not match a name it does not contain")
+	}
+	// case-insensitive by default, like every other rule.
+	if !(&ModelScope{Mode: ModelScopeAllow, Allow: []string{"re:deepseek-v4"}}).Allows("DeepSeek-V4-Pro") {
+		t.Fatal("regex rules stay case-insensitive")
+	}
+	// An alternate name ("not that one") still needs its own spelling.
+	if (&ModelScope{Mode: ModelScopeAllow, Allow: []string{"re:^deepseek$"}}).Allows("deepseek-v4-pro") {
+		t.Fatal("anchors still pin the whole name")
+	}
+}
+
+// Patterns are copied out of regex testers with their slashes and flags. RE2 would
+// read `/`, `i` as ordinary characters, so the wrapper is unwrapped instead of
+// being refused.
+func TestModelScopeRegexAcceptsLiteralWrapper(t *testing.T) {
+	for _, pattern := range []string{`re:/^gpt-\d+$/i`, `re:/^gpt-\d+$/`, `re:/^gpt-\d+$/imsu`} {
+		scope := &ModelScope{Mode: ModelScopeAllow, Allow: []string{pattern}}
+		if !scope.Allows("gpt-6") {
+			t.Fatalf("%s must match gpt-6", pattern)
+		}
+		if scope.Allows("gpt-6-mini") {
+			t.Fatalf("%s pins the whole name", pattern)
+		}
+	}
+	// The wrapper is not needed for search either: `/gpt-6/` searches.
+	if !(&ModelScope{Mode: ModelScopeAllow, Allow: []string{`re:/gpt-6/`}}).Allows("openai-gpt-6-astra") {
+		t.Fatal("a literal without anchors keeps the search behaviour")
+	}
+	// A wrapper with nothing inside is a rule the operator could not have meant.
+	if _, err := compilePattern(`re://`); err == nil || !strings.Contains(err.Error(), "缺少表达式") {
+		t.Fatalf("an empty literal must be reported: %v", err)
+	}
+	// Unknown flags are refused instead of silently changing the meaning.
+	if _, err := compilePattern(`re:/gpt/x`); err == nil || !strings.Contains(err.Error(), "flags") {
+		t.Fatalf("an unknown flag must be named: %v", err)
+	}
+	// Inline flags are ordinary RE2 and what the editor now accepts as well.
+	if _, err := compilePattern(`re:(?i)gpt-`); err != nil {
+		t.Fatalf("an inline flag group must compile: %v", err)
+	}
+	if !(&ModelScope{Mode: ModelScopeAllow, Allow: []string{`re:(?i)^gpt-`}}).Allows("GPT-6") {
+		t.Fatal("an inline flag group must not change case-insensitive matching")
 	}
 }
 
@@ -135,8 +192,11 @@ func TestRegexpSyntaxFixtureMatchesRE2(t *testing.T) {
 		t.Fatal("the fixture must exercise both lists")
 	}
 	for _, entry := range fixture.Unsupported {
-		body := strings.TrimPrefix(entry.Pattern, RegexPatternPrefix)
-		if _, err := regexp.Compile("(?i)^(?:" + body + ")$"); err == nil {
+		body := strings.TrimSpace(strings.TrimPrefix(entry.Pattern, RegexPatternPrefix))
+		if expr, _, wrapped := splitRegexLiteral(body); wrapped {
+			body = expr
+		}
+		if _, err := regexp.Compile("(?i)(?:" + body + ")"); err == nil {
 			t.Errorf("%s: RE2 accepts it, so the frontend must not reject it", entry.Pattern)
 		}
 		_, err := compilePattern(entry.Pattern)
@@ -160,14 +220,18 @@ func TestRegexpSyntaxFixtureMatchesRE2(t *testing.T) {
 // a construct, not a consequence. The operator has to learn from the message that
 // the rule can never be saved and which supported spelling means the same thing.
 func TestRegexpUnsupportedSyntaxIsExplained(t *testing.T) {
+	// The `/…/i` wrapper is accepted, so the failure is about the construct only.
 	_, err := compilePattern(`re:/^gpt-(?!.*image)/i`)
 	if err == nil {
 		t.Fatal("a negative lookahead is not RE2 syntax")
 	}
-	for _, want := range []string{"无法编译", "JS 字面量", "`(?!`", "排除规则", "invalid or unsupported Perl syntax"} {
+	for _, want := range []string{"无法编译", "`(?!`", "排除规则", "invalid or unsupported Perl syntax"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("message must mention %q, got %v", want, err)
 		}
+	}
+	if strings.Contains(err.Error(), "JS 字面量") {
+		t.Errorf("the literal wrapper is supported now; the message must not complain about it: %v", err)
 	}
 	// Without the literal slashes only the syntax is at fault.
 	_, err = compilePattern(`re:^gpt-(?!.*image)$`)

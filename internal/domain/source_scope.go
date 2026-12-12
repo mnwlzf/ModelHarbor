@@ -13,7 +13,8 @@ import (
 // exactly what stops a new key from being admitted.
 //
 // Syntax is shared with ModelScope: an exact name, shell-style glob (`*`, `?`), or
-// `re:` for a RE2 regular expression. Matching is anchored and case-insensitive.
+// `re:` for a RE2 regular expression. Globs match the whole name; a `re:` rule
+// searches it (write `^…$` to pin it). Matching is case-insensitive.
 type SourceRules struct {
 	Site    []string `json:"site,omitempty"`
 	Account []string `json:"account,omitempty"`

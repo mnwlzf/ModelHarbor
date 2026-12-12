@@ -31,9 +31,12 @@ type ModelScope struct {
 	Exclude []string `json:"exclude,omitempty"`
 }
 
-// Allows reports whether the key may call this model name. Matching is
-// case-insensitive and always anchored at both ends, so `deepseek` authorizes
-// exactly `deepseek` — never `deepseek-v4-pro`. Exclusions win over allowances.
+// Allows reports whether the key may call this model name. Glob patterns are
+// case-insensitive and anchored at both ends, so `deepseek` authorizes exactly
+// `deepseek` — never `deepseek-v4-pro`. A `re:` rule keeps the meaning every
+// regex engine gives it: it *searches* the name (like grep), so `re:gpt-` matches
+// `gpt-6-astra` and an operator who wants the whole name writes `^…$`. Exclusions
+// win over allowances.
 func (s *ModelScope) Allows(name string) bool {
 	if s == nil {
 		return true
@@ -137,18 +140,39 @@ func patternMatches(pattern, name string) bool {
 	return compiled.(*regexp.Regexp).MatchString(name)
 }
 
-// compilePattern turns a scope pattern into an anchored, case-insensitive
-// regexp. Go's regexp package is RE2: no backtracking, so a hostile pattern
-// degrades to a compile error rather than a runaway request.
+// compilePattern turns a scope pattern into a case-insensitive regexp. Glob
+// patterns are anchored at both ends (a glob says "this whole name"). A `re:`
+// pattern is not: it is compiled exactly as written and matched with
+// Regexp.MatchString, which searches — the behaviour an operator gets from any
+// other regex tool. Writing `^…$` still pins the whole name.
+//
+// Go's regexp package is RE2: no backtracking, so a hostile pattern degrades to
+// a compile error rather than a runaway request.
 func compilePattern(pattern string) (*regexp.Regexp, error) {
 	if strings.HasPrefix(pattern, RegexPatternPrefix) {
 		body := strings.TrimSpace(strings.TrimPrefix(pattern, RegexPatternPrefix))
 		if body == "" {
 			return nil, fmt.Errorf("正则规则「%s」缺少表达式", pattern)
 		}
-		re, err := regexp.Compile("(?i)^(?:" + body + ")$")
+		// `/…/flags` is how every regex site hands a pattern over. RE2 would read
+		// the slashes and the flag letters as ordinary characters, so unwrap the
+		// literal instead of refusing it.
+		expr, flags, wrapped := splitRegexLiteral(body)
+		if wrapped {
+			if expr == "" {
+				return nil, fmt.Errorf("正则规则「%s」缺少表达式", pattern)
+			}
+			extra, err := regexpFlags(pattern, flags)
+			if err != nil {
+				return nil, err
+			}
+			body, flags = expr, extra
+		} else {
+			flags = ""
+		}
+		re, err := regexp.Compile("(?i" + flags + ")(?:" + body + ")")
 		if err != nil {
-			return nil, fmt.Errorf("正则规则「%s」无法编译：%s", pattern, explainRegexpError(body, err))
+			return nil, fmt.Errorf("正则规则「%s」无法编译：%s", pattern, explainRegexpError(err))
 		}
 		return re, nil
 	}
@@ -173,9 +197,40 @@ func compilePattern(pattern string) (*regexp.Regexp, error) {
 }
 
 // jsLiteral matches a JavaScript regexp literal (`/body/flags`). Operators paste
-// these into a `re:` rule; RE2 reads the slashes and the flag letters as ordinary
-// characters, so such a rule either fails to compile or matches nothing at all.
-var jsLiteral = regexp.MustCompile(`^/.*/[dgimsuvy]*$`)
+// these from regex testers, so they are unwrapped rather than refused.
+var jsLiteral = regexp.MustCompile(`^/(.*)/([A-Za-z]*)$`)
+
+// splitRegexLiteral reports whether body is a `/…/flags` literal and, if so,
+// returns the expression and the lower-cased flag letters. The greedy `.*`
+// keeps slashes inside the expression (`/^v1\\/models$/i`).
+func splitRegexLiteral(body string) (expr, flags string, ok bool) {
+	m := jsLiteral.FindStringSubmatch(body)
+	if m == nil {
+		return body, "", false
+	}
+	return strings.TrimSpace(m[1]), strings.ToLower(m[2]), true
+}
+
+// regexpFlags maps JS literal flags onto RE2 inline flags. `i` is always on for
+// scope rules; `m` and `s` change the match, the rest (g, y, u, v, d) only affect
+// a JS engine's bookkeeping and are accepted as no-ops so pasted literals work.
+func regexpFlags(pattern, flags string) (string, error) {
+	var out strings.Builder
+	for _, flag := range flags {
+		switch flag {
+		case 'i', 'd', 'g', 'u', 'v', 'y':
+			// `i` is already on for every scope rule; the rest only steer a JS
+			// engine's own bookkeeping, so a pasted literal keeps working.
+		case 'm', 's':
+			if !strings.ContainsRune(out.String(), flag) {
+				out.WriteRune(flag)
+			}
+		default:
+			return "", fmt.Errorf("正则规则「%s」的 flags「%c」不支持；可用 i（本规则默认开启）、m、s", pattern, flag)
+		}
+	}
+	return out.String(), nil
+}
 
 // regexpToken pulls the offending construct out of a RE2 parser error, which ends
 // with it in backticks: "invalid or unsupported Perl syntax: `(?!`".
@@ -186,7 +241,7 @@ var regexpToken = regexp.MustCompile("`([^`]*)`\\s*$")
 // English; the operator needs to know that the rule can never be saved and what to
 // write instead. The frontend (web/src/modelmatch.ts) reports the same wording
 // before the request is sent. Every other failure keeps the parser's message.
-func explainRegexpError(body string, err error) string {
+func explainRegexpError(err error) string {
 	raw := err.Error()
 	if !strings.Contains(raw, "invalid or unsupported Perl syntax") &&
 		!strings.Contains(raw, "invalid named capture") &&
@@ -194,9 +249,6 @@ func explainRegexpError(body string, err error) string {
 		return raw
 	}
 	var b strings.Builder
-	if jsLiteral.MatchString(body) {
-		b.WriteString("`re:` 后面直接写表达式，不要带 `/…/i` 这种 JS 字面量写法（规则本身大小写不敏感）；")
-	}
 	token := "这种写法"
 	if m := regexpToken.FindStringSubmatch(raw); m != nil && m[1] != "" {
 		token = "`" + m[1] + "`"

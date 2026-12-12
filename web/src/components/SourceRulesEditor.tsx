@@ -28,7 +28,7 @@ export default function SourceRulesEditor({rules,hits,disabled,onChange}:Props){
   return <Flex vertical gap={10} className="source-rules">
     <Flex align="baseline" gap={8} wrap>
       <Typography.Text strong>名字规则</Typography.Text>
-      <Typography.Text type="secondary" className="source-rules-intro">命中即授权，与上面的勾选取并集；以后新建的站点 / 账号 / Key 只要名字命中就自动进来，不用再来勾一次。</Typography.Text>
+      <Typography.Text type="secondary" className="source-rules-intro">命中即授权，与上面的勾选取并集；以后新建的站点 / 账号 / Key 只要名字命中就自动进来，不用再来勾一次。语法与模型规则一致：`*`、`?` 通配按整串匹配，`re:` 正则按搜索匹配（要整串请写 `^…$`）。</Typography.Text>
     </Flex>
     {LEVELS.map(level=><RuleLevelCard
       key={level.kind}
@@ -39,7 +39,7 @@ export default function SourceRulesEditor({rules,hits,disabled,onChange}:Props){
       onChange={patterns=>onChange({...rules,[level.kind]:patterns})}
     />)}
     <Typography.Text type="secondary" className="source-rules-syntax">
-      语法与模型规则相同：精确名、<code>*</code> 任意长度 / <code>?</code> 单字符通配、<code>re:</code> 开头按 RE2 正则（不支持 <code>(?!</code> 这类断言和反向引用）；整串匹配、大小写不敏感。每层最多 {SOURCE_RULES_MAX_PER_LEVEL} 条，逗号或回车分隔多条。
+      语法与模型规则相同：精确名、<code>*</code> 任意长度 / <code>?</code> 单字符通配、<code>re:</code> 开头按 RE2 正则（不支持 <code>(?!</code> 这类断言和反向引用）。精确名和通配整串匹配，正则按搜索匹配（要整串请写 <code>^…$</code>）；大小写不敏感。每层最多 {SOURCE_RULES_MAX_PER_LEVEL} 条，逗号或回车分隔多条。
     </Typography.Text>
   </Flex>;
 }
