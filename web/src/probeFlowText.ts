@@ -41,6 +41,9 @@ export const probeTierText: Record<string, string> = {
 export const probeReasonText: Record<string, string> = {
   not_due: '未到复审时间',
   queue_empty: '暂无待办',
+  // 真实流量比探针更强：最近有成功请求的链路不需要再被合成请求验证，这次探测只是
+  // 被推迟，流量一停就自动恢复。
+  traffic_fresh: '最近有真实流量，跳过本次检查',
   budget_discovery: '今日新模型探测额度已用尽',
   budget_rate: '同站点速率上限，已排队',
   gate_cooldown: '站点冷却中',

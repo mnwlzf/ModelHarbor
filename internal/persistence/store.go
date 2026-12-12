@@ -60,7 +60,7 @@ func Open(path string, vault *secure.Vault) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateBillingMissingReason, s.migrateManagement, s.migrateManagementInterval, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateAccountEpoch, s.migrateIncrementalBilling, s.migrateConsumption, s.migrateRouteLifecycle, s.migrateModelPool, s.migrateProbeDailyUnlimited, s.migrateProbeLimitsOff, s.migrateProbeEvents, s.migrateProbeCostColumns, func() error { return s.EnableDefaultProbing(context.Background()) }, s.migrateContinuation, s.migrateIdentitySequences, s.migrateProtocolRuntime, s.migrateProtocolEvidenceBackoff} {
+	for _, migrate := range []func() error{s.migrateBillingReconciliation, s.migrateSub2APICorrelation, s.migrateBillingMissingReason, s.migrateManagement, s.migrateManagementInterval, s.migrateSiteOptions, s.migrateSessions, s.migrateTokenTimestamps, s.migrateSmallBillingPages, s.migrateRecentBillingProbe, s.migrateAccountEpoch, s.migrateIncrementalBilling, s.migrateConsumption, s.migrateRouteLifecycle, s.migrateModelPool, s.migratePoolTraffic, s.migrateProbeDailyUnlimited, s.migrateProbeLimitsOff, s.migrateProbeEvents, s.migrateProbeCostColumns, func() error { return s.EnableDefaultProbing(context.Background()) }, s.migrateContinuation, s.migrateIdentitySequences, s.migrateProtocolRuntime, s.migrateProtocolEvidenceBackoff} {
 		if err = migrate(); err != nil {
 			db.Close()
 			return nil, err

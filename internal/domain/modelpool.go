@@ -25,9 +25,19 @@ type ModelPoolConfig struct {
 	DiscoveryDailyLimit int `json:"discoveryDailyLimit"`
 	// RevalidateBeforeHours is how long before valid_until a passed probe is
 	// re-checked. Zero keeps the automatic validity/3 lead time.
-	RevalidateBeforeHours int      `json:"revalidateBeforeHours"`
-	Protocols             []string `json:"protocols"`
-	Strategy              string   `json:"strategy"`
+	RevalidateBeforeHours int `json:"revalidateBeforeHours"`
+	// TrafficFreshMinutes is how long a successful real request keeps this key's
+	// channels "proven by live traffic": inside that window the scheduler parks the
+	// synthetic probe instead of paying for it. Real traffic is the stronger
+	// evidence — it carries the real downstream body — so a channel that just served
+	// a request does not need a probe.
+	//
+	// 0 means "the caller predates this knob" and resolves to
+	// DefaultTrafficFreshMinutes; a negative value turns the gate (and the traffic
+	// veto) off, which is the documented way back to the pre-gate scheduler.
+	TrafficFreshMinutes int      `json:"trafficFreshMinutes"`
+	Protocols           []string `json:"protocols"`
+	Strategy            string   `json:"strategy"`
 	// BudgetResetAt is the last manual probe-budget reset (RFC3339, business
 	// zone). Today's probe spend is counted from max(business midnight, this), so
 	// an operator can resume probing immediately instead of waiting for the day
@@ -47,6 +57,9 @@ type ModelPoolConfig struct {
 const (
 	DefaultProbeRatePerMinute  = 2
 	DefaultDiscoveryDailyLimit = 12
+	// DefaultTrafficFreshMinutes mirrors persistence.DefaultTrafficFreshMinutes for
+	// the callers that only import the domain package.
+	DefaultTrafficFreshMinutes = 10
 	// MinProbeDailySafetyLimit is the floor of the total probe safety valve.
 	MinProbeDailySafetyLimit = 48
 )

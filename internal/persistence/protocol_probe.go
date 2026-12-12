@@ -33,12 +33,24 @@ import (
 // request. A re-check consumes the same visit budget as any other probe, skips
 // features whose prerequisite just failed, and never retries a feature that is
 // already inside its retry cooldown.
-func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time) error {
+//
+// window is the key's traffic freshness window (see trafficWindow): a capability
+// that live business traffic proved inside it is skipped, exactly like a channel
+// proven by traffic is skipped in the pool bands. That is per dimension
+// (token × model × client × upstream × feature), so chat traffic can never
+// postpone a tools re-check.
+func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, window time.Duration) error {
 	snapshot, err := protocolSnapshot(ctx, tx, w.TokenID)
 	if err != nil {
 		return err
 	}
 	endpoints, err := protocolEndpointHashes(ctx, tx, w.TokenID)
+	if err != nil {
+		return err
+	}
+	// The capability-dimension traffic gate is resolved once per reservation: it
+	// is one read of the evidence table, and every candidate below shares it.
+	fresh, err := freshBusinessFeatures(ctx, tx, w, snapshot, now, window)
 	if err != nil {
 		return err
 	}
@@ -123,6 +135,13 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 				if prereqBlocked(feature, blocked) {
 					continue
 				}
+				// 真实流量刚证明过这个能力维度：不再花一次合成探测，也不允许它进入
+				// 半衰期复检候选。只按 (client, upstream, feature) 生效——chat 的
+				// 流量不能替 tools 的证据说话，一个维度的流量也不能替另一个维度。
+				// 失败/冷却分支不受影响：能进这张表的只有仍然有效的 passed 业务证据。
+				if fresh[featureTrafficKey(v.model, client, v.protocol, feature)] {
+					continue
+				}
 				e, err := protocolEvidence(ctx, tx, w.TokenID, v.model, client, v.protocol, feature, snapshot, now)
 				if err != nil {
 					return err
@@ -161,6 +180,37 @@ func reserveCodingFeature(ctx context.Context, tx *sql.Tx, w *PoolWork, now time
 	w.Model, w.Protocol, w.Feature = overdue.model, overdue.protocol, feature
 	w.ClientProtocol = overdue.client
 	return nil
+}
+
+// featureTrafficKey identifies one capability dimension: the triple the evidence
+// table is keyed by, plus the feature itself.
+func featureTrafficKey(model, client, upstream, feature string) string {
+	return model + "\x00" + client + "\x00" + upstream + "\x00" + feature
+}
+
+// freshBusinessFeatures returns the capability dimensions that live business
+// traffic proved inside the freshness window. Only a still-valid `passed`
+// business row counts: a failed or expired one is exactly what the probe is for,
+// and a row written for another credential or configuration says nothing about
+// the target this key uses now.
+func freshBusinessFeatures(ctx context.Context, tx *sql.Tx, w *PoolWork, snapshot ProtocolSnapshot, now time.Time, window time.Duration) (map[string]bool, error) {
+	fresh := map[string]bool{}
+	if window <= 0 || tx == nil || w == nil {
+		return fresh, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT model,client_protocol,upstream_protocol,feature FROM protocol_evidence WHERE token_id=? AND source='business_request' AND status='passed' AND valid_until>? AND tested_at>? AND credential=? AND version=? AND (config='' OR ?='' OR config=?)`, w.TokenID, now.Unix(), now.Add(-window).Unix(), snapshot.Credential, ProtocolEvidenceVersion, snapshot.Config, snapshot.Config)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var model, client, upstream, feature string
+		if err := rows.Scan(&model, &client, &upstream, &feature); err != nil {
+			return nil, err
+		}
+		fresh[featureTrafficKey(model, client, upstream, feature)] = true
+	}
+	return fresh, rows.Err()
 }
 
 // refreshCandidate reports whether a still-valid `passed` evidence has spent at

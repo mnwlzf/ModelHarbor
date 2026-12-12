@@ -78,6 +78,18 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 	if _, err = tx.ExecContext(ctx, `DELETE FROM passive_tool_calls WHERE expires_at<=?`, now.Unix()); err != nil {
 		return err
 	}
+	// 一次真实的成功请求就是这条（Key × 模型 × 上游协议）链路可用的最强证明：它带
+	// 着真实的下游 body，比合成探针更准确。basic / streaming 代表"上游真的返回了可
+	// 用的正文/流"，所以它们把池行续成 passed，和一次通过的探针等价。
+	//
+	// 续期不再要求 client 协议等于 upstream 协议：池行是按上游协议记的，messages→chat
+	// 这类转换链路的成功同样证明 chat 这条上游链路可用；client 维度的能力由
+	// protocol_evidence 单独记账。
+	//
+	// 续期只增不减：探针通过的池行写的是永久有效（domain.SupportPermanentUntil），
+	// 这里若直接覆盖成 now+validity 会把刚拿到的永久证据缩短成 24 小时，忙碌通道反而
+	// 更快被冷启动档重探。所以 valid_until / due_at / next_at 全部用 MAX。
+	renewPoolLive := false
 	for _, feature := range v.Features {
 		if feature == "tool_roundtrip" || feature == "reasoning_tools" || feature == "continuation" {
 			continue
@@ -85,22 +97,22 @@ func (s *Store) SaveBusinessObservation(ctx context.Context, v BusinessObservati
 		if err = record(feature); err != nil {
 			return err
 		}
-		if feature == "basic" && v.Client == v.Upstream {
-			raw, e := json.Marshal(struct {
-				domain.Usage
-				domain.PoolObservation
-			}{v.Observation.Usage, v.Observation.PoolObservation})
-			if e != nil {
-				return e
-			}
-			// A real request is the strongest proof available, so it renews the
-			// pool row exactly like a passing probe: the same two-thirds re-check
-			// cadence keeps the revalidation band from re-probing evidence that
-			// live traffic just refreshed.
-			due := now.Add(validity - validity/3).Unix()
-			if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='passed',tested_at=?,valid_until=?,due_at=?,next_at=?,fail_count=0,error_code='',usage=?,credential=?,endpoint=CASE WHEN endpoint<>'' THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=? AND tested_at<=?`, now.Unix(), now.Add(validity).Unix(), due, due, string(raw), v.Snapshot.Credential, v.Snapshot.Endpoint, v.TokenID, v.Model, v.Upstream, now.Unix()); e != nil {
-				return e
-			}
+		if feature == "basic" || feature == "streaming" {
+			renewPoolLive = true
+		}
+	}
+	if renewPoolLive {
+		raw, e := json.Marshal(struct {
+			domain.Usage
+			domain.PoolObservation
+		}{v.Observation.Usage, v.Observation.PoolObservation})
+		if e != nil {
+			return e
+		}
+		due := now.Add(validity - validity/3).Unix()
+		valid := now.Add(validity).Unix()
+		if _, e = tx.ExecContext(ctx, `UPDATE model_pool_probes SET status='passed',tested_at=?,valid_until=MAX(valid_until,?),due_at=MAX(due_at,?),next_at=MAX(next_at,?),fail_count=0,error_code='',usage=?,credential=?,endpoint=CASE WHEN endpoint<>'' THEN endpoint ELSE ? END WHERE token_id=? AND model=? AND protocol=? AND tested_at<=?`, now.Unix(), valid, due, due, string(raw), v.Snapshot.Credential, v.Snapshot.Endpoint, v.TokenID, v.Model, v.Upstream, now.Unix()); e != nil {
+			return e
 		}
 	}
 	hash := func(id string) string { h := sha256.Sum256([]byte(id)); return hex.EncodeToString(h[:]) }

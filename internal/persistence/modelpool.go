@@ -304,6 +304,11 @@ func normalizePoolConfig(v *domain.ModelPoolConfig) {
 	if v.ProbeDailyLimit < 0 {
 		v.ProbeDailyLimit = 0
 	}
+	// 流量闸窗口：0 是「调用方还不认识这个字段」，补默认值；负数表示显式关闭，
+	// 必须原样保留，否则改一次配置就会把操作员的「关」又读回「开」。
+	if v.TrafficFreshMinutes == 0 {
+		v.TrafficFreshMinutes = DefaultTrafficFreshMinutes
+	}
 }
 
 // legacyProbeDailyLimit is the pre-tier default of ProbeDailyLimit.
@@ -835,7 +840,10 @@ func defaultPoolConfig() domain.ModelPoolConfig {
 	return domain.ModelPoolConfig{Version: 1, RefreshMinutes: 30, ProbeDailyLimit: 0, ProbeValidityHours: 24,
 		// 频率与发现配额也默认 0（不限）：探测不设上限，节奏只由调度轮次与失败退避决定。
 		ProbeRatePerMinute: 0, DiscoveryDailyLimit: 0,
-		Protocols: []string{"chat", "messages", "responses"}, Strategy: "balanced"}
+		// 真实流量是比探针更强的证据：最近十分钟内有过成功请求的通道不需要再被
+		// 合成探针验证，调度器会把那次探测推迟到流量静默之后。
+		TrafficFreshMinutes: DefaultTrafficFreshMinutes,
+		Protocols:           []string{"chat", "messages", "responses"}, Strategy: "balanced"}
 }
 func ValidPoolConfig(v domain.ModelPoolConfig) bool {
 	clients := map[string]bool{}
@@ -852,6 +860,10 @@ func ValidPoolConfig(v domain.ModelPoolConfig) bool {
 		return false
 	}
 	if v.ProbeRatePerMinute < 0 || v.ProbeRatePerMinute > 60 || v.DiscoveryDailyLimit < 0 || v.DiscoveryDailyLimit > 200 || v.RevalidateBeforeHours < 0 || v.RevalidateBeforeHours >= v.ProbeValidityHours {
+		return false
+	}
+	// -1 是显式关闭流量闸（见 normalizePoolConfig），其它负数不合法。
+	if v.TrafficFreshMinutes < -1 || v.TrafficFreshMinutes > MaxTrafficFreshMinutes {
 		return false
 	}
 	seen := map[string]bool{}
@@ -1135,6 +1147,16 @@ type PoolWork struct {
 	// Tier records which scheduling band produced this reservation. It is
 	// empty for a catalog read, which is not a probe.
 	Tier string
+	// StartedAt is when this visit was reserved (unix seconds). The traffic veto
+	// compares it with the last success a real request recorded: a success *after*
+	// the probe started means the channel was serving while the synthetic request
+	// failed, so the failure is not a channel verdict.
+	StartedAt int64
+	// Manual mirrors the operator priority window (manual_until) of this
+	// reservation. The traffic gate rides on the frozen band signatures, so it
+	// reads the fact from here: an explicit operator trigger bypasses every gate,
+	// including "real traffic just proved this channel".
+	Manual bool
 	// Challenge marks a visit that ran the single channel challenge (random
 	// arithmetic, streamed) rather than a per-feature capability probe. Such a
 	// visit must never extend a business cooldown: a probe that fails because the
@@ -1177,7 +1199,7 @@ func (s *Store) PoolTokens(ctx context.Context) ([]int64, error) {
 // cooldown expiry or an overdue re-check must never wait behind them, which is
 // what previously deadlocked maintenance until the day rolled over.
 func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string, now time.Time) (PoolWork, bool, error) {
-	w := PoolWork{TokenID: token, Origin: origin}
+	w := PoolWork{TokenID: token, Origin: origin, StartedAt: now.Unix()}
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return w, false, err
@@ -1220,6 +1242,7 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	// Manual actions outrank automatic scheduling: the priority window opened by an
 	// operator trigger bypasses the per-origin gate and the probe budgets below.
 	manual := manualUntil > now.Unix()
+	w.Manual = manual
 	// A rejected credential, an exhausted balance or a rate limit belongs to one
 	// account. Waiting it out here keeps every sibling account on the site
 	// schedulable, which writing the shared origin gate could not do.
@@ -1331,6 +1354,16 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 			return w, false, e
 		}
 		if !reserved {
+			if noWork == "traffic_fresh" {
+				// 推迟必须真的落库：流量闸的全部效果就是把候选的 next_at 推到「最后
+				// 一次成功 + 窗口」，而这里的读事务会被 stop() 回滚。先释放读事务
+				// （store 只有一个连接），再用自己的写事务落地，闸门才能自愈——流量
+				// 一停，行就重新到点。
+				_ = tx.Rollback()
+				if e = s.parkTrafficFresh(ctx, &w, now); e != nil {
+					return w, false, e
+				}
+			}
 			return stop(noWork)
 		}
 		kind = visitKindForTier(w.Tier)
@@ -1381,6 +1414,26 @@ func (s *Store) ReservePoolWork(ctx context.Context, token int64, origin string,
 	}
 	s.recordPoolDecision(ctx, w, reservationDecision(kind, w.Tier), "", now)
 	return w, true, nil
+}
+
+// parkTrafficFresh persists the traffic gate's deferral. reserveProbeWork only
+// reports the reason (it runs on the shared read transaction); the write needs
+// its own commit, otherwise the parked rows would look due again on the very
+// next tick and the gate would have no effect at all.
+func (s *Store) parkTrafficFresh(ctx context.Context, w *PoolWork, now time.Time) error {
+	window := trafficWindow(w.Config)
+	if window <= 0 {
+		return nil
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = s.deferTrafficFreshProbes(ctx, tx, w, now, window); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // reservationDecision maps a granted visit onto the contract's decision enum.
@@ -1485,6 +1538,11 @@ const (
 	gateHourly    probeGate = "hourly"
 	gateDaily     probeGate = "daily"
 	gateDiscovery probeGate = "discovery"
+	// gateTraffic is not a budget gate: it means the queue came up empty only
+	// because live business traffic just proved the channels that were due. It is
+	// reported apart from queue_empty so the probe-flow page can show that the
+	// scheduler skipped a paid probe on purpose instead of having nothing to do.
+	gateTraffic probeGate = "traffic_fresh"
 )
 
 // decisionReason maps a gate onto the scheduler decision vocabulary the
@@ -1498,6 +1556,8 @@ func decisionReason(g probeGate) string {
 		return "budget_rate"
 	case gateCooldown:
 		return "gate_cooldown"
+	case gateTraffic:
+		return "traffic_fresh"
 	}
 	return "queue_empty"
 }
@@ -1520,18 +1580,31 @@ func visitKindForTier(tier string) string {
 
 // reserveProbeWork selects one probe visit in consumption-priority order:
 //
-//	P1 recovery      a channel the gateway circuit-broke needs one passing probe
-//	P2 cold warm     evidence older than 24h on a channel that carries no traffic
-//	P3 discovery     a model that was never verified (DiscoveryDailyLimit)
+//	P1  recovery   a channel the gateway circuit-broke needs one passing probe
+//	P1b failed     a channel already judged failed is re-probed on its ladder
+//	P1c regression real traffic just failed: worth one confirmation probe
+//	P2  cold warm  evidence older than 24h on a channel that carries no traffic
+//	P3  discovery  a model that was never verified (DiscoveryDailyLimit)
 //
 // The old third band, "re-probe the whole catalog every 24h", is gone: a channel
 // that serves traffic is proven by that traffic, and re-probing every model
 // every day was the single largest source of probe spend.
 //
+// The traffic gate only ever *postpones* work in P2/P3 (and the capability
+// lane): a channel a real request just served is skipped here instead of being
+// re-probed, and the gate clears itself because deferTrafficFreshProbes parks the
+// row at last_success + window. The recovery bands (P1, P1b, P1c) are exempt: a
+// channel judged failed must be exonerated by a probe or by real traffic, never
+// parked by the very traffic that may be failing.
+//
 // When no visit is granted the function also returns the scheduler's reason, and
 // every *budget* refusal is reported on the event stream so the operator can see
 // why probing stopped (business traffic is never affected).
 func reserveProbeWork(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, b probeBudget) (bool, string, error) {
+	// The freshness window is resolved once per reservation: it is a property of
+	// the key's configuration, so every band must agree on it (a band that
+	// computed its own copy could disagree with the deferral below).
+	window := trafficWindow(w.Config)
 	// P1 recovery: an expired cooldown is only cleared by a passing probe, and
 	// until then every model of the key is unusable. Nothing may starve it but
 	// the daily ceiling.
@@ -1555,6 +1628,22 @@ func reserveProbeWork(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Tim
 	}
 	if w.Model != "" {
 		w.Tier = TierRecovery
+		ok, gate, err := admitProbe(ctx, tx, w, now, b)
+		if err != nil || ok {
+			return ok, "", err
+		}
+		return false, reportBudgetRefusal(ctx, w, b, gate, now), nil
+	}
+	// P1c traffic regression: the last real attempt on this channel failed and
+	// nothing has confirmed it since. A real failure is a stronger hint than
+	// "the proof is getting old", so it earns one confirmation probe ahead of
+	// the cold-warm band — and the band is exempt from the traffic gate (the
+	// failure itself is the traffic evidence being acted on).
+	if err := reserveTrafficRegression(ctx, tx, w, now, window); err != nil {
+		return false, "", err
+	}
+	if w.Model != "" {
+		w.Tier = TierRevalidation
 		ok, gate, err := admitProbe(ctx, tx, w, now, b)
 		if err != nil || ok {
 			return ok, "", err
@@ -1596,7 +1685,13 @@ func reserveProbeWork(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Tim
 	if w.Config.ProbeProfile == "coding" && (w.Model == "" || b.used%2 == 1) {
 		advanced := *w
 		advanced.Model, advanced.Protocol, advanced.Feature, advanced.ClientProtocol = "", "", "", ""
-		if err := reserveCodingFeature(ctx, tx, &advanced, now); err != nil {
+		// An operator trigger bypasses every gate, including this one: a manual
+		// run must never be answered with "live traffic already proved it".
+		capabilityWindow := window
+		if b.manual {
+			capabilityWindow = 0
+		}
+		if err := reserveCodingFeature(ctx, tx, &advanced, now, capabilityWindow); err != nil {
 			return false, "", err
 		}
 		if advanced.Model != "" {
@@ -1610,6 +1705,16 @@ func reserveProbeWork(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Tim
 		}
 	}
 	if w.Model == "" {
+		// Nothing was granted. Before calling it an empty queue, ask whether the
+		// queue only looked empty because live traffic proved the due channels:
+		// that is a deliberate skip, not an idle key, and the page must say so.
+		// The band only *reports* it; the parking write itself runs in
+		// ReservePoolWork, outside this read transaction (see parkTrafficFresh).
+		if reason, err := poolTrafficSkipReason(ctx, tx, w, now, window); err != nil {
+			return false, "", err
+		} else if reason != "" {
+			return false, reason, nil
+		}
 		return false, "queue_empty", nil
 	}
 	w.Tier = TierDiscovery
@@ -1752,6 +1857,19 @@ func reserveStaleProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Ti
 	stale, staleArgs := endpointStaleSQL("p.endpoint", endpoints)
 	validity := time.Duration(w.Config.ProbeValidityHours) * time.Hour
 	overdue := int64(validity / (6 * time.Second))
+	// The due branches refuse a row that live business traffic just proved. The
+	// predicate is ANDed *inside* those branches only: a credential or endpoint
+	// mismatch is not a statement about health, so such a row stays eligible
+	// (its evidence does not describe the target this key now uses).
+	//
+	// The window is also the guard rail of the gate: it is capped at a third of
+	// the probe validity, so a parked row keeps `valid_until > now` and the
+	// routing candidate survives until the deferred probe runs. An explicit
+	// operator trigger bypasses it like every other gate.
+	predicate, predicateArgs := "", []any{}
+	if window := trafficWindow(w.Config); window > 0 && !w.Manual {
+		predicate, predicateArgs = trafficFreshCandidateSQL(now, window)
+	}
 	args := []any{w.TokenID}
 	query := `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND p.tested_at>0 AND (`
 	if age > 0 {
@@ -1759,11 +1877,18 @@ func reserveStaleProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Ti
 		// than the cold-warm age AND no business request refreshed this channel
 		// within that window (a busy channel proves itself). Failed rows are
 		// owned by the recovery band, which runs on its own ladder.
-		query += `(p.status<>'failed' AND p.next_at<=? AND p.tested_at<=? AND NOT EXISTS(SELECT 1 FROM protocol_evidence e WHERE e.token_id=p.token_id AND e.model=p.model AND e.source='business_request' AND e.tested_at>?))`
+		query += `(p.status<>'failed' AND p.next_at<=? AND p.tested_at<=? AND NOT EXISTS(SELECT 1 FROM protocol_evidence e WHERE e.token_id=p.token_id AND e.model=p.model AND e.source='business_request' AND e.tested_at>?)`
 		args = append(args, now.Unix(), now.Add(-age).Unix(), now.Add(-age).Unix())
 	} else {
 		query += `p.next_at<=?`
 		args = append(args, now.Unix())
+	}
+	if predicate != "" {
+		query += ` AND NOT ` + predicate
+		args = append(args, predicateArgs...)
+	}
+	if age > 0 {
+		query += `)`
 	}
 	query += ` OR (p.credential<>? AND p.valid_until>?)`
 	args = append(args, w.SealedKey, now.Unix())
@@ -1781,12 +1906,24 @@ func reserveStaleProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Ti
 // reserveUnverifiedProbe selects a model that was never probed for this
 // credential. trigger marks a manual run, where the operator explicitly asked
 // for fresh evidence and a pending retry slot must not delay it.
+//
+// The traffic gate is deep defence here: the ordinary path already writes a
+// pending row as `passed` when real traffic proves it (see SaveBusinessObservation),
+// so it leaves this band on its own. A row that somehow still has tested_at=0
+// while live traffic serves it is not worth a discovery visit either — L1 will
+// fill in its evidence on the next business request. A manual run keeps its
+// promise ("probe this now") and is never parked by traffic.
 func reserveUnverifiedProbe(ctx context.Context, tx *sql.Tx, w *PoolWork, now time.Time, manual bool) error {
 	query := `SELECT p.model,p.protocol FROM model_pool_probes p JOIN token_models m ON m.token_id=p.token_id AND m.name=p.model WHERE p.token_id=? AND m.enabled=1 AND m.available=1 AND m.manual_disabled=0 AND p.tested_at=0`
 	args := []any{w.TokenID}
 	if !manual {
 		query += ` AND p.next_at<=?`
 		args = append(args, now.Unix())
+		if window := trafficWindow(w.Config); window > 0 {
+			predicate, predicateArgs := trafficFreshCandidateSQL(now, window)
+			query += ` AND NOT ` + predicate
+			args = append(args, predicateArgs...)
+		}
 	}
 	query += ` ORDER BY p.next_at,p.model,p.protocol`
 	rows, err := tx.QueryContext(ctx, query, args...)
@@ -1997,6 +2134,13 @@ func (s *Store) CommitPoolProbe(ctx context.Context, w PoolWork, status, code st
 	// key's fail_count parked a brand-new credential at the longest cadence.
 	if evidenceCredential != "" && evidenceCredential != w.SealedKey {
 		failures = 0
+	}
+	// 真实流量否决：探针把这次访问判成失败，但同一链路在探针运行期间仍被真实请求
+	// 成功使用过——坏的是合成请求（例如 reasoning 模型被 max_tokens 截断），不是
+	// 通道。这里必须在计算 valid/due/next 之前降级，让后面的状态机、事件流和路由
+	// 全部看到同一个结论；鉴权/模型级拒绝不降级，那是真实的上游拒绝。
+	if status == "failed" {
+		status, code = trafficVetoPoolFailure(ctx, tx, w, status, code, now)
 	}
 	retryDelay := func(attempt int) time.Duration {
 		if w.Tier != TierRecovery {

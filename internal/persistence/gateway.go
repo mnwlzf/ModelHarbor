@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"modelharbor/internal/diagnostics"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/secure"
 )
@@ -1376,8 +1378,80 @@ func (s *Store) SaveAttempt(ctx context.Context, v domain.ProxyAttempt) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.DB.ExecContext(ctx, `INSERT INTO proxy_attempts(request_id,sequence,token_id,channel_id,status,data) VALUES(?,?,?,?,?,?) ON CONFLICT(request_id,sequence) DO UPDATE SET status=excluded.status,data=excluded.data`, v.RequestID, v.Sequence, v.TokenID, v.ChannelID, v.Status, string(raw))
-	return err
+	if _, err = s.DB.ExecContext(ctx, `INSERT INTO proxy_attempts(request_id,sequence,token_id,channel_id,status,data) VALUES(?,?,?,?,?,?) ON CONFLICT(request_id,sequence) DO UPDATE SET status=excluded.status,data=excluded.data`, v.RequestID, v.Sequence, v.TokenID, v.ChannelID, v.Status, string(raw)); err != nil {
+		return err
+	}
+	s.recordAttemptTraffic(ctx, v)
+	return nil
+}
+
+// recordAttemptTraffic rolls one finished attempt into model_pool_traffic, the
+// "real traffic proves this channel" evidence the scheduler reads.
+//
+// proxy_attempts only ever holds business traffic: a probe calls gateway.Relay
+// directly and never reaches SaveAttempt, so every row written here is a real
+// downstream request that just proved (or disproved) one
+// Key × model × upstream-protocol channel. That is exactly the boundary the
+// table needs — feeding probe results back in would let the gate close itself.
+//
+// A failed rollup write is swallowed: the attempt itself is already durable and
+// the rollup is only a scheduling hint, so letting its error escape would report
+// a served request as failed (and change SaveAttempt's contract).
+func (s *Store) recordAttemptTraffic(ctx context.Context, v domain.ProxyAttempt) {
+	traffic, ok := poolTrafficFromAttempt(v)
+	if !ok {
+		return
+	}
+	if err := s.RecordPoolTraffic(ctx, traffic); err != nil {
+		diagnostics.Log(ctx, slog.LevelDebug, "gateway.attempt_traffic_unrecorded", "request_id", v.RequestID, "attempt", v.Sequence, "token_id", v.TokenID, "model", v.UpstreamModel, "upstream_protocol", v.UpstreamProtocol, "status", v.Status, "error_class", diagnostics.ErrorClass(err))
+	}
+}
+
+// poolTrafficFromAttempt decides whether a finished attempt is an upstream
+// conclusion at all, and which one. Only two answers say something about the
+// channel:
+//
+//   - succeeded: a real request got a complete reply — the strongest proof that
+//     the channel works right now.
+//   - upstream_error / failed: the upstream refused or the transport broke — a
+//     definite "did not serve". The gateway currently spells this upstream_error;
+//     failed is kept for older rows and other writers so a vocabulary change
+//     cannot silently drop a real failure.
+//
+// Every other status is deliberately not recorded, because none of them is the
+// upstream's verdict on the channel, and a wrong failure row is worse than a
+// missing one (it makes the scheduler spend a probe on a healthy channel):
+//
+//   - running: not finished yet (attempts are persisted as running at start);
+//   - cancelled: the client or the gateway gave up; the upstream may never have
+//     been asked, so it is not evidence about the channel;
+//   - interrupted / outcome_unknown: the process restarted, the outcome is
+//     unknown, so there is nothing to conclude;
+//   - invalid_request: the request could not even be built locally;
+//   - rejected: a content or capability decision the gateway explicitly handles
+//     as "healthy channel, bad request" (content_blocked and friends);
+//   - stream_interrupted: the stream broke mid-flight and it cannot be attributed
+//     to the upstream rather than to a downstream cancel.
+func poolTrafficFromAttempt(v domain.ProxyAttempt) (PoolTraffic, bool) {
+	succeeded := false
+	switch v.Status {
+	case "succeeded":
+		succeeded = true
+	case "upstream_error", "failed":
+		// The failure branch is the zero value on purpose.
+	default:
+		return PoolTraffic{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, v.FinishedAt)
+	if err != nil {
+		// A missing timestamp must not cost the fact itself; the attempt is
+		// terminal either way, so "now" is the only honest approximation.
+		at = time.Now()
+	}
+	// An attempt always carries the upstream protocol it was dispatched with;
+	// without one there is no channel to attribute the outcome to and
+	// RecordPoolTraffic treats the row as a no-op.
+	return PoolTraffic{TokenID: v.TokenID, Model: v.UpstreamModel, Protocol: v.UpstreamProtocol, At: at, Succeeded: succeeded, HTTPStatus: v.HTTPStatus, ErrorCode: v.Reason}, true
 }
 func (s *Store) FinishProxyRequest(ctx context.Context, v domain.ProxyRequest, reserveRemaining, settled int64) error {
 	raw, err := json.Marshal(v)

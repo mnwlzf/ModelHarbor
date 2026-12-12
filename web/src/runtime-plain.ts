@@ -65,6 +65,10 @@ const plainBlocked: Record<string, { tone: PlainTone; reason: string; action: st
   backoff: { tone: 'wait', reason: '这把 Key 最近连续失败，先停一会儿', action: '不用处理，稍后自动重试' },
   first_pending: { tone: 'wait', reason: '新 Key 的第一次全面检查还没跑完', action: '不用处理，跑完后自动继续' },
   upstream_recovery_pending: { tone: 'wait', reason: '之前出过问题，正在等一次复查确认恢复', action: '不用处理，检查通过后自动恢复使用' },
+  // 真实流量优先：最近有成功业务请求的链路不需要再被探针验证。这不是阻塞，也不需要
+  // 人管，但它不是"没有待办"，所以不进 idleReasons——否则卡片会把原因换成通用的
+  // 「目前没有需要检查的模型」，操作员就看不到"为什么没检查"。
+  traffic_fresh: { tone: 'ok', reason: '最近的真实请求已经证明这条线路可用', action: '不用处理，流量停了会自动恢复检查' },
 };
 
 // 没有阻塞原因（'' / not_due / queue_empty）就是正常：有事做叫「排队检查中」，没事做叫「运行正常」。

@@ -52,6 +52,7 @@ const save=useMutation({mutationFn:(v:ModelPoolConfig)=>api<ModelPoolStatus>(`/t
     {legacyVerification&&<Alert style={{marginBottom:16}} type="warning" showIcon title="此 Key 仍在使用旧版能力验证" description="保存后会被关闭：编程工具、思考、会话续接与客户端协议转换不再逐项探测，只保留渠道健康探测；已经产生的证据保留，用于展示与排序。"/>}
      <div className="form-two"><Form.Item name="refreshMinutes" label="目录刷新间隔（分钟）" rules={[{required:true}]}><InputNumber min={5} max={1440} precision={0}/></Form.Item><Form.Item name="probeRatePerMinute" label="探测频率（每分钟，站点级）" extra="0 = 不限（默认）。探测默认没有任何额度上限；只有在这里写正数，才会按每分钟的次数约束"><InputNumber min={0} max={60} precision={0}/></Form.Item></div>
     <div className="form-two"><Form.Item name="probeValidityHours" label="临时失败结果有效期（小时）" extra="只约束暂时失败/重试行的复审节奏；已通过的协议永久有效。" rules={[{required:true}]}><InputNumber min={1} max={168} precision={0}/></Form.Item><Form.Item name="strategy" label="新模型池默认调度策略" rules={[{required:true}]}><Select options={strategies}/></Form.Item></div>
+    <Form.Item name="trafficFreshMinutes" label="真实流量新鲜窗口（分钟）" extra="最近这么多分钟内有成功的真实请求，就跳过这次主动探测：真实请求比合成探针更准确，只推迟、流量停了自动恢复。0 = 默认 10 分钟；负数 = 关闭（回到每次都探）；上限 120。"><InputNumber min={-1} max={120} precision={0}/></Form.Item>
     <Space><Button type="primary" htmlType="submit" loading={save.isPending}>保存配置</Button><Button disabled={save.isPending} onClick={()=>setEdit(false)}>取消</Button></Space>
    </Form>}
    <Table<ModelPoolProbe> size="small" rowKey={v=>v.model+':'+v.protocol} style={{marginTop:16}} dataSource={q.data?.probes} scroll={{x:1100}} pagination={{pageSize:10,showSizeChanger:false}} columns={[

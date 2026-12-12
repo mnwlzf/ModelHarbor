@@ -12,6 +12,8 @@
 
 配套实现按契约 §8 分组：调度为组 A（`internal/persistence/modelpool.go`、`recovery.go`），落库与清理为组 B（`internal/persistence/probe_events.go`），查询接口为组 C（`internal/httpapi/probeflow.go`，前缀 `/api/v1/admin/probe-flow`），页面为组 D（`/probe-flow`）。本文描述的是数据层与调度语义，C/D 只读取这些记录，不自行推断探测结果。
 
+真实流量与主动探测的关系（什么时候可以用流量代替探测、决策原因 `traffic_fresh` 从哪来、窗口怎么配）见 [真实流量证据](traffic-evidence.md)。
+
 ## 全流程
 
 ```mermaid
