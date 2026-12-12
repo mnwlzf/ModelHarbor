@@ -1,0 +1,160 @@
+/* 金额与消费：KPI 条 + 左主右辅两栏 + 全宽表格。
+   结构顺序就是读的顺序：范围 → 结论 → 趋势与构成 → 补账与 Top 5 → 维度 → 明细 → 口径。 */
+
+.cost-page{display:flex;flex-direction:column;gap:18px}
+.cost-page>.page-heading{margin-bottom:10px}
+.cost-updated{display:inline-flex;align-items:center;gap:6px;font-size:11px;color:#8b95a1;white-space:nowrap}
+.cost-num{font-variant-numeric:tabular-nums}
+
+/* 口径提示：一句话读完，详细口径收在页尾 */
+.cost-lede{display:flex;align-items:center;gap:10px;padding:11px 16px;background:#f4f8f6;border:1px solid #dfeae5;border-radius:11px;color:#5d6b78;font-size:12px;line-height:1.7}
+.cost-lede>.anticon{color:#4f8b7a;font-size:14px;flex:none}
+.cost-lede p{flex:1;min-width:0;margin:0}
+.cost-lede b{color:#23394c;font-weight:600}
+.cost-lede .ant-btn{flex:none;padding-inline:4px}
+
+/* 查询范围：每个条件都写出字段名，窄屏按列数自动换行 */
+.cost-toolbar{background:#fff;border:1px solid #e7ebef;border-radius:12px;padding:14px 18px 10px;box-shadow:0 3px 8px #1c324503}
+.cost-toolbar-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px}
+.cost-toolbar-title{font-size:13px;font-weight:600;color:#23394c}
+.cost-window{font-size:11px;color:#8b95a1;font-variant-numeric:tabular-nums}
+.cost-toolbar-spacer{flex:1}
+.cost-toolbar-meta{font-size:11px;color:#9aa4af}
+.cost-filter-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:12px 14px}
+.cost-filter{display:flex;flex-direction:column;gap:5px;min-width:0;font-size:11px;color:#7b8794}
+.cost-filter-wide{grid-column:span 2}
+.cost-filter-dates{align-self:stretch}
+.cost-filter-dates .ant-input{width:132px}
+.cost-filter-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px dashed #eef1f4;min-height:30px}
+.cost-filter-tags{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.cost-filter-tags .ant-tag{margin:0}
+
+/* KPI 条：第一张是结论（占两列），其余四个是它的旁证 */
+.cost-kpis .stat-grid{grid-template-columns:repeat(6,minmax(0,1fr));gap:14px;margin-bottom:0;align-items:stretch}
+.cost-kpis .stat-card{height:100%;border-radius:12px}
+.cost-kpis .stat-card>.ant-card-body{padding:15px 17px 14px;display:flex;flex-direction:column;height:100%}
+.cost-kpis .stat-card:first-child{grid-column:span 2;background:linear-gradient(155deg,#fff 42%,#f2f8f5);border-color:#dceae4;box-shadow:0 6px 16px #1c3a2f0a}
+.cost-kpis .stat-label{font-size:12px;color:#778391;align-items:center;gap:8px}
+.cost-kpis .stat-label>span{background:#edf5f1;color:#4f8b7a;padding:2px 6px;border-radius:5px;font-size:10px;margin-top:0}
+.cost-kpis .stat-value{font-size:26px;font-weight:600;margin:10px 0 8px;letter-spacing:-.3px}
+.cost-kpis .stat-card:first-child .stat-value{font-size:38px;margin:12px 0 10px;letter-spacing:-1px}
+.cost-kpis .stat-note{font-size:11px;line-height:1.6;color:#96a1ad;margin-top:auto}
+.cost-kpis .stat-card:first-child .stat-note{font-size:11.5px;line-height:1.65;color:#5d6b78}
+.cost-split{display:flex;width:100%;max-width:320px;height:6px;margin-bottom:7px;border-radius:3px;overflow:hidden;background:#eef2f4}
+.cost-split i{display:block;height:100%}
+.cost-split-biz{background:#176a61}
+.cost-split-probe{background:#e0913a}
+
+/* 两栏：左边趋势与构成，右边补账与花费集中度 */
+.cost-main{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(0,1fr);gap:18px;align-items:start}
+.cost-col{display:flex;flex-direction:column;gap:18px;min-width:0}
+.cost-panel{border-color:#e7ebef;border-radius:12px}
+.cost-panel>.ant-card-head{min-height:46px;border-bottom:1px solid #f0f3f5}
+.cost-panel .ant-card-head-title{font-size:13px;font-weight:600;color:#23394c}
+.cost-panel .ant-card-extra{font-size:11px}
+.cost-panel>.ant-card-body{padding:16px 18px 18px}
+.cost-panel .ant-table{font-size:12px}
+.cost-hint{font-size:11px;color:#9aa4af;margin:0 0 10px}
+
+/* 每日柱状图：顶部三行小结论 + 可点的柱（业务在下、探测在上） */
+.cost-chart-summary{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px 18px;padding-bottom:12px;border-bottom:1px dashed #eef1f4;margin-bottom:10px}
+.cost-chart-summary>div{display:flex;flex-direction:column;gap:3px;min-width:0}
+.cost-chart-summary span{font-size:11px;color:#8b95a1}
+.cost-chart-summary b{font-size:17px;font-weight:600;color:#23394c;letter-spacing:-.2px;font-variant-numeric:tabular-nums}
+.cost-chart-summary em{font-style:normal;font-size:10px;color:#9aa4af}
+.cost-summary-warn b{color:#b66d1e}
+.cost-legend{display:inline-flex;align-items:center;gap:12px;font-size:11px;color:#8b95a1}
+.cost-legend-item{display:inline-flex;align-items:center;gap:5px}
+.cost-legend-item i{display:inline-block;width:8px;height:8px;border-radius:2px;background:#176a61}
+.cost-legend-item i.is-missing{background:repeating-linear-gradient(135deg,#e7ebef,#e7ebef 3px,#f7f9fa 3px,#f7f9fa 6px);border:1px solid #e2e7ea}
+.cost-chart{display:grid;gap:8px;align-items:end;overflow-x:auto;padding:6px 2px 2px}
+.cost-day{display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0;padding:0;background:none;border:0;font:inherit;cursor:pointer}
+.cost-day-value{font-size:10.5px;color:#5d6b78;font-variant-numeric:tabular-nums;white-space:nowrap}
+.cost-day-track{position:relative;display:flex;align-items:flex-end;justify-content:center;width:100%;height:132px;background:#f4f7f7;border-radius:7px;overflow:hidden;transition:background .15s ease}
+.cost-day:hover .cost-day-track{background:#edf3f1}
+.cost-day.is-missing .cost-day-track{background:repeating-linear-gradient(135deg,#f5f7f8,#f5f7f8 5px,#eceff1 5px,#eceff1 10px)}
+.cost-day-bar{display:flex;flex-direction:column;justify-content:flex-end;width:62%;min-height:2px;border-radius:5px 5px 0 0;overflow:hidden;transition:width .15s ease}
+.cost-day:hover .cost-day-bar{width:72%}
+.cost-day-business{display:block;width:100%;background:linear-gradient(180deg,#3aa48f,#176a61)}
+.cost-day-probe{display:block;width:100%;background:linear-gradient(180deg,#efb25f,#e0913a)}
+.cost-day-label{font-size:10.5px;color:#83909e;font-variant-numeric:tabular-nums}
+.cost-day-state{font-size:10px;color:#a3adb8;white-space:nowrap}
+.cost-day-state.is-partial{color:#b66d1e}
+.cost-day-state.is-today{color:#176a61}
+.cost-day-dot{width:6px;height:6px;border-radius:50%;background:#ccd4da}
+.cost-day-dot.is-settled{background:#45aa86}
+.cost-day-dot.is-partial{background:#e0913a}
+.cost-day-dot.is-today{background:#176a61}
+.cost-day-dot.is-empty{background:#d7dde2}
+.cost-tip{display:flex;flex-direction:column;gap:3px;font-size:11px;line-height:1.55}
+.cost-tip b{font-size:12px}
+
+/* 费用构成：一条四段比例条 + 四个数值格 */
+.cost-mix-bar{display:flex;height:14px;border-radius:6px;overflow:hidden;background:#f1f4f5;margin-bottom:14px}
+.cost-mix-bar>span{display:block;height:100%;min-width:2px}
+.cost-mix-bar.is-empty{align-items:center;justify-content:center}
+.cost-mix-empty{font-size:11px;color:#9aa4af}
+.cost-mix-tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.cost-mix-tile{display:flex;flex-direction:column;gap:5px;min-width:0;padding:11px 13px;border:1px solid #eef1f4;border-radius:9px;background:#fbfcfc}
+.cost-mix-label{display:flex;align-items:center;gap:6px;font-size:11px;color:#778391}
+.cost-mix-label i{display:inline-block;width:8px;height:8px;border-radius:2px;flex:none}
+.cost-mix-tile b{font-size:15px;font-weight:600;color:#23394c;overflow-wrap:anywhere}
+.cost-mix-share{font-size:10.5px;color:#9aa4af}
+.cost-eq{margin:14px 0 0;padding-top:12px;border-top:1px dashed #eef1f4;font-size:11px;line-height:1.8;color:#8b95a1}
+
+/* 补账与采集：一行一个读数，暂停原因单独一条告警 */
+.cost-fresh-rows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
+.cost-fresh-rows>div{display:flex;flex-direction:column;gap:3px;min-width:0;padding-bottom:8px;border-bottom:1px solid #f2f5f6}
+.cost-fresh-rows span{font-size:11px;color:#96a1ad}
+.cost-fresh-rows b{font-size:13px;font-weight:600;color:#23394c;font-variant-numeric:tabular-nums}
+.cost-fresh .cost-hint{margin:12px 0 0}
+
+/* 花费 Top 5：名称 + 占比条 + 金额，整行可点 */
+.cost-top{display:flex;flex-direction:column;gap:2px}
+.cost-top-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:14px;width:100%;padding:9px 6px;background:none;border:0;border-bottom:1px solid #f2f5f6;border-radius:6px;font:inherit;text-align:left;cursor:pointer;transition:background .15s ease}
+.cost-top-row:hover{background:#f6faf8}
+.cost-top-main{display:flex;flex-direction:column;gap:6px;min-width:0}
+.cost-top-name{font-size:12px;color:#3c5061;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cost-top-bar{display:block;height:5px;border-radius:3px;background:#eef2f4;overflow:hidden}
+.cost-top-bar i{display:block;height:100%;border-radius:3px;background:linear-gradient(90deg,#3aa48f,#176a61)}
+.cost-top-row>b{font-size:12.5px;font-weight:600;color:#23394c;font-variant-numeric:tabular-nums}
+.cost-top .cost-hint{margin:10px 0 0}
+
+/* 表格：一格只放「主值 + 补充」，数字右对齐 */
+.cost-cell{display:flex;flex-direction:column;gap:2px;min-width:0;line-height:1.5}
+.cost-cell.is-end{align-items:flex-end;text-align:right}
+.cost-wrap{display:block;overflow-wrap:anywhere;word-break:normal}
+.cost-share{display:block;width:100%;max-width:132px;height:5px;margin:2px 0;border-radius:3px;background:#eef2f4;overflow:hidden}
+.cost-share>span{display:block;height:100%;border-radius:3px;background:#3aa48f}
+.cost-parts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 12px}
+.cost-part{display:flex;flex-direction:column;gap:1px;min-width:0}
+.cost-part-label{display:flex;align-items:center;gap:4px;font-size:10px;color:#96a1ad;white-space:nowrap}
+.cost-part i{display:inline-block;width:6px;height:6px;border-radius:2px;flex:none}
+.cost-part b{font-size:11px;font-weight:550;color:#4a5b6a;overflow-wrap:anywhere}
+.cost-panel .ant-table-summary td{background:#fafbfc;border-top:1px solid #e7ebef;font-size:11.5px;color:#3c5061}
+.cost-panel .ant-table-summary .cost-part b{color:#23394c}
+
+.cost-notes{padding:14px 18px;background:#fff;border:1px solid #e7ebef;border-radius:12px;font-size:12px;color:#5d6b78}
+.cost-notes summary{font-size:13px;font-weight:600;color:#23394c;cursor:pointer}
+.cost-notes ul{margin:10px 0 0;padding-left:18px;line-height:1.85}
+.cost-notes code{padding:1px 4px;border-radius:4px;background:#f3f6f7;font-size:11px}
+
+@media(max-width:1500px){.cost-kpis .stat-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:1250px){.cost-main{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:900px){.cost-kpis .stat-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.cost-mix-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:700px){
+ .cost-toolbar{padding:12px 12px 8px}
+ .cost-filter-grid{grid-template-columns:repeat(auto-fit,minmax(132px,1fr))}
+ .cost-filter-wide{grid-column:1/-1}
+ .cost-filter-dates .ant-input{width:118px}
+ .cost-kpis .stat-grid{gap:10px}
+ .cost-kpis .stat-card:first-child{grid-column:1/-1}
+ .cost-kpis .stat-card:first-child .stat-value{font-size:30px}
+ .cost-kpis .stat-card>.ant-card-body{padding:13px 14px}
+ .cost-panel>.ant-card-body{padding:13px 12px 14px}
+ .cost-chart-summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .cost-fresh-rows{grid-template-columns:1fr}
+ .cost-day-track{height:104px}
+ .cost-lede{align-items:flex-start}
+ .cost-lede p{font-size:11px;line-height:1.75}
+}
