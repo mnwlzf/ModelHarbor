@@ -1,25 +1,102 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
 )
 
 // keySources answers the whole site/account/key tree in one request, with the size
-// of each key's model catalog. The client used to fetch every account's keys and
-// then every key's models to render the source picker, which is an N+1 storm that
-// grows with the catalog; this endpoint is the single read that replaces it.
+// of each key's model catalog and the rate each key's rate window is judged by.
+// The client used to fetch every account's keys and then every key's models to
+// render the source picker, which is an N+1 storm that grows with the catalog; this
+// endpoint is the single read that replaces it.
 func (s *Server) keySources(w http.ResponseWriter, r *http.Request) {
 	sites, err := s.Store.KeySources(r.Context())
 	if err != nil {
 		s.internal(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"sites": sites})
+	write(w, 200, map[string]any{"sites": keySourceView(sites, s.sourceRates(r.Context()))})
+}
+
+// sourceRate is the rate a downstream key's min/max window judges one upstream key
+// by, and where that number came from (log, snapshot or effective). A nil rate means
+// "unknown", which a window treats as out of range — unknown is not "in range".
+type sourceRate struct {
+	Rate   *float64
+	Source string
+}
+
+// sourceRates reads every upstream key's rate basis once, with the same yardstick
+// the planner uses (domain.TokenGatewaySettings.WindowRate) so the picker can only
+// ever show the number a real request would be compared against.
+//
+// A storage failure is not fatal for the tree: the picker still answers which
+// sources exist and which are switched off, and every key reads "rate unknown",
+// which is exactly what a rate window would do with an unpriced key.
+func (s *Server) sourceRates(ctx context.Context) map[int64]sourceRate {
+	out := map[int64]sourceRate{}
+	all, err := s.Store.TokenGatewaySettingsAll(ctx)
+	if err != nil {
+		return out
+	}
+	now := time.Now()
+	for id, settings := range all {
+		rate, source := settings.WindowRate(now)
+		out[id] = sourceRate{Rate: rate, Source: source}
+	}
+	return out
+}
+
+// keySourceTokenView is one upstream key plus its rate basis. The rate fields are
+// always present (null when unknown) so the client can tell "no evidence" from a
+// field the server did not send.
+type keySourceTokenView struct {
+	persistence.KeySourceToken
+	WindowRate       *float64 `json:"windowRate"`
+	WindowRateSource string   `json:"windowRateSource"`
+}
+
+type keySourceAccountView struct {
+	ID      int64                `json:"id"`
+	Name    string               `json:"name"`
+	Enabled bool                 `json:"enabled"`
+	Tokens  []keySourceTokenView `json:"tokens"`
+}
+
+type keySourceSiteView struct {
+	ID       int64                  `json:"id"`
+	Name     string                 `json:"name"`
+	Enabled  bool                   `json:"enabled"`
+	Platform string                 `json:"platform"`
+	Accounts []keySourceAccountView `json:"accounts"`
+}
+
+// keySourceView copies the stored tree and annotates every key with its rate basis.
+// It is a copy rather than in-place mutation because the persistence struct is the
+// contract of other readers (summarizeSources walks it), and rate facts belong to
+// this endpoint alone.
+func keySourceView(sites []persistence.KeySourceSite, rates map[int64]sourceRate) []keySourceSiteView {
+	out := make([]keySourceSiteView, 0, len(sites))
+	for _, site := range sites {
+		view := keySourceSiteView{ID: site.ID, Name: site.Name, Enabled: site.Enabled, Platform: site.Platform, Accounts: make([]keySourceAccountView, 0, len(site.Accounts))}
+		for _, account := range site.Accounts {
+			accountView := keySourceAccountView{ID: account.ID, Name: account.Name, Enabled: account.Enabled, Tokens: make([]keySourceTokenView, 0, len(account.Tokens))}
+			for _, token := range account.Tokens {
+				rate := rates[token.ID]
+				accountView.Tokens = append(accountView.Tokens, keySourceTokenView{KeySourceToken: token, WindowRate: rate.Rate, WindowRateSource: rate.Source})
+			}
+			view.Accounts = append(view.Accounts, accountView)
+		}
+		out = append(out, view)
+	}
+	return out
 }
 
 // sourcesSummaryView is the per-key "where does this key draw from" counter shown

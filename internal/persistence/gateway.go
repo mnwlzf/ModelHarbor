@@ -409,7 +409,6 @@ func (s *Store) SetDownstreamState(ctx context.Context, id int64, enabled *bool,
 	return tx.Commit()
 }
 func (s *Store) TokenGatewaySettings(ctx context.Context, id int64) (domain.TokenGatewaySettings, error) {
-	var v domain.TokenGatewaySettings
 	var raw string
 	var rate sql.NullFloat64
 	var occurredAt, matchedAt sql.NullInt64
@@ -421,17 +420,64 @@ func (s *Store) TokenGatewaySettings(ctx context.Context, id int64) (domain.Toke
 	 LEFT JOIN token_gateway_settings g ON g.token_id=k.token_id
 	 LEFT JOIN token_log_rates l ON l.token_id=k.token_id`, id).Scan(&raw, &rate, &occurredAt, &matchedAt)
 	if err != nil {
-		return v, err
+		return domain.TokenGatewaySettings{}, err
 	}
+	return decodeTokenSettings(raw, rate, occurredAt, matchedAt)
+}
+
+// decodeTokenSettings turns one stored settings row (plus the key's ledger rate
+// row) into gateway settings. The single-key read and the bulk read share it so
+// both answer the same question the same way — in particular, a key with no
+// settings row stays unbounded (0) instead of looking capped at zero.
+func decodeTokenSettings(raw string, rate sql.NullFloat64, occurredAt, matchedAt sql.NullInt64) (domain.TokenGatewaySettings, error) {
+	var v domain.TokenGatewaySettings
 	if raw == "" {
 		// No stored settings means no operator-declared concurrency cap: 0 is the
 		// documented "unlimited" value, so an unconfigured key must not be capped.
 		v = domain.TokenGatewaySettings{BillingMode: "unknown", BillingSource: "unverified", MaxAccountInflight: 0, MaxKeyInflight: 0}
-	} else if err = json.Unmarshal([]byte(raw), &v); err != nil {
+	} else if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		return v, err
 	}
 	applyTokenLogRate(&v, rate, occurredAt, matchedAt)
 	return v, nil
+}
+
+// TokenGatewaySettingsAll returns the gateway settings of every stored upstream
+// key in one read, keyed by token id. The source picker needs each key's rate
+// basis to explain why a key is excluded by a rate window; asking per key would
+// turn opening one dialog into the same N+1 storm KeySources exists to remove.
+// Keys without a settings row are present with their default settings, so a
+// caller never has to tell "no row" apart from "unconfigured".
+func (s *Store) TokenGatewaySettingsAll(ctx context.Context) (map[int64]domain.TokenGatewaySettings, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.id,COALESCE(g.settings,''),l.rate,l.occurred_at,l.matched_at
+	 FROM account_tokens t
+	 LEFT JOIN token_gateway_settings g ON g.token_id=t.id
+	 LEFT JOIN token_log_rates l ON l.token_id=t.id
+	 ORDER BY t.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]domain.TokenGatewaySettings{}
+	for rows.Next() {
+		var (
+			id                    int64
+			raw                   string
+			rate                  sql.NullFloat64
+			occurredAt, matchedAt sql.NullInt64
+		)
+		if err = rows.Scan(&id, &raw, &rate, &occurredAt, &matchedAt); err != nil {
+			return nil, err
+		}
+		settings, decodeErr := decodeTokenSettings(raw, rate, occurredAt, matchedAt)
+		if decodeErr != nil {
+			// One unreadable settings row must not blank the whole tree: the key
+			// keeps its default settings, which read as "rate unknown".
+			continue
+		}
+		out[id] = settings
+	}
+	return out, rows.Err()
 }
 func (s *Store) SetTokenGatewaySettings(ctx context.Context, id int64, v domain.TokenGatewaySettings) error {
 	raw, err := marshalTokenSettings(v)
@@ -1453,14 +1499,14 @@ type RequestFilter struct {
 	Model, From, To string
 	// Vendor 按模型名前缀归组（openai / deepseek / kimi …），与 Model 互不影响：
 	// 厂商是筛选维度，不是精确模型匹配。
-	Vendor   string
-	Switched        bool
-	Protocol        string
-	Stream          *bool
-	SiteID          int64
-	AccountID       int64
-	TokenID         int64
-	ErrorCode       string
+	Vendor    string
+	Switched  bool
+	Protocol  string
+	Stream    *bool
+	SiteID    int64
+	AccountID int64
+	TokenID   int64
+	ErrorCode string
 	// Billing matches an attempt reconciliation row. "none" selects requests
 	// that have no reconciliation row at all (never attempted upstream, or not
 	// queued yet); every other value is a billing_pending.status.

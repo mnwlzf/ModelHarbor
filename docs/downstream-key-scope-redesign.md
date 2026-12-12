@@ -57,9 +57,28 @@ internal/catalog.Holder ──► Facts（Routes + 读穿 token settings / model
 
 ### 4.2 来源范围
 
-三级数组语义不变：勾站点只写 `siteIds`（含该站点未来新增账号），勾账号只写 `accountIds`，勾 Key 写 `tokenIds`；三者取交集。UI 用树形选择器表达，并提供"展开为显式列表"。
+三级数组语义不变：勾站点只写 `siteIds`（含该站点未来新增账号），勾账号只写 `accountIds`，勾 Key 写 `tokenIds`；三者**取并集**（勾中的每个节点是一棵独立分支，跨分支勾选不会互相排除），名字规则命中也是并集。UI 用树形选择器表达，并提供"展开为显式列表"。
 
-### 4.3 可见性
+### 4.3 来源被排除的原因
+
+勾中 / 规则命中的来源只是「授权范围内」，不保证现在能被选中。签发页第 2 节把每一层为什么被跳过直接写在树上，不必等保存后用真实请求去试：
+
+| 原因码 | 文案 | 判定 |
+|---|---|---|
+| `site_disabled` | 站点停用 | 站点 `enabled=false`，它整棵子树都跳过 |
+| `account_disabled` | 账号停用 | 账号 `enabled=false` |
+| `key_disabled` | Key 停用 | Key `enabled=false`，重新启用后立即恢复 |
+| `credential_missing` | 缺密钥 | 上游 Key 没有保存凭证 |
+| `token_missing` | 已不存在 | 勾中但树里已经没有这条记录（站点 / 账号 / Key 被删） |
+| `rate_unknown` | 倍率未确认 | 设了倍率窗口，但这把 Key 的倍率没有证据（未知不等于在范围内） |
+| `rate_below` / `rate_above` | 倍率不符 | 倍率低于下限 / 超过上限，文案带上实际倍率与被违反的边界 |
+
+- **倍率口径与网关同一把尺子**：服务端 `GET /key-sources` 为每把 Key 附上 `windowRate`（`TokenGatewaySettings.WindowRate`：24 小时内的日志倍率 → 人工锁定倍率 → 快照倍率 → 实际倍率）与 `windowRateSource`；`windowRate=null` 表示没有证据。前端只用 `rateLimitState`（日志页同一实现）比较，不自己推倍率。窗口取签发表单第 1 节草稿的上下限，改一个数字就能看到哪些 Key 被排除。
+- **展示**：树上 Key 行最多写两条原因（`+N` 收起其余，悬浮给完整说明），站点 / 账号行写「N 个被排除」并说明子树里有几把 Key 用不了；树下方汇总「范围内有 N 个上游 Key 现在不会被使用」，按原因分组列出数量与名字，并写明「改回启用 / 补凭证 / 倍率回到窗口内立即恢复」。筛选从三选一变四选一：全部 / 仅可用 / 仅被排除 / 仅已选，其中「仅可用」与「仅被排除」按同一份判定切开，两边的并集正好是整棵树。
+- **明细**：「已授权明细」每行统计被排除的 Key 数与其中因倍率被排除的数量（按 token ID 去重：整站授权与它下面的账号授权落在同一行时不重复计数），单个 Key 的标签直接写原因。
+- 服务端只提供事实（开关、凭证、倍率），排除原因在浏览器里按草稿实时现算：签发是未保存的草稿，每敲一个字符都发一次请求既慢又会把「未保存的策略」写进服务端状态。`/key-sources` 读取失败时树仍可用，只是所有 Key 读作「倍率未确认」。
+
+### 4.4 可见性
 
 只看静态条件：Key 启用/未吊销/未过期、路由启用、模型范围允许、渠道未禁用、站点/账号/Key 启用、有密钥、模型 enabled && available、计费 balance 且未过期、倍率区间、协议可承载。**冷却/探测失败不参与可见性**，只作为"健康"提示。
 
@@ -69,7 +88,7 @@ internal/catalog.Holder ──► Facts（Routes + 读穿 token settings / model
 |---|---|
 | `GET /api/v1/admin/model-catalog` | 目录（模型 × 来源 × 静态事实）+ `version`，供前端本地求值 |
 | `POST /api/v1/admin/downstream-keys/preview` | 草稿政策 → `visible` / `hidden`（原因码）/ `warnings` |
-| `GET /api/v1/admin/key-sources` | 扁平来源树 + 每 Key 模型计数，替代 N+1 |
+| `GET /api/v1/admin/key-sources` | 扁平来源树 + 每 Key 模型计数 + 每 Key 的 `windowRate` / `windowRateSource`（倍率窗口判定依据），替代 N+1 |
 | `GET /api/v1/admin/downstream-keys` | 增 `version` / `lastUsedAt` / `visibleModelCount` / `modelsSummary` / `sourcesSummary` |
 | `POST` / `PUT /admin/downstream-keys` | 接受 `scope`；PUT 带 `version`，冲突 409 |
 
@@ -89,7 +108,7 @@ internal/catalog.Holder ──► Facts（Routes + 读穿 token settings / model
 来源三级都可能上千，签发抽屉按「虚拟滚动 + 纯数据树 + 聚合明细」重做，规则部分改用 antd 卡片：
 
 - **树**：`Tree` 开 `virtual`（行高固定 28px），节点只存纯数据，标题在 `titleRender` 里现算，勾选变化不再重建整棵树；默认展开程度随规模自适应（≤120 个 Key 且 ≤60 个父节点时全展开，否则只到站点级）。
-- **定位**：搜索 + 「全部 / 仅可用 / 仅已选」三选一筛选；「仅已选」下折叠的父级直接显示「已选 n/m」。
+- **定位**：搜索 + 「全部 / 仅可用 / 仅被排除 / 仅已选」四选一筛选（「仅被排除」见 4.3）；「仅已选」下折叠的父级直接显示「已选 n/m」。
 - **批量**：「全选站点」（跟着站点走）、「全选筛出的 Key」（钉成显式清单）、「展开为显式列表」、「清空」。
 - **明细**：「已授权明细」按站点聚合成一行（整站 / 账号 / Key），超过 6 项折叠；每行可单独移除。
 - **规则**：站点名 / 账号名 / Key 名各一张卡片，每条规则显示语法类型、当前命中对象与命中数、语法错误原因，可逐条删除；输入按逗号 / 顿号 / 分号 / 换行分隔，**不再按空格切**（名字里可能有空格，后端只 trim 两端）。

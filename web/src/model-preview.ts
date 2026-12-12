@@ -4,7 +4,8 @@
 import {scopeAllows} from './modelmatch.ts';
 import type {KeyPreview,ModelCatalog,ModelCatalogEntry,ModelCatalogSource,VisibleModelCount} from './api.ts';
 import type {ModelScope} from './modelmatch.ts';
-import {selectionMatches,selectionUnrestricted,type SourceSelection} from './source-tree.ts';
+import {rateLimitState} from './log-view.ts';
+import {rateWindowActive,selectionMatches,selectionUnrestricted,type RateWindow,type SourceSelection} from './source-tree.ts';
 
 // preview 的原因码是固定的（后端契约），中文文案集中在这里，两个地方都用同一套。
 export const previewReasonLabels: Record<string,string> = {
@@ -43,7 +44,7 @@ export function sourceSelected(selection:SourceSelection,source:ModelCatalogSour
 
 // 草稿的实际倍率窗口。服务端 preview 会按它过滤来源（倍率未确认 = 不在范围内），
 // 本地求值必须用同一把尺子，否则两边数量必然对不上。
-export type RateWindow = {minRate?: number | null; maxRate?: number | null};
+// 类型定义在 source-tree.ts（签发页的来源树也要按同一个窗口解释排除原因），这里只引用。
 
 // preview 不传 clients 时服务端按网关能承载的四种客户端协议判定。目录里的 protocols
 // 是渠道声明的上游协议，取交集即可：与后端 usableUpstreams 在四种客户端全算时等价。
@@ -52,15 +53,11 @@ const CLIENT_PROTOCOLS = ['chat', 'messages', 'responses', 'gemini'];
 // 与后端 rateWithin 同构：设了窗口而来源倍率未确认，按超范围处理（未知不等于在范围内）。
 // 判定用的倍率是服务端给出的 windowRate（24 小时内的日志倍率 → 快照倍率 → 实际倍率）；
 // 早于该字段的目录快照没有它，退回 effectiveRate，两边才对得上。
+// 比较本身复用日志页的 rateLimitState：同一把尺子，日志、签发页、预览不会各判一套。
 export function rateWithin(source:ModelCatalogSource, rate?:RateWindow):boolean {
-  const min = rate?.minRate ?? null;
-  const max = rate?.maxRate ?? null;
-  if (min == null && max == null) return true;
+  if (!rateWindowActive(rate)) return true;
   const value = source.windowRateSource === undefined ? source.effectiveRate : source.windowRate ?? null;
-  if (value == null) return false;
-  if (min != null && value < min) return false;
-  if (max != null && value > max) return false;
-  return true;
+  return rateLimitState(value, rate?.minRate, rate?.maxRate) === 'within';
 }
 
 // 渠道声明的上游协议里至少有一种是网关能承载的。一个都没有（渠道没有网关设置，或

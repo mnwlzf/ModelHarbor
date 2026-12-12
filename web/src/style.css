@@ -183,6 +183,12 @@
 .source-tree-title .ant-tag{margin:0;font-size:10px;line-height:16px;padding-inline:5px;flex:none}
 .source-tree-title .muted{font-size:11px;flex:none}
 .source-tree-partial{flex:none;font-size:10px;line-height:16px;padding:0 5px;border-radius:4px;color:#ad4e00;background:#fff7e6;border:1px solid #ffd591}
+/* 父级行上的「N 个被排除」：和倍率/停用的原因标签同色系，一眼能分清「部分被排除」和「已选 x/y」。 */
+.source-tree-blocked{flex:none;font-size:10px;line-height:16px;padding:0 5px;border-radius:4px;color:#a8071a;background:#fff1f0;border:1px solid #ffa39e}
+/* 原因汇总告警：每行一种原因，行距收紧，避免把抽屉撑高。 */
+.source-blocked-alert .ant-alert-description{font-size:12px}
+.source-blocked-detail{display:flex;flex-direction:column;gap:2px}
+.source-blocked-detail .muted{font-size:11px;line-height:1.6}
 /* 已授权明细：antd List 外加一圈边框，一行一个站点。 */
 .source-grants.ant-list,.source-grants.is-empty{border:1px solid #e6ecf0;border-radius:8px;background:#fff}
 .source-grants.is-empty{padding:8px 12px}

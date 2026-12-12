@@ -28,8 +28,10 @@ export type PreviewHiddenModel = {name:string;routeId?:number;reason:string};
 export type KeyPreview = {version:number;visible:PreviewVisibleModel[];hidden:PreviewHiddenModel[];warnings?:string[]};
 // 可见数量：本地实时求值和「可见 12 / 不可见 5」都读这个形状。
 export type VisibleModelCount = {visible:number;hidden:number;total:number};
-// 来源树：站点 → 账号 → 上游 Key。
-export type KeySourceToken = {id:number;name:string;enabled:boolean;hasKey:boolean;models?:number;availableModels?:number};
+// 来源树：站点 → 账号 → 上游 Key。windowRate / windowRateSource 是这把 Key 参与倍率
+// 窗口判定时用的倍率及其来源（log / snapshot / effective），口径见
+// internal/domain/ratewindow.go；windowRate 为 null 表示没有证据，设了窗口时按超范围处理。
+export type KeySourceToken = {id:number;name:string;enabled:boolean;hasKey:boolean;models?:number;availableModels?:number;windowRate?:number|null;windowRateSource?:string};
 export type KeySourceAccount = {id:number;name:string;enabled:boolean;tokens?:KeySourceToken[]};
 export type KeySourceSite = {id:number;name:string;enabled:boolean;platform?:string;accounts?:KeySourceAccount[]};
 export type KeySources = {sites:KeySourceSite[]};

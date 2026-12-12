@@ -6,6 +6,7 @@
 // grantOrigin、sourceCoverage、filterSourceTree）会被整棵树反复调用，所以 ID 列表
 // 一律先转成 Set 并按 selection 对象缓存，绝不在热路径里线性扫数组。
 import type {KeySourceAccount,KeySourceSite,KeySourceToken,KeySources,SourceRules} from './api.ts';
+import {rateLimitState,rateLimitText,rateText} from './log-view.ts';
 import {REGEX_PREFIX,checkPattern,scopeAllows} from './modelmatch.ts';
 
 // 落库语义：siteIds = 该站点下所有账号（含未来新增），accountIds = 该账号下所有
@@ -149,6 +150,142 @@ export function expandSelection(selection:SourceSelection,index:SourceIndex): So
 }
 
 export const tokenUsable = (token:KeySourceToken) => token.enabled && token.hasKey;
+
+// —— 来源为什么被排除 ——
+//
+// 勾中的来源不等于能承载请求：站点 / 账号 / Key 任一层停用、Key 缺少凭证，或者签发
+// 时设了倍率窗口而这把 Key 的倍率未确认 / 超范围，网关都不会选它。以前签发页只把这
+// 些差别写成「停用」「缺密钥」两个标签，倍率不符完全看不见，运营只能拿真实请求去试。
+// 这里把原因算成有限的原因码，树、告警和明细三处共用同一份判定。
+//
+// 判定顺序与网关一致：先站点 → 账号 → Key 的开关与凭证，再比倍率窗口。倍率口径复用
+// 日志页的 rateLimitState（等于边界算在范围内，未知不等于在范围内），不另写一套。
+
+// 实际倍率窗口：留空表示不限，只填一边就只比那一边。与 model-preview.RateWindow 同形。
+export type RateWindow = {minRate?:number|null;maxRate?:number|null};
+
+const bounded = (value:number|null|undefined):number|null =>
+  value==null||!Number.isFinite(value) ? null : value;
+
+// 窗口是不是真的在生效：NaN / Infinity 当没填，否则「填了个坏数字」会静默排除所有来源。
+export const rateWindowActive = (window?:RateWindow):boolean =>
+  bounded(window?.minRate)!=null || bounded(window?.maxRate)!=null;
+
+export type SourceBlockCode =
+  | 'site_disabled' | 'account_disabled' | 'key_disabled' | 'credential_missing'
+  | 'rate_unknown' | 'rate_below' | 'rate_above' | 'token_missing';
+
+export type SourceBlock = {
+  code:SourceBlockCode;
+  // 树上 / 标签里的短文案，一行放得下。
+  text:string;
+  // 悬浮说明：写清是哪一层、倍率是多少，避免「为什么不行」再来问一遍。
+  detail:string;
+};
+
+export type SourceAvailability = {
+  // true 表示现在真的会被网关选中。
+  usable:boolean;
+  // 空数组 = 可用；多条同时成立时全部列出（例如站点停用 + 倍率不符）。
+  blocks:SourceBlock[];
+  // 参与判定的倍率与来源（服务端 WindowRate 的结果），null = 未确认。
+  rate:number|null;
+  rateSource:string;
+};
+
+type SourceTriple = {token:KeySourceToken;account:KeySourceAccount;site:KeySourceSite};
+
+// 一把上游 Key 当前能不能承载请求，以及不能的原因。found 为空表示它已经不在树里
+// （站点 / 账号 / Key 被删除）——那也是一种排除，不能当成可用。
+export function availabilityOf(found:SourceTriple | undefined, window?:RateWindow):SourceAvailability {
+  const rate = found ? found.token.windowRate ?? null : null;
+  const rateSource = found?.token.windowRateSource ?? '';
+  if (!found) {
+    return {usable:false,rate,rateSource,blocks:[{code:'token_missing',text:'已不存在',detail:'这个来源在站点树里已经不存在（站点 / 账号 / Key 可能已被删除）'}]};
+  }
+  const {site,account,token} = found;
+  const blocks:SourceBlock[] = [];
+  if (!site.enabled) blocks.push({code:'site_disabled',text:'站点停用',detail:'站点「'+site.name+'」已停用，它下面所有 Key 都不会被选中'});
+  if (!account.enabled) blocks.push({code:'account_disabled',text:'账号停用',detail:'账号「'+account.name+'」已停用，它下面所有 Key 都不会被选中'});
+  if (!token.enabled) blocks.push({code:'key_disabled',text:'Key 停用',detail:'这把 Key 已停用，重新启用后立即恢复'});
+  if (!token.hasKey) blocks.push({code:'credential_missing',text:'缺密钥',detail:'这把 Key 没有保存凭证，请求发不出去'});
+  const state = rateLimitState(rate,window?.minRate,window?.maxRate);
+  const limit = rateLimitText(window?.minRate,window?.maxRate);
+  if (state==='unknown' && rateWindowActive(window)) {
+    blocks.push({code:'rate_unknown',text:'倍率未确认',detail:'设了倍率窗口 '+limit+'，但这把 Key 的倍率还没有证据；未知不等于在范围内，请求时会被跳过'});
+  } else if (state==='below') {
+    blocks.push({code:'rate_below',text:'倍率不符',detail:'倍率 '+rateText(rate)+' 低于下限 '+rateText(window?.minRate)});
+  } else if (state==='above') {
+    blocks.push({code:'rate_above',text:'倍率不符',detail:'倍率 '+rateText(rate)+' 超过上限 '+rateText(window?.maxRate)});
+  }
+  return {usable:blocks.length===0,blocks,rate,rateSource};
+}
+
+// 按 tokenId 取可用性：树里有它就一定在 index 里，树外（已删除）的 ID 也能问。
+export function tokenAvailability(index:SourceIndex, tokenId:number, window?:RateWindow):SourceAvailability {
+  return availabilityOf(index.tokenById.get(tokenId),window);
+}
+
+// 折叠着的父级靠它说「里面有多少 Key 现在用不了」，不用展开就知道这棵子树有问题。
+export function subtreeBlocks(index:SourceIndex, kind:SourceKind, id:number, window?:RateWindow):{blocked:number;total:number} {
+  const site = kind==='site' ? index.siteById.get(id) : index.accountById.get(id)?.site;
+  if (!site) return {blocked:0,total:0};
+  const accounts = kind==='site' ? (site.accounts ?? []) : (index.accountById.get(id) ? [index.accountById.get(id)!.account] : []);
+  let blocked = 0;
+  let total = 0;
+  for (const account of accounts) {
+    for (const token of account.tokens ?? []) {
+      total++;
+      if (!availabilityOf({site,account,token},window).usable) blocked++;
+    }
+  }
+  return {blocked,total};
+}
+
+// 当前授权范围内承载不了请求的来源。未限制来源时就是整棵树（与 sourceCoverage 同口径），
+// 否则只算被勾中 / 被规则命中的那些：告警要回答「这次签发的 Key 会跳过谁」。
+export type SourceBlockedRow = {
+  tokenId:number;
+  tokenName:string;
+  accountName:string;
+  siteName:string;
+  blocks:SourceBlock[];
+};
+
+export function blockedSources(index:SourceIndex, selection:SourceSelection, window?:RateWindow):SourceBlockedRow[] {
+  const sets = selectionSets(selection);
+  const rows:SourceBlockedRow[] = [];
+  for (const site of index.sites) {
+    for (const account of site.accounts ?? []) {
+      for (const token of account.tokens ?? []) {
+        if (sets.restricted && !matchSets(sets,site.id,account.id,token.id,{siteName:site.name,accountName:account.name,tokenName:token.name})) continue;
+        const availability = availabilityOf({site,account,token},window);
+        if (availability.usable) continue;
+        rows.push({tokenId:token.id,tokenName:token.name,accountName:account.name,siteName:site.name,blocks:availability.blocks});
+      }
+    }
+  }
+  return rows;
+}
+
+// 告警按原因聚合：一行一种原因，写清有几个、都是谁。数量按「Key × 原因」算——
+// 一把 Key 既停用又倍率不符时两条原因都该有人去修。
+export type SourceBlockSummary = {code:SourceBlockCode;text:string;count:number;names:string[]};
+
+export function summarizeBlocks(rows:SourceBlockedRow[]):SourceBlockSummary[] {
+  const byCode = new Map<SourceBlockCode,SourceBlockSummary>();
+  for (const row of rows) {
+    for (const block of row.blocks) {
+      let summary = byCode.get(block.code);
+      if (!summary) { summary = {code:block.code,text:block.text,count:0,names:[]}; byCode.set(block.code,summary); }
+      summary.count++;
+      summary.names.push(row.tokenName);
+    }
+  }
+  // 固定顺序：先「哪一层被关掉」，再「倍率」，与判定顺序一致，不按数量排序。
+  const order:SourceBlockCode[] = ['site_disabled','account_disabled','key_disabled','credential_missing','token_missing','rate_unknown','rate_below','rate_above'];
+  return [...byCode.values()].sort((a,b)=>order.indexOf(a.code)-order.indexOf(b.code));
+}
 
 // 一份授权是「按 ID 勾出来的」还是「被名字规则命中的」。两者是并集，但运营需要
 // 一眼看出某个节点为什么在范围内：勾的可以取消，规则命中的要改规则。
@@ -425,14 +562,20 @@ export function summaryChips(selection:SourceSelection,index:SourceIndex): Sourc
 
 // 「已授权明细」按站点聚合：一行一个站点，写清这份授权是整站、哪几个账号、
 // 还是哪几个单独的 Key。来源一多，逐项一枚标签会把抽屉撑爆，聚合后才看得完。
+// 明细也顺手带上「现在有几把 Key 用不了、为什么」：同一份授权在倍率窗口改过之后会
+// 变成不可用，运营不打开树也该看见。
 export type GrantAccount = {id:number;name:string;tokens:number;disabled:boolean;missing:boolean};
-export type GrantToken = {id:number;name:string;accountName:string;detail:string;disabled:boolean;missing:boolean};
+export type GrantToken = {id:number;name:string;accountName:string;detail:string;disabled:boolean;missing:boolean;blocks:SourceBlock[]};
 export type GrantGroup = {
   key:string;
   siteId:number;
   siteName:string;
   missing:boolean;
   disabled:boolean;
+  // 这行授权覆盖的 Key 里，现在承载不了请求的数量（含停用与倍率窗口），以及其中
+  // 因倍率被排除的数量。
+  blockedTokens:number;
+  rateBlocked:number;
   // 整站授权（含以后新增的账号）。
   whole:boolean;
   accounts:GrantAccount[];
@@ -446,7 +589,21 @@ export type GrantGroup = {
 const tokenDetail = (token:KeySourceToken|undefined):string =>
   !token ? '已不存在' : !token.enabled ? '已停用' : !token.hasKey ? '缺少密钥' : (token.models != null ? token.models + ' 模型' : '可用');
 
-export function grantGroups(selection:SourceSelection,index:SourceIndex):GrantGroup[] {
+const isRateBlock = (block:SourceBlock) => block.code === 'rate_unknown' || block.code === 'rate_below' || block.code === 'rate_above';
+
+function tallyAvailability(triples:SourceTriple[],window?:RateWindow):{blocked:number;rateBlocked:number} {
+  let blocked = 0;
+  let rateBlocked = 0;
+  for (const triple of triples) {
+    const blocks = availabilityOf(triple,window).blocks;
+    if (blocks.length===0) continue;
+    blocked++;
+    if (blocks.some(isRateBlock)) rateBlocked++;
+  }
+  return {blocked,rateBlocked};
+}
+
+export function grantGroups(selection:SourceSelection,index:SourceIndex,window?:RateWindow):GrantGroup[] {
   const groups = new Map<string,GrantGroup>();
   // 取消一个站点下的全部显式勾选：站点本身、它下面的账号、它下面的 Key。
   const removeSite = (siteId:number) => (current:SourceSelection):SourceSelection => {
@@ -459,6 +616,8 @@ export function grantGroups(selection:SourceSelection,index:SourceIndex):GrantGr
       tokenIds:current.tokenIds.filter(id=>!tokenIds.has(id)),
     };
   };
+  const triplesOfSite = (site:KeySourceSite) =>
+    (site.accounts ?? []).flatMap(account=>(account.tokens ?? []).map(token=>({token,account,site})));
   const siteGroup = (siteId:number):GrantGroup => {
     const site = index.siteById.get(siteId);
     const accounts = site?.accounts ?? [];
@@ -468,6 +627,8 @@ export function grantGroups(selection:SourceSelection,index:SourceIndex):GrantGr
       siteName:site?.name || '#' + siteId,
       missing:!site,
       disabled:!site || !site.enabled,
+      blockedTokens:0,
+      rateBlocked:0,
       whole:false,
       accounts:[],
       tokens:[],
@@ -477,7 +638,7 @@ export function grantGroups(selection:SourceSelection,index:SourceIndex):GrantGr
     };
   };
   const orphanGroup = (key:string,label:string,remove:(current:SourceSelection)=>SourceSelection):GrantGroup =>
-    ({key,siteId:-1,siteName:label,missing:true,disabled:true,whole:false,accounts:[],tokens:[],accountCount:0,tokenCount:0,remove});
+    ({key,siteId:-1,siteName:label,missing:true,disabled:true,blockedTokens:0,rateBlocked:0,whole:false,accounts:[],tokens:[],accountCount:0,tokenCount:0,remove});
   const groupFor = (found:{site:KeySourceSite}|undefined,id:number,kind:SourceKind):GrantGroup => {
     if (found) {
       const key = sourceKey('site',found.site.id);
@@ -526,18 +687,39 @@ export function grantGroups(selection:SourceSelection,index:SourceIndex):GrantGr
       detail:tokenDetail(found?.token),
       disabled:!found || !tokenUsable(found.token),
       missing:!found,
+      blocks:availabilityOf(found,window).blocks,
     });
     if (!found) group.disabled = true;
+  }
+  // 一行授权覆盖的 Key 用 token ID 去重后再统计：整站授权与它下面的账号授权会落在
+  // 同一行里，逐项累加会把同一把 Key 数两遍。
+  const covered = (group:GrantGroup):number[] => {
+    const site = group.siteId>=0 ? index.siteById.get(group.siteId) : undefined;
+    if (!site) return [];
+    if (group.whole) return triplesOfSite(site).map(triple=>triple.token.id);
+    const ids = new Set<number>(group.tokens.map(token=>token.id));
+    for (const entry of group.accounts) for (const token of tokensOfAccount(index,entry.id)) ids.add(token.id);
+    return [...ids];
+  };
+  for (const group of groups.values()) {
+    const triples = covered(group).flatMap(id=>{
+      const found = index.tokenById.get(id);
+      return found ? [found] : [];
+    });
+    const tally = tallyAvailability(triples,window);
+    group.blockedTokens = tally.blocked;
+    group.rateBlocked = tally.rateBlocked;
   }
   return [...groups.values()];
 }
 
 // 搜索与筛选：按名称过滤，命中父级时保留整棵子树；返回需要展开的父级 key，让命中项可见。
-// mode 是互斥的三选一（界面用分段控件给出）：全部 / 仅可用 / 仅已选。
-//   · usable  ：只留启用且有密钥的项，停用项不出现在树里；
+// mode 是互斥的四选一（界面用分段控件给出）：全部 / 仅可用 / 仅被排除 / 仅已选。
+//   · usable  ：只留现在真的会被网关选中的 Key（开关、凭证、倍率窗口一起判）；
+//   · blocked ：反过来，只留承载不了请求的 Key，用来在大树里定位「为什么没流量」；
 //   · selected：只留被授权的项（勾选或规则命中都算），用来在大树里复查「到底授了哪些」。
-export type SourceFilterMode = 'all' | 'usable' | 'selected';
-export type SourceFilterOptions = {mode?:SourceFilterMode;index?:SourceIndex;selection?:SourceSelection};
+export type SourceFilterMode = 'all' | 'usable' | 'blocked' | 'selected';
+export type SourceFilterOptions = {mode?:SourceFilterMode;index?:SourceIndex;selection?:SourceSelection;rate?:RateWindow};
 export type FilteredSources = {sites:KeySourceSite[];expandedKeys:string[]};
 
 export function filterSourceTree(sites:KeySourceSite[],query:string,options:SourceFilterOptions={}): FilteredSources {
@@ -556,21 +738,26 @@ export function filterSourceTree(sites:KeySourceSite[],query:string,options:Sour
       const accountHit = siteHit || (keyword !== '' && account.name.toLowerCase().includes(keyword));
       let tokens = (account.tokens ?? []).filter(token=>accountHit || token.name.toLowerCase().includes(keyword));
       const accountGranted = grantOriginWith(sets,index,'account',account.id) !== 'none';
-      if (mode === 'usable') tokens = tokens.filter(tokenUsable);
+      // 「可用 / 被排除」按同一份判定切开，两边的并集正好是整棵子树。
+      const usable = (token:KeySourceToken) => availabilityOf({site,account,token},options.rate).usable;
+      if (mode === 'usable') tokens = tokens.filter(usable);
+      else if (mode === 'blocked') tokens = tokens.filter(token=>!usable(token));
       // 账号本身已被整块授权时保留它下面的全部 Key；只有部分 Key 被单独勾中时只留那些。
       else if (mode === 'selected' && !accountGranted) tokens = tokens.filter(token=>grantOriginWith(sets,index,'token',token.id) !== 'none');
-      const keep = mode === 'usable' ? account.enabled && tokens.length > 0
+      const keep = mode === 'usable' || mode === 'blocked' ? tokens.length > 0
         : mode === 'selected' ? accountGranted || tokens.length > 0
         : accountHit || tokens.length > 0;
       if (!keep) continue;
       accounts.push({...account,tokens});
       // 「仅已选」下整块授权的账号不必展开（展开也只是重复「都在范围内」）；
-      // 其余情况展开到账号，让命中 / 被单独勾中的 Key 直接可见。
-      if (mode === 'all' ? tokens.length > 0 : mode === 'selected' ? !accountGranted && tokens.length > 0 : false) {
+      // 其余情况展开到账号，让命中 / 被单独勾中的 / 被排除的 Key 直接可见。
+      if (mode === 'all' || mode === 'blocked' ? tokens.length > 0 : mode === 'selected' ? !accountGranted && tokens.length > 0 : false) {
         expandedKeys.push(sourceKey('account',account.id));
       }
     }
-    const keepSite = mode === 'usable' ? site.enabled && accounts.length > 0
+    // usable / blocked 下账号能否被保留已经由它下面是否还有 Key 说明：站点停用或账号
+    // 停用会让整棵子树的 Key 都落到被排除那一侧，不需要再单独判一次开关。
+    const keepSite = mode === 'usable' || mode === 'blocked' ? accounts.length > 0
       : mode === 'selected' ? grantOriginWith(sets,index,'site',site.id) !== 'none' || accounts.length > 0
       : siteHit || accounts.length > 0;
     if (!keepSite) continue;

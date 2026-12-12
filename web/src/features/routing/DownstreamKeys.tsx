@@ -261,6 +261,9 @@ export default function DownstreamKeys({embedded=false}:{embedded?:boolean}){
 
 // 详情：概览 / 来源 / 模型 / 最近请求。来源与模型都只读，改动统一走「编辑」。
 function KeyDetail({detail,sources,sourcesError,catalog,rotateLoading,onSecret,onRotate,onEdit}:{detail:DownstreamKey;sources?:KeySources;sourcesError:string;catalog?:ModelCatalog;rotateLoading:boolean;onSecret:()=>void;onRotate:()=>void;onEdit:()=>void}){
+  // 对象身份要稳定：来源树按这个窗口重算「哪些 Key 被排除」，每次渲染都换新对象会
+  // 让整棵树的判定白算一遍。
+  const rate=useMemo(()=>({minRate:detail.minRate,maxRate:detail.maxRate}),[detail.minRate,detail.maxRate]);
   const tabs=[
     {key:'overview',label:'概览',children:<>
       <Descriptions size="small" column={2} bordered items={[
@@ -286,8 +289,8 @@ function KeyDetail({detail,sources,sourcesError,catalog,rotateLoading,onSecret,o
       <Alert style={{marginTop:16}} type="info" title="说明" description="启用/停用与删除只影响本系统；删除采用保留历史的软删除。完整密钥保存在本机并加密，可随时再次查看；轮换后旧密钥立即失效。"/>
     </>},
     {key:'sources',label:'来源',children:<>
-      <Typography.Paragraph type="secondary" style={{marginTop:0}}>站点级授权包含该站点下所有账号（含以后新增）；账号级授权包含该账号下所有上游 Key。停用项显示为「停用」，重新启用后立即恢复。</Typography.Paragraph>
-      {sourcesError?<Alert type="error" showIcon title="来源树加载失败" description={sourcesError}/>:<SourceTreeView sources={sources} selection={selectionOf(detail)}/>}
+      <Typography.Paragraph type="secondary" style={{marginTop:0}}>站点级授权包含该站点下所有账号（含以后新增）；账号级授权包含该账号下所有上游 Key。停用项显示为「停用」，重新启用后立即恢复；被排除的原因（停用、缺少密钥、倍率不在窗口内）直接写在树上。</Typography.Paragraph>
+      {sourcesError?<Alert type="error" showIcon title="来源树加载失败" description={sourcesError}/>:<SourceTreeView sources={sources} selection={selectionOf(detail)} rate={rate}/>}
     </>},
     {key:'models',label:'模型',children:<KeyModels row={detail} catalog={catalog}/>},
     {key:'requests',label:'最近请求',children:<RecentRequests keyId={detail.id}/>},
@@ -372,6 +375,8 @@ function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,cat
   const watchedMax=Form.useWatch('maxRate',form);
   const minRate=watchedMin===undefined?(seed.values.minRate??null):watchedMin;
   const maxRate=watchedMax===undefined?(seed.values.maxRate??null):watchedMax;
+  // 来源树按这个窗口判定「哪些 Key 会被排除」；对象身份稳定，改别的字段不必重算全树。
+  const rate=useMemo(()=>({minRate,maxRate}),[minRate,maxRate]);
   return <Form form={form} layout="vertical" initialValues={seed.values} onFinish={values=>onSubmit(values,source,scope)}>
     {conflict&&<Alert type="error" showIcon title="这个 Key 已被别人修改" description="保存被服务端拒绝（409）。点「重新拉取」会把列表里的最新策略载入这张表单，请核对后再次保存；在此之前提交按钮保持禁用。" action={<Button size="small" onClick={onRefreshConflict}>重新拉取</Button>}/>}
     {editing&&<Alert type="info" showIcon title={'编辑只改策略，不动密钥与历史：'+editing.name} description={'当前版本 v'+(editing.version??0)+'。保存会带上这个版本号；期间若有人改过，服务端会拒绝（409）。'}/>}
@@ -397,7 +402,9 @@ function KeyEditor({seed,editing,sources,sourcesLoading,sourcesError,catalog,cat
     </section>
     <section className="key-form-section">
       <h3>2 · 来源（站点 / 账号 / 上游 Key）</h3>
-      <SourceTreePicker sources={sources} loading={sourcesLoading} error={sourcesError} value={source} onChange={setSource}/>
+      {/* 倍率窗口在第 1 节，但它决定这里哪些来源真的会被选中：把草稿的上下限一起传下去，
+          被排除的站点 / 账号 / Key 才能在树上写出原因，而不是等保存后才发现没有候选。 */}
+      <SourceTreePicker sources={sources} loading={sourcesLoading} error={sourcesError} value={source} onChange={setSource} rate={rate}/>
     </section>
     <section className="key-form-section">
       <h3>3 · 模型范围</h3>

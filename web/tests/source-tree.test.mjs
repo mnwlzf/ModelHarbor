@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {addSourceRules, addTokenGrants, checkedToSelection, expandSelection, filterSourceTree, filteredTokenIds, grantGroups, grantOrigin, indexSources, parseRuleDraft, parseSourceKey, ruleHits, ruleLevelSummary, ruleSyntax, selectionHasSource, selectionIncludes, selectionMatches, selectionSets, sourceCoverage, sourceTotals, subtreeGrant, summaryChips} from '../src/source-tree.ts';
+import {addSourceRules, addTokenGrants, availabilityOf, blockedSources, checkedToSelection, expandSelection, filterSourceTree, filteredTokenIds, grantGroups, grantOrigin, indexSources, parseRuleDraft, parseSourceKey, rateWindowActive, ruleHits, ruleLevelSummary, ruleSyntax, selectionHasSource, selectionIncludes, selectionMatches, selectionSets, sourceCoverage, sourceTotals, subtreeBlocks, subtreeGrant, summarizeBlocks, summaryChips} from '../src/source-tree.ts';
 
 // 三级来源树：站点 → 账号 → 上游 Key。第三个站点的账号/Key 是停用态，
 // 用来验证「停用仍可勾选，但要计数并提示」。
@@ -258,5 +258,127 @@ test('bulk-selecting filtered keys keeps parents collapsed and rules intact', ()
   // 账号被整块授权时同理。
   const underAccount = addTokenGrants({siteIds: [], accountIds: [4], tokenIds: [], rules: {}}, [10], index);
   assert.deepEqual(underAccount.tokenIds, []);
+});
+
+// —— 被排除的原因：站点 / 账号 / Key 停用、缺密钥、倍率不在窗口内 ——
+// 站内三把 Key 覆盖「窗口内 / 超上限 / 倍率未确认」，另一个停用站点与两个坏 Key
+// 覆盖上层停用、缺密钥、Key 停用。
+const rated = {sites: [
+  {id: 3, name: '自己', enabled: true, accounts: [
+    {id: 4, name: 'zf', enabled: true, tokens: [
+      {id: 10, name: 'ds', enabled: true, hasKey: true, models: 2, windowRate: 0.5, windowRateSource: 'snapshot'},
+      {id: 11, name: 'pricy', enabled: true, hasKey: true, windowRate: 2, windowRateSource: 'log'},
+      {id: 12, name: 'unpriced', enabled: true, hasKey: true},
+    ]},
+    {id: 5, name: 'off', enabled: false, tokens: [
+      {id: 13, name: 'o1', enabled: true, hasKey: true, windowRate: 0.5},
+    ]},
+  ]},
+  {id: 7, name: '备用', enabled: true, accounts: [
+    {id: 8, name: 'bk', enabled: true, tokens: [
+      {id: 14, name: 'nokey', enabled: true, hasKey: false, windowRate: 0.5},
+      {id: 15, name: 'off-key', enabled: false, hasKey: true, windowRate: 0.5},
+    ]},
+  ]},
+]};
+const ratedIndex = indexSources(rated);
+
+test('a usable key reports no reason at all', () => {
+  const availability = availabilityOf(ratedIndex.tokenById.get(10), {minRate: 0.1, maxRate: 1});
+  assert.equal(availability.usable, true);
+  assert.deepEqual(availability.blocks, []);
+  // 没设窗口时倍率根本不参与判定，未确认也不算排除。
+  assert.equal(availabilityOf(ratedIndex.tokenById.get(12)).usable, true);
+  assert.equal(rateWindowActive({}), false);
+  assert.equal(rateWindowActive({minRate: 0, maxRate: 0}), true);
+});
+
+test('the rate window states the number it rejects, and unknown is not "in range"', () => {
+  const above = availabilityOf(ratedIndex.tokenById.get(11), {maxRate: 1});
+  assert.equal(above.usable, false);
+  assert.deepEqual(above.blocks.map(block => block.code), ['rate_above']);
+  assert.equal(above.blocks[0].text, '倍率不符');
+  assert.match(above.blocks[0].detail, /×2/);
+  assert.match(above.blocks[0].detail, /超过上限/);
+
+  const below = availabilityOf(ratedIndex.tokenById.get(10), {minRate: 1});
+  assert.deepEqual(below.blocks.map(block => block.code), ['rate_below']);
+  assert.match(below.blocks[0].detail, /低于下限/);
+
+  // 设了窗口而倍率没有证据：按超范围处理，文案要说明「未知不等于在范围内」。
+  const unknown = availabilityOf(ratedIndex.tokenById.get(12), {minRate: 0.1, maxRate: 1});
+  assert.equal(unknown.usable, false);
+  assert.deepEqual(unknown.blocks.map(block => block.code), ['rate_unknown']);
+  assert.match(unknown.blocks[0].detail, /未知不等于在范围内/);
+  // 边界值算在范围内（与网关 rateLimitState 一致）。
+  assert.equal(availabilityOf(ratedIndex.tokenById.get(10), {minRate: 0.5, maxRate: 0.5}).usable, true);
+});
+
+test('a switched-off site or account explains why its keys are skipped', () => {
+  const disabledAccount = availabilityOf(ratedIndex.tokenById.get(13), {maxRate: 1});
+  assert.deepEqual(disabledAccount.blocks.map(block => block.code), ['account_disabled']);
+  assert.match(disabledAccount.blocks[0].detail, /账号「off」已停用/);
+
+  const noCredential = availabilityOf(ratedIndex.tokenById.get(14), {maxRate: 1});
+  assert.deepEqual(noCredential.blocks.map(block => block.code), ['credential_missing']);
+
+  const offKey = availabilityOf(ratedIndex.tokenById.get(15), {maxRate: 1});
+  assert.deepEqual(offKey.blocks.map(block => block.code), ['key_disabled']);
+
+  // 站点本身停用时，它下面的 Key 一条原因都不漏：站点层先说清楚。
+  const disabledSite = {...rated, sites: rated.sites.map(site => site.id === 7 ? {...site, enabled: false} : site)};
+  const siteIndex = indexSources(disabledSite);
+  assert.deepEqual(availabilityOf(siteIndex.tokenById.get(14)).blocks.map(block => block.code), ['site_disabled', 'credential_missing']);
+
+  // 树里已经没有的 ID 也是排除，不能当成可用。
+  assert.deepEqual(availabilityOf(undefined).blocks.map(block => block.code), ['token_missing']);
+});
+
+test('subtree counts and the blocked alert list follow the selection', () => {
+  assert.deepEqual(subtreeBlocks(ratedIndex, 'site', 3, {maxRate: 1}), {blocked: 3, total: 4});
+  assert.deepEqual(subtreeBlocks(ratedIndex, 'account', 4, {maxRate: 1}), {blocked: 2, total: 3});
+  assert.deepEqual(subtreeBlocks(ratedIndex, 'account', 8, {maxRate: 1}), {blocked: 2, total: 2});
+
+  // 未限制来源时整棵树都在范围内。
+  const all = blockedSources(ratedIndex, {siteIds: [], accountIds: [], tokenIds: []}, {maxRate: 1});
+  assert.deepEqual(all.map(row => row.tokenName), ['pricy', 'unpriced', 'o1', 'nokey', 'off-key']);
+  // 只授权账号 4：告警只谈这三把 Key，不把别的站点算进来。
+  const scoped = blockedSources(ratedIndex, {siteIds: [], accountIds: [4], tokenIds: []}, {maxRate: 1});
+  assert.deepEqual(scoped.map(row => row.tokenName), ['pricy', 'unpriced']);
+
+  const summary = summarizeBlocks(all);
+  assert.deepEqual(summary.map(item => [item.code, item.count]), [['account_disabled', 1], ['key_disabled', 1], ['credential_missing', 1], ['rate_unknown', 1], ['rate_above', 1]]);
+  // 一把 Key 同时踩两条原因时两条都要列出来，修一条不算解决。
+  const double = blockedSources(ratedIndex, {siteIds: [], accountIds: [], tokenIds: []}, {maxRate: 0.4}).filter(row => row.tokenName === 'o1');
+  assert.deepEqual(double[0].blocks.map(block => block.code), ['account_disabled', 'rate_above']);
+});
+
+test('filters split the tree into "usable" and "excluded" halves', () => {
+  const usable = filterSourceTree(rated.sites, '', {mode: 'usable', index: ratedIndex, rate: {minRate: 0.1, maxRate: 1}});
+  assert.deepEqual(filteredTokenIds(usable.sites), [10]);
+  const blocked = filterSourceTree(rated.sites, '', {mode: 'blocked', index: ratedIndex, rate: {minRate: 0.1, maxRate: 1}});
+  assert.deepEqual(filteredTokenIds(blocked.sites), [11, 12, 13, 14, 15]);
+  // 两半的并集正好是整棵树，不会因为筛选漏掉任何一把 Key。
+  const allIds = filteredTokenIds(rated.sites).sort((a, b) => a - b);
+  const both = [...filteredTokenIds(usable.sites), ...filteredTokenIds(blocked.sites)].sort((a, b) => a - b);
+  assert.deepEqual(both, allIds);
+  // 切到「仅被排除」时父级要展开到账号，否则原因藏在折叠行后面看不到。
+  assert.deepEqual(blocked.expandedKeys, ['account:4', 'account:5', 'site:3', 'account:8', 'site:7']);
+});
+
+test('grant rows count excluded keys once and name the reason on the token', () => {
+  // 整站授权 + 它下面的账号授权会落在同一行里：被排除的数量不能把同一把 Key 数两遍。
+  const groups = grantGroups({siteIds: [3], accountIds: [4], tokenIds: []}, ratedIndex, {maxRate: 1});
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].whole, true);
+  assert.equal(groups[0].blockedTokens, 3, 'pricy、unpriced、o1（账号停用）各算一次，ds 不算');
+  assert.equal(groups[0].rateBlocked, 2);
+  // 单个 Key 的行要带上它自己的原因，列表里就能看出为什么用不了。
+  const picked = grantGroups({siteIds: [], accountIds: [], tokenIds: [14]}, ratedIndex, {maxRate: 1});
+  assert.deepEqual(picked[0].tokens[0].blocks.map(block => block.code), ['credential_missing']);
+  assert.equal(picked[0].rateBlocked, 0);
+  // 没设窗口时倍率不参与：只剩真正的开关 / 凭证问题。
+  const noWindow = grantGroups({siteIds: [3], accountIds: [], tokenIds: []}, ratedIndex);
+  assert.equal(noWindow[0].blockedTokens, 1, '只有账号 5 停用算排除，倍率不设窗口不比较');
 });
 

@@ -2,6 +2,14 @@
 
 任务完成状态统一维护在 [开发任务清单](development-checklist.md)，本文件保留实施与验证历史。
 
+## 2026-12-12 · 来源被排除的原因：停用 / 缺密钥 / 倍率不符写在签发树上
+
+- **起因**：签发下游 Key 的第 2 节「来源（站点 / 账号 / 上游 Key）」只把站点 / 账号 / Key 的开关和缺密钥画成「停用」，而倍率窗口对来源的影响完全看不见：设了上下限之后，倍率未确认或超范围的 Key 在请求时被静默跳过，运营只看到「保存后没有候选」。用户要求这块把「为什么被排除」直接写出来，例如倍率不符合、Key / 账号 / 站点被禁用。
+- **后端**：`persistence.Store.TokenGatewaySettingsAll` 一次读完所有上游 Key 的计费设置（复用 `decodeTokenSettings`，与单 Key 读取共用「无设置行 = 不限并发」的语义）；`GET /key-sources` 为每把 Key 附上 `windowRate`（`TokenGatewaySettings.WindowRate`：24 小时内日志倍率 → 人工锁定倍率 → 快照倍率 → 实际倍率）与 `windowRateSource`，`null` 表示没有证据。判定口径与网关规划器同一份，签发页不会和服务端算出不同的倍率；读取失败不拖垮来源树，所有 Key 退化为「倍率未确认」。
+- **前端**：`source-tree.ts` 新增 `availabilityOf` / `blockedSources` / `subtreeBlocks` / `summarizeBlocks`，把「站点停用 / 账号停用 / Key 停用 / 缺密钥 / 已不存在 / 倍率未确认 / 倍率低于下限 / 倍率超过上限」算成固定原因码（倍率比较复用日志页的 `rateLimitState`，`model-preview.rateWithin` 也改为同一实现）。`SourceTreePicker` 在 Key 行写原因标签、站点 / 账号行写「N 个被排除」，树下方汇总「范围内有 N 个上游 Key 现在不会被使用」并按原因分组列出数量与名字，筛选从三选一扩为「全部 / 仅可用 / 仅被排除 / 仅已选」；签发抽屉把第 1 节草稿的倍率上下限传给来源树，详情抽屉用 Key 自己保存的上下限，两边都能看到同一套原因。`grantGroups` 在「已授权明细」里统计被排除数量（按 token ID 去重）并在单个 Key 标签上写原因。
+- **验证**：`go test ./...` 全绿（新增 `TestKeySourcesCarriesTheRateWindowBasis`：人工确认倍率读到 1.5 / `effective`，无证据读作 `null` 而不是省略字段）；`go vet ./...` 干净、改动的 Go 文件 `gofmt -l` 干净（仓库里 4 个既有未格式化文件未动）；`web` 的 `tsc --noEmit`、`npm test` 257/257、`npm run build` 通过；新增 6 项回归覆盖窗口内 / 超上限 / 未确认 / 边界值 / 上层停用 / 缺密钥 / 已删除 / 子树计数 / 只按授权范围告警 / 可用与被排除两半互补 / 明细去重；另用 esbuild + `react-dom/server` 把来源树真实渲染一遍，13 项断言（含「倍率不符」「倍率未确认」「账号停用」「缺密钥」「N 个被排除」「全部来源里」与「未设窗口时不出现倍率原因」）全部通过。
+- **影响**：`GET /key-sources` 每个 Key 多两个字段（只增不改，旧读端忽略即可）并且多一次「全表读计费设置」的查询（无设置行的 Key 也返回默认值）；[downstream-key-scope-redesign.md](downstream-key-scope-redesign.md) 4.2 / 4.3 / 5 / 6.1 已同步，4.2 里「三级取交集」的旧说法一并改成并集。**未做**：真实浏览器视觉验收与真实 Sub2API 数据下的观感确认。
+
 ## 2026-12-12 · 模型范围规则：正则按搜索匹配、支持 `/…/` 字面量与行内标志
 
 - **起因**：运营写 `re:gpt-*` 得到「命中 0 个」，随后整份规则把所有模型都判成「不在授权范围」，并且无法从界面上知道 `re:` 到底认哪种正则。根因是 `re:` 被编译成 `^(?:…)$`——与任何正则工具的行为都不同；`/^gpt-/i` 这种从正则站点粘来的写法还会被当成语法错误拒绝。

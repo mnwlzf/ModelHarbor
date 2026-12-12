@@ -233,6 +233,46 @@ func TestKeySourcesReturnsOneTreeWithModelCounts(t *testing.T) {
 	require.Empty(t, body.Sites[1].Accounts)
 }
 
+// TestKeySourcesCarriesTheRateWindowBasis pins the fields that let the picker say
+// why a key is excluded by a rate window. The number must be the same one the
+// planner compares (TokenGatewaySettings.WindowRate), and a key without evidence
+// must read null instead of dropping the field — the client distinguishes "rate
+// unknown" from "this server does not report rates".
+func TestKeySourcesCarriesTheRateWindowBasis(t *testing.T) {
+	s, store := catalogServer(t)
+	siteID := seedSite(t, store, "自己")
+	accountID := seedAccount(t, store, siteID, "zf")
+	priced := seedToken(t, store, accountID, "priced", "sk-priced")
+	unpriced := seedToken(t, store, accountID, "unpriced", "sk-unpriced")
+	seedBilling(t, store, priced, "balance", time.Now().Add(time.Hour), 1.5)
+
+	w := request(s.Handler(), http.MethodGet, "/api/v1/admin/key-sources", "", true)
+	require.EqualValues(t, http.StatusOK, w.Code, "%v %v", w.Code, w.Body.String())
+	var body struct {
+		Sites []struct {
+			Accounts []struct {
+				Tokens []struct {
+					ID               int64    `json:"id"`
+					WindowRate       *float64 `json:"windowRate"`
+					WindowRateSource string   `json:"windowRateSource"`
+				} `json:"tokens"`
+			} `json:"accounts"`
+		} `json:"sites"`
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body), w.Body.String())
+	require.Len(t, body.Sites, 1)
+	require.Len(t, body.Sites[0].Accounts, 1)
+	tokens := body.Sites[0].Accounts[0].Tokens
+	require.Len(t, tokens, 2)
+	require.Equal(t, priced, tokens[0].ID)
+	require.NotNil(t, tokens[0].WindowRate, "an operator-confirmed rate must be reported")
+	require.EqualValues(t, 1.5, *tokens[0].WindowRate)
+	require.Equal(t, domain.RateSourceEffective, tokens[0].WindowRateSource)
+	require.Equal(t, unpriced, tokens[1].ID)
+	require.Nil(t, tokens[1].WindowRate, "no evidence is null, never an assumed rate")
+	require.Empty(t, tokens[1].WindowRateSource)
+}
+
 // catalogResponse mirrors GET /admin/model-catalog for the tests.
 type catalogResponse struct {
 	Version uint64                 `json:"version"`
