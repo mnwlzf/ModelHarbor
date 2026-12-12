@@ -280,8 +280,12 @@ export type RateBasis = { rate: number | null; source: 'log' | 'effective' | 'sn
 // 24 小时内的日志倍率 → 操作员手动锁定的实际倍率 → 快照倍率 → 实际倍率。
 // 早于日志倍率与快照倍率字段的旧记录没有这两个值，退回当时的显示口径（实际倍率，
 // 未知再退回分组倍率）；页面必须写明按哪个值比较，不能把"未知"当成"在范围内"。
-export function rateBasis(settings: RateBasisSettings): RateBasis {
-  if (bound(settings.logRate) != null && logRateFresh(settings.logRateAt)) return { rate: bound(settings.logRate), source: 'log' };
+// now is the instant the 24-hour window is measured against. It defaults to the
+// wall clock; a caller that already has the moment it is reasoning about (a
+// replayed snapshot, a test) must pass it, otherwise the answer silently depends
+// on when the function happened to run.
+export function rateBasis(settings: RateBasisSettings, now: number = Date.now()): RateBasis {
+  if (bound(settings.logRate) != null && logRateFresh(settings.logRateAt, now)) return { rate: bound(settings.logRate), source: 'log' };
   if (settings.billingSource === 'manual' && bound(settings.effectiveRate) != null) return { rate: bound(settings.effectiveRate), source: 'effective' };
   if (bound(settings.snapshotRate) != null) return { rate: bound(settings.snapshotRate), source: 'snapshot' };
   if (bound(settings.effectiveRate) != null) return { rate: bound(settings.effectiveRate), source: 'effective' };

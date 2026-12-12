@@ -231,6 +231,15 @@
 **验证**：`npx tsc --noEmit` 0 错；`npm test` **171/171**；`npm run build` 通过。
 **Go 侧**仍只能代码审读（本机无 Go 工具链），合入前请执行 §10 第二批列出的构建与测试命令。
 
+### 第六批（2026-12-12，已落地）
+
+| 项 | 内容 | 落点 |
+|---|---|---|
+| 价格核查独立成页 | 与「金额与消费」平级、落在「用量与费用」分组：`/pricing` 从已对账的上游日志还原每个「模型 × 上游」的输入 / 输出 / 缓存单价（与 Sub2API 使用记录页同一算法），标出窗口内被替换的涨价、跨上游价差与本地调度配置价偏差 | `web/src/features/traffic/Pricing.tsx`、`web/src/pricing.ts`、`internal/persistence/pricing.go`、`internal/domain/pricing.go`、`internal/httpapi/pricing.go` |
+| 上游日志的计费上下文 | 额外读取图片 Token 份额、长上下文标记、服务档位、计费模式（宽松解析，读不懂留空，不影响金额字段） | `internal/platform/usage.go`、`internal/domain/gateway.go`、`internal/persistence/billing_incremental.go` |
+
+口径与接口见 [价格核查说明](pricing-audit.md)。
+
 ### 剩余
 
 §7 的五步已全部落地（1、2 见第一批与第三批，3、4 见第二、三批，5 见第三批）。仍留两项**有意不做**：

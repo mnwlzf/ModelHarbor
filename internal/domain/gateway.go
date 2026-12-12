@@ -277,6 +277,23 @@ type UpstreamBilling struct {
 	CostSource     string `json:"costSource"` // actual_cost, rate_derived or quota_derived
 	ReconcileError string `json:"reconcileError"`
 	NextAttemptAt  string `json:"nextAttemptAt"`
+	// Fields below only refine how a unit price is read; they never take part in
+	// an amount or in the cost identities above, so a row written before they
+	// existed simply lacks them and stays "unknown".
+	//
+	// ImageInput/ImageOutput are the image share of Input/Output. The provider
+	// prices image tokens separately (image_input_cost / image_output_cost), so
+	// the text price is the text cost over the text tokens, exactly like the
+	// provider's own usage page computes it.
+	ImageInput  *int64 `json:"imageInput,omitempty"`
+	ImageOutput *int64 `json:"imageOutput,omitempty"`
+	// LongContext marks a row the provider billed at its long-context tier,
+	// ServiceTier its service tier (priority/flex/...) and BillingMode its
+	// billing mode (token/image). They explain why one model on one key can
+	// legitimately show more than one unit price.
+	LongContext bool   `json:"longContext,omitempty"`
+	ServiceTier string `json:"serviceTier,omitempty"`
+	BillingMode string `json:"billingMode,omitempty"`
 }
 
 type BillingSyncAccount struct {
@@ -320,6 +337,12 @@ type Sub2APIUsageRecord struct {
 	RateMultiplier       *string
 	QuotaUnits           *int64
 	RequestTimeMs        *int64
+	// Optional facts that only refine a unit price (see UpstreamBilling).
+	ImageInput  *int64
+	ImageOutput *int64
+	LongContext bool
+	ServiceTier string
+	BillingMode string
 }
 
 type RequestDetail struct {

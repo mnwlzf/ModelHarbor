@@ -139,3 +139,43 @@ func TestUsagePageReadsPerClassCostsAndRate(t *testing.T) {
 		}
 	}
 }
+
+// The pricing context explains a unit price (image share, long-context tier,
+// service tier, billing mode) but never decides an amount, so it is read
+// leniently: a value this build cannot read stays unknown instead of failing a
+// page whose money fields are perfectly valid.
+func TestUsagePageReadsPricingContextWithoutFailingOnOddValues(t *testing.T) {
+	row := `{"id":828693,"request_id":"client:b220a220","model":"gpt-image-2","created_at":"2026-12-07T15:01:37Z",` +
+		`"input_tokens":1000,"output_tokens":100,"image_input_tokens":400,"image_output_tokens":0,` +
+		`"input_cost":0.0018,"output_cost":0.0015,"total_cost":0.0033,"actual_cost":0.0033,"rate_multiplier":1,` +
+		`"service_tier":"priority","billing_mode":"token","long_context_billing_applied":true}`
+	odd := `{"id":828694,"request_id":"client:b220a221","model":"gpt-image-2","created_at":"2026-12-07T15:01:38Z",` +
+		`"input_tokens":10,"output_tokens":2,"image_input_tokens":"many","image_output_tokens":-4,` +
+		`"service_tier":123,"long_context_billing_applied":"yes","actual_cost":0.001,"total_cost":0.001,"rate_multiplier":1}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"page":1,"page_size":20,"total":2,"items":[` + row + `,` + odd + `]}}`))
+	}))
+	defer srv.Close()
+	result, err := FetchSub2APIUsage(context.Background(), srv.Client(), srv.URL, "secret", "gpt-image-2", "2026-12-07", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Records) != 2 {
+		t.Fatalf("records=%d", len(result.Records))
+	}
+	first := result.Records[0]
+	if first.ImageInput == nil || *first.ImageInput != 400 || first.ImageOutput == nil || *first.ImageOutput != 0 {
+		t.Fatalf("image tokens=%v/%v", first.ImageInput, first.ImageOutput)
+	}
+	if !first.LongContext || first.ServiceTier != "priority" || first.BillingMode != "token" {
+		t.Fatalf("context=%+v", first)
+	}
+	second := result.Records[1]
+	if second.ImageInput != nil || second.ImageOutput != nil || second.LongContext || second.ServiceTier != "" {
+		t.Fatalf("an unreadable value must stay unknown: %+v", second)
+	}
+	if second.ActualCostUSD == nil || *second.ActualCostUSD != "0.001" {
+		t.Fatalf("the money fields of the same row must survive: %+v", second)
+	}
+}

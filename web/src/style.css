@@ -599,3 +599,11 @@
 .rt-inc-card dd ul{margin:0;padding-left:16px}
 @media(max-width:1200px){.rt-bd-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}.rt-bd-cols{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:700px){.rt-bd-kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.rt-rq-funnel{grid-template-columns:repeat(2,minmax(0,1fr))}.rt-inc-card dl{grid-template-columns:minmax(0,1fr)}.rt-rb-row{grid-template-columns:84px minmax(0,1fr) 36px}.rt-rb-axis{padding-left:94px;padding-right:46px}}
+/* 价格核查：趋势是一条线，纵轴按该类单价的最低 ~ 最高取值（不从 0 起，否则小幅调价会被压成一条平线）。 */
+.pricing-chart{margin:0 0 12px}
+.pricing-chart svg{display:block;width:100%;height:140px;background:#f7faf9;border:1px solid #e7ebef;border-radius:8px}
+.pricing-chart-axis{stroke:#dfe5ea;stroke-width:1}
+.pricing-chart-line{stroke:#2b8b7b;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.pricing-chart-dot{fill:#176a61}
+.pricing-chart-foot{display:flex;justify-content:space-between;gap:12px;margin-top:6px;font-size:11px;color:#83909e;font-variant-numeric:tabular-nums}
+

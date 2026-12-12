@@ -40,6 +40,13 @@ type cachedBillingValues struct {
 	ListedCostUSD        *string `json:",omitempty"`
 	RateMultiplier       *string `json:",omitempty"`
 	QuotaUnits           *int64  `json:",omitempty"`
+	// Pricing context (see domain.UpstreamBilling): it explains a unit price and
+	// never changes an amount, so a cached row without it stays usable.
+	ImageInput  *int64 `json:",omitempty"`
+	ImageOutput *int64 `json:",omitempty"`
+	LongContext bool   `json:",omitempty"`
+	ServiceTier string `json:",omitempty"`
+	BillingMode string `json:",omitempty"`
 }
 
 func (s *Store) migrateIncrementalBilling() error {
@@ -236,6 +243,8 @@ func cacheBillingRecord(ctx context.Context, tx *sql.Tx, account int64, r domain
 		CacheReadCostUSD: r.CacheReadCostUSD, CacheCreationCostUSD: r.CacheCreationCostUSD,
 		ActualCostUSD: r.ActualCostUSD, ListedCostUSD: r.ListedCostUSD,
 		RateMultiplier: r.RateMultiplier, QuotaUnits: r.QuotaUnits,
+		ImageInput: r.ImageInput, ImageOutput: r.ImageOutput,
+		LongContext: r.LongContext, ServiceTier: r.ServiceTier, BillingMode: r.BillingMode,
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -330,7 +339,9 @@ func matchBillingCache(ctx context.Context, tx *sql.Tx, now time.Time, trace *di
 				InputCostUSD: r.InputCostUSD, OutputCostUSD: r.OutputCostUSD,
 				CacheReadCostUSD: r.CacheReadCostUSD, CacheCreationCostUSD: r.CacheCreationCostUSD,
 				ActualCostUSD: r.ActualCostUSD, ListedCostUSD: r.ListedCostUSD,
-				RateMultiplier: r.RateMultiplier, QuotaUnits: r.QuotaUnits, CostSource: "actual_cost"}
+				RateMultiplier: r.RateMultiplier, QuotaUnits: r.QuotaUnits, CostSource: "actual_cost",
+				ImageInput: r.ImageInput, ImageOutput: r.ImageOutput,
+				LongContext: r.LongContext, ServiceTier: r.ServiceTier, BillingMode: r.BillingMode}
 			// The provider's own split is the authority: fill a missing total from
 			// the components and a missing charge from total × rate before falling
 			// back to the coarse quota conversion.

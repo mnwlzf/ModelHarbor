@@ -211,6 +211,44 @@ func FetchSub2APIUsage(ctx context.Context, client *http.Client, base, managemen
 				return result, &UsageFetchError{Code: "upstream_invalid_cost", Pause: true}
 			}
 		}
+		// Pricing context only. None of these fields decides an amount, so a value
+		// this build cannot read leaves it unknown instead of failing the page: a
+		// sweep that already works must not stop because an upstream added a field
+		// in a shape we did not expect.
+		optionalCount := func(name string) *int64 {
+			value := row[name]
+			if value == nil || string(value) == "null" {
+				return nil
+			}
+			var n int64
+			if json.Unmarshal(value, &n) != nil || n < 0 || n > 10000000000 {
+				return nil
+			}
+			return &n
+		}
+		optionalText := func(name string, limit int) string {
+			value := row[name]
+			if value == nil || string(value) == "null" {
+				return ""
+			}
+			var text string
+			if json.Unmarshal(value, &text) != nil {
+				return ""
+			}
+			text = strings.TrimSpace(text)
+			if len(text) > limit {
+				return ""
+			}
+			return text
+		}
+		r.ImageInput, r.ImageOutput = optionalCount("image_input_tokens"), optionalCount("image_output_tokens")
+		r.ServiceTier, r.BillingMode = optionalText("service_tier", 64), optionalText("billing_mode", 64)
+		if value := row["long_context_billing_applied"]; value != nil && string(value) != "null" {
+			var applied bool
+			if json.Unmarshal(value, &applied) == nil {
+				r.LongContext = applied
+			}
+		}
 		result.Records = append(result.Records, r)
 	}
 	return result, nil
