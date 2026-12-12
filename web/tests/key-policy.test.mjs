@@ -78,6 +78,13 @@ test('all editable RPM and concurrency controls accept integer zero and explain 
  }
 });
 
+test('a newly issued key starts with no RPM or concurrency limit', () => {
+  const keys = source('features/routing/DownstreamKeys.tsx');
+  // 默认不限：0 在后端就是「不限制」，下游工具的用量事先估不准，限额由运营显式填写。
+  assert.match(keys, /maxRpm:0,maxInflight:0/);
+  assert.doesNotMatch(keys, /maxRpm:60|maxInflight:4/);
+});
+
 test('downstream and upstream snapshots use the shared explicit limit labels', () => {
  const keys = source('features/routing/DownstreamKeys.tsx');
  for (const field of ['v.maxRpm', 'v.maxInflight', 'detail.maxRpm', 'detail.maxInflight']) {

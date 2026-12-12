@@ -66,7 +66,9 @@ type KeyPayload={name:string;maxRpm:number;maxInflight:number;budgetMicro:number
 
 const seedOf=(row:DownstreamKey|null):EditorSeed=>row
   ?{values:{name:row.name,maxRpm:row.maxRpm,maxInflight:row.maxInflight,budget:microToUnits(row.budgetMicro),requestBudget:microToUnits(row.maxRequestMicro),expiresAt:inputTime(row.expiresAt),minRate:row.minRate??null,maxRate:row.maxRate??null,strategy:row.strategy??''},source:selectionOf(row),scope:scopeOf(row)}
-  :{values:{name:'',maxRpm:60,maxInflight:4,budget:null,requestBudget:null,expiresAt:'',minRate:null,maxRate:null,strategy:''},source:emptySelection,scope:{mode:'all',allow:[],exclude:[]}};
+  // 签发时的默认值：RPM 与并发都不限制（0）。下游工具的用量事先估不准，默认设限
+  // 只会让它们在高峰被莫名拒绝；需要限额时由运营在表单里显式填写。
+  :{values:{name:'',maxRpm:0,maxInflight:0,budget:null,requestBudget:null,expiresAt:'',minRate:null,maxRate:null,strategy:''},source:emptySelection,scope:{mode:'all',allow:[],exclude:[]}};
 
 // embedded：被「模型池与路由 → 分发 Key」页签嵌入时只藏页头；签发入口在页头里，
 // 所以嵌入态由外层页签提供入口，其余列表、抽屉与编辑逻辑一行不动。
