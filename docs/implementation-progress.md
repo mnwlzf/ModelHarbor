@@ -11,6 +11,15 @@
 - **验证**：`.\scripts\go.ps1 test ./...` 与 `.\scripts\go.ps1 vet ./...` 全绿；`web` 的 `npm test`：设置页 16/16（新增 3 例：页签可达、`/status` 只在可见时读取且不轮询、系统状态与接口路径渲染），全量 263/264（`tests/log-view.test.mjs` 的 `rateBasis` 一条因固定日期已过期而失败，与本轮无关）；`npx tsc --noEmit` 0 错（设置页与概览页均无类型错误）；`npm run build` 成功；另用 esbuild + `react-dom/server` 把 `?tab=about` 真实渲染一遍（`ready` / `unavailable` 两种存储状态），确认版本、存储、业务时区、平台适配、探测说明与接口路径都在，且 antd 无弃用告警。
 - **未做**：真实浏览器视觉验收（只有 SSR 渲染、源码断言与单测；`acceptance/` 里的 `web/login`、`web/narrow` 已改成点击「可达模型」，尚未在隔离实例上跑过）；`log-view.test.mjs` 的 `rateBasis` 过期用例未修（与本轮无关）。
 - **提交**：本轮改动未提交，提交信息确定后补填。
+## 2026-12-12 · 缓存与复用（缓存成效报表）
+
+- **口径（参考 Sub2API 缓存计算方案）**：命中率 = `cache_read_tokens ÷ (input_tokens + cache_read_tokens + cache_creation_tokens)`，与 Sub2API 渠道监控的 cache rate 同一条公式；输出不进分母。三段 token 互斥，`prompt` 由后端一次算出，页面不再自行求和。净收益按**每条账单自己的**输入单价（`input_cost ÷ input_tokens`）折算：命中省下 = 缓存读 × 输入单价 − 缓存读费用，写入溢价 = 缓存写费用 − 缓存写 × 输入单价，净收益 = 命中省下 − 写入溢价，标准费用（倍率前）口径；缺输入单价或任一段缓存费用的行不参与并单独计数。金额继续用 `big.Rat` 精确相加，负收益保留负号。
+- **后端**：`internal/domain/cache.go` 新增 `CacheReport`/`CacheStats`/`CacheDay`/`CacheGroup`（`CacheStats` 被日与维度行内嵌，字段同形）；`internal/persistence/cache_report.go` 复用 `consumptionSelect` 与 `ConsumptionFilter`（同窗口、同筛选、同业务日切分），只读 `billing_pending` 已对账行，新增 `unpriced`（已对账无金额，token 仍计）与 `unreported`（未完整报出提示侧三段）两个计数，维度 5 个（站点/账号/上游 Key/分发 Key/模型）+ 逐日趋势；`GET /api/v1/admin/cache` 与金额页共用 `consumptionFilter`，400 码与文案完全一致。
+- **前端**：新页 `/cache`「缓存与复用」放在「用量与费用」分组（与请求日志、金额与消费平级）。五张统计卡（命中率、提示侧 token、净收益、缓存花费、数据覆盖）+ 方向构成（命中/写入/未命中/输出四方向、混合单价、相对输入单价倍数、占比条）+ 每日叠加趋势 + 五维拆分表；筛选写在 URL 的 `cache` 命名空间下。命中率取整向下截断（99.96% 不显示成 100%），分母为 0 显示 `—` 而不是 0%。
+- **边界**：探测调用不进本页（首次请求会压低命中率，其费用仍在金额页单列）；上游账本的缓存写 TTL 档位（5m/30m/1h/12h）尚未导入，页面只给「缓存写」一个方向并在口径里写明；不引入本地价目表或估算。
+- **顺带修复**：`web/src/log-view.ts` 的 `rateBasis`/`comparedRate` 现在接受可选的 `now`。`log-view.test.mjs` 一直按 `rateBasis(settings, now)` 调用，但函数没这个参数、内部直接取 `Date.now()`，于是「24 小时内的日志倍率优先」这条断言会随系统时间在 2026-12-12 10:00Z 之后自己变红（与本次改动无关的既有时间炸弹）。参数化后测试用固定时刻复现新鲜/过期两条分支，页面调用点不传即用当前时间，语义不变。
+- **验证**：`go build ./...`、`go vet ./...`、`go test ./...` 全绿（含新增 `cache_report_test.go` 的逐行单价、未知不读 0、筛选与窗口校验，`httpapi/cache_test.go` 的 401/400/结构/凭据不泄漏/不触上游）；`web` 的 `tsc --noEmit` 0 错、`npm test` 全绿、`npm run build` 通过；`da lint acceptance\cases` 0 错（新增 `api/cache.yaml`）。另在隔离副本（真实账本快照，`MODELHARBOR_DISABLE_WORKERS=1`）上跑通了 `api/cache.yaml` 与一条临时浏览器用例：页面命中率显示 16.2%（256 命中 / 1571 提示侧，向下截断）、方向条与每日叠加柱有色、按账号/按模型页签显示真实名称、口径与边界可见。
+- **文档**：新增 `docs/cache-report.md`；README 管理台与功能清单、`docs/console-ia.md` 第六批、`acceptance/README.md` 同步。
 
 ## 2026-12-12 · 金额与消费页重做：结论先行 + 两栏排布 + 构成合并成一列
 

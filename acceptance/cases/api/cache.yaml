@@ -1,0 +1,36 @@
+name: 缓存报表接口的形状与非法窗口
+project: modelharbor
+suite: billing
+layer: api
+tags: [smoke, fast]
+vars:
+  base: http://127.0.0.1:18080
+steps:
+  # 只读本地已对账账本：打开缓存页不会触发任何上游请求。
+  - http.request:
+      url: ${base}/api/v1/admin/cache
+      headers:
+        Authorization: Bearer ${adminToken}
+    expect:
+      - path: $.status
+        equals: 200
+      - path: $.body.window
+        exists: true
+      - path: $.body.totals
+        exists: true
+      - path: $.body.freshness
+        exists: true
+      - path: $.body.days
+        exists: true
+      - path: $.body.generatedAt
+        exists: true
+  # 结束日早于开始日必须 400，不能静默返回一份空命中率。
+  - http.request:
+      url: ${base}/api/v1/admin/cache?start=2026-12-05&end=2026-12-01
+      headers:
+        Authorization: Bearer ${adminToken}
+    expect:
+      - path: $.status
+        equals: 400
+      - path: $.body.error.code
+        equals: invalid_range

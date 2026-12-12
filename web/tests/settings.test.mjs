@@ -25,15 +25,16 @@ test('the breadcrumb still resolves labels from the flattened children',()=>{
   assert.match(app,/onClick=\{\(\{key\}\)=>navigate\(key\)\}/,'点击仍按 key 导航');
 });
 
-test('the menu has nine entries, and /settings is routed',()=>{
+test('the menu has ten entries, and /settings is routed',()=>{
   // 「分发 Key」与「模型池与路由」平级：一个管哪些模型能送出去，一个管谁能调用。
   // 「价格核查」与「金额与消费」平级：一个回答花了多少，一个回答上游按什么单价收的。
-  const labels=[['/','运行概览'],['/upstream','站点与账号'],['/routing','模型池与路由'],['/keys','分发 Key'],['/requests','请求日志'],['/cost','金额与消费'],['/pricing','价格核查'],['/runtime','探测与观测'],['/settings','全局设置']];
+  // 「缓存与复用」是「用量与费用」下的第三页：缓存命中与净收益要能从预算里单独看见。
+  const labels=[['/','运行概览'],['/upstream','站点与账号'],['/routing','模型池与路由'],['/keys','分发 Key'],['/requests','请求日志'],['/cost','金额与消费'],['/pricing','价格核查'],['/cache','缓存与复用'],['/runtime','探测与观测'],['/settings','全局设置']];
   for(const [path,label] of labels){
     assert.ok(app.includes(`{key:'${path}',`),`${path} 必须仍在菜单里`);
     assert.ok(app.includes(`label:'${label}'`),`${path} 的文案不得改名：${label}`);
   }
-  assert.equal((app.match(/\{key:'/g)||[]).length,9,'菜单只能有 9 条入口');
+  assert.equal((app.match(/\{key:'/g)||[]).length,10,'菜单只能有 10 条入口');
   assert.match(app,/import Settings from '\.\/features\/settings\/Settings'/);
   assert.match(app,/<PageRoute path="\/settings" element=\{<Settings\/>\}\/>/);
   // 价格核查是独立页面，落在「用量与费用」分组里、金额页之后。

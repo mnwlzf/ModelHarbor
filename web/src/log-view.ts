@@ -293,7 +293,7 @@ export function rateBasis(settings: RateBasisSettings, now: number = Date.now())
   return { rate: null, source: 'unknown' };
 }
 
-export const comparedRate = (settings: RateBasisSettings): number | null => rateBasis(settings).rate;
+export const comparedRate = (settings: RateBasisSettings, now: number = Date.now()): number | null => rateBasis(settings, now).rate;
 
 // 快照里有没有上下限：后端规划时总会写上 rateBounds（min/max 为 null 表示当时没设）；
 // 早于该快照的旧记录整段没有这个字段。前端只能据此区分，不能拿 Key 当前的设置去补，

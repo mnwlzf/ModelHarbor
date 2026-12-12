@@ -164,6 +164,17 @@ export type ConsumptionReport={window:{start:string;end:string;days:number;timeZ
 export type ConsumptionRecord={actualUsd:string|null;listedUsd:string|null;inputCostUsd?:string|null;outputCostUsd?:string|null;cacheReadCostUsd?:string|null;cacheCreationCostUsd?:string|null;rateMultiplier?:string|null;costCheck?:string;quotaUnits:number|null;input:number|null;output:number|null;cacheRead:number|null;cacheCreation:number|null;requestId:string;day:string;matchedAt:string;model:string;siteName:string;accountName:string;tokenName:string;keyName:string;status:string;costSource:string;siteId:number;accountId:number;tokenId:number;keyId:number;sequence:number};
 export type ConsumptionRecordPage={items:ConsumptionRecord[];total:number;page:number;pageSize:number};
 
+// —— 缓存报表（docs/cache-report.md） ——
+// 与金额接口共用同一份上游账本、同一段窗口与同一组筛选；区别只是它关心
+// 提示侧三段 token（未命中输入 / 缓存写 / 缓存读）与这两类缓存的费用。
+// 命中率不在后端存成浮点：它是 cacheRead / prompt 两个整数的比，页面用同一个
+// helper 求值，避免「百分比」和它依据的计数互相打架。金额仍是十进制字符串，
+// null = 上游没报，绝不补 0；收益为负是真实结果（写入溢价超过命中节省）。
+export type CacheStats={matched:number;unpriced:number;pending:number;unknown:number;notApplicable:number;unreported:number;input:number;cacheRead:number;cacheCreation:number;output:number;prompt:number;inputCostUsd:string|null;outputCostUsd:string|null;cacheReadCostUsd:string|null;cacheCreationCostUsd:string|null;cacheCostUsd:string|null;listedCostUsd:string|null;grossSavedUsd:string|null;writePremiumUsd:string|null;netSavedUsd:string|null;savingsRows:number};
+export type CacheGroup=CacheStats&{kind:string;name:string;detail:string;id:number;siteId:number;accountId:number;tokenId:number;keyId:number};
+export type CacheDay=CacheStats&{day:string;state:string};
+export type CacheReport={window:{start:string;end:string;days:number;timeZone:string};totals:CacheStats;freshness:ConsumptionFreshness;days:CacheDay[];models:CacheGroup[];sites:CacheGroup[];accounts:CacheGroup[];tokens:CacheGroup[];keys:CacheGroup[];generatedAt:string};
+
 export type ModelPoolConfig={version:number;enabled:boolean;autoProbe:boolean;probeProfile?:string;probeClientProtocols?:string[];probeReasoning?:boolean;probeContinuation?:boolean;refreshMinutes:number;probeRatePerMinute:number;probeDailyLimit:number;probeValidityHours:number;trafficFreshMinutes?:number;protocols:string[];strategy:string;nextRefresh:string;lastRefresh:string;lastError:string;todayProbeRequests:number};
 
 // —— 价格核查（契约 docs/pricing-audit.md） ——

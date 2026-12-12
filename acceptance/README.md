@@ -11,7 +11,7 @@ acceptance/
   evidence/    运行证据，已 git-ignore，不入库
 ```
 
-现有 12 个用例、59 步：
+现有 13 个用例、66 步：
 
 | 用例 | 层 | 断言要点 |
 | --- | --- | --- |
@@ -21,6 +21,7 @@ acceptance/
 | `api/gateway-auth` | api | 三个网关入口无 Key / 假 Key 都是 401，不触上游 |
 | `api/model-pools` | api | 分页上限、非法分页、`readySources ≤ holderSources` |
 | `api/consumption` | api | 金额页接口形状；结束日早于开始日 → `invalid_range` |
+| `api/cache` | api | 缓存页接口形状；结束日早于开始日 → `invalid_range` |
 | `api/routes-keys` | api | `/routes`、`/downstream-keys` 返回数组 |
 | `db/schema` | db | 四张表齐全；托管路由必有通道行 |
 | `web/login` | web | 登录 → 运行概览 → 退出回登录页 |
@@ -43,7 +44,7 @@ acceptance/
 一条命令跑完整轮（lint → 起 18082 副本 → 用例 → 报告 → 停实例，退出码即判定）：
 
 ```powershell
-.\scripts\acceptance\run.ps1                  # 全部 12 个用例
+.\scripts\acceptance\run.ps1                  # 全部 13 个用例
 .\scripts\acceptance\run.ps1 -Layer api,db    # 只跑只读接口/数据库用例（可加 -SkipIsolated）
 ```
 

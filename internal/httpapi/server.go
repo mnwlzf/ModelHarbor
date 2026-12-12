@@ -156,6 +156,7 @@ func (s *Server) Handler() http.Handler {
 	admin.HandleFunc("GET /pricing", s.pricing)
 	admin.HandleFunc("GET /pricing/records", s.pricingRecords)
 	admin.HandleFunc("GET /pricing/series", s.pricingSeries)
+	admin.HandleFunc("GET /cache", s.cacheReport)
 	admin.HandleFunc("GET /accounts/{id}/billing-scopes", s.billingScopes)
 	admin.HandleFunc("POST /accounts/{id}/billing-resume", s.resumeBilling)
 	admin.HandleFunc("PUT /accounts/{id}/billing-options", s.billingOptions)

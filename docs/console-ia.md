@@ -209,6 +209,20 @@
 | 页面拆分 | 删除 `Traffic` 汇总页：`/requests` 只放请求日志，`/cost` 只放金额；`/traffic` 只做一次跳转（`tab=cost` → `/cost`，其余 → `/requests`，其它参数原样带走） | `web/src/App.tsx`、`features/traffic/Logs.tsx`、`features/traffic/Consumption.tsx` |
 | 日志筛选 | 新增「平台类型」维度（OpenAI / DeepSeek / Kimi / Anthropic / Google / 通义 / 智谱 / xAI / Llama / Mistral / 豆包），与已有的 密钥、站点、账号、状态、模型、协议、方式、账单、原因 叠加；服务端按模型名前缀过滤，列表与概览条共用同一条件 | `web/src/log-view.ts`、`features/traffic/Logs.tsx`、`internal/domain/vendor.go`、`internal/persistence/gateway.go` |
 
+### 第六批（2026-12-12，已落地）
+
+| 项 | 内容 | 落点 |
+|---|---|---|
+| 缓存页独立成页 | 「用量与费用」下第三页 `/cache`：与请求日志、金额与消费平级。缓存命中率、命中/写入/未命中/输出四方向构成、按本行输入单价折算的净收益，按站点/账号/上游 Key/分发 Key/模型五个维度拆开；与金额页同窗口、同筛选、同账本，只读本地行 | `web/src/features/traffic/CacheAnalytics.tsx`、`web/src/App.tsx`、`web/src/cache.ts` |
+| 缓存接口 | `GET /api/v1/admin/cache`：复用金额页的窗口校验与 `consumptionFilter`，返回 `totals` + `days[]` + 五个维度；比例不进后端，命中率由两个整数在页面统一求值 | `internal/domain/cache.go`、`internal/persistence/cache_report.go`、`internal/httpapi/cache.go` |
+| 价格核查独立成页 | 与「金额与消费」平级、落在「用量与费用」分组：`/pricing` 从已对账的上游日志还原每个「模型 × 上游」的输入 / 输出 / 缓存单价（与 Sub2API 使用记录页同一算法），标出窗口内被替换的涨价、跨上游价差与本地调度配置价偏差 | `web/src/features/traffic/Pricing.tsx`、`web/src/pricing.ts`、`internal/persistence/pricing.go`、`internal/domain/pricing.go`、`internal/httpapi/pricing.go` |
+| 上游日志的计费上下文 | 额外读取图片 Token 份额、长上下文标记、服务档位、计费模式（宽松解析，读不懂留空，不影响金额字段） | `internal/platform/usage.go`、`internal/domain/gateway.go`、`internal/persistence/billing_incremental.go` |
+| 菜单守卫 | 侧栏从 8 条入口增加到 10 条（价格核查、缓存与复用各占一条），菜单条数断言同步更新（新增入口必须有名字与路由） | `web/tests/settings.test.mjs`、`web/tests/cache.test.mjs`、`web/tests/pricing.test.mjs` |
+
+**验证**：`go build ./...`、`go vet ./...`、`go test ./...` 全绿；`tsc --noEmit` 0 错、`npm test` 全绿、`npm run build` 通过；`da lint acceptance\cases` 0 错。
+
+口径与接口见 [缓存报表说明](cache-report.md) 与 [价格核查说明](pricing-audit.md)。
+
 ### 第四批（2026-12-11，已落地）
 
 | 项 | 内容 | 落点 |
@@ -234,15 +248,6 @@
 
 **验证**：`npx tsc --noEmit` 0 错；`npm test` **171/171**；`npm run build` 通过。
 **Go 侧**仍只能代码审读（本机无 Go 工具链），合入前请执行 §10 第二批列出的构建与测试命令。
-
-### 第六批（2026-12-12，已落地）
-
-| 项 | 内容 | 落点 |
-|---|---|---|
-| 价格核查独立成页 | 与「金额与消费」平级、落在「用量与费用」分组：`/pricing` 从已对账的上游日志还原每个「模型 × 上游」的输入 / 输出 / 缓存单价（与 Sub2API 使用记录页同一算法），标出窗口内被替换的涨价、跨上游价差与本地调度配置价偏差 | `web/src/features/traffic/Pricing.tsx`、`web/src/pricing.ts`、`internal/persistence/pricing.go`、`internal/domain/pricing.go`、`internal/httpapi/pricing.go` |
-| 上游日志的计费上下文 | 额外读取图片 Token 份额、长上下文标记、服务档位、计费模式（宽松解析，读不懂留空，不影响金额字段） | `internal/platform/usage.go`、`internal/domain/gateway.go`、`internal/persistence/billing_incremental.go` |
-
-口径与接口见 [价格核查说明](pricing-audit.md)。
 
 ### 剩余
 
