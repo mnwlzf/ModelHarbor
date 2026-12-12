@@ -66,8 +66,16 @@ type PoolOverview struct {
 	Reachable     int `json:"reachable"`
 	Unreachable   int `json:"unreachable"`
 	ManagedModels int `json:"managedModels"`
-	Page          int `json:"page"`
-	PageSize      int `json:"pageSize"`
+	// StateCounts counts the models of each state over the same set Total
+	// describes — after the reach split, before the page is cut — so a page can
+	// show how many models are ready / unverified / blocked without counting the
+	// at most one page of models it received. The keys are the raw model states
+	// (ready, pending, blocked, failed, conflict, retired); grouping them into
+	// the console's buckets is the caller's decision. An empty result is an
+	// empty object, never null.
+	StateCounts map[string]int `json:"stateCounts"`
+	Page        int            `json:"page"`
+	PageSize    int            `json:"pageSize"`
 }
 
 // Reach selects which models a page may list. The split is decided by
@@ -140,7 +148,7 @@ type PoolOverviewQuery struct {
 // unreachable models back on the main tab.
 func (s *Store) ModelPoolOverviewReach(ctx context.Context, q PoolOverviewQuery) (PoolOverview, error) {
 	page, size, search, reach := q.Page, q.Size, q.Search, q.Reach
-	out := PoolOverview{Sources: []PoolSourceSummary{}, Models: []PoolModelSummary{}, Page: page, PageSize: size}
+	out := PoolOverview{Sources: []PoolSourceSummary{}, Models: []PoolModelSummary{}, StateCounts: map[string]int{}, Page: page, PageSize: size}
 	if page < 1 || page > 1000000 || size < 1 || size > 50 || len(search) > 200 || q.SiteID < 0 || !ValidPoolReach(reach) {
 		return out, ErrInvalidModels
 	}
@@ -586,6 +594,11 @@ func (s *Store) ModelPoolOverviewReach(ctx context.Context, q PoolOverviewQuery)
 		out.Models = selected
 	}
 	out.Total = len(out.Models)
+	// The state counts describe the same set as Total: the reach split already
+	// happened, the page below has not been cut yet.
+	for _, m := range out.Models {
+		out.StateCounts[m.State]++
+	}
 	// Paging happens after the split, so a page never mixes reachable models
 	// with unreachable ones and every page is full.
 	page1 := []PoolModelSummary{}

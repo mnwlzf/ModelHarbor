@@ -1,16 +1,29 @@
 import {useEffect,useState} from 'react';
 import {Link,useSearchParams} from 'react-router-dom';
-import {Alert,App,Button,Card,Descriptions,Empty,Radio,Select,Skeleton,Space,Table,type TableColumnsType,Tabs,Tag} from 'antd';
-import {ReloadOutlined} from '@ant-design/icons';
+import {Alert,App,Button,Card,Descriptions,Empty,Flex,Radio,Select,Skeleton,Space,Table,type TableColumnsType,Tabs,Tag} from 'antd';
+import {DatabaseOutlined,ReloadOutlined} from '@ant-design/icons';
 import {useQuery,useQueryClient} from '@tanstack/react-query';
-import {api,type GatewaySettings,type SchedulerStatus,type SchedulerTask} from '../../api';
+import {api,type GatewaySettings,type SchedulerStatus,type SchedulerTask,type Status} from '../../api';
 import {formatDuration,formatTime} from '../../time';
 import {refreshEvery,updatedLabel} from '../../refresh';
 import {taskDoc} from './task-catalog';
+import EndpointPaths from '../upstream/EndpointPaths';
 
-// 全局设置：只放「改了会影响全站」的开关。页签状态放 ?tab= 里，
-// 因为运维会把链接直接发给同事（和 ProbeFlow/Logs 的约定一致），刷新不能丢。
-const tabOf=(raw:string|null)=>raw==='scheduler'?'scheduler':'gate';
+// 全局设置：只放「改了会影响全站」的开关，以及一处只读的接入信息（接入与系统）。
+// 页签状态放 ?tab= 里，因为运维会把链接直接发给同事（和 ProbeFlow/Logs 的约定一致），刷新不能丢。
+const tabOf=(raw:string|null)=>raw==='scheduler'?'scheduler':raw==='about'?'about':'gate';
+
+// 平台适配：后端只给稳定码（sub2api / new-api / one-api），页面必须翻译成名字；
+// 以后新增平台时未知码原样回显，不猜成「One API」。
+const platformName=(platform:string)=>platform==='sub2api'?'Sub2API':platform==='new-api'?'New API':platform==='one-api'?'One API':platform;
+const platformLetter=(platform:string)=>platform==='sub2api'?'S':platform==='new-api'?'N':platform==='one-api'?'O':(platform[0]||'?').toUpperCase();
+// offsetMinutes → UTC+08:00 / UTC-03:30：半小时时区与负偏移都要读得出来，
+// 否则「当前偏移」只能看到一个数字，和日志里的 +08:00 对不上。
+const offsetLabel=(minutes:number)=>{
+ if(!Number.isFinite(minutes))return '';
+ const total=Math.abs(Math.round(minutes));
+ return `UTC${minutes<0?'-':'+'}${String(Math.floor(total/60)).padStart(2,'0')}:${String(total%60).padStart(2,'0')}`;
+};
 
 // 软熔断的五档。后端存的是 Go duration（"1h0m0s"），界面只给这五档；
 // 手工改过配置的其它值原样回显，绝不悄悄改成最近的一档——那等于改配置。
@@ -53,6 +66,9 @@ export default function Settings(){
  const gate=useQuery({queryKey:['gateway-settings'],queryFn:()=>api<GatewaySettings>('/settings/gateway'),refetchInterval:refreshEvery.settings,enabled:tab==='gate'});
  // 后台任务是真的在跑，按运行节拍刷新；只在页签可见时请求，切走就停。
  const scheduler=useQuery({queryKey:['scheduler'],queryFn:()=>api<SchedulerStatus>('/scheduler'),refetchInterval:refreshEvery.runtime,enabled:tab==='scheduler'});
+ // 系统状态原先挂在概览页，但那不是「今天有没有事」：它是只读的接入信息，搬到这里。
+ // 同样只在页签可见时请求；设置页不轮询的约定不变（refreshEvery.settings=0）。
+ const about=useQuery({queryKey:['status'],queryFn:()=>api<Status>('/status'),refetchInterval:refreshEvery.settings,enabled:tab==='about'});
  const[policy,setPolicy]=useState('balanced');
  const[ttl,setTtl]=useState('1h');
  const[saving,setSaving]=useState(false);
@@ -77,8 +93,8 @@ export default function Settings(){
  const ttlChoices=!ttl||ttlOptions.some(option=>option.value===ttl)?ttlOptions:[{value:ttl,label:`${ttl}（当前值，不在五档内）`},...ttlOptions];
  const tasks=scheduler.data?.tasks||[];
  const failedTasks=tasks.filter(task=>task.lastError).length;
- const reload=()=>{if(tab==='gate')gate.refetch();else scheduler.refetch();};
- const refreshing=tab==='gate'?gate.isFetching:scheduler.isFetching;
+ const reload=()=>{if(tab==='gate')gate.refetch();else if(tab==='scheduler')scheduler.refetch();else about.refetch();};
+ const refreshing=tab==='gate'?gate.isFetching:tab==='scheduler'?scheduler.isFetching:about.isFetching;
  // 表格只回答「跑没跑、跑成没有」；职责、产出、失败后与影响面放进展开行，
  // 否则一行塞不下，也会把状态列挤得没法扫。
  const columns:TableColumnsType<SchedulerTask>=[
@@ -136,14 +152,50 @@ export default function Settings(){
       expandable={{expandedRowRender:task=><TaskCard task={task}/>}}/>
    </>
   :<Empty description="没有注册的后台任务"><p className="muted" style={{maxWidth:460,margin:'0 auto'}}>进程启动时每个循环会自己注册一条记录。一条都没有通常说明 MODELHARBOR_DISABLE_WORKERS 把后台任务关了。</p></Empty>;
+ // 接入与系统：原概览页的「系统状态」与底部的接口路径搬到这里。它们是只读的接入信息，
+ // 回答的是「这个网关是什么、能接什么」，与「今天有没有事」无关，放在首屏只会稀释概览。
+ const statusData=about.data;
+ const aboutBody=about.error
+  ?<Alert type="error" showIcon title="读取系统状态失败" description={about.error.message} action={<Button size="small" onClick={()=>about.refetch()}>重试</Button>}/>
+  :about.isPending||!statusData?<Skeleton active paragraph={{rows:6}}/>
+  :<Space orientation="vertical" size={16} style={{width:'100%'}}>
+   <Card size="small" title="系统状态" extra={<span className="muted">只读 · 来自 GET /status</span>}>
+    <Descriptions size="small" column={1} bordered items={[
+     {key:'version',label:'版本',children:statusData.version||'—'},
+     // database 是后端真实探测的结果（ready / unavailable），不是写死的常量：
+     // 探测失败时其它管理接口也会失败，页面必须如实显示「不可用」，不能继续说「就绪」。
+     {key:'database',label:'存储',children:statusData.database==='ready'
+       ?<Space size={6}><DatabaseOutlined/><span>就绪 · SQLite 本地持久化</span></Space>
+       :<Tag color="red">不可用</Tag>},
+     {key:'zone',label:'业务时区',children:statusData.timeZone
+       ?`${statusData.timeZone.name} · ${offsetLabel(statusData.timeZone.offsetMinutes)} · 今日 ${statusData.timeZone.today}`
+       :'—'},
+     {key:'platforms',label:'平台适配',children:<Flex vertical gap={8}>
+      {statusData.capabilities.map(capability=><Flex key={capability.platform} align="center" justify="space-between" gap={12}>
+       <Space size={12}>
+        <span className={`platform-avatar ${capability.platform==='sub2api'?'purple':''}`}>{platformLetter(capability.platform)}</span>
+        <div><strong>{platformName(capability.platform)}</strong><div className="muted">{capability.reserved?'已预留适配边界':'站点 / 多账号 / 多 Key'}</div></div>
+       </Space>
+       <Tag color={capability.reserved?'default':'green'}>{capability.reserved?'待开发':'已接入'}</Tag>
+      </Flex>)}
+     </Flex>},
+    ]}/>
+   </Card>
+   {/* 这段说明搬自概览页：它是代码行为（探测默认怎么跑），不是运行时数据，所以不来自接口。
+       数字按当前后端默认值校正：defaultPoolConfig 与 originHourlyProbeLimit 都是 0（不限），
+       原概览页写的旧额度数字已随每日额度取消而过时。 */}
+   <Alert type="info" showIcon title="探测默认行为" description="上游探测默认开启：新建或同步导入的 Key 会自动拉取模型目录并按所选协议探测；探测默认不设任何额度上限（每日次数、发现配额、每分钟频率与同源每小时都是 0，即不限），只有操作员在调用 Key 的自动维护里写了正数频率才会受限。站点也可以在设置里关闭自动探测。画图、语音、嵌入等非文本模型，以及操作员手动关闭的 Key 不会被探测。"/>
+   <EndpointPaths/>
+  </Space>;
  return <Space orientation="vertical" size={16} style={{width:'100%'}}>
-  <div className="page-heading"><div><div className="eyebrow">GLOBAL SETTINGS</div><h1>全局设置</h1><p>只放「改了会影响全站」的开关：网关准入与能力熔断、后台任务状态。单站点、单 Key 的配置留在各自页面。</p></div><Space><span className="muted">{updatedLabel(tab==='gate'?gate.dataUpdatedAt:scheduler.dataUpdatedAt,tab==='gate'?refreshEvery.settings:refreshEvery.runtime)}</span><Button icon={<ReloadOutlined/>} loading={refreshing} onClick={reload}>刷新</Button></Space></div>
+  <div className="page-heading"><div><div className="eyebrow">GLOBAL SETTINGS</div><h1>全局设置</h1><p>只放「改了会影响全站」的开关：网关准入与能力熔断、后台任务状态；「接入与系统」是只读的接入信息。单站点、单 Key 的配置留在各自页面。</p></div><Space><span className="muted">{updatedLabel(tab==='gate'?gate.dataUpdatedAt:tab==='scheduler'?scheduler.dataUpdatedAt:about.dataUpdatedAt,tab==='gate'||tab==='about'?refreshEvery.settings:refreshEvery.runtime)}</span><Button icon={<ReloadOutlined/>} loading={refreshing} onClick={reload}>刷新</Button></Space></div>
   <Tabs activeKey={tab} destroyOnHidden onChange={pickTab} items={[
    {key:'gate',label:'准入与熔断',children:gateBody},
    {key:'scheduler',label:'后台任务',children:<>
     <Alert type="info" showIcon title="这是进程内循环的状态，不是队列" description="每个后台循环各自 time.NewTicker 跑：表格报「上次什么时候跑、跑成没有、下次什么时候跑」，展开一行看它的职责、每次产出、失败后怎么走与停掉的影响。关闭 MODELHARBOR_DISABLE_WORKERS 时它们不会运行，这里仍显示停用前的结果。" style={{marginBottom:16}}/>
     {schedulerBody}
    </>},
+   {key:'about',label:'接入与系统',children:aboutBody},
   ]}/>
  </Space>;
 }

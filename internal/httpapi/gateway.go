@@ -704,10 +704,30 @@ func (s *Server) requestQuery(w http.ResponseWriter, r *http.Request) (page, siz
 		keyID = n
 	}
 	status = r.URL.Query().Get("status")
-	validStatuses := map[string]bool{"running": true, "succeeded": true, "upstream_error": true, "outcome_unknown": true, "stream_interrupted": true, "cancelled": true, "no_candidate": true, "rejected": true, "interrupted": true}
-	if status != "" && !validStatuses[status] {
-		problem(w, 400, "invalid_status", "状态无效")
-		return 0, 0, 0, "", persistence.RequestFilter{}, false
+	// status accepts one value or a comma-separated list, so a page can ask for
+	// "the recent failures" in one request instead of one call per status. Every
+	// value goes through the same allow-list a single status always did; blank
+	// items are skipped and duplicates collapse, so the store receives a
+	// canonical list.
+	if status != "" {
+		validStatuses := map[string]bool{"running": true, "succeeded": true, "upstream_error": true, "outcome_unknown": true, "stream_interrupted": true, "cancelled": true, "no_candidate": true, "rejected": true, "interrupted": true}
+		clean := make([]string, 0, len(validStatuses))
+		seen := map[string]bool{}
+		for _, raw := range strings.Split(status, ",") {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			if !validStatuses[raw] {
+				problem(w, 400, "invalid_status", "状态无效")
+				return 0, 0, 0, "", persistence.RequestFilter{}, false
+			}
+			if seen[raw] {
+				continue
+			}
+			seen[raw] = true
+			clean = append(clean, raw)
+		}
+		status = strings.Join(clean, ",")
 	}
 	filter = persistence.RequestFilter{Model: r.URL.Query().Get("model"), Switched: r.URL.Query().Get("switched") == "true"}
 	if filter.Model != "" && !domain.ValidModelName(filter.Model) {

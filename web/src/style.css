@@ -261,20 +261,33 @@
 /* 窄屏：路径本身不换行，右侧说明被挤成一条细柱并溢出卡片。改成上下三行。 */
 @media(max-width:700px){.endpoint-row{flex-direction:column;gap:6px}.endpoint-row>div{flex:none;width:100%}.endpoint-row code{white-space:normal;overflow-wrap:anywhere}.endpoint-paths .ant-card-body{padding:14px 12px 16px}}
 
-/* 运行概览：顶部 KPI 条 + 左主右辅两栏。KPI 整卡可点，颜色条只在有异常时变色。 */
-.ov-updated{display:inline-flex;align-items:center;font-size:11px;color:#8b95a1;white-space:nowrap}
-.ov-kpis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px;margin-bottom:22px}
+/* 运行概览：顶部 KPI 条 + 左主右辅两栏。KPI 整卡可点；颜色条只是辅助，状态另有文字徽标。
+   小字统一用 #5f6b78（白底 5.4:1）：原来的 #96a1ad / #8b95a1 只有约 2.6:1 / 3.0:1，低于 WCAG AA。 */
+.ov-updated{display:inline-flex;align-items:center;font-size:11px;color:#5f6b78;white-space:nowrap}
+.ov-kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:22px}
 .ov-kpi{position:relative;display:flex;flex-direction:column;gap:9px;min-width:0;padding:16px 18px 15px;background:#fff;border:1px solid #e7ebef;border-radius:12px;text-decoration:none;box-shadow:0 3px 8px #1c324503;transition:border-color .16s,box-shadow .16s}
 .ov-kpi:before{content:'';position:absolute;left:0;right:0;top:0;height:3px;border-radius:12px 12px 0 0;background:#45aa86}
 .ov-kpi.is-warn:before{background:#e0913a}
 .ov-kpi.is-bad:before{background:#d9534f}
+.ov-kpi.is-info:before{background:#5b9bd5}
+.ov-kpi.is-neutral:before{background:#9aa3ad}
 .ov-kpi:hover{border-color:#b9d2c8;box-shadow:0 8px 20px #244c3e12}
-.ov-kpi-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#778391}
+.ov-kpi:focus-visible{outline:2px solid #176a61;outline-offset:2px}
+.ov-kpi-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#5f6b78}
 .ov-kpi-icon{display:flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:8px;background:#edf5f1;color:#4f8b7a;font-size:14px;flex:none}
 .ov-kpi-value{font-size:27px;font-weight:600;line-height:1.2;color:#23394c;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.ov-kpi-note{font-size:11px;line-height:1.6;color:#96a1ad}
-.ov-kpi.is-warn .ov-kpi-note{color:#b66d1e}
+.ov-kpi-note{font-size:11px;line-height:1.6;color:#5f6b78}
+.ov-kpi.is-warn .ov-kpi-note{color:#8a4b00}
 .ov-kpi.is-bad .ov-kpi-note{color:#cf1322}
+.ov-kpi-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:auto}
+.ov-kpi-sub{font-size:11px;color:#5f6b78}
+/* 文字状态徽标：正常 / 注意 / 严重 / 说明 / 读取中，颜色只是辅助。 */
+.ov-kpi-state{display:inline-flex;align-items:center;gap:4px;padding:0 8px;font-size:11px;line-height:18px;border-radius:9px;border:1px solid #e7ebef;color:#526873;background:#f6f8fa;white-space:nowrap}
+.ov-kpi-state.is-ok{color:#1a7f3c;border-color:#cfe9d6;background:#f2faf5}
+.ov-kpi-state.is-warn{color:#ad4e00;border-color:#ffe2b0;background:#fffaf0}
+.ov-kpi-state.is-bad{color:#a8071a;border-color:#ffd8d2;background:#fff5f4}
+.ov-kpi-state.is-info{color:#1d4ed8;border-color:#c9d8fb;background:#eef4ff}
+.ov-kpi-state.is-neutral{color:#526873;border-color:#e7ebef;background:#f6f8fa}
 .ov-main{display:grid;grid-template-columns:minmax(0,1.62fr) minmax(0,1fr);gap:22px;align-items:start}
 .ov-col{display:flex;flex-direction:column;gap:22px;min-width:0}
 .ov-panel{border-color:#e7ebef;border-radius:12px}
@@ -288,26 +301,32 @@
 .ov-panel .guide-row{padding:14px 2px}
 .ov-panel .guide-row:first-child{padding-top:4px}
 .ov-panel .guide-row:last-child{padding-bottom:4px}
-.ov-panel .platform-row{padding:10px 0}
-.ov-panel .platform-row:last-of-type{padding-bottom:14px}
+.ov-panel .guide-row.is-done .guide-number{background:#edf5f1;color:#1a7f3c}
 .ov-panel .ant-alert{margin-top:12px}
+/* 概览内的 .muted（站点地址、重试次数、费用未知、口径小字……）同样按 AA 调深。 */
+.ov-panel .muted,.ov-panel .guide-row p{color:#5f6b78}
+.ov-sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .ov-more{display:inline-flex;align-items:center;gap:4px;color:#3d7f6c;white-space:nowrap}
 .ov-more .anticon{font-size:9px}
 .ov-num{font-variant-numeric:tabular-nums}
-/* 需要关注：圆点表严重程度，右侧是直达处理页的入口。 */
+/* 需要关注：圆点 + 文字表严重程度，右侧是直达处理页的入口。 */
 .ov-issues{list-style:none;margin:0;padding:0}
 .ov-issue{display:flex;align-items:flex-start;gap:12px;padding:12px 2px;border-bottom:1px solid #eef1f4}
 .ov-issue:first-child{padding-top:4px}
 .ov-issue:last-child{border-bottom:0;padding-bottom:4px}
 .ov-issue-dot{width:8px;height:8px;border-radius:50%;margin-top:6px;flex:none;background:#5b9bd5}
+.ov-issue.is-info .ov-issue-dot{background:#5b9bd5}
 .ov-issue.is-warn .ov-issue-dot{background:#e0913a}
 .ov-issue.is-bad .ov-issue-dot{background:#d9534f}
 .ov-issue-body{flex:1;min-width:0}
 .ov-issue-body strong{display:block;font-size:13px;font-weight:550;line-height:1.5;color:#23394c}
-.ov-issue-body p{margin:3px 0 0;font-size:11px;line-height:1.6;color:#8b95a1;overflow-wrap:anywhere}
+.ov-issue-body p{margin:3px 0 0;font-size:11px;line-height:1.6;color:#5f6b78;overflow-wrap:anywhere}
+.ov-issue-level{display:inline-flex;align-items:center;margin-left:8px;padding:0 6px;font-size:10px;font-weight:500;line-height:16px;border-radius:8px;border:1px solid #c9d8fb;color:#1d4ed8;background:#eef4ff;vertical-align:1px;white-space:nowrap}
+.ov-issue-level.is-warn{border-color:#ffe2b0;color:#ad4e00;background:#fffaf0}
+.ov-issue-level.is-bad{border-color:#ffd8d2;color:#a8071a;background:#fff5f4}
 .ov-issue-link{flex:none;display:inline-flex;align-items:center;gap:4px;padding-top:2px;font-size:11px;color:#3d7f6c;white-space:nowrap}
 .ov-issue-link .anticon{font-size:9px}
-.ov-more-note{margin:10px 0 0;font-size:11px;color:#96a1ad}
+.ov-more-note{margin:10px 0 0;font-size:11px;color:#5f6b78}
 .ov-ok{display:flex;align-items:center;gap:8px;padding:14px 2px;font-size:13px;color:#2f6d57}
 /* 最近调用：一行一条，状态点 + 模型 + 耗时 / 费用。 */
 .ov-calls{display:flex;flex-direction:column}
@@ -320,29 +339,29 @@
 .ov-call-title strong{font-weight:550;color:#23394c;overflow-wrap:anywhere}
 .ov-call-title .ant-tag{margin:0;font-size:10px;line-height:16px;padding-inline:5px}
 .ov-call-title .muted{margin-top:0}
-.ov-call-meta{margin-top:3px;font-size:11px;color:#8b95a1;overflow-wrap:anywhere}
+.ov-call-meta{margin-top:3px;font-size:11px;color:#5f6b78;overflow-wrap:anywhere}
 .ov-call-side{flex:none;display:flex;flex-direction:column;align-items:flex-end;gap:3px;font-size:12px;color:#526873;font-variant-numeric:tabular-nums}
 .ov-call-side .muted{margin-top:0}
-/* 近 7 天费用：复用金额页的柱样式，这里不可点，数值放在悬浮提示里。 */
-.ov-cost-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:12px}
-.ov-cost-head strong{font-size:24px;font-weight:600;color:#23394c;font-variant-numeric:tabular-nums}
+/* 近 7 天费用：复用金额页的柱样式。合计金额只在 KPI 里出现，这里只留口径、柱子与三项明细。
+   每根柱子可聚焦：提示与读屏标签写明日期、金额、请求数、待补账与当天状态。 */
+.ov-cost-head{margin-bottom:12px}
 .ov-cost-head .muted{margin-top:0}
-.ov-chart .consumption-day{cursor:default;gap:5px}
+.ov-chart-scale{display:flex;align-items:center;gap:8px;margin-bottom:6px;font-size:11px;color:#5f6b78;font-variant-numeric:tabular-nums;white-space:nowrap}
+.ov-chart-scale i{flex:1;border-top:1px dashed #c5ccd3}
+.ov-chart .consumption-day{cursor:help;gap:5px}
+.ov-chart .consumption-day:focus-visible{outline:2px solid #176a61;outline-offset:2px;border-radius:6px}
 .ov-chart .consumption-day-track{height:92px}
-.ov-cost-meta{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;padding-top:12px;border-top:1px solid #eef1f4;font-size:11px;color:#8b95a1}
+.ov-chart .consumption-day-label{color:#5f6b78}
+.ov-chart .consumption-day-state{max-width:100%;color:#5f6b78;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ov-chart .consumption-day-state.is-partial,.ov-chart .consumption-day-state.is-missing{color:#8a4b00}
+.ov-chart .consumption-day-state.is-today{color:#176a61}
+.ov-cost-meta{display:flex;flex-wrap:wrap;gap:6px 18px;margin-top:14px;padding-top:12px;border-top:1px solid #eef1f4;font-size:11px;color:#5f6b78}
 .ov-cost-meta b{color:#23394c;font-weight:600;font-variant-numeric:tabular-nums}
 .ov-cost-state{display:flex;align-items:center;gap:8px;margin-top:10px;font-size:11px}
 .ov-cost-state .ant-tag{margin:0}
 .ov-cost-state .muted{margin-top:0}
-.ov-sys{display:flex;flex-direction:column;gap:8px;padding-bottom:12px;margin-bottom:6px;border-bottom:1px solid #eef1f4;font-size:12px}
-.ov-sys>div{display:flex;justify-content:space-between;gap:12px;color:#778391}
-.ov-sys b{font-weight:550;color:#23394c;text-align:right}
-.ov-note{display:flex;gap:8px;margin-top:12px;padding:10px 12px;background:#f4f8f6;border:1px solid #e0eae5;border-radius:9px;font-size:11px;line-height:1.7;color:#5f726b}
-.ov-note .anticon{flex:none;margin-top:3px;color:#3d7f6c}
-.ov-note p{margin:0}
-@media(max-width:1500px){.ov-kpis{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:1250px){.ov-main{grid-template-columns:1fr}}
-@media(max-width:760px){.ov-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.ov-kpi{padding:13px 14px 12px;gap:7px}.ov-kpi-value{font-size:22px}.ov-panel .ant-card-body{padding:12px 12px 14px}.ov-updated{white-space:normal}.ov-chart .consumption-day-track{height:72px}}
+@media(max-width:760px){.ov-kpis{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.ov-kpi{padding:13px 14px 12px;gap:7px}.ov-kpi-value{font-size:22px}.ov-kpi-foot{gap:6px}.ov-panel .ant-card-body{padding:12px 12px 14px}.ov-updated{white-space:normal}.ov-chart .consumption-day-track{height:72px}.ov-chart .consumption-day-state{font-size:9px}}
 
 
 /* 探测与观测：左边选 Key，右边是当前状态卡、线路状态条与一条从早到晚的故事线。 */

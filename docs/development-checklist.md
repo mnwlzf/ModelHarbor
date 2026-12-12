@@ -440,3 +440,12 @@ LOG-01～06是通用采集内核；Sub2API补账已有11条真实精确回填。
 - 快照 E2E（18083，`MODELHARBOR_DISABLE_WORKERS=1`，只读/副本数据，不触 live）：迁移前 Key 65 对 route 4 只有 token 20 一个 eligible 候选，token 19 报 `upstream_key_not_allowed`、token 38 报 `account_not_allowed`；`PUT /downstream-keys/65` 写入 `models=[deepseek-v4-pro,deepseek-v4.1-flash]` 并清空 account/token scope 后，三个候选 token 19/20/38 全部 eligible，secret 未变；`/v1/models` 只列两个授权模型，收窄到单模型后只列一个。
 - 未做：live Key 65 迁移（需先更新二进制并重启，再用同一条 PUT）；容量 5xx 的有界等待队列；真实 DSH/Codex/Claude Code E2E 与原生 Messages/Responses 上游证据。
 
+## 2026-12-12 运行概览优化与接入信息归位
+
+- [x] UI-12 概览页优化：首屏收敛为 3 个 KPI（可达模型 / 近 24 小时成功率 / 近 7 天费用）+ 需要关注 + 站点与上游 + 最近失败（可切全部）+ 近 7 天费用柱，配置向导只在空库或还缺上游 Key / 分发 Key 时出现；面板渐进渲染；最近失败；精确 24 小时统计；告警分级与深链；可访问性。与原 IA 目标的两处偏离（用「近 24 小时成功率」代替「异常通道」、保留「近 7 天费用」而不是「今日花费」）及理由见[控制台 IA](console-ia.md) §3。本条不改变 UI-06/UI-07 的待验收状态：真实浏览器与窄屏验收仍未做。
+- [x] UI-13 「系统状态」与「接口路径」从运行概览移到全局设置的「接入与系统」页签（`/settings?tab=about`）：系统状态读 `GET /status`（版本、存储、业务时区、平台适配），只在页签可见时请求、不轮询；探测默认行为说明与接口路径表一并搬入，接口路径复用 `features/upstream/EndpointPaths`。
+- [x] PROXY-10 `GET /requests` 与 `/requests/summary` 的 `status` 支持逗号分隔多值：每个值仍走同一份状态白名单，未知值返回 400 `invalid_status`，值之间不能带空格；空项跳过、重复值去重；列表与概览条共用同一 WHERE 构造器，只给一个值时仍是原来的 `status=?`。
+- [x] POOL-10 `GET /model-pools` 新增 `stateCounts`：按模型原始状态（ready / pending / blocked / failed / conflict / retired）的全量计数，口径与 `total` 一致（reach 拆分之后、分页之前），空结果返回 `{}`；概览页的三档计数不再只数当前这一页。
+- [x] OPS-15 `GET /status` 的 `database` 改为真实探测值：存储句柄能应答 ping 才返回 `ready`，否则 `unavailable`；接口仍返回 200，只由该字段说明存储有没有应答。
+- 验证与限制见[实施记录](implementation-progress.md) 2026-12-12 条目；Go 侧已在工作区复核：`.\scripts\go.ps1 test ./...` 与 `.\scripts\go.ps1 vet ./...` 全绿。
+

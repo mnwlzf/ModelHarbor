@@ -27,8 +27,8 @@ export default function RequestSummaryStrip({summary,loading,status,errorCode,mo
   const tokens=tokenTotal(summary);
   const switchedShare=summary&&summary.total?`${((summary.switched/summary.total)*100).toFixed(1)}% 的请求换过线路`:'—';
   const cards:StatItem[]=[
-    {key:'total',label:'请求总数',value:summary?summary.total.toLocaleString():'—',loading,hint:'当前筛选条件下的全部请求，包含进行中与已取消的。',note:summary?`成功 ${counts.ok} · 失败 ${counts.failed}${counts.cancelled?` · 取消 ${counts.cancelled}`:''}${counts.running?` · 进行中 ${counts.running}`:''}`:'读取中'},
-    {key:'rate',label:'成功率',value:percentText(rate),loading,hint:'成功率 = 成功 ÷（成功 + 失败）。进行中还没有结论，客户端取消不算服务失败，两者都不进分母。',note:counts.finished===0?'还没有已结束的请求':'成功 ÷（成功 + 失败）'},
+    {key:'total',label:'请求总数',value:summary?summary.total.toLocaleString():'—',loading,hint:'当前筛选条件下的全部请求，包含进行中与已取消的。',note:summary?`成功 ${counts.ok} · 失败 ${counts.failed}${counts.unknown?` · 结果未知 ${counts.unknown}`:''}${counts.cancelled?` · 取消 ${counts.cancelled}`:''}${counts.running?` · 进行中 ${counts.running}`:''}`:'读取中'},
+    {key:'rate',label:'成功率',value:percentText(rate),loading,hint:'成功率 = 成功 ÷（成功 + 失败 + 结果未知）。进行中还没有结论，客户端取消不算服务失败，两者都不进分母；结果未知与进程中断没有给调用方可用响应，计入分母，但在请求总数里单独列出。',note:counts.finished===0?'还没有已结束的请求':'成功 ÷（成功 + 失败 + 结果未知）'},
     {key:'p50',label:'耗时 P50',value:durations&&durations.sampled?latencyText(durations.p50):'—',loading,hint:latencyHint(summary),note:durations&&durations.sampled?`P95 ${latencyText(durations.p95)} · 最慢 ${latencyText(durations.max)}`:'没有已结束的请求'},
     {key:'switched',label:'候选切换',value:summary?summary.switched.toLocaleString():'—',loading,hint:switchedHint(summary),note:switchedShare},
     {key:'tokens',label:'Token 合计',value:tokenTextOf(tokens),loading,hint:usageHint(summary),note:summary?`输入 + 输出，${summary.usage.reported} 条实报`:'只计上游实报'},

@@ -23,7 +23,7 @@ steps:
       name: 运行概览
       timeout_ms: 10000
   - browser.wait:
-      text: 已连接站点
+      text: 可达模型
   - browser.read:
       css: ".breadcrumb"
     expect:

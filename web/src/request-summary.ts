@@ -3,39 +3,50 @@ import type {RequestSummary, RequestSummaryBucket} from './api';
 import {reasonText} from './api.ts';
 import {elapsed, statusMeta, tokenText} from './log-view.ts';
 
-// 概览条只做展示与分类，判定口径只有这里一处：新增状态时改这个表，
-// 页头的成功率、失败数、分组色都会一起跟着变。
-export type StatusGroup = 'ok' | 'failed' | 'cancelled' | 'running';
+// 概览条只做展示与分类，判定口径只有这里一处：新增状态时改这张表，
+// 页头的成功率、失败数、分组色，以及运行概览页的同一个成功率都会一起跟着变。
+export type StatusGroup = 'ok' | 'failed' | 'unknown' | 'cancelled' | 'running';
+
+// 结果确定的失败。
+export const FAILED_STATUSES = ['upstream_error', 'stream_interrupted', 'rejected', 'no_candidate'];
+// 结果未知 / 进程中断：请求已发出，但没有给调用方任何可用响应。它们不是成功，
+// 也不是「可以忽略」——是否已计费同样未知，所以既单独成组，又必须留在成功率的分母里。
+export const UNKNOWN_STATUSES = ['outcome_unknown', 'interrupted'];
+// 「最近失败」类查询要把两类都捞出来（概览页用它拼请求日志的筛选）。
+export const NOT_OK_STATUSES = [...FAILED_STATUSES, ...UNKNOWN_STATUSES];
+
+const groupOf = (statuses: string[], group: StatusGroup) =>
+  Object.fromEntries(statuses.map(status => [status, group])) as Record<string, StatusGroup>;
 
 const GROUPS: Record<string, StatusGroup> = {
   succeeded: 'ok',
-  upstream_error: 'failed',
-  stream_interrupted: 'failed',
-  rejected: 'failed',
-  no_candidate: 'failed',
-  outcome_unknown: 'failed',
-  interrupted: 'failed',
+  ...groupOf(FAILED_STATUSES, 'failed'),
+  ...groupOf(UNKNOWN_STATUSES, 'unknown'),
   cancelled: 'cancelled',
   running: 'running',
 };
 
-export const statusGroup = (status: string): StatusGroup => GROUPS[status] || 'failed';
+// 未识别的新状态归 failed，绝不能算成功：把没见过的终态当成功，成功率会悄悄变好看。
+// 用 hasOwnProperty 而不是直接下标，否则名为 constructor / toString 的状态会取到原型上的东西。
+export const statusGroup = (status: string): StatusGroup =>
+  Object.prototype.hasOwnProperty.call(GROUPS, status) ? GROUPS[status] : 'failed';
 
-export type SummaryCounts = {ok: number; failed: number; cancelled: number; running: number; finished: number};
+export type SummaryCounts = {ok: number; failed: number; unknown: number; cancelled: number; running: number; finished: number};
 
 export function summaryCounts(byStatus: RequestSummaryBucket[] | undefined): SummaryCounts {
-  const counts: SummaryCounts = {ok: 0, failed: 0, cancelled: 0, running: 0, finished: 0};
+  const counts: SummaryCounts = {ok: 0, failed: 0, unknown: 0, cancelled: 0, running: 0, finished: 0};
   for (const bucket of byStatus || []) {
     const group = statusGroup(bucket.name);
     counts[group] += bucket.count;
   }
-  // 分母只算「已有结论」的请求：进行中还不知道结果，客户端取消不算服务失败，
-  // 把它们算进去会让成功率随流量结构波动，而不是随质量波动。
-  counts.finished = counts.ok + counts.failed;
+  // 分母是「已经结束」的请求：成功 + 失败 + 结果未知。进行中还不知结果，客户端取消不算
+  // 服务失败，两者都不进分母；结果未知 / 进程中断没有给调用方可用响应，按最保守的口径
+  // 留在分母里（沿用请求日志页「interrupted 仍是失败」的判定），同时在 unknown 里单独可见。
+  counts.finished = counts.ok + counts.failed + counts.unknown;
   return counts;
 }
 
-// 成功率的分母是「成功 + 失败」，没有任何结论时返回 null，页面显示 — 而不是 0%。
+// 成功率的分母是 finished，没有任何已结束的请求时返回 null，页面显示 — 而不是 0%。
 export function successRate(counts: SummaryCounts): number | null {
   return counts.finished > 0 ? counts.ok / counts.finished : null;
 }

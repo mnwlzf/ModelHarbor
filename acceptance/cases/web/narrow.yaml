@@ -27,9 +27,9 @@ steps:
   - browser.wait:
       css: ".ant-layout-sider-collapsed"
       timeout_ms: 10000
-  # 折叠后菜单只剩图标，从概览页的向导行进入模型池（同一页面内导航，不改视口）。
+  # 折叠后菜单只剩图标：概览页的「可达模型」KPI 整卡是链接（390px 下也在首屏），点它进入模型池。
   - browser.click:
-      text: 查看自动模型池
+      text: 可达模型
   - browser.wait:
       role: heading
       name: 模型池与路由

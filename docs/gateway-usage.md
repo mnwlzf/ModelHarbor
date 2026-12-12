@@ -95,10 +95,12 @@ Windows直接运行时可先设置`$env:MODELHARBOR_LOG_LEVEL='DEBUG'`，再将�
 
 “转发请求”列表由服务端分页，支持分发 Key、状态、精确模型筛选，以及“仅看已切换”。管理 API 还支持 from（包含）/to（不包含）RFC3339 时间范围。页码与每页条数也写在 URL 上（`page`/`pageSize`），换筛选条件时自动回到第 1 页。
 
+`status` 可以给一个值，也可以给逗号分隔的多个值（例如 `status=upstream_error,outcome_unknown`，一次取回“最近失败”，不必每个状态发一次请求）；列表与概览条共用同一组条件。每个值仍走同一份状态白名单，出现未知值返回 400 `invalid_status`；值之间不要带空格（`a, b` 里的 ` b` 不在白名单，同样是 400），空项会被跳过，重复值自动去重。
+
 列表上方是**流量概览条**（`GET /requests/summary`），五张卡依次回答：请求总数、成功率、耗时 P50、候选切换、Token 合计；卡片下方是可直接点的状态、失败原因与模型 Top5 标签，点一下把该值变成筛选条件，再点一下取消。口径写清楚，避免同一个数被两种读法解读：
 
 - 概览与列表共用同一个 WHERE 构造器（`requestWhere`），所以页头的数字永远描述表里的那批行，不会出现“总数 100 但翻页只有 3 条”的错位。
-- 成功率 = 成功 ÷（成功 + 失败）。进行中还没有结论、客户端取消不是服务失败，两者都不进分母；取消与进行中仍计入总数并在注解里单列。
+- 成功率 = 成功 ÷（成功 + 失败 + 结果未知）。进行中还没有结论、客户端取消不是服务失败，两者都不进分母；结果未知（`outcome_unknown`、`interrupted`：请求已发出，但没有给调用方任何可用响应，是否已计费同样未知）既不是成功也不该被忽略，计入分母，同时在请求总数卡片的注解里单独列出。取消与进行中仍计入总数并在注解里单列。
 - 耗时按已结束请求取最近秩分位（P50 = 第 `ceil(0.5n)` 条，P95 同理），`sampled` 是参与取值的条数；没有样本时显示 — 而不是 0。
 - 切换 = 换过上游候选的请求数，占比以总请求数为分母。
 - Token 合计只累加上游实报（`source=upstream_reported`）的输入 + 输出，另给出实报条数；未报告的请求不会按 0 计入。
@@ -128,9 +130,15 @@ Windows直接运行时可先设置`$env:MODELHARBOR_LOG_LEVEL='DEBUG'`，再将�
 | POST | /tokens/{id}/inspect-billing | Sub2API 元数据核验，请求 upstreamId |
 | GET / PUT | /routes/{id}/gateway | 路由调度、协议和最终价格配置 |
 | POST | /routes/{id}/gateway-preview | 按 keyId、protocol、input、output 预演 |
-| GET | /requests | page、pageSize（最多 100）、keyId、status、model、switched、from、to |
-| GET | /requests/summary | 与 /requests 相同的筛选（不含分页），返回 total、switched、byStatus、reasons、models、durationMs、usage |
+| GET | /requests | page、pageSize（最多 100）、keyId、status（可逗号分隔多值）、model、switched、from、to |
+| GET | /requests/summary | 与 /requests 相同的筛选（不含分页，status 同样可逗号分隔多值），返回 total、switched、byStatus、reasons、models、durationMs、usage |
 | GET | /requests/{id} | 请求及全部尝试 |
+| GET | /model-pools | 模型池分页：page、pageSize（最多 50）、search、reach（ready / unreachable / all）、siteId；返回 total、reachable、unreachable、managedModels、stateCounts、sources、models |
+| GET | /status | 进程与存储状态：name、version、database（ready / unavailable）、capabilities、timeZone |
+
+`GET /model-pools` 新增 `stateCounts`：按模型原始状态（`ready` / `pending` / `blocked` / `failed` / `conflict` / `retired`）给出的计数，口径与 `total` 完全一致——同一份结果集，reach 拆分之后、分页之前——所以各状态之和等于 `total`，而不是只数当前这一页（每页最多 50 个）。结果为空时返回 `{}`，不会是 `null`；字段缺省表示旧后端没给，页面只能退回按当前页的模型名单数。归到「可用 / 未验证 / 受阻」三档由前端决定。
+
+`GET /status` 的 `database` 现在是真实探测值：存储句柄存在并且能应答一次 ping 才返回 `ready`，句柄不存在或探测失败返回 `unavailable`。接口本身仍然返回 200，只有这个字段说明存储有没有应答——此前它是写死的 `ready`，数据库已经不可用时页面仍显示「存储就绪」。
 
 下游策略可用 PUT /downstream-keys/{id} 原地修改：密钥、前缀、签发时间、启停/吊销状态与历史请求都保留，无需重新分发。`models` 是模型级授权维度，空数组表示不限模型；非空时只允许名单内的路由名。来源范围由 ID 勾选（`siteIds`/`accountIds`/`tokenIds`）与名字规则（`sourceRules`：`site`/`account`/`token`）共同决定，**同一层级内与跨层级之间都取并集**——勾中的每个节点是一个独立分支，跨站点勾选不会互相排除，名字规则命中的新 Key 也会自动进入授权范围。模型规则、实际倍率窗口、预算、并发与冷却再与这个来源集取交集。
 

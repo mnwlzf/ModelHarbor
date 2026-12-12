@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 // 这一轮的守门员：菜单必须真的分组且只剩 6 条入口、5 个旧路径必须只以重定向形式存在、
-// 设置页必须只提交后端允许写的那两个字段。全部直接读源码字符串断言——不渲染组件，
-// 测试就不需要 jsdom。
+// 设置页必须只提交后端允许写的那两个字段、第三个页签「接入与系统」必须真的读 /status
+// 并复用接口路径组件。全部直接读源码字符串断言——不渲染组件，测试就不需要 jsdom。
 const source=name=>readFileSync(new URL(`../src/${name}`,import.meta.url),'utf8');
 const app=source('App.tsx');
 const settings=source('features/settings/Settings.tsx');
@@ -169,4 +169,54 @@ test('the tab state lives in the query string, not in local state alone',()=>{
   assert.match(settings,/query\.set\('tab',key\)/);
   assert.match(settings,/\?tab=/,'默认值或注释里必须写清 ?tab=');
   assert.ok(settings.includes("label:'准入与熔断'")&&settings.includes("label:'后台任务'"));
+});
+
+test('the third tab is 接入与系统, and ?tab=about reaches it',()=>{
+  // tabOf 仍然只有一处：认 scheduler 与 about，其余一律回落到「准入与熔断」，
+  // 运维把链接里的 tab 拼错时页面不会白屏，也不会停在不存在的页签上。
+  const tabOf=/const tabOf=\(raw:string\|null\)=>([^\n]*)/.exec(settings);
+  assert.ok(tabOf,'tabOf 必须仍然只有一处定义');
+  assert.match(tabOf[1],/raw==='scheduler'\?'scheduler'/,'scheduler 页签不能丢');
+  assert.match(tabOf[1],/raw==='about'\?'about'/,'?tab=about 必须被接受');
+  assert.match(tabOf[1],/:'gate';$/,'未知值仍回落到准入与熔断');
+  assert.ok(settings.includes("key:'about',label:'接入与系统'"),'第三个页签必须叫「接入与系统」');
+  // 页签内容切走即销毁：/status 不会在后台一直挂着。
+  assert.match(settings,/<Tabs activeKey=\{tab\} destroyOnHidden/);
+});
+
+test('the about tab reads GET /status only while it is visible, and never polls',()=>{
+  const query=/const about=useQuery\(\{([^}]*)\}\)/.exec(settings);
+  assert.ok(query,'系统状态必须走 useQuery，而不是页面自己 fetch');
+  const options=query[1];
+  assert.match(options,/queryKey:\['status'\]/,'与概览页共用同一份 /status 缓存');
+  assert.match(options,/api<Status>\('\/status'\)/,'必须读 GET /status');
+  assert.match(options,/refetchInterval:refreshEvery\.settings/,'设置页不轮询的约定不变');
+  assert.match(options,/enabled:tab==='about'/,'只在页签可见时请求，切走就停');
+});
+
+test('the about tab renders system status, the probe defaults and the endpoint paths',()=>{
+  // 系统状态：版本、存储、业务时区、平台适配。存储是后端真实探测的结果，
+  // 探测失败必须显示红色「不可用」，不能继续显示「就绪」。
+  assert.ok(settings.includes('title="系统状态"'));
+  assert.ok(settings.includes("label:'版本'")&&settings.includes("label:'存储'"));
+  assert.ok(settings.includes("label:'业务时区'")&&settings.includes("label:'平台适配'"));
+  assert.match(settings,/statusData\.database==='ready'/);
+  assert.ok(settings.includes('就绪 · SQLite 本地持久化'));
+  assert.match(settings,/<Tag color="red">不可用<\/Tag>/,'存储不可用必须是红色 Tag');
+  assert.match(settings,/statusData\.timeZone\.name/);
+  assert.match(settings,/offsetLabel\(statusData\.timeZone\.offsetMinutes\)/,'当前偏移要按 UTC±HH:MM 写出来');
+  assert.match(settings,/statusData\.timeZone\.today/);
+  assert.match(settings,/statusData\.capabilities\.map\(/,'平台适配必须逐条渲染 capabilities');
+  for(const text of ['Sub2API','New API','One API','已接入','待开发']){
+    assert.ok(settings.includes(`'${text}'`),`平台适配必须出现「${text}」`);
+  }
+  // 探测默认行为：搬自概览页，数字按当前后端默认值校正——defaultPoolConfig 与
+  // originHourlyProbeLimit 都是 0（不限），旧的「每天 48 次、同源每小时 30 次」已过时。
+  for(const text of ['上游探测默认开启','默认不设任何额度上限','即不限','调用 Key 的自动维护','站点也可以在设置里关闭自动探测','非文本模型','操作员手动关闭的 Key 不会被探测']){
+    assert.ok(settings.includes(text),`探测默认行为说明必须保留「${text}」`);
+  }
+  assert.doesNotMatch(settings,/每天 48 次|每小时 30 次/,'已取消的每日额度与同源每小时上限不得再出现在说明里');
+  // 接口路径：直接复用上游那个组件，不在设置页另抄一份路径表。
+  assert.match(settings,/import EndpointPaths from '\.\.\/upstream\/EndpointPaths'/);
+  assert.match(settings,/<EndpointPaths\/>/);
 });

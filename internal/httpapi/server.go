@@ -240,7 +240,7 @@ func (s *Server) auth(next http.Handler) http.Handler {
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
 	write(w, 200, map[string]any{
-		"name": "ModelHarbor", "version": "0.1.0-dev", "database": "ready",
+		"name": "ModelHarbor", "version": "0.1.0-dev", "database": s.storageState(r),
 		"capabilities": platform.Capabilities(),
 		// The console renders every timestamp in this zone and derives "today"
 		// from it, so the server's configured zone must not be guessed client
@@ -251,6 +251,21 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 			"today":         bizclock.DayKey(now),
 		},
 	})
+}
+
+// storageState probes the storage the console depends on instead of asserting
+// it: the overview shows "存储就绪" from this field, so a hard-coded "ready"
+// reported a healthy database while every other admin read was failing. The
+// probe never changes the status code — the endpoint answers 200 either way and
+// only the field tells the page whether storage answered.
+func (s *Server) storageState(r *http.Request) string {
+	if s.Store == nil || s.Store.DB == nil {
+		return "unavailable"
+	}
+	if err := s.Store.DB.PingContext(r.Context()); err != nil {
+		return "unavailable"
+	}
+	return "ready"
 }
 func (s *Server) internal(w http.ResponseWriter, err error) {
 	var sqliteError interface{ Code() int }

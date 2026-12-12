@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import test from 'node:test';
 import {requestFilterQuery,requestQuery} from '../src/log-view.ts';
-import {latencyHint,latencyText,modelChips,percentText,reasonChips,statusBuckets,summaryCounts,successRate,switchedHint,tokenTotal,usageHint} from '../src/request-summary.ts';
+import {FAILED_STATUSES,NOT_OK_STATUSES,UNKNOWN_STATUSES,latencyHint,latencyText,modelChips,percentText,reasonChips,statusBuckets,statusGroup,summaryCounts,successRate,switchedHint,tokenTotal,usageHint} from '../src/request-summary.ts';
 
 // 概览条的数必须和表格同口径：这里钉住分类规则，页面只做渲染。
 const summary={
@@ -14,20 +14,44 @@ const summary={
  usage:{input:1200,output:300,cacheRead:0,cacheCreation:0,reported:7},
 };
 
+test('the classification has exactly one definition and unknown outcomes stay visible',()=>{
+ assert.deepEqual(FAILED_STATUSES,['upstream_error','stream_interrupted','rejected','no_candidate']);
+ assert.deepEqual(UNKNOWN_STATUSES,['outcome_unknown','interrupted']);
+ assert.deepEqual(NOT_OK_STATUSES,[...FAILED_STATUSES,...UNKNOWN_STATUSES],'「最近失败」查询要同时捞出失败与结果未知');
+ assert.equal(statusGroup('succeeded'),'ok');
+ for(const status of FAILED_STATUSES) assert.equal(statusGroup(status),'failed',status);
+ for(const status of UNKNOWN_STATUSES) assert.equal(statusGroup(status),'unknown',status);
+ assert.equal(statusGroup('cancelled'),'cancelled');
+ assert.equal(statusGroup('running'),'running');
+ // 未识别的新状态不能算成功；原型上的名字也不能被当成一个分组。
+ assert.equal(statusGroup('brand_new_status'),'failed');
+ assert.equal(statusGroup(''),'failed');
+ assert.equal(statusGroup('constructor'),'failed');
+ assert.equal(statusGroup('toString'),'failed');
+});
+
 test('a running request is counted but never averaged into the success rate',()=>{
  const counts=summaryCounts(summary.byStatus);
- assert.deepEqual(counts,{ok:6,failed:2,cancelled:1,running:1,finished:8});
- assert.equal(successRate(counts),0.75,'成功率的分母是成功 + 失败');
+ assert.deepEqual(counts,{ok:6,failed:2,unknown:0,cancelled:1,running:1,finished:8});
+ assert.equal(successRate(counts),0.75,'成功率的分母是成功 + 失败（这里没有结果未知）');
  assert.equal(percentText(successRate(counts)),'75.0%');
  assert.equal(successRate(summaryCounts([{name:'running',count:3}])),null,'没有结论时是未知，不是 0%');
  assert.equal(percentText(null),'—');
  assert.equal(percentText(1),'100%','满值不写成 100.0%');
+ assert.deepEqual(summaryCounts(undefined),{ok:0,failed:0,unknown:0,cancelled:0,running:0,finished:0},'未加载不是失败');
 });
 
-test('cancel and interrupt read as different things',()=>{
- const counts=summaryCounts([{name:'cancelled',count:2},{name:'interrupted',count:1}]);
- assert.equal(counts.cancelled,2,'客户端取消不算服务失败');
- assert.equal(counts.failed,1,'进程中断仍是失败：请求没有拿到可判定的结果');
+test('cancel and unknown outcomes read as different things, and unknown stays in the denominator',()=>{
+ const counts=summaryCounts([{name:'cancelled',count:2},{name:'outcome_unknown',count:1},{name:'interrupted',count:1}]);
+ assert.equal(counts.cancelled,2,'客户端取消不算服务失败，也不进分母');
+ assert.equal(counts.failed,0,'结果未知不是确定的失败');
+ assert.equal(counts.unknown,2,'结果未知 / 进程中断单独成组，必须看得见');
+ assert.equal(counts.finished,2,'但它们没有给调用方可用响应，保守口径下留在分母里');
+ assert.equal(successRate(counts),0,'成功 ÷（成功 + 失败 + 结果未知）');
+ // 运行概览页读同一份 summaryCounts：两个页面不可能再给出两个成功率。
+ const mixed=summaryCounts([{name:'succeeded',count:3},{name:'upstream_error',count:1},{name:'interrupted',count:1}]);
+ assert.equal(mixed.finished,5);
+ assert.equal(successRate(mixed),0.6);
 });
 
 test('the status chips are ordered by count and stable on ties',()=>{
@@ -90,6 +114,8 @@ test('the summary strip reuses the shared stat card component',()=>{
  const strip=readFileSync(new URL('../src/features/traffic/RequestSummaryStrip.tsx',import.meta.url),'utf8');
  assert.match(strip,/import StatGrid,{type StatItem} from '\.\.\/\.\.\/components\/StatGrid'/,'卡片外观只在 StatGrid 里定义');
  assert.match(strip,/<StatGrid items=\{cards\}\/>/);
+ assert.match(strip,/结果未知 \$\{counts\.unknown\}/,'结果未知在请求总数里单独列出，不能悄悄并进失败');
+ assert.match(strip,/成功 ÷（成功 \+ 失败 \+ 结果未知）/,'成功率的口径写在卡片上');
  assert.doesNotMatch(strip,/className="traffic-summary/,'不要在页面里另写一套卡片样式');
  const grid=readFileSync(new URL('../src/components/StatGrid.tsx',import.meta.url),'utf8');
  assert.match(grid,/onClick=\{item\.onClick\}/,'clickable cards are a StatGrid concern');

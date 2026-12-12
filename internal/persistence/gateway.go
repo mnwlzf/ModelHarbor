@@ -1653,6 +1653,10 @@ func (s *Store) ProxyRequestPage(ctx context.Context, page, size int, keyID int6
 // requestWhere builds the WHERE clause the request list and its summary share.
 // The two views must narrow identically: a summary computed over a different set
 // of rows would quietly disagree with the table printed below it.
+//
+// status accepts one value or a comma-separated list. Blank items are skipped
+// and duplicates collapse, so one value keeps the single `status=?` comparison
+// it always had.
 func requestWhere(keyID int64, status string, filter RequestFilter) (string, []any) {
 	where := "WHERE 1=1"
 	args := []any{}
@@ -1660,9 +1664,12 @@ func requestWhere(keyID int64, status string, filter RequestFilter) (string, []a
 		where += " AND key_id=?"
 		args = append(args, keyID)
 	}
-	if status != "" {
+	if statuses := splitRequestStatuses(status); len(statuses) == 1 {
 		where += " AND status=?"
-		args = append(args, status)
+		args = append(args, statuses[0])
+	} else if len(statuses) > 1 {
+		where += " AND status IN (" + placeholders(len(statuses)) + ")"
+		args = append(args, stringsToAny(statuses)...)
 	}
 	f := filter
 	if f.Model != "" {
@@ -1741,6 +1748,24 @@ func requestWhere(keyID int64, status string, filter RequestFilter) (string, []a
 		args = append(args, f.Query, f.Query, f.Query)
 	}
 	return where, args
+}
+
+// splitRequestStatuses reads the status filter shared by the request list and
+// its summary: a comma-separated list whose blank items are skipped and whose
+// duplicates collapse, keeping the order the caller asked for. It never invents
+// a value, so an unknown status simply matches no row; rejecting it is the HTTP
+// layer's job.
+func splitRequestStatuses(status string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, raw := range strings.Split(status, ",") {
+		if strings.TrimSpace(raw) == "" || seen[raw] {
+			continue
+		}
+		seen[raw] = true
+		out = append(out, raw)
+	}
+	return out
 }
 
 // ProxyRequestSummary aggregates the same filtered window the list shows: how
