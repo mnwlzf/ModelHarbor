@@ -1,0 +1,23 @@
+# 仓库内统一按 LF 存储与检出，避免 Windows / Linux 协作时产生整文件 diff。
+* text=auto eol=lf
+
+# Windows 脚本保留 CRLF，便于 cmd.exe / PowerShell 直接执行。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制文件：禁止换行转换，按二进制处理 diff。
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.otf binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.7z binary
