@@ -5,7 +5,7 @@
 | 目标 | 先把"接入 → 目录 → 探测 → 路由 → 分发 Key → 转发 → 证据/请求日志"一条链路打通 |
 | 上位文档 | `docs/README.md`、MH-SPEC-01 §3.3、MH-SPEC-02~06、MH-SPEC-09、MH-SPEC-10 |
 | 决策记录 | [DEC-004 技术栈与部署形态](decisions/DEC-004-技术栈与部署形态.md) |
-| 状态 | 进行中（M0） |
+| 状态 | M0 完成；M1 前端基线已交付（T7，证据见 [plan-frontend.md](plan-frontend.md)） |
 
 > 本文是**实施计划与进度**，不是需求。需求以 `docs/01~12` 为准；两者冲突时以分册为准，
 > 并按 `AGENTS.md` §9 登记差异。
@@ -31,7 +31,7 @@
 
 | 项 | 原因 | 去向 |
 |---|---|---|
-| React 管理台十页面 | 不阻塞链路验证；先以管理 API 验收 | M1 |
+| React 管理台十页面 | 不阻塞链路验证；先以管理 API 验收 | M1（已交付基线，见 [plan-frontend.md](plan-frontend.md)） |
 | Sub2API 管理快照（余额/分组/倍率/Key 列表） | 需要真实控制面契约；先走调用面目录 | M1（GAP-M0-01） |
 | 上游账单对账 + 三类报表 | 独立账单域，不影响转发 | M2（GAP-M0-02） |
 | 跨协议字段转换（chat↔messages↔responses↔gemini） | 先只做同协议原生转发；转换按证据与许可后续加 | M2（GAP-M0-03） |
@@ -135,7 +135,7 @@ func (p *Planner) Plan(ctx context.Context, in PlanInput) (Plan, error)
 | T4 探测与自动路由 | D | T0,T2(adapter 接口) | 探测 worker、证据、路由/渠道自动维护、模型池/路由 API | 目录 → 探测 → 路由；404 协议记 unsupported；单模型失败不摘整 Key |
 | T5 规划、转发、计费闭环 | E | T0,T3,T4,T6 | routing 规划器、gateway 处理器、budget、请求/尝试落库、冷却/故障转移 | 非流式/流式 mock 调用成功；401/403/429 换候选；5xx 不重放；金额整数 |
 | T6 协议入口与错误形状 | E | T0 | 四入口同协议转发、校验、错误信封、SSE 限制、模型名回写 | 四协议入口 2xx/4xx 形状；count_tokens 404；SSE 事件形状 |
-| T7 控制台（React） | F（M1） | T1~T5 | 登录 + 站点/Key/路由/请求四页 | `npm run build` + 浏览器走查 |
+| T7 控制台（React） | F（M1） | T1~T5 | 登录 + 7 个 M0 API 页面 + 3 个 M2 显式占位页；细则见 [plan-frontend.md](plan-frontend.md) | `cd web && npm run check`、`cd web && npm run build`、`.\scripts\web-smoke.ps1` |
 | T8 e2e 与文档回写 | Lead | T1~T6 | mock 上游 e2e 脚本、`check-spec --code`、11 追踪矩阵/差距 | e2e 全绿；`node scripts/check-spec.mjs --code internal` 通过 |
 
 ### 4.1 M0 验收命令
@@ -172,7 +172,7 @@ node scripts/check-spec.mjs --code internal
 | T4 | ✅ 完成 | `internal/modelpool`（worker/探针/维护）、`internal/routing`（规划器）、`internal/httpapi/routeapi` |
 | T5 | ✅ 完成 | `internal/gateway`（鉴权/预占/故障转移/SSE/落库）、`internal/e2e` |
 | T6 | ✅ 完成 | `internal/protocol`、`internal/billing`、`internal/httpapi/requestapi` |
-| T7 | 后续（M1） | React 控制台未交付（GAP-M0-08） |
+| T7 | ✅ 完成（M1 前端基线） | `web/` 管理台（React 19 + TS + Vite；7 个 M0 API 页面 + 3 个 M2 显式占位页）；证据见 [plan-frontend.md](plan-frontend.md) |
 | T8 | ✅ 完成 | `scripts/e2e.ps1`、`scripts/verify.ps1`、`docs/11` 重写进度表 |
 
 ### 6.1 M0 验收证据（可复现）
@@ -199,6 +199,27 @@ node scripts/check-spec.mjs --code internal
 - 金额全程 `int64` 微单位；未知费用保留预留，不写 0。
 - 请求日志含候选原因码、尝试链、usage、settled；`/v1/models` 只返回静态资格。
 
+### 6.2 M1 前端基线验收证据
+
+```powershell
+cd web
+npm run check
+# typecheck；i18n:check / ui:check / theme:check / lint:web / npm test 全部通过
+
+cd web
+npm run build
+# typecheck + Vite build 通过；chunk 边界插件通过
+
+.\scripts\web-smoke.ps1
+# 内嵌管理台浏览器走查：真实登录、种子站点/Key/模型/请求、zh + en 页面、
+# 全局搜索、暗色；17 个页面状态走查，15 张截图保存于 .tmp\web-smoke
+
+node scripts/check-spec.mjs --code web/src
+# 413 条需求全部覆盖；web 源码引用 56 条
+```
+
+完整结果、页面→API 映射与已知缺口见 [plan-frontend.md](plan-frontend.md) §2–§6。
+
 ## 7. M0 计划内差异登记
 
 | 编号 | 差异 | 影响需求 | 处置 |
@@ -210,7 +231,7 @@ node scripts/check-spec.mjs --code internal
 | GAP-M0-05 | 倍率只有人工锁定值 `manualRate`，无日志/快照倍率 | FR-DK-023 | M1 |
 | GAP-M0-06 | 首探队列（24h 过期、每对一次）未单独建表；用 `discovery` 档替代 | FR-POOL-020 | M1 |
 | GAP-M0-07 | Responses 续接未实现 | FR-RT-041~046 | M2 |
-| GAP-M0-08 | 管理台未交付（仅 API） | FR-UI-001~024 | M1 |
+| GAP-M0-08 | M0 仅管理 API；M1 已交付 React 管理台基线（7 个 M0 API 页面 + 3 个 M2 显式占位页） | FR-UI-001~025 | 已关闭 M1 前端基线，证据见 [plan-frontend.md](plan-frontend.md)；M2 报表占位见 GAP-M0-02 |
 | GAP-M0-09 | 策略只完整实现 priority/round_robin；fair_share 等同轮询，cost_first 未知价不剔除，stable_first/balanced 退化为稳定顺序 | FR-RT-011/014 | M1 |
 | GAP-M0-10 | 探测决策已落库但无读取接口，`/probe-flow/timeline` 的 decisions 为空数组 | FR-POOL-022/034 | M1 |
 | GAP-M0-11 | 首探队列已有 1 秒节拍与 bootstrap 免发现额度；仍未建独立队列表、24h 过期与"每对只尝试一次" | FR-POOL-020 | M1 |

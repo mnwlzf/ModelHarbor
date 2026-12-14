@@ -595,9 +595,10 @@ func TestWithMiddlewarePreservesFlusher(t *testing.T) {
 	}
 }
 
-// ----------------------------- 占位页与 404 -----------------------------
+// ----------------------------- 前端入口与 404 -----------------------------
 
-// MH-SPEC-10 §1.1：未注册路径纯文本 404，"/" 返回极简 HTML 占位，未匹配 /api/* 返回 JSON。
+// MH-SPEC-10 §1.1 / MH-SPEC-08 §2.3：内嵌前端对 "/" 与客户端路由返回 SPA，
+// 未注册 /v1 路径保持纯文本 404，未匹配 /api/* 返回 JSON not_found。
 func TestIndexAndFallbacks(t *testing.T) {
 	env := newTestEnv(t)
 	h := env.root()
@@ -610,15 +611,24 @@ func TestIndexAndFallbacks(t *testing.T) {
 		t.Errorf("Content-Type = %q，期望 text/html", ct)
 	}
 	if !strings.Contains(rec.Body.String(), "ModelHarbor") {
-		t.Errorf("占位页缺少品牌名：%s", rec.Body.String())
+		t.Errorf("前端入口缺少品牌名：%s", rec.Body.String())
 	}
 
-	rec = env.do(t, h, http.MethodGet, "/nope", requestOptions{})
+	// SPA 深链（直接刷新 /upstream）也必须拿到前端入口，而不是 404。
+	rec = env.do(t, h, http.MethodGet, "/upstream", requestOptions{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /upstream = %d，期望 200（SPA fallback）", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("SPA 路由 Content-Type = %q，期望 text/html", ct)
+	}
+
+	rec = env.do(t, h, http.MethodGet, "/v1/unknown", requestOptions{})
 	if rec.Code != http.StatusNotFound {
-		t.Fatalf("GET /nope = %d，期望 404", rec.Code)
+		t.Fatalf("GET /v1/unknown = %d，期望 404", rec.Code)
 	}
 	if ct := rec.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/plain") {
-		t.Errorf("未注册路径 Content-Type = %q，期望 text/plain（Go 原生 404）", ct)
+		t.Errorf("未注册 /v1 路径 Content-Type = %q，期望 text/plain", ct)
 	}
 
 	rec = env.do(t, h, http.MethodGet, "/api/v1/unknown", requestOptions{})

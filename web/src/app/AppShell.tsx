@@ -1,0 +1,295 @@
+import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Outlet, useLocation, useNavigate, Navigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  Alert,
+  Breadcrumb,
+  Button,
+  Layout,
+  Menu,
+  Select,
+  Spin,
+  Tooltip,
+  Typography,
+  type MenuProps,
+} from 'antd';
+import {
+  AimOutlined,
+  BranchesOutlined,
+  BulbOutlined,
+  DashboardOutlined,
+  DollarOutlined,
+  FileSearchOutlined,
+  KeyOutlined,
+  LogoutOutlined,
+  MenuFoldOutlined,
+  MenuUnfoldOutlined,
+  MoonOutlined,
+  SettingOutlined,
+  TagsOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
+import { useAuth } from './auth';
+import { useRuntime } from './runtime';
+import { useTheme } from './theme';
+import GlobalSearch from './GlobalSearch';
+import { changeAppLanguage, LANGUAGES, type AppLanguage } from '@/i18n';
+import { errorText } from '@/lib/errors';
+
+const SIDER_KEY = 'mh.sider.collapsed';
+
+const pageLabelKeys: Record<string, string> = {
+  '/': 'nav.overview',
+  '/upstream': 'nav.upstream',
+  '/routing': 'nav.routing',
+  '/keys': 'nav.keys',
+  '/requests': 'nav.requests',
+  '/cost': 'nav.cost',
+  '/pricing': 'nav.pricing',
+  '/cache': 'nav.cache',
+  '/runtime': 'nav.runtime',
+  '/settings': 'nav.settings',
+  '/404': 'notFound.title',
+};
+
+export function RequireAuth() {
+  const { authenticated } = useAuth();
+  const location = useLocation();
+  if (!authenticated) {
+    return (
+      <Navigate
+        to="/login"
+        replace
+        state={{ from: `${location.pathname}${location.search}` }}
+      />
+    );
+  }
+  return <Outlet />;
+}
+
+export default function AppShell() {
+  const { t, i18n: translator } = useTranslation('common');
+  const { signOut } = useAuth();
+  const { timeZone, status, statusLoading, statusError } = useRuntime();
+  const { mode, toggleMode } = useTheme();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const queryClient = useQueryClient();
+  const [collapsed, setCollapsed] = useState<boolean>(() => {
+    const stored = window.localStorage.getItem(SIDER_KEY);
+    if (stored === '1') return true;
+    if (stored === '0') return false;
+    return window.innerWidth < 1280;
+  });
+
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 1279px)');
+    const apply = () => {
+      if (query.matches) setCollapsed(true);
+    };
+    apply();
+    query.addEventListener('change', apply);
+    return () => query.removeEventListener('change', apply);
+  }, []);
+
+  const toggleCollapsed = () => {
+    setCollapsed((current) => {
+      const next = !current;
+      window.localStorage.setItem(SIDER_KEY, next ? '1' : '0');
+      return next;
+    });
+  };
+
+  const menuItems = useMemo<MenuProps['items']>(
+    () => [
+      {
+        type: 'group',
+        label: t('nav.group.overview'),
+        children: [
+          { key: '/', icon: <DashboardOutlined />, label: t('nav.overview') },
+        ],
+      },
+      {
+        type: 'group',
+        label: t('nav.group.upstream'),
+        children: [
+          { key: '/upstream', icon: <TagsOutlined />, label: t('nav.upstream') },
+        ],
+      },
+      {
+        type: 'group',
+        label: t('nav.group.distribution'),
+        children: [
+          { key: '/routing', icon: <BranchesOutlined />, label: t('nav.routing') },
+          { key: '/keys', icon: <KeyOutlined />, label: t('nav.keys') },
+        ],
+      },
+      {
+        type: 'group',
+        label: t('nav.group.usage'),
+        children: [
+          { key: '/requests', icon: <FileSearchOutlined />, label: t('nav.requests') },
+          { key: '/cost', icon: <DollarOutlined />, label: t('nav.cost') },
+          { key: '/pricing', icon: <TagsOutlined />, label: t('nav.pricing') },
+          { key: '/cache', icon: <ThunderboltOutlined />, label: t('nav.cache') },
+        ],
+      },
+      {
+        type: 'group',
+        label: t('nav.group.operations'),
+        children: [
+          { key: '/runtime', icon: <AimOutlined />, label: t('nav.runtime') },
+        ],
+      },
+      {
+        type: 'group',
+        label: t('nav.group.settings'),
+        children: [
+          { key: '/settings', icon: <SettingOutlined />, label: t('nav.settings') },
+        ],
+      },
+    ],
+    [t],
+  );
+
+  const language = translator.resolvedLanguage ?? translator.language ?? 'zh-CN';
+  const languageOptions = useMemo(
+    () =>
+      LANGUAGES.map((item) => ({
+        value: item,
+        label:
+          item === 'zh-CN'
+            ? t('theme.languageZh')
+            : item === 'en-US'
+              ? t('theme.languageEn')
+              : t('theme.languagePseudo'),
+      })),
+    [t],
+  );
+
+  const currentPath = pageLabelKeys[location.pathname] ? location.pathname : '/404';
+  const pageLabel = t(pageLabelKeys[currentPath]);
+
+  return (
+    <Layout className="h-screen overflow-hidden">
+      <Layout.Sider
+        theme="dark"
+        width={232}
+        collapsedWidth={64}
+        collapsed={collapsed}
+        trigger={null}
+        collapsible
+      >
+        <Menu
+          theme="dark"
+          mode="inline"
+          items={menuItems}
+          selectedKeys={[location.pathname]}
+          onClick={({ key }) => navigate(key)}
+          className="h-full overflow-auto"
+        />
+      </Layout.Sider>
+      <Layout className="min-w-0">
+        <Layout.Header className="flex items-center justify-between gap-3 px-4">
+          <div className="flex min-w-0 items-center gap-3">
+            <Button
+              type="text"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={toggleCollapsed}
+              aria-label={t(collapsed ? 'action.open' : 'action.close')}
+            />
+            <div className="flex min-w-0 items-baseline gap-3">
+              <Typography.Text strong>{t('app.name')}</Typography.Text>
+              <Typography.Text type="secondary" className="hidden md:inline">
+                {t('app.tagline')}
+              </Typography.Text>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <Tooltip title={t('tooltip.timezone')}>
+              <Typography.Text type="secondary" className="hidden xl:inline">
+                {t('timezone.current', { timeZone })}
+              </Typography.Text>
+            </Tooltip>
+            {statusLoading ? <Spin size="small" /> : null}
+            <GlobalSearch />
+            <Tooltip title={t('tooltip.language')}>
+              <Select
+                size="small"
+                className="w-28"
+                value={language}
+                options={languageOptions}
+                onChange={(value) => void changeAppLanguage(value as AppLanguage)}
+                aria-label={t('theme.language')}
+              />
+            </Tooltip>
+            <Tooltip title={mode === 'dark' ? t('theme.light') : t('theme.dark')}>
+              <Button
+                type="text"
+                icon={mode === 'dark' ? <BulbOutlined /> : <MoonOutlined />}
+                onClick={toggleMode}
+                aria-label={mode === 'dark' ? t('theme.light') : t('theme.dark')}
+              />
+            </Tooltip>
+            <Tooltip title={t('action.logout')}>
+              <Button
+                type="text"
+                icon={<LogoutOutlined />}
+                onClick={() => {
+                  signOut();
+                  navigate('/login', { replace: true });
+                }}
+                aria-label={t('action.logout')}
+              />
+            </Tooltip>
+          </div>
+        </Layout.Header>
+        <Layout.Content className="overflow-auto p-4 md:p-6">
+          <div className="mb-4">
+            <Breadcrumb
+              items={[
+                { title: <DashboardOutlined aria-label={t('nav.overview')} /> },
+                { title: pageLabel },
+              ]}
+            />
+          </div>
+          {statusError ? (
+            <Alert
+              className="mb-4"
+              type="error"
+              showIcon
+              message={errorText(statusError)}
+              action={
+                <Button
+                  size="small"
+                  onClick={() => {
+                    void queryClient.invalidateQueries({ queryKey: ['status'] });
+                  }}
+                >
+                  {t('action.retry')}
+                </Button>
+              }
+            />
+          ) : null}
+          <Suspense
+            fallback={
+              <div className="p-6">
+                <Spin />
+              </div>
+            }
+          >
+            <div key={timeZone}>
+              <Outlet />
+            </div>
+          </Suspense>
+          {status ? (
+            <Typography.Text type="secondary" className="mt-6 block">
+              {t('footer.version', { version: status.version })}
+            </Typography.Text>
+          ) : null}
+        </Layout.Content>
+      </Layout>
+    </Layout>
+  );
+}

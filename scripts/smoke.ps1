@@ -1,7 +1,12 @@
-﻿# 进程级冒烟：启动 mock 上游与 harbormaster 两个真实进程，走一遍主链路后清理。
+# 进程级冒烟：启动 mock 上游与 harbormaster 两个真实进程，走一遍主链路后清理。
 # 用法：.\scripts\smoke.ps1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+# internal/httpapi embeds web/dist; ensure a clean checkout has it.
+if (!(Test-Path -LiteralPath (Join-Path $root 'web\dist\index.html'))) {
+    & (Join-Path $PSScriptRoot 'build.ps1')
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 $data = Join-Path $env:TEMP ("modelharbor-smoke-" + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $admin = 'smoke-admin-token-0123456789abcdef'
 $appPort = 18083

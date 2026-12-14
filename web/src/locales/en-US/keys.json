@@ -1,0 +1,265 @@
+{
+  "page": {
+    "subtitle": "Issue independent entry points for tools and projects, limiting models, sources, rate windows and quota.",
+    "create": "Issue key",
+    "auxWarning": "The source tree or model catalog is unavailable",
+    "auxWarningDescription": "The key list is still usable, but the source tree, model catalog and visibility percentage may be incomplete. Retry to edit the policy."
+  },
+  "stats": {
+    "total": "Downstream keys",
+    "active": "Available",
+    "disabled": "Disabled",
+    "revoked": "Revoked"
+  },
+  "filter": {
+    "searchPlaceholder": "Search by name or prefix",
+    "searchLabel": "Search downstream keys",
+    "statusLabel": "Filter by status",
+    "status": {
+      "all": "All statuses",
+      "active": "Available",
+      "disabled": "Disabled",
+      "revoked": "Revoked"
+    },
+    "resultCount": "Showing {{filtered}} of {{total}} keys"
+  },
+  "table": {
+    "name": "Name / prefix",
+    "sources": "Source scope",
+    "models": "Model scope",
+    "limits": "Rate limits",
+    "budget": "Budget and limits",
+    "times": "Last used / created"
+  },
+  "list": {
+    "clientPageHint": "The M0 backend does not paginate this list; filtering and paging happen in the browser over all loaded records.",
+    "emptyCta": "Issue the first downstream key",
+    "models": {
+      "all": "All models",
+      "allWithExclude": "All models except {{count}} rule(s)",
+      "allow": "{{count}} allow rule(s)",
+      "allowWithExclude": "{{allow}} allow rule(s), {{exclude}} exclude rule(s)",
+      "visibleCount": "{{count}} visible model(s)",
+      "catalogPercent": "{{percent}} of catalog models"
+    },
+    "sources": {
+      "unrestricted": "All sources",
+      "summary": "{{sites}} site(s) · {{accounts}} account(s) · {{tokens}} upstream key(s)"
+    },
+    "limits": {
+      "rateAny": "Any rate",
+      "rateWindow": "Rate {{min}} ~ {{max}}",
+      "rpmInflight": "RPM {{rpm}} · concurrency {{inflight}}",
+      "unlimited": "Unlimited",
+      "columnHint": "The rate window compares against the effective rate; an unknown rate is treated as out of range. RPM and concurrency of 0 mean unlimited."
+    },
+    "budget": {
+      "budget": "Lifetime budget {{value}}",
+      "maxRequest": "Per-request limit {{value}}",
+      "columnHint": "Amounts are integer micro units; unknown values show —. The M0 list API does not return budget usage or request counts, so only configured limits are shown."
+    },
+    "times": {
+      "lastUsed": "Last used",
+      "created": "Created",
+      "neverUsed": "No requests recorded yet"
+    }
+  },
+  "actions": {
+    "revealSecret": "View secret"
+  },
+  "status": {
+    "detail": {
+      "available": "Enabled, not revoked and not expired",
+      "disabled": "Disabled; enabling it again restores access",
+      "revoked": "Revoked and cannot be restored",
+      "expired": "Expired; update the expiry or issue a new key"
+    }
+  },
+  "preview": {
+    "rejectedTitle": "The server rejected this draft",
+    "unavailable": "Preview is unavailable",
+    "visibleCount": "Visible models: {{count}}",
+    "hiddenCount": "Hidden models: {{count}}",
+    "warningCount": "Server warnings: {{count}}",
+    "visibleTitle": "Visible models",
+    "hiddenTitle": "Hidden models and reasons",
+    "warningsTitle": "Server warnings",
+    "visibleEmpty": "No visible models currently",
+    "hiddenEmpty": "No additional models are hidden",
+    "warningNoMatch": "Rule \"{{rule}}\" does not match any model right now",
+    "warningGeneric": "The server also returned {{count}} unrecognized warning(s); review the rules and source scope",
+    "table": {
+      "model": "Model",
+      "reason": "Reason"
+    }
+  },
+  "editor": {
+    "titleCreate": "Issue downstream key",
+    "titleEdit": "Edit downstream key",
+    "revokedWarning": "This key is revoked and revocation cannot be undone; editing only affects future policy and does not change the secret.",
+    "namePlaceholder": "For example: Claude Code work project",
+    "strategy": {
+      "label": "Dispatch strategy",
+      "follow": "Follow route"
+    },
+    "expiresAt": {
+      "label": "Expiry (optional)",
+      "hint": "Interpreted in business time zone {{timeZone}}; accepts YYYY-MM-DD HH:mm:ss or RFC3339. Leave empty for no expiry.",
+      "placeholder": "YYYY-MM-DD HH:mm:ss",
+      "current": "Current expiry: {{value}}"
+    },
+    "sections": {
+      "basics": "1 · Basics",
+      "models": "2 · Model scope",
+      "sources": "3 · Source scope and limits"
+    },
+    "scope": {
+      "mode": "Model scope mode",
+      "modeAll": "All models (with exclusions)",
+      "modeAllow": "Allow only matching rules",
+      "allModeHint": "Allow rules are ignored in all-models mode and are cleared on save; use exclude rules instead.",
+      "allow": "Allow rules",
+      "allowHint": "Use an exact name, * / ? glob, or re: regex; exclude rules always win.",
+      "exclude": "Exclude rules",
+      "excludeHint": "A model matching any exclude rule stays hidden even if it also matches an allow rule.",
+      "catalog": "Select from the model catalog",
+      "catalogHint": "Checking a model adds or removes an exact allow rule; rules may also target models not discovered yet.",
+      "catalogEmpty": "The model catalog is empty; manual rules still apply once models are discovered.",
+      "catalogSearch": "Search models",
+      "catalogRouteDisabled": "Route disabled",
+      "catalogSourceCount": "{{count}} source(s)"
+    },
+    "source": {
+      "tree": "Sources (site / account / upstream key)",
+      "hint": "Checking a site covers all its accounts and future additions; the same applies to an account. ID selections and name rules are unioned.",
+      "empty": "No sources are available yet.",
+      "selected": "Explicit authorized IDs",
+      "unrestricted": "Unrestricted: every source is authorized.",
+      "missingRef": "#{{id}}",
+      "accountLabel": "{{site}} / {{account}}",
+      "tokenLabel": "{{site}} / {{account}} / {{token}}",
+      "missingKey": "Missing credential",
+      "modelCount": "{{count}} model(s)",
+      "rate": "Rate {{rate}} ({{source}})",
+      "rateHint": "In M0 a rate is present only when manually locked; an unconfirmed rate does not satisfy a configured rate window.",
+      "rulesSite": "Site name rules",
+      "rulesAccount": "Account name rules",
+      "rulesToken": "Upstream key name rules"
+    },
+    "limits": {
+      "minRate": "Minimum effective rate",
+      "maxRate": "Maximum effective rate",
+      "rateHint": "Leave empty for no bound; an unknown rate is treated as out of range when a window is set.",
+      "maxRpm": "Requests per minute (RPM)",
+      "maxRpmHint": "0 means unlimited.",
+      "maxInflight": "Maximum concurrency",
+      "maxInflightHint": "0 means unlimited.",
+      "budgetMicro": "Lifetime budget (micro units)",
+      "budgetMicroHint": "Integer micro units; leave empty for unlimited. 0 rejects any spend.",
+      "maxRequestMicro": "Per-request cost limit (micro units)",
+      "maxRequestMicroHint": "Integer micro units; leave empty for unlimited. 0 rejects every request.",
+      "microPlaceholder": "Integer micro units, empty for unlimited"
+    },
+    "rules": {
+      "placeholder": "Type a rule and press Enter or a separator",
+      "hint": "Exact names, * / ? globs and re: regexes are supported. Separate with commas, semicolons or newlines; spaces are preserved."
+    },
+    "validation": {
+      "nameMax": "Name must not exceed 200 characters",
+      "expiresAt": "Enter a time in YYYY-MM-DD HH:mm:ss or RFC3339 format",
+      "rate": "The rate must be a non-negative number",
+      "rateWindow": "The minimum rate cannot exceed the maximum rate",
+      "rpm": "RPM must be between 0 and 100000",
+      "inflight": "Concurrency must be between 0 and 1000",
+      "micro": "Enter a non-negative integer in micro units within JavaScript's exact integer range"
+    },
+    "preview": {
+      "title": "Server preview",
+      "note": "Enabled, revoked and expiry state are not part of the preview; they only affect the list count and live requests.",
+      "button": "Run preview",
+      "notRun": "No preview has been run. One runs automatically before saving.",
+      "noneVisible": "The server sees no visible models for this draft.",
+      "unavailableProceed": "The server preview is unavailable; this save was not preview-checked."
+    },
+    "conflict": {
+      "title": "Version conflict: this key was changed",
+      "reload": "Reload latest policy"
+    },
+    "save": {
+      "create": "Issue key",
+      "update": "Save changes"
+    }
+  },
+  "detail": {
+    "title": "{{name}} · Details",
+    "titleFallback": "Downstream key details",
+    "prefix": "Secret prefix",
+    "expiresAt": "Expires",
+    "neverExpires": "No expiry",
+    "strategy": "Dispatch strategy",
+    "followRoute": "Follow route",
+    "rateWindow": "Effective rate window",
+    "rateLimits": "RPM and concurrency",
+    "budget": "Budget and limits",
+    "modelScope": "Model scope",
+    "visibleModels": "Visible models",
+    "visibleModelsValue": "{{count}}",
+    "sourceScope": "Source scope",
+    "createdAt": "Created",
+    "lastUsedAt": "Last used",
+    "neverUsed": "Never used",
+    "none": "None",
+    "tabs": {
+      "overview": "Overview",
+      "models": "Models",
+      "sources": "Sources"
+    },
+    "preview": {
+      "title": "Server policy preview",
+      "note": "The preview evaluates the saved policy's static scope only and ignores enabled, revoked and expiry state. The visible count above comes from the list API and does exclude those states."
+    },
+    "sources": {
+      "ids": "Explicitly authorized IDs",
+      "rules": "Name rules"
+    }
+  },
+  "secret": {
+    "title": {
+      "created": "Downstream key issued",
+      "revealed": "Downstream key secret",
+      "rotated": "Downstream key rotated"
+    },
+    "forKey": "Downstream key: {{name}}",
+    "warning": "The full secret is shown only once here and is not automatically shown again after closing. Copy it now and store it safely; never put it in logs or chat.",
+    "hint": "Rotating invalidates the old secret immediately. To view it later, use \"View secret\" in the list.",
+    "fieldLabel": "Downstream key plaintext",
+    "copyFailed": "Copy failed. Select the secret and copy it manually."
+  },
+  "confirm": {
+    "disable": {
+      "title": "Disable this downstream key?",
+      "content": "\"{{name}}\" will stop accepting requests immediately; enabling it again restores access."
+    },
+    "revoke": {
+      "title": "Revoke this downstream key?",
+      "content": "Revoking \"{{name}}\" invalidates it immediately and cannot be undone; it cannot be enabled again.",
+      "impact": "Currently visible models: {{models}}; source coverage: {{sites}} site(s) / {{accounts}} account(s) / {{tokens}} upstream key(s)."
+    },
+    "delete": {
+      "title": "Delete this downstream key?",
+      "irreversible": "This deletion cannot be undone",
+      "impact": "\"{{name}}\" will be permanently deleted. Visible models: {{models}}; source coverage: {{sites}} site(s) / {{accounts}} account(s) / {{tokens}} upstream key(s).",
+      "history": "Historical request records are kept; this key stops working immediately."
+    },
+    "rotate": {
+      "title": "Rotate this downstream key?",
+      "irreversible": "Rotation cannot be undone and the old secret becomes invalid immediately",
+      "impact": "A new secret for \"{{name}}\" is issued immediately. Policy, source scope and history stay unchanged; downstream callers must switch to the new secret."
+    }
+  },
+  "messages": {
+    "enabled": "Downstream key enabled",
+    "disabled": "Downstream key disabled",
+    "revoked": "Downstream key revoked; it cannot be restored"
+  }
+}

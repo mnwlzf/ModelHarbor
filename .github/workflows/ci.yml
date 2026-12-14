@@ -19,7 +19,7 @@ jobs:
       - name: 安装 Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
 
       - name: 规格守卫
         run: node scripts/check-spec.mjs --strict
@@ -29,3 +29,30 @@ jobs:
         env:
           RANGE: ${{ github.event_name == 'pull_request' && format('{0}..{1}', github.event.pull_request.base.sha, github.event.pull_request.head.sha) || format('{0}..{1}', github.event.before, github.sha) }}
         run: node scripts/check-commit-msg.mjs --range "$RANGE"
+
+      - name: 安装前端依赖
+        working-directory: web
+        run: npm ci --no-audit --no-fund
+
+      - name: 前端类型、i18n、主题、UI 边界与测试
+        working-directory: web
+        run: npm run check
+
+      - name: 构建前端（供 Go embed）
+        working-directory: web
+        run: npm run build
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: true
+
+      - name: Go 构建与测试
+        run: |
+          go build ./...
+          go vet ./...
+          go test ./... -count=1
+
+      - name: 前端需求引用守卫
+        run: node scripts/check-spec.mjs --code web/src

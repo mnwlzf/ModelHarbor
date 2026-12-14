@@ -1,0 +1,185 @@
+{
+  "page": {
+    "title": "站点与账号",
+    "subtitle": "管理上游站点、账号与调用 Key；按需查看模型目录、计费设置和同步游标。",
+    "createSite": "新增站点",
+    "syncAll": "同步全部",
+    "searchLabel": "搜索站点",
+    "searchPlaceholder": "按名称、ID、平台或根地址搜索站点",
+    "summary": {
+      "total": "站点总数",
+      "enabled": "已启用站点",
+      "accounts": "账号总数"
+    },
+    "empty": {
+      "title": "还没有站点",
+      "description": "先添加一个上游站点，再进入站点详情添加账号与调用 Key。",
+      "action": "新增站点"
+    },
+    "noMatch": {
+      "title": "没有匹配的站点",
+      "description": "调整搜索条件，或清除搜索查看全部站点。"
+    }
+  },
+  "site": {
+    "table": {
+      "platform": "平台",
+      "baseUrl": "根地址",
+      "accounts": "账号数",
+      "toggleAria": "切换站点“{{name}}”的启用状态"
+    },
+    "detect": {
+      "found": "已识别为 {{platform}}，已自动填入平台。",
+      "unknown": "未能识别受支持的平台，请手动选择。"
+    },
+    "form": {
+      "createTitle": "新增站点",
+      "editTitle": "编辑站点",
+      "platform": "平台",
+      "baseUrl": "根地址",
+      "baseUrlInvalid": "请输入不含凭证、查询参数或片段的 HTTP(S) 地址。",
+      "baseUrlPlaceholder": "https://example.com",
+      "baseUrlBound": "该站点已有账号，根地址不可修改。",
+      "namePlaceholder": "例如：主站 Sub2API",
+      "detectAction": "探测平台",
+      "detectHint": "只读取公开端点，不发送任何凭证。",
+      "editNotice": "平台创建后不可修改；根地址仅在站点没有账号时才能修改。"
+    },
+    "delete": {
+      "title": "删除站点",
+      "irreversible": "此操作无法撤销。",
+      "impact": "删除站点会同时删除其下的所有账号、上游 Key、模型目录与计费设置。受影响账号：{{count}} 个。"
+    },
+    "detail": {
+      "title": "站点详情",
+      "notFound": "未找到该站点",
+      "tabs": {
+        "accounts": "账号管理",
+        "sync": "同步与设置"
+      }
+    }
+  },
+  "account": {
+    "createAction": "新增账号",
+    "tokensAction": "上游 Key",
+    "verifyUnavailable": "M0 不提供账号会话验证（M1）。保存账号不会验证凭证，也不会显示伪造的校验成功。",
+    "table": {
+      "toggleAria": "切换账号“{{name}}”的启用状态"
+    },
+    "empty": {
+      "title": "还没有账号",
+      "description": "添加账号后才能继续添加上游 Key 并同步模型目录。"
+    },
+    "form": {
+      "createTitle": "新增账号",
+      "editTitle": "编辑账号",
+      "credentialLabel": "管理凭证",
+      "credentialCreateHint": "可选。M0 仅保存本地记录，不校验凭证。",
+      "credentialEditHint": "留空表示保持现有凭证不变。",
+      "credentialPlaceholderCreate": "可选：粘贴管理 Access Token",
+      "credentialPlaceholderEdit": "留空表示保持现有凭证不变",
+      "namePlaceholder": "例如：主账号"
+    },
+    "delete": {
+      "title": "删除账号",
+      "content": "删除账号“{{name}}”后，其下的上游 Key、模型目录与计费设置也会一并删除，且无法撤销。"
+    }
+  },
+  "token": {
+    "list": {
+      "title": "上游 Key · {{name}}",
+      "createAction": "新增上游 Key",
+      "credentialNote": "凭证加密保存，列表不显示；需要核对时使用“显示密钥”单独查看一次。",
+      "default": "默认",
+      "empty": {
+        "title": "还没有上游 Key",
+        "description": "新增上游 Key 后可刷新模型目录并配置计费与并发。"
+      }
+    },
+    "table": {
+      "toggleAria": "切换上游 Key“{{name}}”的启用状态"
+    },
+    "actions": {
+      "models": "模型目录",
+      "billing": "计费与并发",
+      "reveal": "显示密钥"
+    },
+    "form": {
+      "createTitle": "新增上游 Key",
+      "editTitle": "编辑上游 Key",
+      "credentialLabel": "密钥",
+      "credentialRequired": "新增上游 Key 必须填写密钥。",
+      "credentialNote": "密钥加密保存，列表不显示凭证。",
+      "credentialPlaceholderCreate": "必填：粘贴上游调用密钥",
+      "credentialPlaceholderEdit": "留空表示保持现有密钥不变",
+      "namePlaceholder": "例如：agent-web",
+      "defaultLabel": "设为默认 Key",
+      "defaultNote": "默认标记在创建后不可修改。"
+    },
+    "delete": {
+      "title": "删除上游 Key",
+      "content": "删除上游 Key“{{name}}”后，其模型目录与计费设置也会一并删除，且无法撤销。"
+    },
+    "secret": {
+      "title": "显示上游 Key 密钥",
+      "once": "密钥只在此处显示一次；关闭后不会保留在页面中。",
+      "label": "上游 Key 密钥",
+      "copyFailed": "复制失败，请手动选择文本复制。"
+    },
+    "models": {
+      "title": "模型目录 · {{name}}",
+      "refreshAction": "刷新上游目录",
+      "refreshed": "已刷新目录，共 {{count}} 个模型。",
+      "refreshFailedTitle": "刷新上游目录失败",
+      "bulkFailedTitle": "批量更新失败",
+      "updated": "已更新 {{count}} 个模型。",
+      "enableNote": "启用仅表示允许探测，不等于可用；手动停用不会被目录刷新覆盖。",
+      "empty": "目录为空。刷新上游目录后这里会出现模型。",
+      "availableColumn": "上游目录",
+      "availableYes": "上游在列",
+      "availableNo": "上游已移除"
+    },
+    "billing": {
+      "title": "计费与并发 · {{name}}",
+      "modeLabel": "计费模式",
+      "validUntil": "计费有效期",
+      "validUntilPlaceholder": "不设置表示不过期",
+      "validUntilHint": "留空表示不设置到期时间；一旦设置，到期后不再参与选路。",
+      "currentValidUntil": "当前有效期：{{value}}",
+      "noValidUntil": "当前未设置有效期。",
+      "concurrency": "并发上限",
+      "concurrencyHint": "0 表示不限制；同账号多个 Key 取最小正数。",
+      "rpmLimit": "RPM 上限",
+      "rpmLimitHint": "0 表示不限制。",
+      "manualRate": "人工倍率",
+      "manualRatePlaceholder": "未设置（未知）",
+      "manualRateHint": "留空表示倍率未知；未知不等于 0。",
+      "routingRule": "M0 选路要求计费模式为 balance 且计费有效期有效（未设置视为不过期）；subscription 与 unknown 不参与选路（FR-POOL-002）。",
+      "rateRule": "manualRate 是 M0 唯一的倍率证据；未设置按未知处理，不能当作 0。"
+    }
+  },
+  "sync": {
+    "result": {
+      "success": "同步完成",
+      "partial": "同步部分成功",
+      "summary": "共 {{total}} 项，失败 {{failed}} 项。",
+      "failedItem": "{{target}}：同步失败，请检查凭证或稍后重试。"
+    },
+    "tab": {
+      "m1Notice": "账号管理同步与设置在 M1 提供；这里只展示 M0 的目录刷新同步入口与游标。",
+      "settingsTitle": "站点设置",
+      "jobsTitle": "目录同步任务",
+      "syncAction": "立即同步该站点",
+      "syncFailed": "同步失败"
+    },
+    "jobs": {
+      "tokenId": "上游 Key ID",
+      "version": "版本",
+      "lastRefresh": "最近刷新",
+      "nextRefresh": "下次刷新",
+      "ok": "正常",
+      "failed": "失败",
+      "empty": "还没有同步游标。执行一次站点同步后这里会出现记录。"
+    }
+  }
+}

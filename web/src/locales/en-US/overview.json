@@ -1,0 +1,135 @@
+{
+  "header": {
+    "subtitle": "Review overall health, key counts, first-run setup progress and recent anomalies in one place.",
+    "overall": "Overall status: {{state}}",
+    "updatedAt": "Data updated at {{time}}"
+  },
+  "status": {
+    "unknown": "Status unknown"
+  },
+  "error": {
+    "partialTitle": "Some data is temporarily unavailable",
+    "fullDescription": "Unable to load overview data: {{message}}. Confirm the local service is reachable and retry.",
+    "partialDescription": "Some data is temporarily unavailable: {{message}}. The other cards show whichever data is available."
+  },
+  "billing": {
+    "title": "Upstream billing and cost are unavailable in M0",
+    "description": "The M0 backend does not provide a consumption or billing endpoint, so this page shows no amount and does not substitute zero or an estimate."
+  },
+  "health": {
+    "title": "System health",
+    "description": "The database and capability switches come from GET /status.",
+    "database": "Database",
+    "gateway": "Gateway",
+    "workers": "Background loops",
+    "openRuntime": "Open probing and observation"
+  },
+  "sources": {
+    "title": "Upstream sources",
+    "description": "Counts and enabled state for sites, accounts and upstream keys.",
+    "sites": "Sites",
+    "accounts": "Accounts",
+    "tokens": "Upstream keys",
+    "enabledHint": "{{count}} enabled",
+    "openUpstream": "Manage sites and accounts",
+    "openKeys": "Manage distribution keys"
+  },
+  "routing": {
+    "title": "Model pools and routes",
+    "description": "Model pools and route health derived from local probe evidence.",
+    "poolsTotal": "Models in pools",
+    "poolsReachable": "Reachable models",
+    "poolsUnreachable": "Unreachable models",
+    "poolsLoaded": "{{loaded}} of {{total}} models loaded on this page",
+    "routesTotal": "Routes",
+    "routesCooling": "Cooling channels",
+    "openRouting": "Open model pools and routes"
+  },
+  "requests": {
+    "title": "Requests today",
+    "description": "Request statistics for business day {{date}} ({{timeZone}}).",
+    "total": "Total requests",
+    "successRate": "Success rate",
+    "successRateHint": "{{succeeded}} succeeded of {{total}}",
+    "failed": "Failed requests",
+    "tokens": "Token usage",
+    "tokensKnown": "Usage reported for {{known}} of {{total}} requests",
+    "tokensUnknown": "No request has reported usage yet",
+    "averageDuration": "Average duration",
+    "durationValue": "{{value}} ms",
+    "openRequests": "Open request log"
+  },
+  "card": {
+    "unavailable": "Data temporarily unavailable"
+  },
+  "checklist": {
+    "title": "Get started",
+    "description": "Complete first-time setup in order; each step takes you to the right page.",
+    "progress": "{{done}} of {{total}} steps complete",
+    "dismiss": "Don't show again",
+    "collapse": "Collapse steps",
+    "expand": "Expand steps",
+    "next": "Next: {{step}}",
+    "status": {
+      "done": "Done",
+      "todo": "To do",
+      "unknown": "Unknown"
+    },
+    "steps": {
+      "site": {
+        "title": "Add a site",
+        "description": "Connect an upstream site.",
+        "action": "Add a site"
+      },
+      "account": {
+        "title": "Add an account",
+        "description": "Add account credentials under the site.",
+        "action": "Add an account"
+      },
+      "sync": {
+        "title": "Add an upstream key and sync",
+        "description": "Add an upstream key with its credential and sync the model catalog.",
+        "action": "Add key and sync"
+      },
+      "route": {
+        "title": "Probe and create routes",
+        "description": "Generate usable routes from probe evidence.",
+        "action": "Open model pools and routes"
+      },
+      "key": {
+        "title": "Issue a distribution key",
+        "description": "Issue a distribution key for external callers.",
+        "action": "Issue a key"
+      },
+      "call": {
+        "title": "Test a call",
+        "description": "Send a test request to verify the path.",
+        "action": "Open request log"
+      }
+    }
+  },
+  "anomalies": {
+    "title": "Recent anomalies",
+    "description": "Unreachable models, failed requests today and the top candidate exclusion reason.",
+    "unreachable": "Unreachable models",
+    "failed": "Failed requests today",
+    "topReason": "Top candidate exclusion reason",
+    "reasonCount": "{{count}} times",
+    "noReason": "No exclusion reasons recorded",
+    "none": "No unreachable models or failed requests found right now.",
+    "openRouting": "Open model pools and routes",
+    "openRequests": "Open request log",
+    "openRuntime": "Open probing and observation"
+  },
+  "scheduler": {
+    "title": "Background tasks",
+    "description": "Task list and execution state from GET /scheduler.",
+    "available": "Execution data available",
+    "unavailable": "No execution data",
+    "taskDetail": "{{runs}} runs · last run {{at}}",
+    "staticTitle": "Execution state unavailable",
+    "staticDescription": "This milestone returns only a static task list; available=false means runtime metrics are unavailable and 0 runs does not indicate a failure.",
+    "empty": "No task records.",
+    "loadFailed": "Unable to read the task list."
+  }
+}

@@ -1,0 +1,173 @@
+{
+  "app": {
+    "name": "ModelHarbor",
+    "tagline": "Multi-upstream model gateway"
+  },
+  "nav": {
+    "group": {
+      "overview": "Overview",
+      "upstream": "Upstream",
+      "distribution": "Distribution",
+      "usage": "Usage and cost",
+      "operations": "Operations",
+      "settings": "Settings"
+    },
+    "overview": "Runtime overview",
+    "upstream": "Sites and accounts",
+    "routing": "Model pools and routes",
+    "keys": "Distribution keys",
+    "requests": "Request log",
+    "cost": "Cost and spending",
+    "pricing": "Price audit",
+    "cache": "Cache and reuse",
+    "runtime": "Probing and observation",
+    "settings": "Global settings"
+  },
+  "action": {
+    "create": "Create",
+    "edit": "Edit",
+    "delete": "Delete",
+    "save": "Save",
+    "cancel": "Cancel",
+    "close": "Close",
+    "refresh": "Refresh",
+    "retry": "Retry",
+    "search": "Search",
+    "confirm": "Confirm",
+    "copy": "Copy",
+    "copied": "Copied",
+    "enable": "Enable",
+    "disable": "Disable",
+    "revoke": "Revoke",
+    "rotate": "Rotate",
+    "sync": "Sync",
+    "details": "Details",
+    "logout": "Sign out",
+    "clearFilters": "Clear filters",
+    "saveChanges": "Save changes",
+    "open": "Open"
+  },
+  "field": {
+    "id": "ID",
+    "name": "Name",
+    "status": "Status",
+    "createdAt": "Created",
+    "updatedAt": "Updated",
+    "actions": "Actions",
+    "reason": "Reason",
+    "model": "Model",
+    "protocol": "Protocol",
+    "type": "Type",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "version": "Version",
+    "time": "Time",
+    "duration": "Duration",
+    "details": "Details"
+  },
+  "state": {
+    "emptyTitle": "No data yet",
+    "emptyDescription": "There are no records to show.",
+    "noMatchTitle": "No matching records",
+    "noMatchDescription": "Adjust the filters and try again.",
+    "loading": "Loading",
+    "errorTitle": "Failed to load",
+    "unavailableDescription": "This capability is not implemented in the current backend milestone, and the page does not fabricate data."
+  },
+  "message": {
+    "saved": "Saved",
+    "created": "Created",
+    "deleted": "Deleted",
+    "copied": "Copied",
+    "operationFailed": "Operation failed",
+    "refreshSuccess": "Refreshed"
+  },
+  "search": {
+    "title": "Global search",
+    "trigger": "Search",
+    "placeholder": "Search sites, distribution keys, models or request IDs",
+    "shortcut": "Press / to open search, Esc to close",
+    "searching": "Searching…",
+    "prompt": "Type a name or ID to start searching",
+    "noResultsTitle": "No matches found",
+    "noResultsDescription": "Search covers entity names and IDs only.",
+    "clear": "Clear search",
+    "modelDisabled": "Disabled",
+    "requestLabel": "Request #{{id}}",
+    "group": {
+      "sites": "Sites",
+      "keys": "Distribution keys",
+      "models": "Models",
+      "requests": "Requests"
+    }
+  },
+  "theme": {
+    "light": "Light",
+    "dark": "Dark",
+    "preset": "Color preset",
+    "language": "Language",
+    "languageZh": "Simplified Chinese",
+    "languageEn": "English",
+    "languagePseudo": "Pseudo-localized",
+    "mondstadt": "Mondstadt · Wind",
+    "liyue": "Liyue · Geo",
+    "inazuma": "Inazuma · Electro",
+    "sumeru": "Sumeru · Dendro",
+    "fontaine": "Fontaine · Hydro",
+    "natlan": "Natlan · Pyro",
+    "snezhnaya": "Snezhnaya · Cryo",
+    "khaenriah": "Khaenri'ah · Abyss"
+  },
+  "unit": {
+    "ms": "ms",
+    "seconds": "seconds"
+  },
+  "timezone": {
+    "label": "Business time zone",
+    "current": "Business time zone: {{timeZone}}"
+  },
+  "footer": {
+    "version": "Version {{version}}"
+  },
+  "confirm": {
+    "typeName": "Type \"{{name}}\" to confirm",
+    "typeNamePlaceholder": "Type the name to confirm"
+  },
+  "validation": {
+    "required": "This field is required",
+    "number": "Enter a number",
+    "range": "Enter a value between {{min}} and {{max}}",
+    "name": "Name cannot be empty"
+  },
+  "table": {
+    "total": "{{total}} records",
+    "empty": "No data",
+    "selected": "{{count}} selected"
+  },
+  "login": {
+    "heading": "Local admin console",
+    "subheading": "Enter the admin token to continue.",
+    "tokenLabel": "Admin token",
+    "tokenPlaceholder": "Paste the admin token",
+    "submit": "Enter console",
+    "required": "Enter the admin token.",
+    "securityHint": "Credentials are encrypted at rest and the service listens on localhost by default. The token is kept in this browser session only."
+  },
+  "notFound": {
+    "title": "Page not found",
+    "description": "There is no page at this address.",
+    "back": "Back to runtime overview"
+  },
+  "api": {
+    "requestId": "Request ID",
+    "unknownError": "The operation did not complete. Try again later."
+  },
+  "m0": {
+    "workersDisabled": "Background loops are disabled",
+    "workersEnabled": "Background loops are enabled"
+  },
+  "tooltip": {
+    "timezone": "The business time zone comes from server configuration and does not change with language.",
+    "language": "The language preference is stored only in this browser."
+  }
+}

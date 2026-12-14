@@ -3,7 +3,7 @@
 | 项 | 内容 |
 |---|---|
 | 文档集编号 | MH-SPEC |
-| 版本 | 1.5 |
+| 版本 | 1.6 |
 | 状态 | 基线（Baseline） |
 | 适用系统 | ModelHarbor（Go 网关 + React 管理台），代码基线 `E:\zf\ModelHarbor` |
 | 编写依据 | 现有实现（代码）、`docs/` 下既有设计与实测记录、原始手写说明 `详细说明.md` |
@@ -60,6 +60,7 @@
 ### 2.3 实施计划与决策记录
 
 - [plan-mainline.md](plan-mainline.md)：M0 主链路实施计划、任务拆分、验收证据与 M0 差距（不是需求；冲突时以分册为准）。
+- [plan-frontend.md](plan-frontend.md)：M1 前端基线（React 管理台）范围、页面→API 映射、文件地图、验证证据与已知缺口（不是需求；冲突时以分册为准）。
 - [decisions/README.md](decisions/README.md)：DEC-001~006 决策记录（协议内核、数据访问层、前端组件库、技术栈、M0 范围与 M0 数据访问偏离）。
 
 ### 2.1 推荐阅读路径
@@ -147,6 +148,7 @@ NFR-<域>-<三位序号>     非功能需求（Non-Functional Requirement）
 | 1.3 | 2026-12-14 | 新增 MH-SPEC-16（技术选型与依赖 · 数据访问层不手写 SQL）；补 `LIB`/`DB` 领域码 | 需求整理 |
 | 1.4 | 2026-12-14 | 纳入 HeroUI v3（DEC-003）；新增 MH-SPEC-17（中文 Conventional Commits 门禁）；补 `GIT` 领域码 | 需求整理 |
 | 1.5 | 2026-12-14 | 纳入 M0 实施计划与 DEC-004~006；标注 DEC-002 在 M0 暂缓实施 | 需求整理 |
+| 1.6 | 2026-12-14 | 新增 plan-frontend（M1 前端基线：页面→API、文件地图、验证证据与缺口）；同步 T7 与 GAP-M0-08 | 需求整理 |
 
 ### 5.1 已知的文档级缺口
 

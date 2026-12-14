@@ -1,0 +1,44 @@
+{
+  "name": "modelharbor-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -b",
+    "test": "node --test tests/*.test.ts",
+    "i18n:check": "node scripts/i18n-check.mjs",
+    "ui:check": "node scripts/ui-check.mjs",
+    "theme:check": "node scripts/theme-check.mjs",
+    "theme:snapshot": "node scripts/theme-snapshot.mjs",
+    "lint:web": "node scripts/web-check.mjs",
+    "check": "npm run typecheck && npm run i18n:check && npm run ui:check && npm run theme:check && npm run lint:web && npm test"
+  },
+  "dependencies": {
+    "@ant-design/icons": "^6.3.4",
+    "@ant-design/pro-components": "^2.8.10",
+    "@ant-design/v5-patch-for-react-19": "^1.0.3",
+    "@heroui/react": "3.2.9",
+    "@heroui/styles": "3.2.9",
+    "@tanstack/react-query": "^5.108.7",
+    "antd": "^5.29.3",
+    "dayjs": "^1.11.23",
+    "i18next": "^27.2.12",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-i18next": "^18.0.3",
+    "react-router-dom": "^7.18.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.3"
+  }
+}

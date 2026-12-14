@@ -1,0 +1,90 @@
+{
+  "page": {
+    "title": "Global settings",
+    "description": "Gateway policy, background tasks, appearance and about information. Theme and language are stored only in this browser."
+  },
+  "gateway": {
+    "title": "Gateway settings",
+    "description": "Global gate policy and capability cache lifetime from GET /settings/gateway.",
+    "scopeNoteTitle": "Only two writable fields are available",
+    "scopeNote": "The M0 backend returns and writes only gatePolicy and capabilitySoftTtl. Retention values for probes, decisions and observability documented for later milestones, plus workersDisabled, are not returned by the current API, so this page does not show fabricated read-only values.",
+    "gatePolicy": "Gate policy",
+    "gatePolicyBalanced": "Balanced (balanced)",
+    "gatePolicyStrict": "Strict (strict)",
+    "capabilitySoftTtl": "Capability cache lifetime",
+    "capabilitySoftTtlHelp": "Integer seconds; the backend accepts 60–86400.",
+    "save": "Save gateway settings",
+    "saveSuccess": "Gateway settings saved",
+    "saveFailed": "Saving gateway settings failed"
+  },
+  "scheduler": {
+    "title": "Background tasks",
+    "description": "Descriptions and runtime state of the five background loops from GET /scheduler.",
+    "workers": "Background loops",
+    "noRuntimeMetrics": "No runtime metrics yet",
+    "noRuntimeMetricsDetail": "The backend marks execution state as unavailable with available=false. Run counts, last run, last duration and next run are unknown and shown as “—”; zero runs is not a failure.",
+    "available": "Runtime metrics available",
+    "unavailable": "No runtime metrics",
+    "stateIdle": "Idle",
+    "stateRunning": "Running",
+    "stateDisabled": "Disabled",
+    "stateError": "Error",
+    "lastErrorGeneric": "Last run failed",
+    "staticTaskNote": "M0 static task: no runtime metrics",
+    "empty": "There are no tasks.",
+    "columns": {
+      "task": "Task",
+      "state": "State",
+      "available": "Runtime metrics",
+      "runs": "Runs",
+      "lastRunAt": "Last run",
+      "lastDurationMs": "Last duration",
+      "lastError": "Last error",
+      "nextRunAt": "Next run",
+      "note": "Note"
+    }
+  },
+  "appearance": {
+    "title": "Appearance",
+    "description": "Theme, color presets and language.",
+    "mode": "Light/dark mode",
+    "presetHelp": "Eight built-in presets; imported local presets also appear in this list.",
+    "localOnlyTitle": "Presentation only",
+    "localOnlyDescription": "Theme, presets and language are stored only in this browser and do not change data, permissions or the business time zone.",
+    "exportTitle": "Export current preset",
+    "exportDescription": "JSON for the current preset (including schemaVersion). Imported presets stay in this browser only.",
+    "exportLabel": "Current preset JSON",
+    "copyFailed": "Copy failed. Select the text and copy it manually.",
+    "importTitle": "Import preset",
+    "importDescription": "Paste preset JSON. Validation failures list each reason; missing or incorrect fields are never silently applied.",
+    "importLabel": "Preset JSON to import",
+    "importPlaceholder": "Paste preset JSON",
+    "importButton": "Import preset",
+    "importLocalOnly": "Imported presets are written only to this browser's localStorage, not to the server.",
+    "importErrorsTitle": "Preset not imported: fields failed validation",
+    "importErrorsDescription": "The current preset is unchanged. Fix the issues below and import again; validation details keep their technical identifiers.",
+    "importErrorsTechnical": "Technical validation details",
+    "importSuccess": "Preset imported and applied",
+    "languageChangeFailed": "Language change failed. Try again."
+  },
+  "about": {
+    "title": "About",
+    "description": "Current service process, storage and capability information from GET /status.",
+    "database": "Database",
+    "databaseReady": "Ready",
+    "databaseUnavailable": "Unavailable",
+    "gatewayCapability": "Gateway capability",
+    "workersCapability": "Background loop capability",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "notAvailableTitle": "Not available in M0: build time and data directory",
+    "notAvailableDescription": "The backend does not return build time or data directory, so this page does not show those fields and does not substitute placeholder values.",
+    "statusUnavailable": "Service status is currently unavailable."
+  },
+  "danger": {
+    "title": "Danger zone",
+    "description": "Destructive operations such as clearing data, resetting budgets, global deletion and uninstall.",
+    "unavailableTitle": "No destructive actions are available",
+    "unavailableDescription": "The M0 backend provides no endpoint for clearing data, resetting budgets or uninstalling, so this page offers no such buttons and does not invent unavailable destructive actions."
+  }
+}

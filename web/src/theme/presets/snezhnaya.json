@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "snezhnaya",
+  "name": "theme.snezhnaya",
+  "source": {
+    "primary": "#3F6E93",
+    "sidebar": "#101C26",
+    "page": "#F4F8FB",
+    "surface": "#FFFFFF",
+    "text": "#16242F",
+    "border": "#CBD9E4"
+  },
+  "radius": 8,
+  "dark": {
+    "primary": "#86B6D6"
+  }
+}

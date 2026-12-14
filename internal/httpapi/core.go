@@ -13,7 +13,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -28,6 +27,7 @@ import (
 	"modelharbor/internal/observability"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/secure"
+	"modelharbor/web"
 )
 
 // 服务标识与端点常量（MH-SPEC-10 §1.1）。
@@ -301,46 +301,24 @@ var adminPathMethods = map[string]string{
 	"scheduler":        "GET",
 }
 
-// ----------------------------- 静态占位与 404 -----------------------------
+// ----------------------------- 前端入口与 404 -----------------------------
 
-// indexHTML 是 M0 的极简占位页：不内嵌前端资源，管理台在 M1 由 React 交付（FR-UI-001）。
-const indexHTML = `<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>ModelHarbor</title>
-</head>
-<body>
-<h1>ModelHarbor</h1>
-<p>管理控制台尚未构建；M0 阶段请直接使用 <code>/api/v1/admin/*</code> 管理 API 与 <code>/healthz</code> 健康检查。</p>
-</body>
-</html>
-`
-
-// IndexHandler 处理 "/" 占位页与未注册路径：
-// 未注册的非 /api 路径返回 Go 原生纯文本 404，未匹配的 /api/* 返回 JSON not_found（MH-SPEC-10 §1.1）。
+// IndexHandler 提供内嵌的 React 管理台：静态资源直接返回，客户端路由回退到
+// index.html（FR-UI-001、FR-FE-013）。未匹配的 /api/* 仍返回 JSON not_found，
+// 未注册的 /v1、/v1beta 路径保持纯文本 404（MH-SPEC-10 §1.1）。
 func (c *Core) IndexHandler() http.HandlerFunc {
+	frontend := web.Handler()
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				httpx.WriteError(w, http.StatusNotFound, domain.CodeNotFound, "接口不存在")
-				return
-			}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			httpx.WriteError(w, http.StatusNotFound, domain.CodeNotFound, "接口不存在")
+			return
+		}
+		if r.URL.Path == "/v1" || strings.HasPrefix(r.URL.Path, "/v1/") ||
+			r.URL.Path == "/v1beta" || strings.HasPrefix(r.URL.Path, "/v1beta/") {
 			http.NotFound(w, r)
 			return
 		}
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			httpx.WriteError(w, http.StatusMethodNotAllowed, "method_not_allowed", "不支持的请求方法")
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(http.StatusOK)
-		if r.Method == http.MethodHead {
-			return
-		}
-		_, _ = io.WriteString(w, indexHTML)
+		frontend.ServeHTTP(w, r)
 	}
 }
 

@@ -1,0 +1,135 @@
+{
+  "header": {
+    "subtitle": "集中查看当前整体健康、关键数量、首次配置进度与最近异常。",
+    "overall": "整体状态：{{state}}",
+    "updatedAt": "数据更新于 {{time}}"
+  },
+  "status": {
+    "unknown": "状态未知"
+  },
+  "error": {
+    "partialTitle": "部分数据暂时无法加载",
+    "fullDescription": "无法加载概览数据：{{message}}。请确认本地服务可用后重试。",
+    "partialDescription": "部分数据暂时无法加载：{{message}}。其余卡片按各自可用数据显示。"
+  },
+  "billing": {
+    "title": "上游账单与费用在 M0 暂不可用",
+    "description": "M0 后端未提供消费与账单端点，因此本页不显示金额，也不会用零或估算值代替。"
+  },
+  "health": {
+    "title": "系统健康",
+    "description": "数据库与能力开关来自 GET /status。",
+    "database": "数据库",
+    "gateway": "网关",
+    "workers": "后台循环",
+    "openRuntime": "查看探测与观测"
+  },
+  "sources": {
+    "title": "上游来源",
+    "description": "站点、账号与上游 Key 的数量和启用情况。",
+    "sites": "站点",
+    "accounts": "账号",
+    "tokens": "上游 Key",
+    "enabledHint": "已启用 {{count}} 个",
+    "openUpstream": "管理站点与账号",
+    "openKeys": "管理分发 Key"
+  },
+  "routing": {
+    "title": "模型池与路由",
+    "description": "来自本地探测证据的模型池与路由健康状态。",
+    "poolsTotal": "模型池模型总数",
+    "poolsReachable": "可达模型",
+    "poolsUnreachable": "不可达模型",
+    "poolsLoaded": "当前页已加载 {{loaded}} / 共 {{total}} 个模型",
+    "routesTotal": "路由总数",
+    "routesCooling": "冷却中渠道",
+    "openRouting": "查看模型池与路由"
+  },
+  "requests": {
+    "title": "今日请求",
+    "description": "业务日 {{date}}（{{timeZone}}）的请求统计。",
+    "total": "请求总数",
+    "successRate": "成功率",
+    "successRateHint": "成功 {{succeeded}} / 共 {{total}} 次",
+    "failed": "失败请求",
+    "tokens": "Token 用量",
+    "tokensKnown": "{{known}} / {{total}} 次请求已上报用量",
+    "tokensUnknown": "尚无请求上报用量",
+    "averageDuration": "平均耗时",
+    "durationValue": "{{value}} 毫秒",
+    "openRequests": "查看请求日志"
+  },
+  "card": {
+    "unavailable": "数据暂时不可用"
+  },
+  "checklist": {
+    "title": "开始使用",
+    "description": "按顺序完成首次配置；每一步都会带你到对应页面。",
+    "progress": "已完成 {{done}} / {{total}} 步",
+    "dismiss": "不再显示",
+    "collapse": "收起步骤",
+    "expand": "展开步骤",
+    "next": "下一步：{{step}}",
+    "status": {
+      "done": "已完成",
+      "todo": "待完成",
+      "unknown": "状态未知"
+    },
+    "steps": {
+      "site": {
+        "title": "添加站点",
+        "description": "接入一个上游站点。",
+        "action": "去添加站点"
+      },
+      "account": {
+        "title": "添加账号",
+        "description": "在站点下添加账号凭证。",
+        "action": "去添加账号"
+      },
+      "sync": {
+        "title": "添加上游 Key 并同步",
+        "description": "在账号下添加上游 Key、填写密钥并同步模型目录。",
+        "action": "去添加并同步"
+      },
+      "route": {
+        "title": "探测并生成路由",
+        "description": "通过探测证据生成可用路由。",
+        "action": "查看模型池与路由"
+      },
+      "key": {
+        "title": "签发分发 Key",
+        "description": "为外部调用方签发分发 Key。",
+        "action": "去签发 Key"
+      },
+      "call": {
+        "title": "测试调用",
+        "description": "发起一次测试请求以验证链路。",
+        "action": "查看请求日志"
+      }
+    }
+  },
+  "anomalies": {
+    "title": "最近异常",
+    "description": "当前不可达模型、今日失败请求数与主要候选排除原因。",
+    "unreachable": "不可达模型",
+    "failed": "今日失败请求",
+    "topReason": "主要候选排除原因",
+    "reasonCount": "{{count}} 次",
+    "noReason": "暂无排除原因记录",
+    "none": "当前没有发现不可达模型或失败请求。",
+    "openRouting": "查看模型池与路由",
+    "openRequests": "查看请求日志",
+    "openRuntime": "查看探测与观测"
+  },
+  "scheduler": {
+    "title": "后台任务",
+    "description": "来自 GET /scheduler 的任务清单与执行状态。",
+    "available": "有执行数据",
+    "unavailable": "无执行数据",
+    "taskDetail": "已运行 {{runs}} 次 · 最近运行 {{at}}",
+    "staticTitle": "执行状态不可用",
+    "staticDescription": "当前里程碑仅返回静态任务清单；available=false 表示没有运行时指标，0 次执行不代表故障。",
+    "empty": "没有任务记录。",
+    "loadFailed": "无法读取任务清单。"
+  }
+}

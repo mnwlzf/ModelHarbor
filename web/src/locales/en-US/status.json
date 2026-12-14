@@ -1,0 +1,186 @@
+{
+  "business": {
+    "available": "Available",
+    "pending": "Pending verification",
+    "blocked": "Blocked",
+    "disabled": "Disabled"
+  },
+  "probe": {
+    "pending": "Pending",
+    "passed": "Passed",
+    "failed": "Failed",
+    "retry": "Retry"
+  },
+  "request": {
+    "running": "Running",
+    "succeeded": "Succeeded",
+    "failed": "Failed",
+    "outcome_unknown": "Outcome unknown",
+    "cancelled": "Cancelled"
+  },
+  "protocol": {
+    "chat": "Chat",
+    "messages": "Messages",
+    "responses": "Responses",
+    "gemini": "Gemini"
+  },
+  "strategy": {
+    "priority": "Priority",
+    "round_robin": "Round robin",
+    "fair_share": "Fair share",
+    "cost_first": "Cost first",
+    "stable_first": "Stable first",
+    "balanced": "Balanced"
+  },
+  "billingMode": {
+    "balance": "Balance",
+    "subscription": "Subscription",
+    "unknown": "Unknown"
+  },
+  "support": {
+    "supported": "Supported",
+    "unsupported": "Unsupported"
+  },
+  "channel": {
+    "ready": "Ready",
+    "cooling": "Cooling down",
+    "disabled": "Disabled"
+  },
+  "reason": {
+    "eligible": "Eligible",
+    "downstream_key_disabled": "Downstream key disabled, revoked, or expired",
+    "route_not_allowed": "Model not in allowed scope",
+    "route_disabled": "Route disabled",
+    "channel_disabled": "Channel disabled",
+    "site_disabled": "Site disabled",
+    "account_disabled": "Account disabled",
+    "key_disabled": "Upstream key disabled",
+    "model_manually_disabled": "Model manually disabled",
+    "source_not_allowed": "Source not in allowed scope",
+    "subscription_not_supported": "Subscription billing is not eligible for routing",
+    "billing_mode_unverified": "Billing mode unverified",
+    "billing_metadata_expired": "Billing metadata expired",
+    "protocol_conversion_unsupported": "Protocol conversion unsupported",
+    "request_capability_unverified": "Request capability unverified",
+    "evidence_failed": "Evidence failed",
+    "already_attempted": "Already attempted in this request",
+    "effective_rate_unknown": "Effective rate unknown",
+    "effective_rate_below_minimum": "Effective rate below minimum",
+    "effective_rate_above_maximum": "Effective rate above maximum",
+    "model_not_available": "Model unavailable",
+    "request_cost_limit": "Per-request cost limit exceeded",
+    "budget_requires_known_price": "Budget requires a known price",
+    "budget_exceeded": "Budget exceeded",
+    "upstream_concurrency_full": "Upstream concurrency full",
+    "cooldown_active": "In cooldown",
+    "all_cooling_fallback": "All cooling; degraded fallback",
+    "no_eligible_upstream": "No eligible upstream",
+    "candidate_retry_exhausted": "Candidate retries exhausted",
+    "routing_unavailable": "Routing unavailable",
+    "attempt_log_unavailable": "Attempt log unavailable",
+    "upstream_stream_incomplete": "Upstream stream incomplete",
+    "upstream_not_sse": "Upstream did not return SSE",
+    "upstream_stream_line_too_large": "Upstream SSE line too large",
+    "upstream_execution_interrupted": "Upstream execution interrupted",
+    "request_deadline_exceeded": "Request deadline exceeded",
+    "request_cancelled": "Request cancelled",
+    "key_disabled_during_request": "Downstream key disabled during request",
+    "unsupported_endpoint": "Unsupported endpoint",
+    "continuation_not_enabled": "Continuation not enabled",
+    "continuation_state_unavailable": "Continuation state unavailable",
+    "continuation_context_limit": "Continuation context limit exceeded",
+    "continuation_source_mismatch": "Continuation request does not match the channel source",
+    "upstream_source_changed": "Upstream source changed",
+    "invalid_conversation": "Invalid conversation",
+    "cost_overflow": "Cost overflow",
+    "candidate_stale": "Candidate stale",
+    "key_limit_or_budget_exceeded": "Downstream key limit or budget exceeded",
+    "no_model": "No model",
+    "model_not_confirmed": "Model not confirmed",
+    "upstream_recovery_pending": "Waiting for upstream recovery",
+    "unknown_allowed": "Unknown but allowed",
+    "degraded": "Degraded",
+    "media_conversion_unsupported": "Media conversion unsupported",
+    "request_capability_failed": "Capability failed"
+  },
+  "tier": {
+    "manual": "Manual",
+    "recovery": "Recovery",
+    "revalidation": "Revalidation",
+    "discovery": "Discovery",
+    "bootstrap": "Bootstrap"
+  },
+  "failureClass": {
+    "none": "No failure",
+    "account": "Account",
+    "model": "Model",
+    "transport": "Transport"
+  },
+  "rateSource": {
+    "manual": "Manual override",
+    "unknown": "Unknown"
+  },
+  "schedulerTask": {
+    "probe": "Probe",
+    "first": "First probe",
+    "management": "Management",
+    "billing": "Billing",
+    "observability": "Observability"
+  },
+  "kind": {
+    "event": "Event",
+    "decision": "Decision"
+  },
+  "decision": {
+    "probed": "Probed",
+    "skipped": "Skipped"
+  },
+  "probeReason": {
+    "not_due": "Not due",
+    "queue_empty": "Queue empty",
+    "budget_discovery": "Discovery budget exhausted",
+    "budget_rate": "Rate budget unavailable",
+    "gate_cooldown": "Site gate cooling down",
+    "backoff": "Backoff",
+    "traffic_fresh": "Within traffic fresh window",
+    "lease_held": "Lease held",
+    "credential": "Credential unavailable",
+    "first_pending": "Waiting for first probe",
+    "upstream_status": "Upstream status unavailable",
+    "billing": "Billing unverified",
+    "account_unavailable": "Account unavailable",
+    "disabled": "Disabled"
+  },
+  "errorClass": {
+    "auth": "Authentication",
+    "rate_limit": "Rate limit",
+    "protocol_unsupported": "Protocol unsupported",
+    "upstream_rejected": "Upstream rejected",
+    "upstream_error": "Upstream error",
+    "network": "Network",
+    "timeout": "Timeout",
+    "credential": "Credential",
+    "capacity": "Capacity",
+    "invalid_response": "Invalid response",
+    "cancelled": "Cancelled",
+    "storage": "Storage"
+  },
+  "cooldownReason": {
+    "upstream_unauthorized": "Upstream authentication failed",
+    "upstream_rate_limited": "Upstream rate limited",
+    "upstream_temporary_failure": "Upstream temporary failure",
+    "upstream_invalid_response": "Upstream invalid response"
+  },
+  "previewReason": {
+    "key_disabled": "Downstream key disabled or revoked",
+    "key_expired": "Downstream key expired",
+    "route_disabled": "Route disabled",
+    "model_disallowed": "Model not in allowed scope",
+    "no_enabled_source": "No enabled source",
+    "model_disabled": "Model disabled",
+    "model_unavailable": "Model unavailable",
+    "billing_invalid": "Billing unverified or expired",
+    "rate_out_of_range": "Rate outside the allowed window",
+    "protocol_unsupported": "No supported protocol evidence"
+  }
+}

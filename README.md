@@ -8,7 +8,7 @@
 
 ---
 
-## 当前进度（M0：主链路已打通）
+## 当前进度（M0 主链路 + M1 前端基线）
 
 已实现并带测试：
 
@@ -19,10 +19,19 @@
 - 分发 Key：签发/更新/启停/吊销/轮换/查看；模型范围、来源范围、倍率窗口、限额、预算；
 - 转发：`/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1beta/*`（同协议原生），
   非流式与 SSE 流式；规划原因码、预占/结算、故障转移、冷却、全冷却兜底、请求日志；
-- 观测：`/healthz`、管理面状态/设置/请求日志；请求候选快照与尝试链可查。
+- 观测：`/healthz`、管理面状态/设置/请求日志；请求候选快照与尝试链可查；
+- 管理台：内嵌 React 19 + TypeScript + Vite 的 M1 前端基线；登录/应用壳/业务时区、
+  7 个 M0 API 页面（概览、上游、路由、Key、请求、探测、设置）、
+  `/cost` `/pricing` `/cache` 显式 M2 占位、8 套主题、zh-CN/en-US/pseudo、
+  URL 筛选、全局搜索与旧地址跳转；`web/embed.go` 单二进制内嵌。
 
-尚未实现（见 [`docs/plan-mainline.md`](docs/plan-mainline.md) §7、[`docs/11`](docs/11-验收准则与追踪矩阵.md) GAP-21~28）：
-跨协议字段转换、上游账单对账、管理快照/会话续期、React 管理台、Responses 续接。
+M2 报表页当前为**显式占位**：`/cost`、`/pricing`、`/cache` 已注册路由，但因后端未提供
+`/consumption`、`/pricing`、`/cache` 端点，页面明确提示不可用，不伪造金额、单价或缓存数字。
+页面→API 映射、验证证据与已知缺口见 [`docs/plan-frontend.md`](docs/plan-frontend.md)。
+
+尚未实现（见 [`docs/plan-mainline.md`](docs/plan-mainline.md) §7、[`docs/11`](docs/11-验收准则与追踪矩阵.md) GAP-21~31）：
+跨协议字段转换、上游账单对账与 M2 报表端点、管理快照/会话续期、Responses 续接；
+前端视觉回归基线与 ICU 复数等缺口见 plan-frontend §6。
 
 > **数据访问层现状**：M0 持久层是 SQLite + `schema_migrations` + 手写 SQL，暂时偏离
 > [DEC-002](docs/decisions/DEC-002-数据访问层选型.md) 的 ent + 迁移工具方案；
@@ -58,7 +67,8 @@
 ## 快速开始
 
 要求：Go 1.24+（本机可放在 `%LOCALAPPDATA%\ModelHarbor\toolchains\go`，`scripts/go.ps1`
-会自动回退）；Node.js 仅规格守卫/后续前端构建需要。
+会自动回退）；Node.js 24+ 用于规格守卫与前端构建（前端脚本通过 Node 类型剥离直接运行
+TypeScript，CI 使用 Node 24；`scripts/build.ps1` 会先构建 `web/`）。
 
 ```powershell
 .\scripts\build.ps1
@@ -85,14 +95,28 @@
 ## 校验
 
 ```powershell
-.\scripts\verify.ps1   # go build + vet + test + check-spec --code internal
+.\scripts\verify.ps1   # web check/build + go build + vet + test + check-spec --code internal/web/src
 .\scripts\e2e.ps1      # in-process 真实装配 + mock 上游（快）
 .\scripts\smoke.ps1    # 进程级：mockupstream.exe + harbormaster.exe 走真实 HTTP
+.\scripts\web-smoke.ps1 # 内嵌管理台浏览器走查（真实登录、页面、搜索、暗色）
 
+cd web
+npm run check          # typecheck + i18n/ui/theme/lint:web + 20 项单测
+npm run build          # typecheck + Vite build（含 antd/HeroUI chunk 边界检查）
+cd ..
+
+node scripts/check-spec.mjs --code web/src
 node scripts/check-spec.mjs --strict          # 规格与编号一致性
 node scripts/check-commit-msg.mjs --range HEAD # 校验提交信息
 node scripts/setup-git-hooks.mjs              # 启用中文 Conventional Commits 门禁
 ```
+
+> `go build` / `go test` 通过 `web/embed.go` 内嵌 `web/dist`；从干净检出直接运行 Go 命令前，
+> 先执行 `.\scripts\build.ps1`（或 `cd web; npm run build`）。`verify.ps1`、`e2e.ps1`、`smoke.ps1`
+> 会在缺少 `web/dist` 时自动触发构建。
+>
+> 浏览器 smoke 的页面走查报告与截图保存在 `.tmp/web-smoke`（17 个页面状态、15 张截图）；
+> 详情见 [`docs/plan-frontend.md`](docs/plan-frontend.md) §5。
 
 > `scripts/check-no-raw-sql.mjs` 对 M0 的手写 SQL 持久层会失败，这是 GAP-28 的已知差异，
 > 不纳入 CI；M1 迁移 ent 后恢复通过。
@@ -119,8 +143,9 @@ internal/billing/       整数微单位预占/结算
 internal/httpapi/       管理 API（core/upstreamapi/keyapi/routeapi/requestapi）
 internal/mockupstream/  上游测试替身
 internal/e2e/           主链路端到端测试
+web/                    React 管理台（M1；Vite 构建产物由 Go embed 提供）
 docs/                   规格、计划、决策记录
-scripts/                go/build/e2e/smoke/verify 与规格守卫
+scripts/                go/build/e2e/smoke/verify、web-smoke 与规格守卫
 ```
 
 ## 决策记录

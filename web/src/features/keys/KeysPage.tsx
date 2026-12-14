@@ -1,0 +1,941 @@
+import { useCallback, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  Alert,
+  App,
+  Button,
+  Card,
+  Col,
+  Drawer,
+  Empty,
+  Flex,
+  Input,
+  Row,
+  Select,
+  Skeleton,
+  Space,
+  Statistic,
+  Table,
+  Tooltip,
+  Typography,
+} from 'antd';
+import type { TableColumnsType } from 'antd';
+import { PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useTranslation } from 'react-i18next';
+import { ApiError } from '@/api/client';
+import { api } from '@/api/endpoints';
+import type { KeyItem, KeyPolicy } from '@/api/types';
+import { useRuntime } from '@/app/runtime';
+import { errorText } from '@/lib/errors';
+import { DASH, formatDateTime, formatPercentFloor } from '@/lib/format';
+import KeyDetail from './KeyDetail';
+import KeyEditor from './KeyEditor';
+import { SecretModal, TypedConfirmModal } from './KeysModals';
+import type { SecretKind } from './KeysModals';
+import {
+  BudgetSummary,
+  ErrorDetail,
+  KeyStatusTag,
+  ModelScopeSummary,
+  RateLimitsText,
+  RateWindowText,
+  SourceScopeSummary,
+} from './parts';
+import { formatLocale, keyBusinessState } from './helpers';
+
+type KeyRow = KeyItem & { id: number };
+
+type StatusFilter = 'all' | 'active' | 'disabled' | 'revoked';
+type EditorState = { mode: 'create' } | { mode: 'edit'; id: number };
+type SecretState = { kind: SecretKind; name: string; secret: string };
+type TypedConfirmKind = 'delete' | 'rotate';
+type TypedConfirmState = { kind: TypedConfirmKind; key: KeyRow };
+
+const STATUS_FILTERS: StatusFilter[] = ['all', 'active', 'disabled', 'revoked'];
+const STATUS_PARAM = 'keysStatus';
+const QUERY_PARAM = 'keysQ';
+const PAGE_PARAM = 'keysPage';
+const LEGACY_STATUS_PARAM = 'status';
+const LEGACY_QUERY_PARAM = 'q';
+const LEGACY_PAGE_PARAM = 'page';
+const PAGE_SIZE = 10;
+
+export default function KeysPage() {
+  const { t, i18n } = useTranslation(['keys', 'common']);
+  const locale = formatLocale(i18n.language);
+  const { timeZone } = useRuntime();
+  const { message, modal } = App.useApp();
+  const queryClient = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const [detailId, setDetailId] = useState<number | null>(null);
+  const [editor, setEditor] = useState<EditorState | null>(null);
+  const [saveError, setSaveError] = useState<unknown>(null);
+  const [versionConflict, setVersionConflict] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [secretState, setSecretState] = useState<SecretState | null>(null);
+  const [confirmState, setConfirmState] = useState<TypedConfirmState | null>(null);
+  const [confirmError, setConfirmError] = useState<unknown>(null);
+
+  // FR-UI-004: every filter lives in the URL with the page prefix; legacy
+  // unprefixed names are still read so old shared links keep working.
+  const statusRaw = searchParams.get(STATUS_PARAM) ?? searchParams.get(LEGACY_STATUS_PARAM) ?? 'all';
+  const status: StatusFilter = (STATUS_FILTERS as string[]).includes(statusRaw)
+    ? (statusRaw as StatusFilter)
+    : 'all';
+  const q = searchParams.get(QUERY_PARAM) ?? searchParams.get(LEGACY_QUERY_PARAM) ?? '';
+  const pageRaw = Number.parseInt(
+    searchParams.get(PAGE_PARAM) ?? searchParams.get(LEGACY_PAGE_PARAM) ?? '1',
+    10,
+  );
+  const page = Number.isFinite(pageRaw) && pageRaw > 0 ? pageRaw : 1;
+
+  const setParams = useCallback(
+    (changes: Record<string, string | null>, resetPage = false) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          for (const [name, value] of Object.entries(changes)) {
+            if (value === null || value === '') next.delete(name);
+            else next.set(name, value);
+          }
+          next.delete(LEGACY_STATUS_PARAM);
+          next.delete(LEGACY_QUERY_PARAM);
+          next.delete(LEGACY_PAGE_PARAM);
+          if (resetPage) next.delete(PAGE_PARAM);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const changeStatus = (value: StatusFilter) => {
+    setParams({ [STATUS_PARAM]: value === 'all' ? null : value }, true);
+  };
+  const changeQuery = (value: string) => {
+    setParams({ [QUERY_PARAM]: value }, true);
+  };
+  const changePage = (value: number) => {
+    setParams({ [PAGE_PARAM]: value <= 1 ? null : String(value) });
+  };
+  const clearFilters = () => {
+    setParams({ [STATUS_PARAM]: null, [QUERY_PARAM]: null, [PAGE_PARAM]: null }, true);
+  };
+
+  const keysQuery = useQuery({ queryKey: ['keys', 'list'], queryFn: api.listKeys });
+  const catalogQuery = useQuery({
+    queryKey: ['keys', 'catalog'],
+    queryFn: api.modelCatalog,
+    staleTime: 5 * 60 * 1000,
+  });
+  const sourcesQuery = useQuery({
+    queryKey: ['keys', 'sources'],
+    queryFn: api.keySources,
+    staleTime: 60 * 1000,
+  });
+
+  const allKeys = useMemo<KeyRow[]>(
+    () => (keysQuery.data ?? []).filter((key): key is KeyRow => typeof key.id === 'number'),
+    [keysQuery.data],
+  );
+
+  const filteredKeys = useMemo(() => {
+    const keyword = q.trim().toLowerCase();
+    return allKeys.filter((key) => {
+      if (
+        keyword &&
+        !key.name.toLowerCase().includes(keyword) &&
+        !(key.prefix ?? '').toLowerCase().includes(keyword)
+      ) {
+        return false;
+      }
+      const state = keyBusinessState(key);
+      if (status === 'active') return state === 'available';
+      if (status === 'disabled') return state === 'disabled' && !key.revoked;
+      if (status === 'revoked') return key.revoked === true;
+      return true;
+    });
+  }, [allKeys, q, status]);
+
+  const counts = useMemo(() => {
+    let active = 0;
+    let disabled = 0;
+    let revoked = 0;
+    for (const key of allKeys) {
+      if (key.revoked) {
+        revoked += 1;
+        continue;
+      }
+      if (keyBusinessState(key) === 'available') active += 1;
+      else disabled += 1;
+    }
+    return { total: allKeys.length, active, disabled, revoked };
+  }, [allKeys]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredKeys.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const hasActiveFilters = status !== 'all' || q.trim() !== '';
+  const statsReady = keysQuery.data !== undefined;
+  const detailRow = detailId === null ? null : allKeys.find((key) => key.id === detailId) ?? null;
+
+  const editingId = editor?.mode === 'edit' ? editor.id : null;
+  const editQuery = useQuery({
+    queryKey: ['keys', 'detail', editingId ?? 0],
+    queryFn: () => api.getKey(editingId ?? 0),
+    enabled: editingId !== null,
+    staleTime: 0,
+  });
+  const editingKey = editingId !== null ? editQuery.data?.key : undefined;
+  const editLoadError = editQuery.isError && !editingKey ? editQuery.error : null;
+
+  const resetEditorState = () => {
+    setSaveError(null);
+    setVersionConflict(false);
+  };
+
+  const openCreate = () => {
+    resetEditorState();
+    setEditor({ mode: 'create' });
+  };
+
+  const openEdit = (key: KeyRow) => {
+    resetEditorState();
+    setDetailId(null);
+    // Force the edit drawer to start from GET /downstream-keys/{id}, not a
+    // cached list item; PUT must carry the version returned by that GET.
+    queryClient.removeQueries({ queryKey: ['keys', 'detail', key.id] });
+    setEditor({ mode: 'edit', id: key.id });
+  };
+
+  const closeEditor = () => {
+    if (saving) return;
+    setEditor(null);
+    resetEditorState();
+  };
+
+  const handleSave = async (draft: KeyPolicy) => {
+    if (!editor) return;
+    setSaving(true);
+    setSaveError(null);
+    try {
+      if (editor.mode === 'edit') {
+        const id = editor.id;
+        await api.updateKey(id, draft);
+        queryClient.invalidateQueries({ queryKey: ['keys', 'list'] });
+        queryClient.invalidateQueries({ queryKey: ['keys', 'detail', id] });
+        setEditor(null);
+        setVersionConflict(false);
+        message.success(t('common:message.saved'));
+      } else {
+        const result = await api.createKey(draft);
+        queryClient.invalidateQueries({ queryKey: ['keys', 'list'] });
+        setEditor(null);
+        setSecretState({
+          kind: 'created',
+          name: result.key.name || draft.name,
+          secret: result.secret,
+        });
+      }
+    } catch (error) {
+      setSaveError(error);
+      if (editor.mode === 'edit' && error instanceof ApiError && error.status === 409) {
+        setVersionConflict(true);
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const reloadEditingKey = async () => {
+    if (editingId === null) return;
+    const result = await editQuery.refetch();
+    if (result.isError) {
+      message.error(errorText(result.error));
+      return;
+    }
+    setVersionConflict(false);
+    setSaveError(null);
+    setReloadNonce((value) => value + 1);
+    message.success(t('common:message.refreshSuccess'));
+  };
+
+  const patchKeyState = async (
+    key: KeyRow,
+    input: { enabled?: boolean; revoke?: boolean },
+    successText: string,
+  ) => {
+    if (pendingAction) return;
+    setPendingAction(`patch:${key.id}`);
+    try {
+      await api.patchKey(key.id, input);
+      await queryClient.invalidateQueries({ queryKey: ['keys', 'list'] });
+      queryClient.invalidateQueries({ queryKey: ['keys', 'detail', key.id] });
+      message.success(successText);
+    } catch (error) {
+      message.error(errorText(error));
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const confirmDisable = (key: KeyRow) => {
+    modal.confirm({
+      title: t('confirm.disable.title'),
+      content: t('confirm.disable.content', { name: key.name }),
+      okText: t('common:action.disable'),
+      cancelText: t('common:action.cancel'),
+      okButtonProps: { danger: true },
+      onOk: () => patchKeyState(key, { enabled: false }, t('messages.disabled')),
+    });
+  };
+
+  const confirmRevoke = (key: KeyRow) => {
+    modal.confirm({
+      title: t('confirm.revoke.title'),
+      content: (
+        <Flex vertical gap="small">
+          <Typography.Paragraph>{t('confirm.revoke.content', { name: key.name })}</Typography.Paragraph>
+          <Typography.Paragraph>
+            {t('confirm.revoke.impact', {
+              models: key.visibleModelCount,
+              sites: key.sourcesSummary?.sites ?? DASH,
+              accounts: key.sourcesSummary?.accounts ?? DASH,
+              tokens: key.sourcesSummary?.tokens ?? DASH,
+            })}
+          </Typography.Paragraph>
+        </Flex>
+      ),
+      okText: t('common:action.revoke'),
+      cancelText: t('common:action.cancel'),
+      okButtonProps: { danger: true },
+      onOk: () => patchKeyState(key, { revoke: true }, t('messages.revoked')),
+    });
+  };
+
+  const toggleEnabled = (key: KeyRow) => {
+    if (key.revoked) return;
+    if (key.enabled) {
+      confirmDisable(key);
+      return;
+    }
+    void patchKeyState(key, { enabled: true }, t('messages.enabled'));
+  };
+
+  const handleReveal = async (key: KeyRow) => {
+    if (pendingAction) return;
+    setPendingAction(`reveal:${key.id}`);
+    try {
+      const result = await api.revealKeySecret(key.id);
+      setSecretState({ kind: 'revealed', name: key.name, secret: result.secret });
+    } catch (error) {
+      message.error(errorText(error));
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const openTypedConfirm = (kind: TypedConfirmKind, key: KeyRow) => {
+    setConfirmError(null);
+    setConfirmState({ kind, key });
+  };
+
+  const closeTypedConfirm = () => {
+    if (pendingAction) return;
+    setConfirmState(null);
+    setConfirmError(null);
+  };
+
+  const deleteKey = async (key: KeyRow) => {
+    if (pendingAction) return;
+    setPendingAction(`delete:${key.id}`);
+    setConfirmError(null);
+    try {
+      await api.deleteKey(key.id);
+      await queryClient.invalidateQueries({ queryKey: ['keys', 'list'] });
+      queryClient.removeQueries({ queryKey: ['keys', 'detail', key.id] });
+      queryClient.removeQueries({ queryKey: ['keys', 'preview', key.id] });
+      if (detailId === key.id) setDetailId(null);
+      setConfirmState(null);
+      message.success(t('common:message.deleted'));
+    } catch (error) {
+      setConfirmError(error);
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const rotateKey = async (key: KeyRow) => {
+    if (pendingAction) return;
+    setPendingAction(`rotate:${key.id}`);
+    setConfirmError(null);
+    try {
+      const result = await api.rotateKey(key.id);
+      setConfirmState(null);
+      setSecretState({ kind: 'rotated', name: key.name, secret: result.secret });
+      queryClient.invalidateQueries({ queryKey: ['keys', 'list'] });
+      queryClient.invalidateQueries({ queryKey: ['keys', 'detail', key.id] });
+    } catch (error) {
+      setConfirmError(error);
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
+  const handleTypedConfirm = () => {
+    if (!confirmState) return;
+    if (confirmState.kind === 'delete') {
+      void deleteKey(confirmState.key);
+      return;
+    }
+    void rotateKey(confirmState.key);
+  };
+
+  const retryAux = () => {
+    if (catalogQuery.isError) void catalogQuery.refetch();
+    if (sourcesQuery.isError) void sourcesQuery.refetch();
+  };
+
+  const auxDataMissing =
+    (catalogQuery.isError && !catalogQuery.data) || (sourcesQuery.isError && !sourcesQuery.data);
+  const showTable = keysQuery.data !== undefined || !keysQuery.isError;
+
+  const columns: TableColumnsType<KeyRow> = [
+    {
+      title: t('table.name'),
+      key: 'name',
+      fixed: 'left',
+      width: 220,
+      render: (_, key) => (
+        <Flex vertical gap="small">
+          <Typography.Text strong>{key.name}</Typography.Text>
+          {key.prefix ? (
+            <Typography.Text code>{key.prefix}</Typography.Text>
+          ) : (
+            <Typography.Text type="secondary">{DASH}</Typography.Text>
+          )}
+        </Flex>
+      ),
+    },
+    {
+      title: t('common:field.status'),
+      key: 'status',
+      width: 110,
+      render: (_, key) => <KeyStatusTag policy={key} />,
+    },
+    {
+      title: t('table.sources'),
+      key: 'sources',
+      width: 220,
+      render: (_, key) => <SourceScopeSummary policy={key} summary={key.sourcesSummary} />,
+    },
+    {
+      title: t('table.models'),
+      key: 'models',
+      width: 240,
+      render: (_, key) => (
+        <Flex vertical gap="small">
+          <ModelScopeSummary policy={key} />
+          <Typography.Text type="secondary">
+            {t('list.models.visibleCount', { count: key.visibleModelCount })}
+          </Typography.Text>
+          {catalogQuery.data && catalogQuery.data.models.length > 0 ? (
+            <Typography.Text type="secondary">
+              {t('list.models.catalogPercent', {
+                percent: formatPercentFloor(
+                  key.visibleModelCount,
+                  catalogQuery.data.models.length,
+                  locale,
+                ),
+              })}
+            </Typography.Text>
+          ) : null}
+        </Flex>
+      ),
+    },
+    {
+      title: (
+        <Tooltip title={t('list.limits.columnHint')}>
+          <span>{t('table.limits')}</span>
+        </Tooltip>
+      ),
+      key: 'limits',
+      width: 220,
+      render: (_, key) => (
+        <Flex vertical gap="small">
+          <RateWindowText minRate={key.minRate} maxRate={key.maxRate} locale={locale} />
+          <RateLimitsText maxRpm={key.maxRpm} maxInflight={key.maxInflight} locale={locale} />
+        </Flex>
+      ),
+    },
+    {
+      title: (
+        <Tooltip title={t('list.budget.columnHint')}>
+          <span>{t('table.budget')}</span>
+        </Tooltip>
+      ),
+      key: 'budget',
+      width: 220,
+      align: 'right',
+      render: (_, key) => (
+        <Flex justify="end">
+          <BudgetSummary
+            budgetMicro={key.budgetMicro}
+            maxRequestMicro={key.maxRequestMicro}
+            locale={locale}
+          />
+        </Flex>
+      ),
+    },
+    {
+      title: t('table.times'),
+      key: 'times',
+      width: 230,
+      render: (_, key) => (
+        <Flex vertical gap="small">
+          <Tooltip title={key.lastUsedAt ? undefined : t('list.times.neverUsed')}>
+            <Typography.Text type="secondary">
+              {t('list.times.lastUsed')}: {formatDateTime(key.lastUsedAt, locale, timeZone)}
+            </Typography.Text>
+          </Tooltip>
+          <Typography.Text type="secondary">
+            {t('list.times.created')}: {formatDateTime(key.createdAt, locale, timeZone)}
+          </Typography.Text>
+        </Flex>
+      ),
+    },
+    {
+      title: t('common:field.actions'),
+      key: 'actions',
+      fixed: 'right',
+      width: 330,
+      render: (_, key) => {
+        const busy = pendingAction !== null;
+        return (
+          <Space size="small" wrap>
+            <Button
+              type="link"
+              size="small"
+              disabled={busy}
+              onClick={() => setDetailId(key.id)}
+            >
+              {t('common:action.details')}
+            </Button>
+            <Button
+              type="link"
+              size="small"
+              loading={pendingAction === `reveal:${key.id}`}
+              disabled={busy}
+              onClick={() => void handleReveal(key)}
+            >
+              {t('actions.revealSecret')}
+            </Button>
+            <Button type="link" size="small" disabled={busy} onClick={() => openEdit(key)}>
+              {t('common:action.edit')}
+            </Button>
+            {!key.revoked ? (
+              <Button
+                type="link"
+                size="small"
+                loading={pendingAction === `patch:${key.id}`}
+                disabled={busy}
+                onClick={() => toggleEnabled(key)}
+              >
+                {key.enabled ? t('common:action.disable') : t('common:action.enable')}
+              </Button>
+            ) : null}
+            {!key.revoked ? (
+              <Button
+                type="link"
+                size="small"
+                danger
+                disabled={busy}
+                onClick={() => openTypedConfirm('rotate', key)}
+              >
+                {t('common:action.rotate')}
+              </Button>
+            ) : null}
+            {!key.revoked ? (
+              <Button
+                type="link"
+                size="small"
+                danger
+                disabled={busy}
+                onClick={() => confirmRevoke(key)}
+              >
+                {t('common:action.revoke')}
+              </Button>
+            ) : null}
+            <Button
+              type="link"
+              size="small"
+              danger
+              disabled={busy}
+              onClick={() => openTypedConfirm('delete', key)}
+            >
+              {t('common:action.delete')}
+            </Button>
+          </Space>
+        );
+      },
+    },
+  ];
+
+  const emptyText =
+    filteredKeys.length === 0 ? (
+      allKeys.length === 0 ? (
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={t('common:state.emptyDescription')}
+        >
+          <Button icon={<PlusOutlined />} onClick={openCreate}>
+            {t('list.emptyCta')}
+          </Button>
+        </Empty>
+      ) : (
+        <Empty
+          image={Empty.PRESENTED_IMAGE_SIMPLE}
+          description={t('common:state.noMatchDescription')}
+        >
+          <Button onClick={clearFilters}>{t('common:action.clearFilters')}</Button>
+        </Empty>
+      )
+    ) : undefined;
+
+  const editorSharedProps = {
+    catalog: catalogQuery.data,
+    catalogLoading: catalogQuery.isPending,
+    catalogError: catalogQuery.error,
+    onCatalogRetry: () => {
+      void catalogQuery.refetch();
+    },
+    sources: sourcesQuery.data,
+    sourcesLoading: sourcesQuery.isPending,
+    sourcesError: sourcesQuery.error,
+    onSourcesRetry: () => {
+      void sourcesQuery.refetch();
+    },
+    saving,
+    saveError,
+    versionConflict,
+    reloading: editQuery.isFetching,
+    onReload: () => {
+      void reloadEditingKey();
+    },
+    onSave: handleSave,
+  };
+
+  return (
+    <Flex vertical gap="large">
+      <Flex justify="space-between" align="start" gap="middle" wrap>
+        <Flex vertical gap="small">
+          <Typography.Title level={3}>{t('common:nav.keys')}</Typography.Title>
+          <Typography.Text type="secondary">{t('page.subtitle')}</Typography.Text>
+        </Flex>
+        <Flex gap="small" wrap>
+          <Button
+            icon={<ReloadOutlined />}
+            loading={keysQuery.isFetching}
+            onClick={() => {
+              void keysQuery.refetch();
+            }}
+          >
+            {t('common:action.refresh')}
+          </Button>
+          <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+            {t('page.create')}
+          </Button>
+        </Flex>
+      </Flex>
+
+      <Row gutter={[12, 12]}>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic
+              title={t('stats.total')}
+              value={statsReady ? counts.total : DASH}
+              loading={keysQuery.isPending}
+            />
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic
+              title={t('stats.active')}
+              value={statsReady ? counts.active : DASH}
+              loading={keysQuery.isPending}
+            />
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic
+              title={t('stats.disabled')}
+              value={statsReady ? counts.disabled : DASH}
+              loading={keysQuery.isPending}
+            />
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic
+              title={t('stats.revoked')}
+              value={statsReady ? counts.revoked : DASH}
+              loading={keysQuery.isPending}
+            />
+          </Card>
+        </Col>
+      </Row>
+
+      <Row gutter={[12, 12]} align="middle">
+        <Col xs={24} md={10}>
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            value={q}
+            onChange={(event) => changeQuery(event.target.value)}
+            placeholder={t('filter.searchPlaceholder')}
+            aria-label={t('filter.searchLabel')}
+          />
+        </Col>
+        <Col xs={24} md={6}>
+          <Select<StatusFilter>
+            value={status}
+            onChange={changeStatus}
+            aria-label={t('filter.statusLabel')}
+            options={STATUS_FILTERS.map((value) => ({
+              value,
+              label:
+                value === 'all'
+                  ? t('filter.status.all')
+                  : value === 'active'
+                    ? t('filter.status.active')
+                    : value === 'disabled'
+                      ? t('filter.status.disabled')
+                      : t('filter.status.revoked'),
+            }))}
+          />
+        </Col>
+        <Col xs={24} md={8}>
+          <Flex justify="flex-end" align="center" gap="small" wrap>
+            {keysQuery.data !== undefined ? (
+              <Typography.Text type="secondary">
+                {t('filter.resultCount', {
+                  filtered: filteredKeys.length,
+                  total: allKeys.length,
+                })}
+              </Typography.Text>
+            ) : null}
+            {hasActiveFilters ? (
+              <Button onClick={clearFilters}>{t('common:action.clearFilters')}</Button>
+            ) : null}
+          </Flex>
+        </Col>
+      </Row>
+
+      {keysQuery.isError ? (
+        <Alert
+          type="error"
+          showIcon
+          message={t('common:state.errorTitle')}
+          description={<ErrorDetail error={keysQuery.error} />}
+          action={
+            <Button
+              size="small"
+              loading={keysQuery.isFetching}
+              onClick={() => {
+                void keysQuery.refetch();
+              }}
+            >
+              {t('common:action.retry')}
+            </Button>
+          }
+        />
+      ) : null}
+
+      {auxDataMissing ? (
+        <Alert
+          type="warning"
+          showIcon
+          message={t('page.auxWarning')}
+          description={t('page.auxWarningDescription')}
+          action={
+            <Button size="small" onClick={retryAux}>
+              {t('common:action.retry')}
+            </Button>
+          }
+        />
+      ) : null}
+
+      {showTable ? (
+        <>
+          <Table<KeyRow>
+            rowKey="id"
+            size="middle"
+            columns={columns}
+            dataSource={filteredKeys}
+            loading={keysQuery.isPending}
+            scroll={{ x: 1700 }}
+            locale={{ emptyText }}
+            pagination={
+              filteredKeys.length > 0
+                ? {
+                    current: safePage,
+                    pageSize: PAGE_SIZE,
+                    total: filteredKeys.length,
+                    showSizeChanger: false,
+                    showTotal: (total) => t('common:table.total', { total }),
+                    onChange: (next) => changePage(next),
+                  }
+                : false
+            }
+          />
+          <Typography.Text type="secondary">{t('list.clientPageHint')}</Typography.Text>
+        </>
+      ) : null}
+
+      <Drawer
+        title={detailRow ? t('detail.title', { name: detailRow.name }) : t('detail.titleFallback')}
+        open={detailId !== null}
+        onClose={() => setDetailId(null)}
+        width={820}
+        destroyOnHidden
+        extra={
+          detailRow ? (
+            <Space>
+              <Button
+                loading={pendingAction === `reveal:${detailRow.id}`}
+                disabled={pendingAction !== null}
+                onClick={() => void handleReveal(detailRow)}
+              >
+                {t('actions.revealSecret')}
+              </Button>
+              <Button disabled={pendingAction !== null} onClick={() => openEdit(detailRow)}>
+                {t('common:action.edit')}
+              </Button>
+            </Space>
+          ) : undefined
+        }
+      >
+        {detailRow ? (
+          <KeyDetail
+            row={detailRow}
+            sources={sourcesQuery.data}
+            sourcesLoading={sourcesQuery.isPending}
+            sourcesError={sourcesQuery.error}
+            onSourcesRetry={() => {
+              void sourcesQuery.refetch();
+            }}
+          />
+        ) : (
+          <Skeleton active paragraph={{ rows: 6 }} />
+        )}
+      </Drawer>
+
+      <Drawer
+        title={editor?.mode === 'edit' ? t('editor.titleEdit') : t('editor.titleCreate')}
+        open={editor !== null}
+        onClose={closeEditor}
+        width={920}
+        destroyOnHidden
+        maskClosable={!saving}
+        closable={!saving}
+        keyboard={!saving}
+      >
+        {editor?.mode === 'create' ? <KeyEditor {...editorSharedProps} initial={null} /> : null}
+        {editor?.mode === 'edit' ? (
+          editQuery.isPending && !editingKey ? (
+            <Skeleton active paragraph={{ rows: 10 }} />
+          ) : editLoadError ? (
+            <Alert
+              type="error"
+              showIcon
+              message={t('common:state.errorTitle')}
+              description={<ErrorDetail error={editLoadError} />}
+              action={
+                <Button
+                  size="small"
+                  loading={editQuery.isFetching}
+                  onClick={() => {
+                    void editQuery.refetch();
+                  }}
+                >
+                  {t('common:action.retry')}
+                </Button>
+              }
+            />
+          ) : editingKey ? (
+            <KeyEditor
+              key={`${editingKey.id ?? editingId}:${editingKey.version ?? 0}:${reloadNonce}`}
+              {...editorSharedProps}
+              initial={editingKey}
+            />
+          ) : (
+            <Skeleton active paragraph={{ rows: 10 }} />
+          )
+        ) : null}
+      </Drawer>
+
+      {secretState ? (
+        <SecretModal
+          kind={secretState.kind}
+          name={secretState.name}
+          secret={secretState.secret}
+          onClose={() => setSecretState(null)}
+        />
+      ) : null}
+
+      <TypedConfirmModal
+        open={confirmState !== null}
+        title={
+          confirmState
+            ? confirmState.kind === 'delete'
+              ? t('confirm.delete.title')
+              : t('confirm.rotate.title')
+            : ''
+        }
+        name={confirmState?.key.name ?? ''}
+        confirmLabel={
+          confirmState
+            ? confirmState.kind === 'delete'
+              ? t('common:action.delete')
+              : t('common:action.rotate')
+            : ''
+        }
+        pending={pendingAction !== null}
+        error={confirmError}
+        onConfirm={handleTypedConfirm}
+        onCancel={closeTypedConfirm}
+      >
+        {confirmState ? (
+          confirmState.kind === 'delete' ? (
+            <Flex vertical gap="small">
+              <Alert type="warning" showIcon message={t('confirm.delete.irreversible')} />
+              <Typography.Paragraph>
+                {t('confirm.delete.impact', {
+                  name: confirmState.key.name,
+                  models: confirmState.key.visibleModelCount,
+                  sites: confirmState.key.sourcesSummary?.sites ?? DASH,
+                  accounts: confirmState.key.sourcesSummary?.accounts ?? DASH,
+                  tokens: confirmState.key.sourcesSummary?.tokens ?? DASH,
+                })}
+              </Typography.Paragraph>
+              <Typography.Text type="secondary">{t('confirm.delete.history')}</Typography.Text>
+            </Flex>
+          ) : (
+            <Flex vertical gap="small">
+              <Alert type="warning" showIcon message={t('confirm.rotate.irreversible')} />
+              <Typography.Paragraph>
+                {t('confirm.rotate.impact', { name: confirmState.key.name })}
+              </Typography.Paragraph>
+            </Flex>
+          )
+        ) : null}
+      </TypedConfirmModal>
+    </Flex>
+  );
+}

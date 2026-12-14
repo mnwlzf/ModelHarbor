@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "inazuma",
+  "name": "theme.inazuma",
+  "source": {
+    "primary": "#6A4C9C",
+    "sidebar": "#1E1730",
+    "page": "#F6F3FA",
+    "surface": "#FFFFFF",
+    "text": "#241C33",
+    "border": "#D8CDE9"
+  },
+  "radius": 8,
+  "dark": {
+    "primary": "#A47FD0"
+  }
+}

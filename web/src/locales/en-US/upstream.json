@@ -1,0 +1,185 @@
+{
+  "page": {
+    "title": "Sites and accounts",
+    "subtitle": "Manage upstream sites, accounts and keys; inspect model catalogs, billing settings and sync cursors on demand.",
+    "createSite": "Add site",
+    "syncAll": "Sync all",
+    "searchLabel": "Search sites",
+    "searchPlaceholder": "Search by name, ID, platform or base URL",
+    "summary": {
+      "total": "Total sites",
+      "enabled": "Enabled sites",
+      "accounts": "Total accounts"
+    },
+    "empty": {
+      "title": "No sites yet",
+      "description": "Add an upstream site first, then open it to add accounts and keys.",
+      "action": "Add site"
+    },
+    "noMatch": {
+      "title": "No matching sites",
+      "description": "Adjust the search or clear it to see all sites."
+    }
+  },
+  "site": {
+    "table": {
+      "platform": "Platform",
+      "baseUrl": "Base URL",
+      "accounts": "Accounts",
+      "toggleAria": "Toggle site \"{{name}}\""
+    },
+    "detect": {
+      "found": "Detected {{platform}} and filled in the platform.",
+      "unknown": "Could not detect a supported platform. Select one manually."
+    },
+    "form": {
+      "createTitle": "Add site",
+      "editTitle": "Edit site",
+      "platform": "Platform",
+      "baseUrl": "Base URL",
+      "baseUrlInvalid": "Enter an HTTP(S) URL without credentials, query parameters or a fragment.",
+      "baseUrlPlaceholder": "https://example.com",
+      "baseUrlBound": "This site already has accounts, so its base URL cannot be changed.",
+      "namePlaceholder": "For example: Main Sub2API",
+      "detectAction": "Detect platform",
+      "detectHint": "Reads public endpoints only and sends no credentials.",
+      "editNotice": "The platform cannot be changed after creation; the base URL can only change while the site has no accounts."
+    },
+    "delete": {
+      "title": "Delete site",
+      "irreversible": "This action cannot be undone.",
+      "impact": "Deleting the site also deletes all of its accounts, upstream keys, model catalogs and billing settings. Affected accounts: {{count}}."
+    },
+    "detail": {
+      "title": "Site details",
+      "notFound": "Site not found",
+      "tabs": {
+        "accounts": "Accounts",
+        "sync": "Sync and settings"
+      }
+    }
+  },
+  "account": {
+    "createAction": "Add account",
+    "tokensAction": "Upstream keys",
+    "verifyUnavailable": "Account session verification is not available in M0 (M1). Saving an account does not verify the credential, and the UI will not show a fake verification success.",
+    "table": {
+      "toggleAria": "Toggle account \"{{name}}\""
+    },
+    "empty": {
+      "title": "No accounts yet",
+      "description": "Add an account to continue adding upstream keys and syncing model catalogs."
+    },
+    "form": {
+      "createTitle": "Add account",
+      "editTitle": "Edit account",
+      "credentialLabel": "Management credential",
+      "credentialCreateHint": "Optional. M0 stores the local record without verifying the credential.",
+      "credentialEditHint": "Leave empty to keep the existing credential.",
+      "credentialPlaceholderCreate": "Optional: paste the management access token",
+      "credentialPlaceholderEdit": "Leave empty to keep the existing credential",
+      "namePlaceholder": "For example: Primary account"
+    },
+    "delete": {
+      "title": "Delete account",
+      "content": "Deleting account \"{{name}}\" also deletes its upstream keys, model catalogs and billing settings, and cannot be undone."
+    }
+  },
+  "token": {
+    "list": {
+      "title": "Upstream keys · {{name}}",
+      "createAction": "Add upstream key",
+      "credentialNote": "Credentials are stored encrypted and never shown in the list. Use \"Reveal secret\" to inspect one key once.",
+      "default": "Default",
+      "empty": {
+        "title": "No upstream keys yet",
+        "description": "Add an upstream key, then refresh its model catalog and configure billing and concurrency."
+      }
+    },
+    "table": {
+      "toggleAria": "Toggle upstream key \"{{name}}\""
+    },
+    "actions": {
+      "models": "Models",
+      "billing": "Billing and concurrency",
+      "reveal": "Reveal secret"
+    },
+    "form": {
+      "createTitle": "Add upstream key",
+      "editTitle": "Edit upstream key",
+      "credentialLabel": "Secret",
+      "credentialRequired": "An upstream key requires a secret.",
+      "credentialNote": "The secret is stored encrypted and never shown in lists.",
+      "credentialPlaceholderCreate": "Required: paste the upstream API key",
+      "credentialPlaceholderEdit": "Leave empty to keep the existing secret",
+      "namePlaceholder": "For example: agent-web",
+      "defaultLabel": "Set as default key",
+      "defaultNote": "The default flag cannot be changed after creation."
+    },
+    "delete": {
+      "title": "Delete upstream key",
+      "content": "Deleting upstream key \"{{name}}\" also deletes its model catalog and billing settings, and cannot be undone."
+    },
+    "secret": {
+      "title": "Reveal upstream key secret",
+      "once": "The secret is shown only once here. It is not kept on the page after this dialog closes.",
+      "label": "Upstream key secret",
+      "copyFailed": "Copy failed. Select the text and copy it manually."
+    },
+    "models": {
+      "title": "Model catalog · {{name}}",
+      "refreshAction": "Refresh upstream catalog",
+      "refreshed": "Catalog refreshed with {{count}} models.",
+      "refreshFailedTitle": "Failed to refresh the upstream catalog",
+      "bulkFailedTitle": "Bulk update failed",
+      "updated": "Updated {{count}} models.",
+      "enableNote": "Enabling only allows probing; it does not mean the model is usable. Manual disable is not overwritten by catalog refreshes.",
+      "empty": "The catalog is empty. Refresh the upstream catalog to discover models.",
+      "availableColumn": "Upstream catalog",
+      "availableYes": "Listed upstream",
+      "availableNo": "No longer listed"
+    },
+    "billing": {
+      "title": "Billing and concurrency · {{name}}",
+      "modeLabel": "Billing mode",
+      "validUntil": "Billing valid until",
+      "validUntilPlaceholder": "No expiry",
+      "validUntilHint": "Leave empty for no expiry; once set, the key stops being routable after it expires.",
+      "currentValidUntil": "Current expiry: {{value}}",
+      "noValidUntil": "No expiry is currently set.",
+      "concurrency": "Concurrency limit",
+      "concurrencyHint": "0 means unlimited; the smallest positive value across keys in one account wins.",
+      "rpmLimit": "RPM limit",
+      "rpmLimitHint": "0 means unlimited.",
+      "manualRate": "Manual rate",
+      "manualRatePlaceholder": "Not set (unknown)",
+      "manualRateHint": "Leave empty when the rate is unknown; unknown is not zero.",
+      "routingRule": "M0 routing requires billing mode balance with a valid billing window (unset means no expiry); subscription and unknown are not routable (FR-POOL-002).",
+      "rateRule": "manualRate is the only rate evidence in M0; an unset value is unknown and must not be treated as zero."
+    }
+  },
+  "sync": {
+    "result": {
+      "success": "Sync completed",
+      "partial": "Sync partially succeeded",
+      "summary": "Total: {{total}}; failed: {{failed}}.",
+      "failedItem": "{{target}}: sync failed. Check the credential or try again later."
+    },
+    "tab": {
+      "m1Notice": "Account management sync and settings are provided in M1; this tab shows only the M0 catalog-refresh entry and cursors.",
+      "settingsTitle": "Site settings",
+      "jobsTitle": "Catalog sync jobs",
+      "syncAction": "Sync this site now",
+      "syncFailed": "Sync failed"
+    },
+    "jobs": {
+      "tokenId": "Upstream key ID",
+      "version": "Version",
+      "lastRefresh": "Last refresh",
+      "nextRefresh": "Next refresh",
+      "ok": "OK",
+      "failed": "Failed",
+      "empty": "No sync cursors yet. Run a site sync and records will appear here."
+    }
+  }
+}

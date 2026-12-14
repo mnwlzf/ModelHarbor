@@ -1,0 +1,14 @@
+{
+  "cost": {
+    "title": "金额与消费暂不可用",
+    "description": "上游账单对账与金额报表属于 M2 能力，当前后端未提供 /consumption 接口。本页不会用本地额度冒充上游账单。"
+  },
+  "pricing": {
+    "title": "价格核查暂不可用",
+    "description": "逐行单价与价格历史属于 M2 能力，当前后端未提供 /pricing 接口。"
+  },
+  "cache": {
+    "title": "缓存与复用暂不可用",
+    "description": "缓存命中与节省金额属于 M2 能力，当前后端未提供 /cache 接口。"
+  }
+}

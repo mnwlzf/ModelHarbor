@@ -1,0 +1,90 @@
+{
+  "page": {
+    "title": "全局设置",
+    "description": "网关策略、后台任务、外观与关于信息。主题与语言只保存在本浏览器。"
+  },
+  "gateway": {
+    "title": "网关设置",
+    "description": "全局闸门策略与能力缓存有效期，来自 GET /settings/gateway。",
+    "scopeNoteTitle": "当前可写字段只有两项",
+    "scopeNote": "M0 后端只返回并写入 gatePolicy 与 capabilitySoftTtl。文档中后续里程碑的探测、决策与可观测保留期，以及 workersDisabled 配置，当前接口都不返回，因此本页不展示伪造的只读值。",
+    "gatePolicy": "闸门策略",
+    "gatePolicyBalanced": "均衡（balanced）",
+    "gatePolicyStrict": "严格（strict）",
+    "capabilitySoftTtl": "能力缓存有效期",
+    "capabilitySoftTtlHelp": "整数秒，后端允许 60–86400。",
+    "save": "保存网关设置",
+    "saveSuccess": "网关设置已保存",
+    "saveFailed": "网关设置保存失败"
+  },
+  "scheduler": {
+    "title": "后台任务",
+    "description": "五个后台循环的说明与运行时状态，来自 GET /scheduler。",
+    "workers": "后台循环",
+    "noRuntimeMetrics": "当前没有运行时指标",
+    "noRuntimeMetricsDetail": "后端用 available=false 表示执行状态不可用；此时执行次数、最近执行、最近耗时与下次执行均为未知，显示为 “—”，0 次执行不代表故障。",
+    "available": "有运行时指标",
+    "unavailable": "无运行时指标",
+    "stateIdle": "空闲",
+    "stateRunning": "运行中",
+    "stateDisabled": "已停用",
+    "stateError": "异常",
+    "lastErrorGeneric": "最近一次执行失败",
+    "staticTaskNote": "M0 静态任务：无运行时指标",
+    "empty": "当前没有任务记录。",
+    "columns": {
+      "task": "任务",
+      "state": "状态",
+      "available": "运行时指标",
+      "runs": "执行次数",
+      "lastRunAt": "最近执行",
+      "lastDurationMs": "最近耗时",
+      "lastError": "最近错误",
+      "nextRunAt": "下次执行",
+      "note": "说明"
+    }
+  },
+  "appearance": {
+    "title": "外观",
+    "description": "主题、配色预设与语言。",
+    "mode": "明暗模式",
+    "presetHelp": "内置 8 套预设；导入的本地预设也会出现在此列表中。",
+    "localOnlyTitle": "仅影响呈现",
+    "localOnlyDescription": "主题、预设与语言都只保存在本浏览器，不会改变数据、权限或业务时区。",
+    "exportTitle": "导出当前预设",
+    "exportDescription": "当前预设的 JSON（含 schemaVersion）。导入的预设只保存在本浏览器。",
+    "exportLabel": "当前预设 JSON",
+    "copyFailed": "复制失败，请手动选择文本后复制。",
+    "importTitle": "导入预设",
+    "importDescription": "粘贴预设 JSON。校验失败时会逐项列出原因，不会静默套用缺失字段。",
+    "importLabel": "待导入的预设 JSON",
+    "importPlaceholder": "粘贴预设 JSON",
+    "importButton": "导入预设",
+    "importLocalOnly": "导入的预设只写入本浏览器的 localStorage，不会写入服务端。",
+    "importErrorsTitle": "预设未导入：以下字段未通过校验",
+    "importErrorsDescription": "当前预设保持不变。请修正下列问题后重新导入；校验详情保留技术标识。",
+    "importErrorsTechnical": "技术校验详情",
+    "importSuccess": "预设已导入并应用",
+    "languageChangeFailed": "语言切换失败，请重试。"
+  },
+  "about": {
+    "title": "关于",
+    "description": "当前服务进程、存储与能力信息，来自 GET /status。",
+    "database": "数据库",
+    "databaseReady": "就绪",
+    "databaseUnavailable": "不可用",
+    "gatewayCapability": "网关能力",
+    "workersCapability": "后台循环能力",
+    "enabled": "已启用",
+    "disabled": "未启用",
+    "notAvailableTitle": "M0 不可用：构建时间与数据目录",
+    "notAvailableDescription": "后端当前不返回构建时间与数据目录，所以本页不展示这两个字段，也不会用占位值冒充真实数据。",
+    "statusUnavailable": "当前无法读取服务状态。"
+  },
+  "danger": {
+    "title": "危险区",
+    "description": "清空数据、重置预算、全局删除与卸载等破坏性操作。",
+    "unavailableTitle": "当前没有可执行的破坏性操作",
+    "unavailableDescription": "M0 后端未提供清空数据、重置预算或卸载端点，因此本页不提供这些按钮，也不会伪造不可用的破坏性操作。"
+  }
+}

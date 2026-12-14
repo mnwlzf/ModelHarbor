@@ -1,0 +1,357 @@
+// FR-RT-010/020, FR-UI-013: runtime eligibility preview using the real local planner.
+import {
+  Alert,
+  Button,
+  Col,
+  Empty,
+  Flex,
+  Form,
+  InputNumber,
+  Row,
+  Select,
+  Skeleton,
+  Space,
+  Table,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
+import type { TableColumnsType } from 'antd';
+import { PlayCircleOutlined } from '@ant-design/icons';
+import { useMutation, useQuery } from '@tanstack/react-query';
+import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
+import type { Candidate, Route } from '@/api/types';
+import { api } from '@/api/endpoints';
+import { DASH, formatMicro, formatNumber, formatRate } from '@/lib/format';
+import { enumLabel, toggleBusinessState } from '@/lib/status';
+import { RequestErrorAlert } from './RequestError';
+import { BusinessStateTag } from './StatusTags';
+import {
+  PROTOCOLS,
+  formatLocale,
+  nameOrId,
+  routingKeys,
+} from './routing-utils';
+
+interface PreviewFormValues {
+  keyId: number;
+  protocol: string;
+  input: number;
+  output: number;
+}
+
+interface RouteEligibilityPreviewProps {
+  route: Route;
+}
+
+export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps) {
+  const { t, i18n } = useTranslation(['routing', 'common']);
+  const locale = formatLocale(i18n.language);
+  const navigate = useNavigate();
+  const [form] = Form.useForm<PreviewFormValues>();
+
+  const keysQuery = useQuery({
+    queryKey: routingKeys.keys(),
+    queryFn: api.listKeys,
+  });
+
+  const keyOptions = (keysQuery.data ?? []).flatMap((keyItem) =>
+    keyItem.id === undefined
+      ? []
+      : [
+          {
+            value: keyItem.id,
+            label: (
+              <Space size={4}>
+                <Typography.Text>{keyItem.name}</Typography.Text>
+                <BusinessStateTag state={toggleBusinessState(keyItem.enabled)} />
+              </Space>
+            ),
+          },
+        ],
+  );
+
+  const protocolOptions = PROTOCOLS.map((value) => ({
+    value,
+    label: enumLabel('protocol', value),
+  }));
+
+  const mutation = useMutation({
+    mutationFn: (values: PreviewFormValues) => api.routeGatewayPreview(route.id, values),
+  });
+
+  const integerRule = {
+    validator: async (_rule: unknown, value: unknown) => {
+      if (value === null || value === undefined || value === '') return;
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+        throw new Error(t('routing:preview.integerRule'));
+      }
+    },
+  };
+
+  const navigationButton = (
+    <Button type="primary" onClick={() => navigate('/keys')}>
+      {t('routing:preview.noKeysAction')}
+    </Button>
+  );
+
+  if (keysQuery.isPending) {
+    return (
+      <Flex vertical gap="middle">
+        <Alert type="info" showIcon message={t('routing:preview.hint')} />
+        <Skeleton active paragraph={{ rows: 4 }} />
+      </Flex>
+    );
+  }
+
+  if (keysQuery.isError) {
+    return (
+      <Flex vertical gap="middle">
+        <Alert type="info" showIcon message={t('routing:preview.hint')} />
+        <RequestErrorAlert
+          error={keysQuery.error}
+          title={t('routing:preview.keysErrorTitle')}
+          action={
+            <Button
+              size="small"
+              onClick={() => void keysQuery.refetch()}
+              loading={keysQuery.isFetching}
+              disabled={keysQuery.isFetching}
+            >
+              {t('common:action.retry')}
+            </Button>
+          }
+        />
+      </Flex>
+    );
+  }
+
+  if (keyOptions.length === 0) {
+    return (
+      <Flex vertical gap="middle">
+        <Alert type="info" showIcon message={t('routing:preview.hint')} />
+        <Empty description={t('routing:preview.noKeys')} image={Empty.PRESENTED_IMAGE_SIMPLE}>
+          {navigationButton}
+        </Empty>
+      </Flex>
+    );
+  }
+
+  const routeChannels = route.channels ?? [];
+  const candidateColumns: TableColumnsType<Candidate> = [
+    {
+      title: t('routing:preview.candidateModel'),
+      dataIndex: 'model',
+      key: 'model',
+    },
+    {
+      title: t('routing:preview.source'),
+      key: 'source',
+      render: (_value, candidate) => {
+        const channel = routeChannels.find((item) => item.id === candidate.channelId);
+        return t('routing:preview.candidateSource', {
+          site: nameOrId(channel?.siteName, candidate.siteId),
+          account: nameOrId(channel?.accountName, candidate.accountId),
+          token: nameOrId(channel?.tokenName, candidate.tokenId),
+        });
+      },
+    },
+    {
+      title: t('routing:preview.upstreamModel'),
+      dataIndex: 'upstreamModel',
+      key: 'upstreamModel',
+    },
+    {
+      title: t('common:field.protocol'),
+      key: 'protocol',
+      render: (_value, candidate) => (
+        <Space size={4} wrap>
+          <Typography.Text>
+            {t('routing:preview.protocolChain', {
+              client: enumLabel('protocol', candidate.clientProtocol),
+              upstream: enumLabel('protocol', candidate.upstreamProtocol),
+            })}
+          </Typography.Text>
+          {candidate.converted ? (
+            <Tag color="processing">{t('routing:preview.converted')}</Tag>
+          ) : null}
+        </Space>
+      ),
+    },
+    {
+      title: t('routing:preview.priority'),
+      dataIndex: 'priority',
+      key: 'priority',
+      align: 'right',
+      render: (value: number) => formatNumber(value, locale),
+    },
+    {
+      title: t('routing:preview.reason'),
+      key: 'reason',
+      render: (_value, candidate) => (
+        <Tooltip title={candidate.reason}>
+          <Tag color={candidate.reason === 'eligible' ? 'success' : 'default'}>
+            {enumLabel('reason', candidate.reason)}
+          </Tag>
+        </Tooltip>
+      ),
+    },
+    {
+      title: t('routing:preview.estimated'),
+      key: 'estimated',
+      align: 'right',
+      render: (_value, candidate) => formatMicro(candidate.estimatedMicro, locale),
+    },
+    {
+      title: t('routing:preview.score'),
+      key: 'score',
+      align: 'right',
+      render: (_value, candidate) => formatRate(candidate.score, locale),
+    },
+  ];
+
+  const result = mutation.data;
+
+  return (
+    <Flex vertical gap="middle">
+      <Alert type="info" showIcon message={t('routing:preview.hint')} />
+
+      <Form<PreviewFormValues>
+        form={form}
+        layout="vertical"
+        initialValues={{
+          keyId: keyOptions[0]?.value,
+          protocol: 'chat',
+          input: 0,
+          output: 0,
+        }}
+        onFinish={(values) => mutation.mutate(values)}
+        disabled={mutation.isPending}
+        scrollToFirstError
+      >
+        <Row gutter={[16, 0]}>
+          <Col xs={24} md={12}>
+            <Form.Item
+              name="keyId"
+              label={t('routing:preview.key')}
+              rules={[{ required: true, message: t('common:validation.required') }]}
+            >
+              <Select
+                options={keyOptions}
+                placeholder={t('routing:preview.keyPlaceholder')}
+              />
+            </Form.Item>
+          </Col>
+          <Col xs={24} md={12}>
+            <Form.Item
+              name="protocol"
+              label={t('routing:preview.protocol')}
+              rules={[{ required: true, message: t('common:validation.required') }]}
+            >
+              <Select options={protocolOptions} />
+            </Form.Item>
+          </Col>
+          <Col xs={24} md={12}>
+            <Form.Item
+              name="input"
+              label={t('routing:preview.input')}
+              rules={[
+                { required: true, message: t('common:validation.required') },
+                integerRule,
+              ]}
+            >
+              <InputNumber min={0} precision={0} step={1} />
+            </Form.Item>
+          </Col>
+          <Col xs={24} md={12}>
+            <Form.Item
+              name="output"
+              label={t('routing:preview.output')}
+              rules={[
+                { required: true, message: t('common:validation.required') },
+                integerRule,
+              ]}
+            >
+              <InputNumber min={0} precision={0} step={1} />
+            </Form.Item>
+          </Col>
+        </Row>
+        <Button
+          type="primary"
+          htmlType="submit"
+          icon={<PlayCircleOutlined />}
+          loading={mutation.isPending}
+          disabled={mutation.isPending}
+        >
+          {t('routing:preview.run')}
+        </Button>
+      </Form>
+
+      {mutation.isError ? (
+        <RequestErrorAlert
+          error={mutation.error}
+          title={t('common:message.operationFailed')}
+          action={
+            <Button
+              size="small"
+              loading={mutation.isPending}
+              disabled={mutation.isPending}
+              onClick={() => {
+                if (mutation.variables) mutation.mutate(mutation.variables);
+              }}
+            >
+              {t('common:action.retry')}
+            </Button>
+          }
+        />
+      ) : null}
+
+      {result ? (
+        <Flex vertical gap="small">
+          <Typography.Title level={5}>{t('routing:preview.resultTitle')}</Typography.Title>
+          <Typography.Text type="secondary">
+            {t('routing:preview.routeVersion', {
+              version: formatNumber(result.routeVersion, locale),
+            })}
+          </Typography.Text>
+          <Typography.Text>
+            {t('routing:preview.protocolSummary', {
+              protocol: enumLabel('protocol', result.protocol),
+              input: formatNumber(result.input, locale),
+              output: formatNumber(result.output, locale),
+            })}
+          </Typography.Text>
+
+          {result.noEligibleUpstream ? (
+            <Alert type="warning" showIcon message={t('routing:preview.noEligible')} />
+          ) : null}
+          {result.degraded ? (
+            <Alert type="warning" showIcon message={t('routing:preview.degraded')} />
+          ) : null}
+
+          <Typography.Title level={5}>{t('routing:preview.candidatesTitle')}</Typography.Title>
+          {result.candidates.length > 0 ? (
+            <Table<Candidate>
+              rowKey={(candidate, index) =>
+                `${candidate.channelId}:${candidate.clientProtocol}:${candidate.upstreamProtocol}:${index ?? 0}`
+              }
+              columns={candidateColumns}
+              dataSource={result.candidates}
+              size="small"
+              scroll={{ x: 1240 }}
+              pagination={false}
+              locale={{ emptyText: t('common:table.empty') }}
+            />
+          ) : (
+            <Typography.Text type="secondary">
+              {t('routing:preview.noCandidates')}
+            </Typography.Text>
+          )}
+        </Flex>
+      ) : (
+        <Typography.Text type="secondary">{t('routing:preview.empty')}</Typography.Text>
+      )}
+    </Flex>
+  );
+}

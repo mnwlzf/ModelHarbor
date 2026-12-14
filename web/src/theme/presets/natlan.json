@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "natlan",
+  "name": "theme.natlan",
+  "source": {
+    "primary": "#B24A1C",
+    "sidebar": "#2A130E",
+    "page": "#FBF3EC",
+    "surface": "#FFFFFF",
+    "text": "#30180F",
+    "border": "#EAD0BF"
+  },
+  "radius": 8,
+  "dark": {
+    "primary": "#E07A33"
+  }
+}

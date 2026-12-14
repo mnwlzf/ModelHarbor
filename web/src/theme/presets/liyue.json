@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "liyue",
+  "name": "theme.liyue",
+  "source": {
+    "primary": "#9A6A24",
+    "sidebar": "#2A1E12",
+    "page": "#FAF5EB",
+    "surface": "#FFFFFF",
+    "text": "#2C2114",
+    "border": "#E4D3B6"
+  },
+  "radius": 8,
+  "dark": {
+    "primary": "#C99A3F"
+  }
+}

@@ -1,0 +1,173 @@
+{
+  "app": {
+    "name": "ModelHarbor",
+    "tagline": "多上游模型网关"
+  },
+  "nav": {
+    "group": {
+      "overview": "总览",
+      "upstream": "上游",
+      "distribution": "分发",
+      "usage": "用量与费用",
+      "operations": "运行",
+      "settings": "设置"
+    },
+    "overview": "运行概览",
+    "upstream": "站点与账号",
+    "routing": "模型池与路由",
+    "keys": "分发 Key",
+    "requests": "请求日志",
+    "cost": "金额与消费",
+    "pricing": "价格核查",
+    "cache": "缓存与复用",
+    "runtime": "探测与观测",
+    "settings": "全局设置"
+  },
+  "action": {
+    "create": "新增",
+    "edit": "编辑",
+    "delete": "删除",
+    "save": "保存",
+    "cancel": "取消",
+    "close": "关闭",
+    "refresh": "刷新",
+    "retry": "重试",
+    "search": "搜索",
+    "confirm": "确认",
+    "copy": "复制",
+    "copied": "已复制",
+    "enable": "启用",
+    "disable": "停用",
+    "revoke": "吊销",
+    "rotate": "轮换",
+    "sync": "同步",
+    "details": "详情",
+    "logout": "退出",
+    "clearFilters": "清除筛选",
+    "saveChanges": "保存更改",
+    "open": "打开"
+  },
+  "field": {
+    "id": "ID",
+    "name": "名称",
+    "status": "状态",
+    "createdAt": "创建时间",
+    "updatedAt": "更新时间",
+    "actions": "操作",
+    "reason": "原因",
+    "model": "模型",
+    "protocol": "协议",
+    "type": "类型",
+    "enabled": "启用",
+    "disabled": "停用",
+    "version": "版本",
+    "time": "时间",
+    "duration": "耗时",
+    "details": "详情"
+  },
+  "state": {
+    "emptyTitle": "暂无数据",
+    "emptyDescription": "还没有可展示的记录",
+    "noMatchTitle": "没有匹配的记录",
+    "noMatchDescription": "调整筛选条件后再试",
+    "loading": "加载中",
+    "errorTitle": "加载失败",
+    "unavailableDescription": "该能力在当前后端里程碑中未实现，页面不会伪造数据。"
+  },
+  "message": {
+    "saved": "已保存",
+    "created": "已创建",
+    "deleted": "已删除",
+    "copied": "已复制",
+    "operationFailed": "操作失败",
+    "refreshSuccess": "已刷新"
+  },
+  "search": {
+    "title": "全局搜索",
+    "trigger": "搜索",
+    "placeholder": "按名称或 ID 搜索站点、分发 Key、模型或请求",
+    "shortcut": "按 / 打开搜索，Esc 关闭",
+    "searching": "搜索中…",
+    "prompt": "输入名称或 ID 开始搜索",
+    "noResultsTitle": "没有找到匹配项",
+    "noResultsDescription": "搜索只覆盖实体名称与 ID。",
+    "clear": "清除搜索",
+    "modelDisabled": "已停用",
+    "requestLabel": "请求 #{{id}}",
+    "group": {
+      "sites": "站点",
+      "keys": "分发 Key",
+      "models": "模型",
+      "requests": "请求"
+    }
+  },
+  "theme": {
+    "light": "浅色",
+    "dark": "深色",
+    "preset": "配色方案",
+    "language": "语言",
+    "languageZh": "简体中文",
+    "languageEn": "English",
+    "languagePseudo": "伪本地化",
+    "mondstadt": "蒙德 · 风",
+    "liyue": "璃月 · 岩",
+    "inazuma": "稻妻 · 雷",
+    "sumeru": "须弥 · 草",
+    "fontaine": "枫丹 · 水",
+    "natlan": "纳塔 · 火",
+    "snezhnaya": "至冬 · 冰",
+    "khaenriah": "坎瑞亚 · 深渊"
+  },
+  "unit": {
+    "ms": "毫秒",
+    "seconds": "秒"
+  },
+  "timezone": {
+    "label": "业务时区",
+    "current": "业务时区：{{timeZone}}"
+  },
+  "footer": {
+    "version": "版本 {{version}}"
+  },
+  "confirm": {
+    "typeName": "请输入“{{name}}”以确认",
+    "typeNamePlaceholder": "输入名称确认"
+  },
+  "validation": {
+    "required": "此项为必填项",
+    "number": "请输入数字",
+    "range": "请输入 {{min}}–{{max}} 之间的值",
+    "name": "名称不能为空"
+  },
+  "table": {
+    "total": "共 {{total}} 条",
+    "empty": "暂无数据",
+    "selected": "已选 {{count}} 项"
+  },
+  "login": {
+    "heading": "本地管理控制台",
+    "subheading": "输入管理员令牌后进入。",
+    "tokenLabel": "管理员令牌",
+    "tokenPlaceholder": "粘贴管理员令牌",
+    "submit": "进入控制台",
+    "required": "请输入管理员令牌。",
+    "securityHint": "凭证加密存储；服务默认仅监听本机。令牌仅保存在本浏览器会话中。"
+  },
+  "notFound": {
+    "title": "页面不存在",
+    "description": "这个地址没有对应的页面。",
+    "back": "返回运行概览"
+  },
+  "api": {
+    "requestId": "请求 ID",
+    "unknownError": "操作未完成，请稍后重试。"
+  },
+  "m0": {
+    "workersDisabled": "后台循环已关闭",
+    "workersEnabled": "后台循环已启用"
+  },
+  "tooltip": {
+    "timezone": "业务时区来自服务端配置，切换语言不会改变它。",
+    "language": "语言偏好只保存在本浏览器。"
+  }
+}

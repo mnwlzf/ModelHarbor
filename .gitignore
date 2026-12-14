@@ -10,6 +10,7 @@
 node_modules/
 web/dist/
 web/node_modules/
+*.tsbuildinfo
 
 # 本地临时
 .tmp/

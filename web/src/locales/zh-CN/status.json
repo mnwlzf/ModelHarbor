@@ -1,0 +1,186 @@
+{
+  "business": {
+    "available": "可用",
+    "pending": "待验证",
+    "blocked": "受阻",
+    "disabled": "停用"
+  },
+  "probe": {
+    "pending": "待验证",
+    "passed": "通过",
+    "failed": "失败",
+    "retry": "待重试"
+  },
+  "request": {
+    "running": "运行中",
+    "succeeded": "成功",
+    "failed": "失败",
+    "outcome_unknown": "结果未知",
+    "cancelled": "已取消"
+  },
+  "protocol": {
+    "chat": "Chat",
+    "messages": "Messages",
+    "responses": "Responses",
+    "gemini": "Gemini"
+  },
+  "strategy": {
+    "priority": "优先级",
+    "round_robin": "轮询",
+    "fair_share": "公平份额",
+    "cost_first": "成本优先",
+    "stable_first": "稳定优先",
+    "balanced": "均衡"
+  },
+  "billingMode": {
+    "balance": "余额计费",
+    "subscription": "订阅计费",
+    "unknown": "未知"
+  },
+  "support": {
+    "supported": "支持",
+    "unsupported": "不支持"
+  },
+  "channel": {
+    "ready": "就绪",
+    "cooling": "冷却中",
+    "disabled": "已停用"
+  },
+  "reason": {
+    "eligible": "可选",
+    "downstream_key_disabled": "分发 Key 已停用、吊销或过期",
+    "route_not_allowed": "模型不在授权范围",
+    "route_disabled": "路由已停用",
+    "channel_disabled": "渠道已停用",
+    "site_disabled": "站点已停用",
+    "account_disabled": "账号已停用",
+    "key_disabled": "上游 Key 已停用",
+    "model_manually_disabled": "该模型已被手动禁用",
+    "source_not_allowed": "来源不在授权范围",
+    "subscription_not_supported": "订阅型不支持自动选路",
+    "billing_mode_unverified": "计费模式未确认",
+    "billing_metadata_expired": "计费元数据已过期",
+    "protocol_conversion_unsupported": "协议无法转换",
+    "request_capability_unverified": "请求所需能力未验证",
+    "evidence_failed": "证据不足或失败",
+    "already_attempted": "本次请求已尝试",
+    "effective_rate_unknown": "有效倍率未知",
+    "effective_rate_below_minimum": "有效倍率低于下限",
+    "effective_rate_above_maximum": "有效倍率高于上限",
+    "model_not_available": "模型不可用",
+    "request_cost_limit": "超过单请求费用上限",
+    "budget_requires_known_price": "预算校验需要已知价格",
+    "budget_exceeded": "预算不足",
+    "upstream_concurrency_full": "上游并发已满",
+    "cooldown_active": "冷却中",
+    "all_cooling_fallback": "全部冷却时降级放行",
+    "no_eligible_upstream": "没有可用上游",
+    "candidate_retry_exhausted": "候选已用尽",
+    "routing_unavailable": "路由暂不可用",
+    "attempt_log_unavailable": "尝试记录不可用",
+    "upstream_stream_incomplete": "上游流式响应不完整",
+    "upstream_not_sse": "上游未返回 SSE",
+    "upstream_stream_line_too_large": "上游 SSE 单行超过上限",
+    "upstream_execution_interrupted": "上游执行中断",
+    "request_deadline_exceeded": "请求超时",
+    "request_cancelled": "请求已取消",
+    "key_disabled_during_request": "请求期间分发 Key 被停用",
+    "unsupported_endpoint": "未实现该端点",
+    "continuation_not_enabled": "未开启续接",
+    "continuation_state_unavailable": "续接状态不可用",
+    "continuation_context_limit": "续接上下文超过上限",
+    "continuation_source_mismatch": "续接请求与渠道来源不符",
+    "upstream_source_changed": "上游来源已变化",
+    "invalid_conversation": "会话非法",
+    "cost_overflow": "费用计算溢出",
+    "candidate_stale": "候选已过期",
+    "key_limit_or_budget_exceeded": "分发 Key 限额或预算已超",
+    "no_model": "没有模型",
+    "model_not_confirmed": "模型未确认",
+    "upstream_recovery_pending": "等待上游恢复",
+    "unknown_allowed": "未确认但放行",
+    "degraded": "降级",
+    "media_conversion_unsupported": "媒体字段无法转换",
+    "request_capability_failed": "能力检测失败"
+  },
+  "tier": {
+    "manual": "人工触发",
+    "recovery": "恢复探测",
+    "revalidation": "复审",
+    "discovery": "发现",
+    "bootstrap": "首屏预热"
+  },
+  "failureClass": {
+    "none": "无失败",
+    "account": "账号级",
+    "model": "模型级",
+    "transport": "传输级"
+  },
+  "rateSource": {
+    "manual": "人工锁定",
+    "unknown": "未知"
+  },
+  "schedulerTask": {
+    "probe": "探测",
+    "first": "首探",
+    "management": "管理",
+    "billing": "计费",
+    "observability": "可观测"
+  },
+  "kind": {
+    "event": "事件",
+    "decision": "决策"
+  },
+  "decision": {
+    "probed": "已探测",
+    "skipped": "跳过"
+  },
+  "probeReason": {
+    "not_due": "未到期",
+    "queue_empty": "队列为空",
+    "budget_discovery": "发现额度已用尽",
+    "budget_rate": "速率预算不足",
+    "gate_cooldown": "站点闸门冷却中",
+    "backoff": "退避中",
+    "traffic_fresh": "流量新鲜期内",
+    "lease_held": "租约占用中",
+    "credential": "凭证不可用",
+    "first_pending": "等待首次探测",
+    "upstream_status": "上游状态不可用",
+    "billing": "计费未确认",
+    "account_unavailable": "账号不可用",
+    "disabled": "已停用"
+  },
+  "errorClass": {
+    "auth": "鉴权失败",
+    "rate_limit": "限流",
+    "protocol_unsupported": "协议不支持",
+    "upstream_rejected": "上游拒绝",
+    "upstream_error": "上游错误",
+    "network": "网络错误",
+    "timeout": "超时",
+    "credential": "凭证问题",
+    "capacity": "容量已满",
+    "invalid_response": "上游响应无效",
+    "cancelled": "已取消",
+    "storage": "存储错误"
+  },
+  "cooldownReason": {
+    "upstream_unauthorized": "上游鉴权失败",
+    "upstream_rate_limited": "上游限流",
+    "upstream_temporary_failure": "上游临时失败",
+    "upstream_invalid_response": "上游响应无效"
+  },
+  "previewReason": {
+    "key_disabled": "分发 Key 已停用或吊销",
+    "key_expired": "分发 Key 已过期",
+    "route_disabled": "路由已停用",
+    "model_disallowed": "模型不在授权范围",
+    "no_enabled_source": "没有可用的来源",
+    "model_disabled": "模型已停用",
+    "model_unavailable": "模型不可用",
+    "billing_invalid": "计费未确认或已过期",
+    "rate_out_of_range": "倍率不在允许范围",
+    "protocol_unsupported": "没有可用的协议证据"
+  }
+}

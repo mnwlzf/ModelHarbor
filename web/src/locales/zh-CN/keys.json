@@ -1,0 +1,265 @@
+{
+  "page": {
+    "subtitle": "为工具与项目签发独立入口，按模型、来源、倍率与额度控制调用范围。",
+    "create": "签发 Key",
+    "auxWarning": "来源或模型目录未加载",
+    "auxWarningDescription": "分发 Key 列表仍可查看，但来源树、模型目录与可见比例可能不完整；重试后可继续编辑。"
+  },
+  "stats": {
+    "total": "分发 Key 总数",
+    "active": "可用",
+    "disabled": "停用",
+    "revoked": "已吊销"
+  },
+  "filter": {
+    "searchPlaceholder": "按名称或前缀搜索",
+    "searchLabel": "搜索分发 Key",
+    "statusLabel": "按状态筛选",
+    "status": {
+      "all": "全部状态",
+      "active": "可用",
+      "disabled": "停用",
+      "revoked": "已吊销"
+    },
+    "resultCount": "当前筛选 {{filtered}} / 共 {{total}} 个"
+  },
+  "table": {
+    "name": "名称 / 前缀",
+    "sources": "来源范围",
+    "models": "模型范围",
+    "limits": "限流",
+    "budget": "预算与限额",
+    "times": "最近使用 / 创建时间"
+  },
+  "list": {
+    "clientPageHint": "M0 后端列表不分页；筛选与分页都在浏览器内完成，列表展示当前已加载的全部记录。",
+    "emptyCta": "签发第一个分发 Key",
+    "models": {
+      "all": "全部模型",
+      "allWithExclude": "全部模型，排除 {{count}} 条",
+      "allow": "允许 {{count}} 条规则",
+      "allowWithExclude": "允许 {{allow}} 条规则，排除 {{exclude}} 条",
+      "visibleCount": "可见 {{count}} 个模型",
+      "catalogPercent": "占目录模型 {{percent}}"
+    },
+    "sources": {
+      "unrestricted": "全部来源",
+      "summary": "{{sites}} 个站点 · {{accounts}} 个账号 · {{tokens}} 个上游 Key"
+    },
+    "limits": {
+      "rateAny": "倍率不限",
+      "rateWindow": "倍率 {{min}} ~ {{max}}",
+      "rpmInflight": "RPM {{rpm}} · 并发 {{inflight}}",
+      "unlimited": "不限",
+      "columnHint": "倍率窗口按有效倍率比较；未知倍率按超范围处理。RPM 与并发为 0 表示不限。"
+    },
+    "budget": {
+      "budget": "终身预算 {{value}}",
+      "maxRequest": "单请求上限 {{value}}",
+      "columnHint": "金额为整数微单位，未知显示 —。M0 列表接口不返回已用预算或请求数，因此这里只显示配置的上限。"
+    },
+    "times": {
+      "lastUsed": "最近使用",
+      "created": "创建于",
+      "neverUsed": "尚未承载过请求"
+    }
+  },
+  "actions": {
+    "revealSecret": "查看密钥"
+  },
+  "status": {
+    "detail": {
+      "available": "启用中，未吊销且未过期",
+      "disabled": "已停用，重新启用后可继续使用",
+      "revoked": "已吊销，无法恢复",
+      "expired": "已过期，需调整到期时间或重新签发"
+    }
+  },
+  "preview": {
+    "rejectedTitle": "服务端拒绝了这份草稿",
+    "unavailable": "预览暂不可用",
+    "visibleCount": "可见模型：{{count}}",
+    "hiddenCount": "隐藏模型：{{count}}",
+    "warningCount": "服务端告警：{{count}}",
+    "visibleTitle": "可见模型",
+    "hiddenTitle": "隐藏模型与原因",
+    "warningsTitle": "服务端告警",
+    "visibleEmpty": "当前没有可见模型",
+    "hiddenEmpty": "没有额外被排除的模型",
+    "warningNoMatch": "规则「{{rule}}」当前没有命中任何模型",
+    "warningGeneric": "服务端还返回了 {{count}} 条未识别的告警，请检查规则与来源配置",
+    "table": {
+      "model": "模型",
+      "reason": "原因"
+    }
+  },
+  "editor": {
+    "titleCreate": "签发分发 Key",
+    "titleEdit": "编辑分发 Key",
+    "revokedWarning": "此 Key 已吊销，吊销状态无法恢复；编辑只影响后续策略，密钥不会改变。",
+    "namePlaceholder": "例如：Claude Code 工作项目",
+    "strategy": {
+      "label": "调度策略",
+      "follow": "跟随路由"
+    },
+    "expiresAt": {
+      "label": "到期时间（可选）",
+      "hint": "按业务时区 {{timeZone}} 解释；支持 YYYY-MM-DD HH:mm:ss 或 RFC3339，留空表示不到期。",
+      "placeholder": "YYYY-MM-DD HH:mm:ss",
+      "current": "当前到期时间：{{value}}"
+    },
+    "sections": {
+      "basics": "1 · 基本信息",
+      "models": "2 · 模型范围",
+      "sources": "3 · 来源范围与限制"
+    },
+    "scope": {
+      "mode": "模型范围模式",
+      "modeAll": "全部模型（可排除）",
+      "modeAllow": "仅允许指定规则",
+      "allModeHint": "全部模型模式下允许规则不生效，保存时会清空；请改用排除规则。",
+      "allow": "允许规则",
+      "allowHint": "使用精确名、* / ? 通配或 re: 正则；排除规则始终优先。",
+      "exclude": "排除规则",
+      "excludeHint": "命中任意排除规则的模型不可见，即使它同时命中允许规则。",
+      "catalog": "从模型目录选择",
+      "catalogHint": "勾选会加入或移除精确允许规则；规则也可以指向尚未被发现的模型。",
+      "catalogEmpty": "模型目录为空；仍可手动填写规则，等模型被发现后自动生效。",
+      "catalogSearch": "搜索模型",
+      "catalogRouteDisabled": "路由停用",
+      "catalogSourceCount": "{{count}} 个来源"
+    },
+    "source": {
+      "tree": "来源（站点 / 账号 / 上游 Key）",
+      "hint": "勾选站点会覆盖其下所有账号与未来新增项；勾选账号同理。三级 ID 与名称规则取并集。",
+      "empty": "还没有可用来源。",
+      "selected": "已授权的显式 ID",
+      "unrestricted": "未限制来源：所有来源都在授权范围内。",
+      "missingRef": "#{{id}}",
+      "accountLabel": "{{site}} / {{account}}",
+      "tokenLabel": "{{site}} / {{account}} / {{token}}",
+      "missingKey": "缺少密钥",
+      "modelCount": "{{count}} 个模型",
+      "rate": "倍率 {{rate}}（{{source}}）",
+      "rateHint": "M0 仅在倍率被人工锁定时有值；未确认的倍率不会命中设置了倍率窗口的 Key。",
+      "rulesSite": "站点名称规则",
+      "rulesAccount": "账号名称规则",
+      "rulesToken": "上游 Key 名称规则"
+    },
+    "limits": {
+      "minRate": "有效倍率下限",
+      "maxRate": "有效倍率上限",
+      "rateHint": "留空表示不限；设了窗口但倍率未确认时按超范围处理。",
+      "maxRpm": "每分钟请求上限（RPM）",
+      "maxRpmHint": "0 表示不限。",
+      "maxInflight": "最大并发",
+      "maxInflightHint": "0 表示不限。",
+      "budgetMicro": "终身预算（微单位）",
+      "budgetMicroHint": "整数微单位，留空表示不限；0 表示拒绝任何消费。",
+      "maxRequestMicro": "单请求费用上限（微单位）",
+      "maxRequestMicroHint": "整数微单位，留空表示不限；0 会拒绝每个请求。",
+      "microPlaceholder": "整数微单位，留空不限"
+    },
+    "rules": {
+      "placeholder": "输入规则后按回车或分隔符添加",
+      "hint": "支持精确名、* / ? 通配与 re: 正则；逗号、顿号、分号或换行分隔，不按空格切分。"
+    },
+    "validation": {
+      "nameMax": "名称不能超过 200 个字符",
+      "expiresAt": "请填写 YYYY-MM-DD HH:mm:ss 或 RFC3339 格式的时间",
+      "rate": "倍率必须是非负数字",
+      "rateWindow": "最小倍率不能大于最大倍率",
+      "rpm": "RPM 必须在 0–100000 之间",
+      "inflight": "并发必须在 0–1000 之间",
+      "micro": "请输入非负整数微单位（不超过 JavaScript 可精确表示的整数范围）"
+    },
+    "preview": {
+      "title": "服务端预览",
+      "note": "启用、吊销与到期状态不参与预览；它们只影响列表可见数与实际请求。",
+      "button": "运行预览",
+      "notRun": "尚未运行预览。保存前会自动运行一次。",
+      "noneVisible": "服务端判定当前草稿下没有任何可见模型。",
+      "unavailableProceed": "服务端预览暂不可用，本次保存未做预览校验。"
+    },
+    "conflict": {
+      "title": "版本冲突：这个 Key 已被修改",
+      "reload": "重新加载最新策略"
+    },
+    "save": {
+      "create": "签发 Key",
+      "update": "保存修改"
+    }
+  },
+  "detail": {
+    "title": "{{name}} · 详情",
+    "titleFallback": "分发 Key 详情",
+    "prefix": "密钥前缀",
+    "expiresAt": "到期时间",
+    "neverExpires": "无到期",
+    "strategy": "调度策略",
+    "followRoute": "跟随路由",
+    "rateWindow": "有效倍率窗口",
+    "rateLimits": "RPM 与并发",
+    "budget": "预算与限额",
+    "modelScope": "模型范围",
+    "visibleModels": "可见模型数",
+    "visibleModelsValue": "{{count}} 个",
+    "sourceScope": "来源范围",
+    "createdAt": "创建时间",
+    "lastUsedAt": "最近使用",
+    "neverUsed": "尚未使用",
+    "none": "无",
+    "tabs": {
+      "overview": "概览",
+      "models": "模型",
+      "sources": "来源"
+    },
+    "preview": {
+      "title": "服务端策略预览",
+      "note": "预览只按已保存策略的静态范围计算，不包含启用、吊销与到期状态；上方的可见模型数来自列表接口，会排除这些状态。"
+    },
+    "sources": {
+      "ids": "显式授权的 ID",
+      "rules": "名称规则"
+    }
+  },
+  "secret": {
+    "title": {
+      "created": "分发 Key 已签发",
+      "revealed": "分发 Key 密钥",
+      "rotated": "分发 Key 已轮换"
+    },
+    "forKey": "分发 Key：{{name}}",
+    "warning": "完整密钥只此一次显示，关闭后不再自动显示；请立即复制并妥善保存，不要写入日志或聊天记录。",
+    "hint": "轮换会立即使旧密钥失效；如之后仍需查看，可在列表中使用「查看密钥」。",
+    "fieldLabel": "分发 Key 明文",
+    "copyFailed": "复制失败，请手动选择并复制。"
+  },
+  "confirm": {
+    "disable": {
+      "title": "停用这个分发 Key？",
+      "content": "停用后「{{name}}」会立即停止接收请求；之后重新启用即可恢复。"
+    },
+    "revoke": {
+      "title": "吊销这个分发 Key？",
+      "content": "吊销「{{name}}」后立即失效且无法恢复，且不能重新启用。",
+      "impact": "当前可见模型 {{models}} 个；来源覆盖：{{sites}} 个站点 / {{accounts}} 个账号 / {{tokens}} 个上游 Key。"
+    },
+    "delete": {
+      "title": "删除这个分发 Key？",
+      "irreversible": "删除后无法撤销",
+      "impact": "将永久删除「{{name}}」：当前可见模型 {{models}} 个；来源覆盖：{{sites}} 个站点 / {{accounts}} 个账号 / {{tokens}} 个上游 Key。",
+      "history": "删除后历史请求记录仍会保留；该 Key 立即失效。"
+    },
+    "rotate": {
+      "title": "轮换这个分发 Key？",
+      "irreversible": "轮换后无法撤销，旧密钥会立即失效",
+      "impact": "将立即生成「{{name}}」的新密钥；策略、来源范围与历史记录不变，下游必须换用新密钥。"
+    }
+  },
+  "messages": {
+    "enabled": "已启用该分发 Key",
+    "disabled": "已停用该分发 Key",
+    "revoked": "已吊销该分发 Key，无法恢复"
+  }
+}
