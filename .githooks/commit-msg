@@ -1,0 +1,5 @@
+#!/bin/sh
+# MH-SPEC-17 FR-GIT-005：中文 Conventional Commits 强制校验。
+# 由 `node scripts/setup-git-hooks.mjs` 设置 core.hooksPath=.githooks 后生效。
+
+exec node "$(git rev-parse --show-toplevel)/scripts/check-commit-msg.mjs" "$1"

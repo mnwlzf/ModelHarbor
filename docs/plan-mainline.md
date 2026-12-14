@@ -4,7 +4,7 @@
 |---|---|
 | 目标 | 先把"接入 → 目录 → 探测 → 路由 → 分发 Key → 转发 → 证据/请求日志"一条链路打通 |
 | 上位文档 | `docs/README.md`、MH-SPEC-01 §3.3、MH-SPEC-02~06、MH-SPEC-09、MH-SPEC-10 |
-| 决策记录 | [DEC-001 技术栈与部署形态](decisions/DEC-001-技术栈与部署形态.md) |
+| 决策记录 | [DEC-004 技术栈与部署形态](decisions/DEC-004-技术栈与部署形态.md) |
 | 状态 | 进行中（M0） |
 
 > 本文是**实施计划与进度**，不是需求。需求以 `docs/01~12` 为准；两者冲突时以分册为准，
@@ -165,7 +165,7 @@ node scripts/check-spec.mjs --code internal
 
 | 任务 | 状态 | 证据 |
 |---|---|---|
-| T0 | ✅ 完成 | `docs/decisions/DEC-001`、`internal/domain`、`internal/persistence`（schema + 迁移 + CRUD） |
+| T0 | ✅ 完成 | `docs/decisions/DEC-004`、`internal/domain`、`internal/persistence`（schema + 迁移 + CRUD） |
 | T1 | ✅ 完成 | `internal/config`、`internal/secure`、`internal/observability`、`internal/httpapi/core.go`、`cmd/harbormaster`、`scripts/build.ps1` |
 | T2 | ✅ 完成 | `internal/platform`（Sub2API/OpenAI 兼容）、`internal/upstreamsync`、`internal/httpapi/upstreamapi`、`internal/mockupstream` |
 | T3 | ✅ 完成 | `internal/catalog`、`internal/requestauth`、`internal/httpapi/keyapi` |

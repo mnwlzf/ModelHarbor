@@ -10,7 +10,7 @@
 //   node scripts/check-spec.mjs --code src # 额外检查源码注释里引用的需求编号
 //
 // 规则（E=错误，W=警告）：
-//   E1 docs/ 分册齐全（README + 01~12）
+//   E1 docs/ 分册齐全（README + 01~17）
 //   E2 需求编号唯一（同一编号只允许定义一次）
 //   E3 源码引用的需求编号必须存在（--code 时启用）
 //   E4 文档内的相对 Markdown 链接必须可解析
@@ -28,12 +28,12 @@ const codeRoot = codeIdx >= 0 ? args[codeIdx + 1] : null;
 const root = process.cwd();
 const docsDir = join(root, 'docs');
 
-const RE_DEF = /^#{2,4}\s+((?:FR|NFR)-[A-Z]+-\d{3})\b/gm;
-const RE_REF = /\b((?:FR|NFR)-[A-Z]+-\d{3})\b/g;
+const RE_DEF = /^#{2,4}\s+((?:FR|NFR)-[A-Z0-9]+-\d{3})\b/gm;
+const RE_REF = /\b((?:FR|NFR)-[A-Z0-9]+-\d{3})\b/g;
 const RE_LINK = /\]\(([^)#\s]+\.md)(?:#[^)]*)?\)/g;
-const RE_RANGE = /((?:FR|NFR)-[A-Z]+-)(\d{3})\s*[~～]\s*(\d{3})\b/g;
-const RE_COMPOUND = /((?:FR|NFR)-[A-Z]+-)(\d{3}(?:\s*[/,、]\s*\d{3})+)\b/g;
-const RE_ID = /^((?:FR|NFR)-[A-Z]+-)(\d{3})$/;
+const RE_RANGE = /((?:FR|NFR)-[A-Z0-9]+-)(\d{3})\s*[~～]\s*(\d{3})\b/g;
+const RE_COMPOUND = /((?:FR|NFR)-[A-Z0-9]+-)(\d{3}(?:\s*[/,、]\s*\d{3})+)\b/g;
+const RE_ID = /^((?:FR|NFR)-[A-Z0-9]+-)(\d{3})$/;
 
 const errors = [];
 const warns = [];
@@ -53,7 +53,7 @@ const docFiles = readdirSync(docsDir).filter((n) => n.endsWith('.md')).sort();
 const docs = new Map(docFiles.map((n) => [n, read(join(docsDir, n))]));
 
 // ---------- E1 分册齐全 ----------
-const expected = ['README', '01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'];
+const expected = ['README', '01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12', '13', '14', '15', '16', '17'];
 for (const p of expected) {
   const hit = docFiles.some((n) => n === `${p}.md` || n.startsWith(`${p}-`));
   if (!hit) fail('E1', `缺少分册 ${p}（docs/）`);
@@ -64,7 +64,7 @@ const defs = new Map(); // id -> ["file:line", ...]
 for (const [name, text] of docs) {
   const lines = text.split('\n');
   lines.forEach((line, i) => {
-    const m = line.match(/^#{2,4}\s+((?:FR|NFR)-[A-Z]+-\d{3})\b/);
+    const m = line.match(/^#{2,4}\s+((?:FR|NFR)-[A-Z0-9]+-\d{3})\b/);
     if (!m) return;
     if (!defs.has(m[1])) defs.set(m[1], []);
     defs.get(m[1]).push(`${name}:${i + 1}`);

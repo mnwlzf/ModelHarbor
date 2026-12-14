@@ -5,6 +5,8 @@ if ($command) { $goExe = $command.Source } else { $goExe = Join-Path $env:LOCALA
 if (!(Test-Path -LiteralPath $goExe)) {
     throw 'Go is not installed. Install Go 1.24+ or place the project toolchain in %LOCALAPPDATA%\ModelHarbor\toolchains\go.'
 }
+if (-not $env:GOPROXY) { $env:GOPROXY = 'https://goproxy.cn,direct' }
+if (-not $env:GOTOOLCHAIN) { $env:GOTOOLCHAIN = 'local' }
 & $goExe @args
 exit $LASTEXITCODE
 

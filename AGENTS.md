@@ -39,6 +39,13 @@
 | 管理台页面与交互 | `08-功能需求-管理台与可观测.md` §2–§5 | 08 对应 FR；`11` |
 | 配置项、上限、部署、安全 | `09-非功能需求.md` §1–§6 | 09 环境变量表；根 `README.md` |
 | 表结构、API、错误码 | `10-数据与接口规格.md` §1–§5 | 10 对应小节；`11` |
+| 写持久层/迁移/查询 | `16-技术选型与依赖规范.md` §3 → `10` §2 | 16 对应 FR；DEC-002（M0 见 DEC-006）；裸 SQL 扫描 |
+| 写前端页面/组件 | `13-前端规范-组件库与国际化.md` §3–§5 → `08` §3 | 13 对应 FR；`locales/*`；`i18n:check` |
+| 写文案/错误提示 | `13` §4（尤其 FR-I18N-006）→ `10` §5 | `locales/<lang>/errors.json`；`i18n:check` |
+| 设计页面/交互流程 | `15-商业化界面与交互规范.md` §2–§4 | 15 对应 FR；页面模板与五态自检 |
+| 调主题/配色 | `14-主题与配色方案.md` §2–§6 | 14 对应 FR；预设 JSON；`theme:check` |
+| 引入新依赖 | `16` §2（FR-LIB-005/007/008） | 写 `DEC-xxx`；许可证与漏洞扫描 |
+| 提交代码 / 合并 | `17-工程规范-版本控制与提交信息.md` §2–§3 | 中文 Conventional Commits；hook/CI 通过 |
 | 验收与证据 | `11-验收准则与追踪矩阵.md` §1–§5 | 11 追踪矩阵与差距清单 |
 
 整体定位不清时读 [`详细说明.md`](详细说明.md)；术语有歧义查 `12-术语表.md`。
@@ -100,6 +107,8 @@
 ## 6. 定义完成（DoD）
 
 - [ ] `node scripts/check-spec.mjs` 通过（文档齐全、编号唯一、链接可达、矩阵覆盖、代码引用有效）。
+- [ ] 提交信息符合 `17-工程规范-版本控制与提交信息.md`：中文 Conventional Commits，
+      `scripts/check-commit-msg.mjs` 通过（hook 或 CI）。
 - [ ] 受影响分册的 FR 条目已更新；该分册"变更记录"加一行；`11` 追踪矩阵状态同步。
 - [ ] 至少一条**可复现验证**（测试/命令 + 关键输出），写进 PR 或交付说明。
 - [ ] 若偏离参考实现，已写 `DEC-xxx` 并关联需求编号。
@@ -113,6 +122,10 @@ docs/                    规格（已有，唯一事实源）
 docs/decisions/          决策记录（DEC-xxx）
 AGENTS.md                本文件
 scripts/check-spec.mjs   规格守卫
+scripts/check-commit-msg.mjs  提交信息守卫（FR-GIT-001~005）
+scripts/setup-git-hooks.mjs   启用 .githooks/commit-msg
+.githooks/commit-msg     本地提交信息门禁
+.github/workflows/       规格与提交信息 CI 门禁
 <源码目录>                按 02–08 的功能域划分，目录名与分册对应，便于"任务→文档→代码"互相定位
 ```
 
@@ -120,6 +133,7 @@ scripts/check-spec.mjs   规格守卫
 
 ```yaml
 - run: node scripts/check-spec.mjs --strict
+- run: node scripts/check-commit-msg.mjs --range <base>..<head>
 ```
 
 测试侧建议：每个功能域至少一条"契约测试"覆盖该域最容易被改坏的不变量
@@ -134,6 +148,7 @@ scripts/check-spec.mjs   规格守卫
 - 不要引入第二套状态词（统一 `可用 / 待验证 / 受阻 / 停用`，技术枚举另列）。
 - 不要在文档里留 `TODO` / "待补充"：要么写清楚，要么标 `✗ 未实现` 并登记 GAP。
 - 不要为了通过检查而放宽校验、加白名单或删断言。
+- 不要用英文标题提交（type/scope 除外），不要用 `--no-verify` 绕过提交信息 hook。
 
 ---
 
