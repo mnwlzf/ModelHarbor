@@ -1,0 +1,343 @@
+package persistence
+
+import (
+	"context"
+	"database/sql"
+	"strconv"
+	"time"
+
+	"modelharbor/internal/domain"
+)
+
+// ----------------------------- 请求与尝试 -----------------------------
+
+func (s *Store) CreateRequest(ctx context.Context, rec domain.RequestRecord) (int64, error) {
+	status := rec.Status
+	if status == "" {
+		status = domain.RequestRunning
+	}
+	if rec.StartedAt.IsZero() {
+		rec.StartedAt = time.Now()
+	}
+	res, err := s.db.ExecContext(ctx, `
+		INSERT INTO proxy_requests(key_id, route_id, started_at, status, reserved_micro, settled_micro, data)
+		VALUES(?,?,?,?,?,?,?)`,
+		nullableID(rec.KeyID), nullableID(rec.RouteID), FormatTime(rec.StartedAt), status,
+		nullInt64(rec.ReservedMicro), nullInt64(rec.SettledMicro), jsonString(rec.Data))
+	if err != nil {
+		return 0, wrap("create request", err)
+	}
+	return res.LastInsertId()
+}
+
+func nullableID(id int64) any {
+	if id <= 0 {
+		return nil
+	}
+	return id
+}
+
+func (s *Store) FinishRequest(ctx context.Context, id int64, status string, settled *int64, data domain.RequestData) error {
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE proxy_requests SET status=?, settled_micro=?, data=? WHERE id=?`,
+		status, nullInt64(settled), jsonString(data), id)
+	return execAffected(res, err)
+}
+
+func (s *Store) AddAttempt(ctx context.Context, a domain.Attempt) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO proxy_attempts(request_id, sequence, token_id, channel_id, status, data)
+		VALUES(?,?,?,?,?,?)`,
+		a.RequestID, a.Sequence, a.TokenID, a.ChannelID, a.Status, jsonString(a.Data))
+	return wrap("add attempt", err)
+}
+
+func (s *Store) requestWhere(f domain.RequestFilter) (string, []any) {
+	where := " WHERE 1=1"
+	var args []any
+	if f.KeyID > 0 {
+		where += " AND key_id = ?"
+		args = append(args, f.KeyID)
+	}
+	if f.Status != "" {
+		where += " AND status = ?"
+		args = append(args, f.Status)
+	}
+	if f.From != nil {
+		where += " AND started_at >= ?"
+		args = append(args, FormatTime(*f.From))
+	}
+	if f.To != nil {
+		where += " AND started_at < ?"
+		args = append(args, FormatTime(*f.To))
+	}
+	return where, args
+}
+
+func (s *Store) ListRequests(ctx context.Context, f domain.RequestFilter) ([]domain.RequestRecord, error) {
+	f = f.Normalize()
+	all, err := s.listAllRequests(ctx, f)
+	if err != nil {
+		return nil, err
+	}
+	start := (f.Page - 1) * f.PageSize
+	if start >= len(all) {
+		return []domain.RequestRecord{}, nil
+	}
+	end := start + f.PageSize
+	if end > len(all) {
+		end = len(all)
+	}
+	return all[start:end], nil
+}
+
+func (s *Store) listAllRequests(ctx context.Context, f domain.RequestFilter) ([]domain.RequestRecord, error) {
+	where, args := s.requestWhere(f)
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, COALESCE(key_id,0), COALESCE(route_id,0), started_at, status, reserved_micro, settled_micro, data
+		FROM proxy_requests`+where+` ORDER BY id DESC`, args...)
+	if err != nil {
+		return nil, wrap("list requests", err)
+	}
+	defer rows.Close()
+	var all []domain.RequestRecord
+	for rows.Next() {
+		var rec domain.RequestRecord
+		var started, raw string
+		var reserved, settled sql.NullInt64
+		if err := rows.Scan(&rec.ID, &rec.KeyID, &rec.RouteID, &started, &rec.Status, &reserved, &settled, &raw); err != nil {
+			return nil, wrap("scan request", err)
+		}
+		rec.StartedAt = parseTime(started)
+		rec.ReservedMicro = ptrIfValid(reserved)
+		rec.SettledMicro = ptrIfValid(settled)
+		if err := decodeJSON(raw, &rec.Data); err != nil {
+			return nil, wrap("decode request", err)
+		}
+		all = append(all, rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, wrap("list requests", err)
+	}
+	// 模型与切换标记存在 data JSON 中，M0 在内存里过滤（数据量小；后续迁移为列）。
+	filtered := all[:0]
+	for _, rec := range all {
+		if f.Model != "" && rec.Data.Model != f.Model {
+			continue
+		}
+		if f.Switched && len(rec.Data.Attempts) <= 1 {
+			continue
+		}
+		filtered = append(filtered, rec)
+	}
+	return filtered, nil
+}
+
+func (s *Store) CountRequests(ctx context.Context, f domain.RequestFilter) (int, error) {
+	list, err := s.listAllRequests(ctx, f)
+	return len(list), err
+}
+
+func (s *Store) GetRequest(ctx context.Context, id int64) (domain.RequestRecord, error) {
+	var rec domain.RequestRecord
+	var started, raw string
+	var reserved, settled sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, COALESCE(key_id,0), COALESCE(route_id,0), started_at, status, reserved_micro, settled_micro, data
+		FROM proxy_requests WHERE id=?`, id).
+		Scan(&rec.ID, &rec.KeyID, &rec.RouteID, &started, &rec.Status, &reserved, &settled, &raw)
+	if err != nil {
+		return rec, wrap("get request", err)
+	}
+	rec.StartedAt = parseTime(started)
+	rec.ReservedMicro = ptrIfValid(reserved)
+	rec.SettledMicro = ptrIfValid(settled)
+	if err := decodeJSON(raw, &rec.Data); err != nil {
+		return rec, wrap("decode request", err)
+	}
+	attempts, err := s.ListAttempts(ctx, id)
+	if err != nil {
+		return rec, err
+	}
+	rec.Attempts = attempts
+	rec.Data.Attempts = attempts
+	return rec, nil
+}
+
+func (s *Store) ListAttempts(ctx context.Context, requestID int64) ([]domain.Attempt, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT id, request_id, sequence, token_id, channel_id, status, data
+		FROM proxy_attempts WHERE request_id=? ORDER BY sequence`, requestID)
+	if err != nil {
+		return nil, wrap("list attempts", err)
+	}
+	defer rows.Close()
+	var out []domain.Attempt
+	for rows.Next() {
+		var a domain.Attempt
+		var raw string
+		if err := rows.Scan(&a.ID, &a.RequestID, &a.Sequence, &a.TokenID, &a.ChannelID, &a.Status, &raw); err != nil {
+			return nil, wrap("scan attempt", err)
+		}
+		if err := decodeJSON(raw, &a.Data); err != nil {
+			return nil, wrap("decode attempt", err)
+		}
+		out = append(out, a)
+	}
+	return out, wrap("list attempts", rows.Err())
+}
+
+func ptrIfValid(v sql.NullInt64) *int64 {
+	if !v.Valid {
+		return nil
+	}
+	x := v.Int64
+	return &x
+}
+
+// RequestSummary 是 GET /requests/summary 的本地聚合（FR-RT-032 / MH-SPEC-10 §3.4）。
+type RequestSummary struct {
+	Total        int            `json:"total"`
+	Switched     int            `json:"switched"`
+	ByStatus     map[string]int `json:"byStatus"`
+	Reasons      map[string]int `json:"reasons"`
+	Models       map[string]int `json:"models"`
+	InputTokens  int64          `json:"inputTokens"`
+	OutputTokens int64          `json:"outputTokens"`
+	UsageKnown   int            `json:"usageKnown"`
+	AverageMS    int64          `json:"durationMs"`
+}
+
+func (s *Store) SummarizeRequests(ctx context.Context, f domain.RequestFilter) (RequestSummary, error) {
+	list, err := s.listAllRequests(ctx, f)
+	if err != nil {
+		return RequestSummary{}, err
+	}
+	out := RequestSummary{
+		ByStatus: map[string]int{}, Reasons: map[string]int{}, Models: map[string]int{},
+	}
+	var totalMS int64
+	for _, rec := range list {
+		out.Total++
+		out.ByStatus[rec.Status]++
+		out.Models[rec.Data.Model]++
+		if len(rec.Data.Attempts) > 1 {
+			out.Switched++
+		}
+		for _, c := range rec.Data.Decision.Candidates {
+			if c.Reason != domain.ReasonEligible {
+				out.Reasons[c.Reason]++
+			}
+		}
+		if rec.Data.Usage != nil {
+			if rec.Data.Usage.PromptTokens != nil && rec.Data.Usage.CompletionTokens != nil {
+				out.UsageKnown++
+				out.InputTokens += *rec.Data.Usage.PromptTokens
+				out.OutputTokens += *rec.Data.Usage.CompletionTokens
+			}
+		}
+		totalMS += rec.Data.DurationMS
+	}
+	if out.Total > 0 {
+		out.AverageMS = totalMS / int64(out.Total)
+	}
+	return out, nil
+}
+
+// ----------------------------- 冷却与全局设置 -----------------------------
+
+func (s *Store) ListActiveCooldowns(ctx context.Context, now time.Time) ([]domain.Cooldown, error) {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE until_at <= ?`, FormatTime(now)); err != nil {
+		return nil, wrap("purge cooldowns", err)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT scope, until_at, reason FROM gateway_cooldowns ORDER BY scope`)
+	if err != nil {
+		return nil, wrap("list cooldowns", err)
+	}
+	defer rows.Close()
+	var out []domain.Cooldown
+	for rows.Next() {
+		var c domain.Cooldown
+		var until string
+		var reason sql.NullString
+		if err := rows.Scan(&c.Scope, &until, &reason); err != nil {
+			return nil, wrap("scan cooldown", err)
+		}
+		c.UntilAt = parseTime(until)
+		c.Reason = reason.String
+		out = append(out, c)
+	}
+	return out, wrap("list cooldowns", rows.Err())
+}
+
+func (s *Store) SetCooldown(ctx context.Context, scope string, until time.Time, reason string) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO gateway_cooldowns(scope, until_at, reason) VALUES(?,?,?)
+		ON CONFLICT(scope) DO UPDATE SET until_at=excluded.until_at, reason=excluded.reason`,
+		scope, FormatTime(until), nullString(reason))
+	return wrap("set cooldown", err)
+}
+
+// ResetCooldown 记录人工解除（写入 gateway_cooldown_resets 供审计），并删除冷却。
+func (s *Store) ResetCooldown(ctx context.Context, scope string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrap("begin reset cooldown", err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM gateway_cooldowns WHERE scope=?`, scope); err != nil {
+		return wrap("delete cooldown", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO gateway_cooldown_resets(scope, at) VALUES(?,?)
+		ON CONFLICT(scope) DO UPDATE SET at=excluded.at`, scope, nowString()); err != nil {
+		return wrap("record cooldown reset", err)
+	}
+	return wrap("commit reset cooldown", tx.Commit())
+}
+
+func (s *Store) GetGatewaySettings(ctx context.Context) (domain.GatewaySettings, error) {
+	out := domain.DefaultGatewaySettings()
+	rows, err := s.db.QueryContext(ctx, `SELECT name, value FROM gateway_settings`)
+	if err != nil {
+		return out, wrap("get gateway settings", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, value string
+		if err := rows.Scan(&name, &value); err != nil {
+			return out, wrap("scan gateway settings", err)
+		}
+		switch name {
+		case "gate.policy":
+			if value != "" {
+				out.GatePolicy = value
+			}
+		case "capability.softTtl":
+			seconds, err := strconv.Atoi(value)
+			if err == nil && seconds > 0 {
+				out.CapabilitySoftTTL = seconds
+			}
+		}
+	}
+	return out, wrap("get gateway settings", rows.Err())
+}
+
+func (s *Store) PutGatewaySettings(ctx context.Context, settings domain.GatewaySettings) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrap("begin gateway settings", err)
+	}
+	defer tx.Rollback()
+	for name, value := range map[string]string{
+		"gate.policy":        settings.GatePolicy,
+		"capability.softTtl": strconv.Itoa(settings.CapabilitySoftTTL),
+	} {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO gateway_settings(name, value) VALUES(?,?)
+			ON CONFLICT(name) DO UPDATE SET value=excluded.value`, name, value); err != nil {
+			return wrap("put gateway settings", err)
+		}
+	}
+	return wrap("commit gateway settings", tx.Commit())
+}

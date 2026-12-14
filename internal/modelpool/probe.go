@@ -1,0 +1,462 @@
+package modelpool
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"modelharbor/internal/domain"
+	"modelharbor/internal/platform"
+)
+
+// 探测请求形态（FR-POOL-009 基础档）：随机算术挑战，最多输出 32 tokens。
+const (
+	probeMaxOutputTokens = 32
+	// probeBodyLimit 是判定用的临时捕获上限；探测正文绝不落库（FR-POOL-013）。
+	probeBodyLimit = 2 << 20
+)
+
+// 失败归因三分类（FR-POOL-011）。
+const (
+	failureNone      = "none"
+	failureAccount   = "account"
+	failureModel     = "model"
+	failureTransport = "transport"
+)
+
+// 本地错误码与 HTTP 状态分离：http_status=0 表示没拿到响应（FR-POOL-011）。
+const (
+	errUpstreamUnauthorized    = "upstream_unauthorized"
+	errUpstreamPaymentRequired = "upstream_payment_required"
+	errUpstreamForbidden       = "upstream_forbidden"
+	errUpstreamRateLimited     = "upstream_rate_limited"
+	errUpstreamBadRequest      = "upstream_bad_request"
+	errUpstreamModelNotFound   = "upstream_model_not_found"
+	errUpstreamUnprocessable   = "upstream_unprocessable"
+	errUpstreamEndpointMissing = "upstream_unsupported_endpoint"
+	errUpstreamServerError     = "upstream_server_error"
+	errUpstreamClientError     = "upstream_client_error"
+	errUpstreamTimeout         = "upstream_timeout"
+	errUpstreamNetwork         = "upstream_network_error"
+	errProbeEmptyResponse      = "probe_empty_response"
+	errProbeShapeUnsupported   = "probe_request_unsupported"
+
+	// featureBasic 是证据矩阵的基础对话维度（FR-POOL-023）。
+	featureBasic = "basic"
+	// evidenceSourceProbe 表示证据来自主动探测（不是配置声明，FR-POOL-005）。
+	evidenceSourceProbe = "probe"
+)
+
+// permanentUntil 是协议支持通过的"永久"有效期（FR-POOL-030）。
+var permanentUntil = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// probeTask 是本轮要探测的一条链路。
+type probeTask struct {
+	token domain.UpstreamToken
+	site  domain.Site
+	cfg   domain.ModelPoolConfig
+	probe domain.Probe
+	tier  string
+}
+
+// probeOutcome 是一次探测的判定结果。
+type probeOutcome struct {
+	status       string
+	failureClass string
+	errorCode    string
+	httpStatus   int
+	durationMS   int64
+}
+
+type challenge struct {
+	A, B   int
+	Answer int
+	Prompt string
+}
+
+// newChallenge 生成随机算术挑战：a,b ∈ [10,99]（FR-POOL-009）。
+func newChallenge() challenge {
+	a := 10 + rand.IntN(90)
+	b := 10 + rand.IntN(90)
+	return challenge{A: a, B: b, Answer: a + b, Prompt: fmt.Sprintf("Reply with only the number: %d+%d", a, b)}
+}
+
+// runProbe 执行一次探测并落库判定结果；正文只在内存里用于判定。
+func (w *Worker) runProbe(ctx context.Context, task probeTask) error {
+	// 清理动作不能被请求取消打断，否则租约要等 5 分钟自然过期。
+	cleanup := context.WithoutCancel(ctx)
+	defer func() {
+		if err := w.store.ReleasePoolLease(cleanup, task.token.ID); err != nil {
+			w.logger.Warn("model pool lease release failed", "tokenId", task.token.ID, "error", err.Error())
+		}
+	}()
+
+	now := w.clock.Now()
+	credential, err := w.vault.Decrypt(task.token.Credential)
+	if err != nil || credential == "" {
+		// 凭证不可用不是上游事实，不能伪造证据（FR-POOL-005）；只记决策。
+		w.logger.Warn("model pool probe skipped: credential unavailable", "tokenId", task.token.ID)
+		return w.recordDecision(ctx, task.token.ID, decisionSkipped, reasonCredential, task.tier, now)
+	}
+
+	// 先扣预算再联网，失败也计次（FR-POOL-010）。
+	if err := w.store.AddOriginRead(ctx, siteOriginKey(task.site.ID), kindProbe, now, 1); err != nil {
+		return err
+	}
+	if task.tier == TierDiscovery {
+		if err := w.store.AddOriginRead(ctx, tokenOriginKey(task.token.ID), kindDiscovery, now, 1); err != nil {
+			return err
+		}
+	}
+
+	ch := newChallenge()
+	req, err := buildProbeRequest(task.probe.Protocol, task.probe.Model, ch.Prompt)
+	if err != nil {
+		// 请求形状不支持：保持未确认（retry），不摘路由、不写协议不支持（FR-POOL-027）。
+		return w.applyOutcome(ctx, task, probeOutcome{
+			status:       domain.ProbeRetry,
+			failureClass: failureTransport,
+			errorCode:    errProbeShapeUnsupported,
+		}, now)
+	}
+
+	// 单次访问超时 45 秒（FR-POOL-010）。
+	forwardCtx, cancel := context.WithTimeout(ctx, w.opts.Timeout)
+	defer cancel()
+	started := time.Now()
+	resp, err := w.adapter.Forward(forwardCtx, task.site, credential, req)
+	durationMS := time.Since(started).Milliseconds()
+	if err != nil {
+		return w.applyOutcome(ctx, task, probeOutcome{
+			status:       domain.ProbeRetry,
+			failureClass: failureTransport,
+			errorCode:    transportErrorCode(err),
+			durationMS:   durationMS,
+		}, now)
+	}
+	defer resp.Body.Close()
+
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, probeBodyLimit))
+	if readErr != nil {
+		return w.applyOutcome(ctx, task, probeOutcome{
+			status:       domain.ProbeRetry,
+			failureClass: failureTransport,
+			errorCode:    errUpstreamNetwork,
+			httpStatus:   resp.StatusCode,
+			durationMS:   durationMS,
+		}, now)
+	}
+
+	outcome := classify(task.probe.Protocol, resp.StatusCode, body)
+	outcome.durationMS = durationMS
+	return w.applyOutcome(ctx, task, outcome, now)
+}
+
+func transportErrorCode(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return errUpstreamTimeout
+	}
+	return errUpstreamNetwork
+}
+
+// buildProbeRequest 按上游协议构造最小可验证请求（FR-POOL-009 基础档）。
+func buildProbeRequest(protocol, model, prompt string) (platform.Request, error) {
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	header.Set("Accept", "application/json")
+
+	req := platform.Request{Method: http.MethodPost, Header: header}
+	var payload any
+	switch protocol {
+	case domain.ProtocolChat:
+		req.Path = "/v1/chat/completions"
+		payload = map[string]any{
+			"model":       model,
+			"messages":    []map[string]any{{"role": "user", "content": prompt}},
+			"max_tokens":  probeMaxOutputTokens,
+			"temperature": 0,
+		}
+	case domain.ProtocolMessages:
+		req.Path = "/v1/messages"
+		// Anthropic 兼容入口要求版本头（MH-SPEC-06 FR-PROTO-001）。
+		header.Set("anthropic-version", "2023-06-01")
+		payload = map[string]any{
+			"model":      model,
+			"max_tokens": probeMaxOutputTokens,
+			"messages": []map[string]any{{
+				"role":    "user",
+				"content": []map[string]any{{"type": "text", "text": prompt}},
+			}},
+		}
+	case domain.ProtocolResponses:
+		req.Path = "/v1/responses"
+		payload = map[string]any{
+			"model":             model,
+			"input":             []map[string]any{{"role": "user", "content": []map[string]any{{"type": "input_text", "text": prompt}}}},
+			"max_output_tokens": probeMaxOutputTokens,
+			"store":             false,
+		}
+	case domain.ProtocolGemini:
+		req.Path = "/v1beta/models/" + url.PathEscape(model) + ":generateContent"
+		payload = map[string]any{
+			"contents": []map[string]any{{
+				"role":  "user",
+				"parts": []map[string]any{{"text": prompt}},
+			}},
+			"generationConfig": map[string]any{
+				"maxOutputTokens": probeMaxOutputTokens,
+				"temperature":     0,
+			},
+		}
+	default:
+		return platform.Request{}, fmt.Errorf("unsupported probe protocol %q", protocol)
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return platform.Request{}, err
+	}
+	req.Body = raw
+	return req, nil
+}
+
+// classify 把上游表现映射为状态 + 归因分类（FR-POOL-011）。
+func classify(protocol string, status int, body []byte) probeOutcome {
+	out := probeOutcome{httpStatus: status}
+	switch {
+	case status >= 200 && status < 300:
+		if probeBodyHasContent(protocol, body) {
+			out.status = domain.ProbePassed
+			out.failureClass = failureNone
+			return out
+		}
+		// 2xx 但没有可用内容：不算通过，也不能算"明确失败"（不摘路由）。
+		out.status = domain.ProbeRetry
+		out.failureClass = failureTransport
+		out.errorCode = errProbeEmptyResponse
+	case status == http.StatusUnauthorized:
+		out.status, out.failureClass, out.errorCode = domain.ProbeFailed, failureAccount, errUpstreamUnauthorized
+	case status == http.StatusPaymentRequired:
+		out.status, out.failureClass, out.errorCode = domain.ProbeFailed, failureAccount, errUpstreamPaymentRequired
+	case status == http.StatusForbidden:
+		out.status, out.failureClass, out.errorCode = domain.ProbeFailed, failureAccount, errUpstreamForbidden
+	case status == http.StatusTooManyRequests:
+		out.status, out.failureClass, out.errorCode = domain.ProbeFailed, failureAccount, errUpstreamRateLimited
+	case status == http.StatusBadRequest:
+		out.status, out.failureClass, out.errorCode = domain.ProbeFailed, failureModel, errUpstreamBadRequest
+	case status == http.StatusNotFound:
+		out.status, out.failureClass, out.errorCode = domain.ProbeFailed, failureModel, errUpstreamModelNotFound
+	case status == http.StatusMethodNotAllowed:
+		out.status, out.failureClass, out.errorCode = domain.ProbeFailed, failureModel, errUpstreamEndpointMissing
+	case status == http.StatusUnprocessableEntity:
+		out.status, out.failureClass, out.errorCode = domain.ProbeFailed, failureModel, errUpstreamUnprocessable
+	case status >= 500:
+		// 5xx 是上游暂时性故障：不摘证据、按传输类退避（FR-POOL-011/027）。
+		out.status, out.failureClass, out.errorCode = domain.ProbeRetry, failureTransport, errUpstreamServerError
+	default:
+		out.status, out.failureClass, out.errorCode = domain.ProbeFailed, failureModel, errUpstreamClientError
+	}
+	return out
+}
+
+// probeBodyHasContent 判定响应体是否有可用内容（FR-POOL-009/011）。
+// 解析失败时退化为"2xx 且有内容即通过"，避免把合法但形状不同的响应误判为失败。
+func probeBodyHasContent(protocol string, body []byte) bool {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return false
+	}
+	var root map[string]any
+	parsed := json.Unmarshal(trimmed, &root) == nil && root != nil
+	if !parsed {
+		// 不是 JSON（或不是对象）：2xx 且有内容即视为可通。
+		return len(trimmed) > 2
+	}
+	switch protocol {
+	case domain.ProtocolChat:
+		if choices, ok := root["choices"].([]any); ok {
+			for _, item := range choices {
+				choice, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				if msg, ok := choice["message"].(map[string]any); ok && anyText(msg["content"]) != "" {
+					return true
+				}
+				if anyText(choice["text"]) != "" {
+					return true
+				}
+			}
+		}
+	case domain.ProtocolMessages:
+		if anyText(root["content"]) != "" || anyText(root["completion"]) != "" {
+			return true
+		}
+	case domain.ProtocolResponses:
+		if anyText(root["output_text"]) != "" || anyText(root["output"]) != "" {
+			return true
+		}
+	case domain.ProtocolGemini:
+		if anyText(root["candidates"]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// anyText 从字符串/数组/对象里抽取文本；只认 "text" 键，不猜测语义。
+func anyText(value any) string {
+	switch v := value.(type) {
+	case string:
+		return strings.TrimSpace(v)
+	case []any:
+		for _, item := range v {
+			if s := anyText(item); s != "" {
+				return s
+			}
+		}
+	case map[string]any:
+		// 逐层下钻常见的两条链路：{"text": ...} 与 {"content": ...}。
+		for _, key := range []string{"text", "content", "parts"} {
+			if s := anyText(v[key]); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+// applyOutcome 落库：健康证据、协议证据、路由/渠道、执行事件与调度决策。
+func (w *Worker) applyOutcome(ctx context.Context, task probeTask, outcome probeOutcome, now time.Time) error {
+	probe := task.probe
+	probe.TestedAt = &now
+	probe.HTTPStatus = outcome.httpStatus
+	probe.FailureClass = outcome.failureClass
+	probe.ErrorCode = outcome.errorCode
+
+	validity := validityOf(task.cfg)
+	unsupportedEndpoint := false
+
+	switch outcome.failureClass {
+	case failureNone:
+		validUntil := now.Add(validity)
+		dueAt := validUntil.Add(-validity / 3) // FR-POOL-017：有效期 2/3 处复审
+		probe.Status = domain.ProbePassed
+		probe.ValidUntil = &validUntil
+		probe.DueAt = &dueAt
+		probe.NextAt = &dueAt
+		probe.FailCount = 0
+		probe.ErrorCode = ""
+	case failureAccount:
+		// 只退该账号；不写站点门、不占同源共享额度（FR-POOL-011）。
+		next := now.Add(accountBackoff)
+		probe.Status = domain.ProbeFailed
+		probe.ValidUntil, probe.DueAt = nil, nil
+		probe.NextAt = &next
+		probe.FailCount = task.probe.FailCount + 1
+		if err := w.store.SetAccountBackoff(ctx, task.token.AccountID, next, outcome.errorCode); err != nil {
+			return err
+		}
+	case failureModel:
+		// 只退 (token, model, protocol)；同账号其他模型继续（FR-POOL-006）。
+		probe.Status = domain.ProbeFailed
+		probe.ValidUntil, probe.DueAt = nil, nil
+		probe.FailCount = task.probe.FailCount + 1
+		if isConvertibleProtocol(task.probe.Protocol) && (outcome.httpStatus == http.StatusNotFound || outcome.httpStatus == http.StatusMethodNotAllowed) {
+			// 端点不存在 → 协议不支持，30 天后复审一次（FR-POOL-031）。
+			next := now.Add(unsupportedRetryAfter)
+			probe.NextAt = &next
+			unsupportedEndpoint = true
+		} else {
+			next := now.Add(modelBackoff)
+			probe.NextAt = &next
+		}
+	case failureTransport:
+		// 结果不可用但不应摘除证据：退避阶梯 10→20→40→60 分钟（FR-POOL-017）。
+		// 传输类失败是暂时性的，保留同来源仍在有效期内的成功证据（FR-POOL-027）。
+		next := now.Add(transportBackoff(task.probe.FailCount))
+		probe.Status = domain.ProbeRetry
+		probe.NextAt = &next
+		probe.FailCount = task.probe.FailCount + 1
+		if err := w.store.SetGate(ctx, siteOriginKey(task.site.ID), now.Add(transportGateBackoff)); err != nil {
+			return err
+		}
+	}
+
+	if err := w.store.UpsertProbe(ctx, probe); err != nil {
+		return err
+	}
+
+	switch {
+	case probe.Status == domain.ProbePassed:
+		if err := w.recordSupportedEvidence(ctx, task, now); err != nil {
+			return err
+		}
+		if err := w.OnPassed(ctx, task.token, task.probe.Model, task.probe.Protocol); err != nil {
+			return err
+		}
+	case unsupportedEndpoint:
+		if err := w.recordUnsupportedEvidence(ctx, task, outcome, now); err != nil {
+			return err
+		}
+	}
+
+	// 单次执行记录（FR-POOL-034）；正文、凭证、用量明细都不落库（FR-POOL-013）。
+	if _, err := w.store.AddProbeEvent(ctx, task.token.ID, task.probe.Model, task.probe.Protocol,
+		task.tier, probe.Status, outcome.httpStatus, outcome.errorCode, outcome.failureClass,
+		outcome.durationMS, now); err != nil {
+		return err
+	}
+	return w.recordDecision(ctx, task.token.ID, decisionProbed, probe.Status, task.tier, now)
+}
+
+// recordSupportedEvidence 写"协议支持=通过"的永久证据（FR-POOL-030 / FR-POOL-024）。
+// 身份包含客户端协议与上游协议：M0 只做原生，两者相同。
+func (w *Worker) recordSupportedEvidence(ctx context.Context, task probeTask, now time.Time) error {
+	return w.store.UpsertProtocolEvidence(ctx, domain.ProtocolEvidence{
+		TokenID:          task.token.ID,
+		Model:            task.probe.Model,
+		ClientProtocol:   task.probe.Protocol,
+		UpstreamProtocol: task.probe.Protocol,
+		Feature:          featureBasic,
+		Status:           domain.SupportSupported,
+		TestedAt:         now,
+		ValidUntil:       permanentUntil,
+		Source:           evidenceSourceProbe,
+		SiteID:           task.site.ID,
+	})
+}
+
+// recordUnsupportedEvidence 写"端点不存在"的证据，30 天后复审（FR-POOL-031）。
+func (w *Worker) recordUnsupportedEvidence(ctx context.Context, task probeTask, outcome probeOutcome, now time.Time) error {
+	return w.store.UpsertProtocolEvidence(ctx, domain.ProtocolEvidence{
+		TokenID:          task.token.ID,
+		Model:            task.probe.Model,
+		ClientProtocol:   task.probe.Protocol,
+		UpstreamProtocol: task.probe.Protocol,
+		Feature:          featureBasic,
+		Status:           domain.SupportUnsupported,
+		TestedAt:         now,
+		ValidUntil:       now.Add(unsupportedRetryAfter),
+		ErrorCode:        outcome.errorCode,
+		Source:           evidenceSourceProbe,
+		SiteID:           task.site.ID,
+	})
+}
+
+// isConvertibleProtocol 返回"需要转换链才可能可用"的协议：
+// 它们对应独立端点，端点不存在就能确定该协议不支持；chat 是基准端点，不在此列。
+func isConvertibleProtocol(protocol string) bool {
+	switch protocol {
+	case domain.ProtocolMessages, domain.ProtocolResponses, domain.ProtocolGemini:
+		return true
+	}
+	return false
+}
