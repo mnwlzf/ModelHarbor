@@ -326,6 +326,214 @@ func TestGatewayPreviewRejectsBadInput(t *testing.T) {
 
 	rec = f.do(t, http.MethodPost, path, map[string]any{"keyId": 0, "protocol": domain.ProtocolChat, "input": 1, "output": 1})
 	expectError(t, rec, http.StatusBadRequest, domain.CodeInvalidID)
+
+	// 可选 body 必须是 JSON 对象（plan-m3 §4.4）。
+	for _, bad := range []any{[]any{1, 2}, "text", 42, true} {
+		rec = f.do(t, http.MethodPost, path, map[string]any{
+			"keyId": f.key.ID, "protocol": domain.ProtocolChat, "input": 1, "output": 1, "body": bad,
+		})
+		expectError(t, rec, http.StatusBadRequest, domain.CodeInvalidJSON)
+	}
+}
+
+// TestGatewayPreviewWithBody 覆盖 plan-m3 §4.4 / FR-RT-020：
+// 可选 body 提供时按真实请求同一套算法做转换可行性判定；缺省时只按协议对/证据判定。
+func TestGatewayPreviewWithBody(t *testing.T) {
+	f := newAPIFixture(t, 1)
+	ctx := context.Background()
+	// 开启转换并写转换链证据 (messages → chat supported)；渠道仍只声明 chat 原生。
+	if _, err := f.store.UpdateRouteSettings(ctx, f.route.ID, domain.RouteGatewaySettings{
+		Strategy: domain.StrategyPriority, AllowConversion: true,
+	}, 0); err != nil {
+		t.Fatalf("update route settings: %v", err)
+	}
+	if err := f.store.UpsertProtocolEvidence(ctx, domain.ProtocolEvidence{
+		TokenID: f.token.ID, Model: f.model,
+		ClientProtocol: domain.ProtocolMessages, UpstreamProtocol: domain.ProtocolChat,
+		Feature: "basic", Status: domain.SupportSupported, TestedAt: f.now,
+		ValidUntil: time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC), Source: domain.EvidenceSourceConversionProbe,
+	}); err != nil {
+		t.Fatalf("upsert conversion evidence: %v", err)
+	}
+
+	path := "/api/v1/admin/routes/" + strconvI64(f.route.ID) + "/gateway-preview"
+	base := func(extra map[string]any) map[string]any {
+		req := map[string]any{
+			"keyId": f.key.ID, "protocol": domain.ProtocolMessages, "input": 1000, "output": 500,
+		}
+		for k, v := range extra {
+			req[k] = v
+		}
+		return req
+	}
+
+	// 1) 不带 body：只按协议对/证据判定 → 转换候选 eligible。
+	rec := f.do(t, http.MethodPost, path, base(nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview without body status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeEnvelope(t, rec)
+	if got := body["noEligibleUpstream"]; got != false {
+		t.Fatalf("noEligibleUpstream = %v, want false", got)
+	}
+	candidates, _ := body["candidates"].([]any)
+	if len(candidates) != 1 {
+		t.Fatalf("candidates = %d, want 1", len(candidates))
+	}
+	candidate, _ := candidates[0].(map[string]any)
+	if candidate["reason"] != domain.ReasonEligible {
+		t.Fatalf("reason = %v, want eligible", candidate["reason"])
+	}
+	if candidate["converted"] != true || candidate["upstreamProtocol"] != domain.ProtocolChat {
+		t.Fatalf("conversion candidate fields wrong: %v", candidate)
+	}
+
+	// 2) 带可转换请求体：仍 eligible。
+	rec = f.do(t, http.MethodPost, path, base(map[string]any{
+		"body": map[string]any{
+			"model": f.model, "max_tokens": 16,
+			"messages": []any{map[string]any{"role": "user", "content": "hi"}},
+		},
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview with convertible body status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	body = decodeEnvelope(t, rec)
+	candidates, _ = body["candidates"].([]any)
+	candidate, _ = candidates[0].(map[string]any)
+	if candidate["reason"] != domain.ReasonEligible {
+		t.Fatalf("convertible body reason = %v, want eligible", candidate["reason"])
+	}
+
+	// 3) 带外链图片（media_unsupported）：预演按真实算法给出 media_conversion_unsupported。
+	rec = f.do(t, http.MethodPost, path, base(map[string]any{
+		"body": map[string]any{
+			"model": f.model, "max_tokens": 16,
+			"messages": []any{map[string]any{
+				"role": "user",
+				"content": []any{map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type": "url", "url": "https://example.com/a.png",
+					},
+				}},
+			}},
+		},
+	}))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview with media body status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	body = decodeEnvelope(t, rec)
+	if got := body["noEligibleUpstream"]; got != true {
+		t.Fatalf("noEligibleUpstream = %v, want true for media body", got)
+	}
+	candidates, _ = body["candidates"].([]any)
+	candidate, _ = candidates[0].(map[string]any)
+	if candidate["reason"] != domain.ReasonMediaConversionUnsupported {
+		t.Fatalf("media body reason = %v, want %q", candidate["reason"], domain.ReasonMediaConversionUnsupported)
+	}
+}
+
+// TestGatewayPreviewExposesCandidateStats 覆盖 plan-m3 §4.4：预演候选带出
+// successRate / samples / score 等新字段（与规划器同一份 JSON 序列化）。
+func TestGatewayPreviewExposesCandidateStats(t *testing.T) {
+	f := newAPIFixture(t, 1)
+	ctx := context.Background()
+	if _, err := f.store.UpdateRouteSettings(ctx, f.route.ID, domain.RouteGatewaySettings{
+		Strategy: domain.StrategyBalanced,
+	}, 0); err != nil {
+		t.Fatalf("update route settings: %v", err)
+	}
+	rec := f.do(t, http.MethodPost, "/api/v1/admin/routes/"+strconvI64(f.route.ID)+"/gateway-preview",
+		map[string]any{"keyId": f.key.ID, "protocol": domain.ProtocolChat, "input": 1000, "output": 500})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview status = %d (body %s)", rec.Code, rec.Body.String())
+	}
+	body := decodeEnvelope(t, rec)
+	candidates, _ := body["candidates"].([]any)
+	if len(candidates) != 1 {
+		t.Fatalf("candidates = %d, want 1", len(candidates))
+	}
+	candidate, _ := candidates[0].(map[string]any)
+	// 冷启动先验 19/20 = 0.95；samples=0 因 omitempty 缺省。
+	if got := candidate["successRate"]; got != 0.95 {
+		t.Fatalf("successRate = %v, want 0.95", got)
+	}
+	if _, present := candidate["samples"]; present {
+		t.Fatalf("samples should be omitted when zero: %v", candidate["samples"])
+	}
+	if score, ok := candidate["score"].(float64); !ok || score <= 0 {
+		t.Fatalf("score = %v, want positive balanced score", candidate["score"])
+	}
+	// 响应仍保持既有兼容字段。
+	if got := body["noEligibleUpstream"]; got != false {
+		t.Fatalf("noEligibleUpstream = %v, want false", got)
+	}
+	if got := body["protocol"]; got != domain.ProtocolChat {
+		t.Fatalf("protocol = %v, want chat", got)
+	}
+}
+
+// TestGatewayPreviewDoesNotAdvanceRotation 覆盖 FR-RT-010：预演不占轮询位置。
+// 连续预演返回当前游标下的同一顺序，后续真实请求的轮转结果不受预演影响。
+func TestGatewayPreviewDoesNotAdvanceRotation(t *testing.T) {
+	f := newAPIFixture(t, 2)
+	ctx := context.Background()
+	if _, err := f.store.UpdateRouteSettings(ctx, f.route.ID, domain.RouteGatewaySettings{
+		Strategy: domain.StrategyRoundRobin,
+	}, 0); err != nil {
+		t.Fatalf("update route settings: %v", err)
+	}
+	channels := f.route.Channels
+	if len(channels) != 2 {
+		t.Fatalf("want 2 channels, got %d", len(channels))
+	}
+
+	path := "/api/v1/admin/routes/" + strconvI64(f.route.ID) + "/gateway-preview"
+	req := map[string]any{"keyId": f.key.ID, "protocol": domain.ProtocolChat, "input": 1000, "output": 500}
+	for i := 0; i < 3; i++ {
+		rec := f.do(t, http.MethodPost, path, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("preview %d status = %d (body %s)", i, rec.Code, rec.Body.String())
+		}
+		body := decodeEnvelope(t, rec)
+		candidates, _ := body["candidates"].([]any)
+		if len(candidates) == 0 {
+			t.Fatalf("preview %d returned no candidates", i)
+		}
+		first, _ := candidates[0].(map[string]any)
+		if got := first["channelId"]; got != float64(channels[0].ID) {
+			t.Fatalf("preview %d picked channel %v, want %d (preview must not advance rotation)",
+				i, got, channels[0].ID)
+		}
+	}
+
+	// 后续真实请求从原游标开始：先 channels[0]，再 channels[1]。
+	key, err := f.store.GetKey(ctx, f.key.ID)
+	if err != nil {
+		t.Fatalf("get key: %v", err)
+	}
+	realInput := routing.Input{
+		Key: key, KeyID: key.ID, Model: f.model, ClientProtocol: domain.ProtocolChat,
+		InputTokens: 1000, OutputTokens: 500, Now: f.now,
+	}
+	firstPlan, err := f.planner.Plan(ctx, realInput)
+	if err != nil {
+		t.Fatalf("plan 1: %v", err)
+	}
+	first, ok := firstPlan.First()
+	if !ok || first.ChannelID != channels[0].ID {
+		t.Fatalf("real plan 1 picked %+v, want channel %d", first, channels[0].ID)
+	}
+	secondPlan, err := f.planner.Plan(ctx, realInput)
+	if err != nil {
+		t.Fatalf("plan 2: %v", err)
+	}
+	second, ok := secondPlan.First()
+	if !ok || second.ChannelID != channels[1].ID {
+		t.Fatalf("real plan 2 picked %+v, want channel %d (previews must not consume rotation)",
+			second, channels[1].ID)
+	}
 }
 
 func TestRoutePreviewAndHealth(t *testing.T) {

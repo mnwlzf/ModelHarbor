@@ -33,7 +33,6 @@ import {
   PROTOCOLS,
   STRATEGIES,
   formatLocale,
-  limitedStrategy,
   microInputValue,
   nameOrId,
   parseMicroInput,
@@ -105,13 +104,10 @@ export function RouteSettingsForm({
     [channelSettings, route.settings.strategy, route.strategy, settings],
   );
 
+  // FR-RT-011: all six strategies are implemented, so no option carries a "limited" suffix.
   const strategyOptions = STRATEGIES.map((value) => ({
     value,
-    label: limitedStrategy(value)
-      ? t('routing:settings.strategyLimitedOption', {
-          strategy: enumLabel('strategy', value),
-        })
-      : enumLabel('strategy', value),
+    label: enumLabel('strategy', value),
   }));
 
   const protocolOptions = PROTOCOLS.map((value) => ({
@@ -225,7 +221,6 @@ export function RouteSettingsForm({
         message={t('routing:settings.m0LimitsTitle')}
         description={
           <Flex vertical gap={4}>
-            <Typography.Text>{t('routing:settings.m0LimitConversion')}</Typography.Text>
             <Typography.Text>{t('routing:settings.m0LimitContinuation')}</Typography.Text>
             <Typography.Text>{t('routing:settings.m0LimitContext')}</Typography.Text>
             <Typography.Text>{t('routing:settings.m0LimitWeight')}</Typography.Text>

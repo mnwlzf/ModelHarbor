@@ -50,6 +50,9 @@ const (
 	errUpstreamNetwork         = "upstream_network_error"
 	errProbeEmptyResponse      = "probe_empty_response"
 	errProbeShapeUnsupported   = "probe_request_unsupported"
+	// 转换探测专用错误码（plan-m3 §3.3）：请求侧无法把挑战请求转成上游协议 / 2xx 响应无法转回客户端协议。
+	errProbeConversionRequest  = "probe_conversion_request_unsupported"
+	errProbeConversionResponse = "probe_conversion_response_unsupported"
 
 	// featureBasic 是证据矩阵的基础对话维度（FR-POOL-023）。
 	featureBasic = "basic"
@@ -60,13 +63,22 @@ const (
 // permanentUntil 是协议支持通过的"永久"有效期（FR-POOL-030）。
 var permanentUntil = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
 
+// conversionUnsupportedRetryAfter 是转换链"明确不可用"后的复审间隔（plan-m3 §3.1/§3.3）：
+// 写 (C,P,basic)=unsupported 24h，行 failed + next_at=+24h。
+// 与原生"端点不存在 = 30 天"（FR-POOL-031）不同：转换探测里的 404/405 表示这条链不通，
+// 不是"该上游协议端点不存在"。
+const conversionUnsupportedRetryAfter = 24 * time.Hour
+
 // probeTask 是本轮要探测的一条链路。
+// clientProtocol 非空表示转换链探测：probe.Protocol 记上游协议 P，clientProtocol 记客户端协议 C
+// （plan-m3 §3.2/§3.3）；原生探测时为空串。
 type probeTask struct {
-	token domain.UpstreamToken
-	site  domain.Site
-	cfg   domain.ModelPoolConfig
-	probe domain.Probe
-	tier  string
+	token          domain.UpstreamToken
+	site           domain.Site
+	cfg            domain.ModelPoolConfig
+	probe          domain.Probe
+	tier           string
+	clientProtocol string
 }
 
 // probeOutcome 是一次探测的判定结果。
@@ -120,13 +132,18 @@ func (w *Worker) runProbe(ctx context.Context, task probeTask) error {
 	if err := w.store.AddOriginRead(ctx, siteOriginKey(task.site.ID), kindProbe, now, 1); err != nil {
 		return err
 	}
-	if task.tier == TierDiscovery {
+	// 转换探测不占 discoveryDailyLimit（plan-m3 §3.2）：不写 kindDiscovery 计数。
+	if task.tier == TierDiscovery && task.clientProtocol == "" {
 		if err := w.store.AddOriginRead(ctx, tokenOriginKey(task.token.ID), kindDiscovery, now, 1); err != nil {
 			return err
 		}
 	}
 
 	ch := newChallenge()
+	if task.clientProtocol != "" {
+		// 转换链探测：C 协议挑战请求 → 转成上游协议 P 发送 → 响应转回 C 再判定（plan-m3 §3.3）。
+		return w.runConversionProbe(ctx, task, ch, credential, now)
+	}
 	req, err := buildProbeRequest(task.probe.Protocol, task.probe.Model, ch.Prompt)
 	if err != nil {
 		// 请求形状不支持：保持未确认（retry），不摘路由、不写协议不支持（FR-POOL-027）。
@@ -176,6 +193,207 @@ func (w *Worker) runProbe(ctx context.Context, task probeTask) error {
 	// 已解析用量（上游响应里报的 token）；没有 usage 保持 nil，不补 0（AGENTS.md §3）。
 	outcome.usage = protocol.UsageFromResponse(protocol.Kind(task.probe.Protocol), body)
 	return w.applyOutcome(ctx, task, outcome, now)
+}
+
+// runConversionProbe 执行一次转换链探测（docs/plan-m3.md §3.3；FR-POOL-024/025）：
+//
+//	buildProbeRequest(C, model, prompt) 得到 C 协议最小挑战体
+//	→ protocol.ConvertRequest(C, P, body, model) 得到上游 P 协议体
+//	→ 用 buildProbeRequest(P, ...) 的路径/头发送（Body 换成转换体）
+//	→ 2xx 后 protocol.ConvertResponse(P, C, respBody, model) 成功且 probeBodyHasContent(C, converted) 为真才通过。
+//
+// 失败归因沿用三分类（FR-POOL-011）：401/403/429 → account；5xx/网络/超时 → transport；
+// 400/404/405/422、2xx 但响应不可转换/为空 → model（写 unsupported 链证据 24h）。
+// 探测通过**不**调用 OnPassed：不建路由/渠道（渠道的 protocols 仍只表示原生支持集合）。
+func (w *Worker) runConversionProbe(ctx context.Context, task probeTask, ch challenge, credential string, now time.Time) error {
+	client := task.clientProtocol
+	upstream := task.probe.Protocol
+	model := task.probe.Model
+
+	// 1) C 协议挑战请求体（与原生探测同一最小形态，FR-POOL-009）。
+	clientReq, err := buildProbeRequest(client, model, ch.Prompt)
+	if err != nil {
+		return w.applyConversionOutcome(ctx, task, probeOutcome{
+			status: domain.ConversionProbeFailed, failureClass: failureModel, errorCode: errProbeShapeUnsupported,
+		}, now)
+	}
+	// 2) 上游 P 协议的路径/头（buildProbeRequest 已按 P 设置 Content-Type/Accept/anthropic-version）。
+	upstreamReq, err := buildProbeRequest(upstream, model, ch.Prompt)
+	if err != nil {
+		return w.applyConversionOutcome(ctx, task, probeOutcome{
+			status: domain.ConversionProbeFailed, failureClass: failureModel, errorCode: errProbeShapeUnsupported,
+		}, now)
+	}
+	// 3) 请求侧转换：C 协议体 → P 协议体（模型名写成被测模型）。
+	convertedBody, convErr := protocol.ConvertRequest(protocol.Kind(client), protocol.Kind(upstream), clientReq.Body, model)
+	if convErr != nil {
+		// 连最小挑战请求都无法转换：这条链对基础对话不成立 → 明确失败，不重试（写 unsupported 24h）。
+		return w.applyConversionOutcome(ctx, task, probeOutcome{
+			status: domain.ConversionProbeFailed, failureClass: failureModel, errorCode: errProbeConversionRequest,
+		}, now)
+	}
+	upstreamReq.Body = convertedBody
+
+	// 单次访问超时 45 秒（FR-POOL-010）。
+	forwardCtx, cancel := context.WithTimeout(ctx, w.opts.Timeout)
+	defer cancel()
+	started := time.Now()
+	resp, err := w.adapter.Forward(forwardCtx, task.site, credential, upstreamReq)
+	durationMS := time.Since(started).Milliseconds()
+	if err != nil {
+		return w.applyConversionOutcome(ctx, task, probeOutcome{
+			status: domain.ConversionProbeRetry, failureClass: failureTransport,
+			errorCode: transportErrorCode(err), durationMS: durationMS,
+		}, now)
+	}
+	defer resp.Body.Close()
+
+	// 上游关联 ID（FR-BILL-016）：转换探测同样是真实计费调用，关联 ID 写回事件。
+	externalID := probeClientRequestID(resp.Header)
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, probeBodyLimit))
+	if readErr != nil {
+		return w.applyConversionOutcome(ctx, task, probeOutcome{
+			status: domain.ConversionProbeRetry, failureClass: failureTransport,
+			errorCode: errUpstreamNetwork, httpStatus: resp.StatusCode,
+			durationMS: durationMS, externalID: externalID,
+		}, now)
+	}
+
+	// 已解析用量（按上游协议 P 解析；没有 usage 保持 nil，不补 0，AGENTS.md §3）。
+	usage := protocol.UsageFromResponse(protocol.Kind(upstream), body)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		outcome := probeOutcome{httpStatus: resp.StatusCode, durationMS: durationMS, externalID: externalID, usage: usage}
+		convertedResp, convErr := protocol.ConvertResponse(protocol.Kind(upstream), protocol.Kind(client), body, model)
+		switch {
+		case convErr != nil:
+			// 2xx 但上游响应无法转回客户端协议 → 链对客户端协议不可用（model 类明确失败）。
+			outcome.status, outcome.failureClass, outcome.errorCode = domain.ConversionProbeFailed, failureModel, errProbeConversionResponse
+		case !probeBodyHasContent(client, convertedResp):
+			// 2xx 且转换成功但客户端协议下没有可用内容 → 同样不能记为通过（model 类明确失败）。
+			outcome.status, outcome.failureClass, outcome.errorCode = domain.ConversionProbeFailed, failureModel, errProbeEmptyResponse
+		default:
+			outcome.status, outcome.failureClass, outcome.errorCode = domain.ConversionProbePassed, failureNone, ""
+		}
+		return w.applyConversionOutcome(ctx, task, outcome, now)
+	}
+
+	// 非 2xx：状态码三分类沿用原生 classify（2xx 分支已单独处理，协议参数不影响结果）。
+	outcome := classify(upstream, resp.StatusCode, body)
+	outcome.durationMS = durationMS
+	outcome.externalID = externalID
+	outcome.usage = usage
+	return w.applyConversionOutcome(ctx, task, outcome, now)
+}
+
+// applyConversionOutcome 落库一次转换探测结果（docs/plan-m3.md §3.1/§3.3）：
+//
+//   - 通过：行 passed；写 (C,P,basic)=supported 永久（source=conversion_probe）；不调用 OnPassed；
+//   - model 类明确失败（400/404/405/422、2xx 但转换/内容失败）：行 failed、next_at=+24h、
+//     fail_count+1；写 (C,P,basic)=unsupported，valid_until=now+24h；
+//   - account 类（401/403/429）：行 retry、next_at=+15m、账号退避 15m，不写链证据；
+//   - transport 类（5xx/网络/超时）：行 retry、退避阶梯 10→20→40→60m + 站点短退避，不写链证据。
+//
+// 探测正文与凭证永不落库（FR-POOL-013）；事件记 protocol=P、client_protocol=C（FR-POOL-034）。
+func (w *Worker) applyConversionOutcome(ctx context.Context, task probeTask, outcome probeOutcome, now time.Time) error {
+	client := task.clientProtocol
+	upstream := task.probe.Protocol
+	model := task.probe.Model
+
+	row := domain.ConversionProbe{
+		TokenID:          task.token.ID,
+		Model:            model,
+		ClientProtocol:   client,
+		UpstreamProtocol: upstream,
+		TestedAt:         &now,
+		FailCount:        task.probe.FailCount,
+		ErrorCode:        outcome.errorCode,
+	}
+	writeEvidence := false
+	evidenceStatus := ""
+	var evidenceValidUntil time.Time
+
+	switch outcome.failureClass {
+	case failureNone:
+		row.Status = domain.ConversionProbePassed
+		row.FailCount = 0
+		row.ErrorCode = ""
+		writeEvidence = true
+		evidenceStatus = domain.SupportSupported
+		evidenceValidUntil = permanentUntil
+	case failureAccount:
+		// 只退该账号 15 分钟；不写链证据（plan-m3 §3.3 / FR-POOL-011）。
+		next := now.Add(accountBackoff)
+		row.Status = domain.ConversionProbeRetry
+		row.NextAt = &next
+		row.FailCount = task.probe.FailCount + 1
+		if err := w.store.SetAccountBackoff(ctx, task.token.AccountID, next, outcome.errorCode); err != nil {
+			return err
+		}
+	case failureTransport:
+		// 退避阶梯 10→20→40→60 分钟 + 站点级短退避；不写链证据（FR-POOL-017/027）。
+		next := now.Add(transportBackoff(task.probe.FailCount))
+		row.Status = domain.ConversionProbeRetry
+		row.NextAt = &next
+		row.FailCount = task.probe.FailCount + 1
+		if err := w.store.SetGate(ctx, siteOriginKey(task.site.ID), now.Add(transportGateBackoff)); err != nil {
+			return err
+		}
+	default: // failureModel：明确不可用，24h 后复审
+		next := now.Add(conversionUnsupportedRetryAfter)
+		row.Status = domain.ConversionProbeFailed
+		row.NextAt = &next
+		row.FailCount = task.probe.FailCount + 1
+		writeEvidence = true
+		evidenceStatus = domain.SupportUnsupported
+		evidenceValidUntil = next
+	}
+
+	if err := w.store.UpsertConversionProbe(ctx, row); err != nil {
+		return err
+	}
+	if writeEvidence {
+		if err := w.store.UpsertProtocolEvidence(ctx, domain.ProtocolEvidence{
+			TokenID:          task.token.ID,
+			Model:            model,
+			ClientProtocol:   client,
+			UpstreamProtocol: upstream,
+			Feature:          featureBasic,
+			Status:           evidenceStatus,
+			TestedAt:         now,
+			ValidUntil:       evidenceValidUntil,
+			ErrorCode:        outcome.errorCode,
+			Source:           domain.EvidenceSourceConversionProbe,
+			SiteID:           task.site.ID,
+		}); err != nil {
+			return err
+		}
+	}
+
+	// 探测事件（FR-POOL-034）：protocol=P、client_protocol=C；正文与凭证永不落库（FR-POOL-013）。
+	event := persistence.ProbeBillingEvent{
+		TokenID:        task.token.ID,
+		AccountID:      task.token.AccountID,
+		Model:          model,
+		Protocol:       upstream,
+		ClientProtocol: client,
+		Tier:           task.tier,
+		Status:         row.Status,
+		HTTPStatus:     outcome.httpStatus,
+		ErrorCode:      outcome.errorCode,
+		FailureClass:   outcome.failureClass,
+		DurationMS:     outcome.durationMS,
+		At:             now,
+		ExternalID:     outcome.externalID,
+	}
+	if outcome.usage != nil {
+		// 未知 token 保持 nil（列可空），不写 0 冒充"未消耗"。
+		event.InputTokens = outcome.usage.PromptTokens
+		event.OutputTokens = outcome.usage.CompletionTokens
+	}
+	if _, err := w.store.AddProbeBillingEvent(ctx, event); err != nil {
+		return err
+	}
+	return w.recordDecision(ctx, task.token.ID, decisionProbed, row.Status, task.tier, now)
 }
 
 // probeClientRequestID 读取探测响应头里的 X-Client-Request-ID：

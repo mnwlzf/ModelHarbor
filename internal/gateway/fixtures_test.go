@@ -48,6 +48,7 @@ type testEnv struct {
 	store *persistence.Store
 	vault *secure.Vault
 	clock *bizclock.Clock
+	dir   string
 
 	gw  *Gateway
 	mux *http.ServeMux
@@ -123,7 +124,7 @@ func newEnv(t *testing.T, baseURL, firstUpstreamKey string) *testEnv {
 	gw.Mount(mux)
 
 	env := &testEnv{
-		t: t, ctx: ctx, store: store, vault: vault, clock: clock,
+		t: t, ctx: ctx, store: store, vault: vault, clock: clock, dir: dir,
 		gw: gw, mux: mux, siteID: site.ID, accountID: account.ID, routeID: route.ID, keyID: key.ID,
 	}
 	env.addToken(t, firstUpstreamKey, 0)

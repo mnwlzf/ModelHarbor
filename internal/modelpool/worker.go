@@ -4,8 +4,10 @@
 //   - MH-SPEC-04 FR-POOL-001（目录是候选来源）、003（路由自动生成）、004（删除不复活）、
 //     009（探测请求形态）、010（预算与并发）、011（判定与归因）、013（探测正文不落库）、
 //     015/016（调度节拍与四档优先级）、017（排期）、018（发现额度）、019（流量新鲜期停探）、
-//     022（决策留痕）、025/030/031（证据有效期与协议支持发现）
+//     022（决策留痕）、024/025（证据身份与有效期）、029/030/031（协议支持发现）、
+//     033（证据失效触发）
 //   - MH-SPEC-05 FR-RT-001（路由自动维护）、005（停用的传播）
+//   - MH-SPEC-06 FR-PROTO-013/033（M3 转换链探测与转换证据，docs/plan-m3.md §3）
 package modelpool
 
 import (
@@ -218,6 +220,21 @@ func (w *Worker) RunFirstOnce(ctx context.Context) error {
 			}
 		}
 		if !hasPending {
+			// 转换链探测同为按需队列：原生没有 pending 时，仍有转换 pending 的 Key 也走首探队列
+			// （plan-m3 §3.2：RunOnce/RunFirstOnce 每 Key 每轮最多 1 件、原生优先）。
+			conversion, err := w.store.ListConversionProbesByToken(ctx, token.ID)
+			if err != nil {
+				errs = append(errs, err)
+				continue
+			}
+			for _, p := range conversion {
+				if p.Status == domain.ConversionProbePending {
+					hasPending = true
+					break
+				}
+			}
+		}
+		if !hasPending {
 			continue
 		}
 		task, err := w.planToken(ctx, token, siteByID, accounts, now, false, true)
@@ -411,7 +428,32 @@ func (w *Worker) planToken(ctx context.Context, token domain.UpstreamToken,
 	if err != nil {
 		return nil, err
 	}
-	work, skip := chooseWork(probes, now, manual, validityOf(cfg))
+	// FR-POOL-015/016 + plan-m3 §3.2：每 Key 每轮最多 1 件工作。
+	//  - 普通档：原生探测优先（recovery > revalidation > discovery）；原生没有到期工作时才走转换探测
+	//    （recovery > discovery）；
+	//  - manual 档：原生 pending/失败到期 → 转换 pending/失败到期 → 原生已通过复审 → 其它未到期行。
+	//    若 manual 仍无条件挑"最久未测的原生 probe"，已通过的原生复审会在 manual 窗口内饿死转换探测
+	//    （Worker.Trigger 后 1 分钟内转换链证据永远排不上，e2e 开启 allowConversion 后即踩到）。
+	var work *probeWork
+	var skip string
+	if manual {
+		conversions, err := w.store.ListConversionProbesByToken(ctx, token.ID)
+		if err != nil {
+			return nil, err
+		}
+		work, skip = chooseManualWork(probes, conversions, now)
+	} else {
+		work, skip = chooseWork(probes, now, false, validityOf(cfg))
+		if work == nil {
+			conversions, err := w.store.ListConversionProbesByToken(ctx, token.ID)
+			if err != nil {
+				return nil, err
+			}
+			if len(conversions) > 0 {
+				work, skip = chooseConversionWork(conversions, now)
+			}
+		}
+	}
 	if work == nil {
 		return nil, w.recordDecision(ctx, token.ID, decisionSkipped, skip, "", now)
 	}
@@ -448,9 +490,11 @@ func (w *Worker) planToken(ctx context.Context, token domain.UpstreamToken,
 		}
 	}
 
-	// 发现日额度：只有 discovery 档计数；复审/恢复/人工不计（FR-POOL-018）。
+	// 发现日额度：只有原生 discovery 档计数；复审/恢复/人工不计（FR-POOL-018）。
 	// 首探队列的付费探测仍受同源速率约束，但不占"从未验证模型"的每日发现额度（FR-POOL-020）。
-	if work.tier == TierDiscovery && !bootstrap {
+	// 转换探测不占 discoveryDailyLimit（plan-m3 §3.2）：它走同一 probe 预算（kindProbe），
+	// 只为"已开 allowConversion 的链"补证据，不属于"从未验证模型"的发现额度。
+	if work.tier == TierDiscovery && !bootstrap && work.clientProtocol == "" {
 		limit := cfg.DiscoveryDailyLimit
 		if limit <= 0 {
 			limit = DefaultDiscoveryDailyLimit
@@ -472,17 +516,27 @@ func (w *Worker) planToken(ctx context.Context, token domain.UpstreamToken,
 	if !acquired {
 		return nil, w.recordDecision(ctx, token.ID, decisionSkipped, reasonLeaseHeld, work.tier, now)
 	}
-	return &probeTask{token: token, site: site, cfg: cfg, probe: work.probe, tier: work.tier}, nil
+	return &probeTask{
+		token: token, site: site, cfg: cfg, probe: work.probe, tier: work.tier,
+		// clientProtocol 非空表示转换链探测：probe.Protocol 是上游协议 P。
+		clientProtocol: work.clientProtocol,
+	}, nil
 }
 
 // probeWork 是一件待执行的探测工作（(Key, 模型, 协议) × 档位）。
 type probeWork struct {
 	probe domain.Probe
 	tier  string
+	// clientProtocol 非空表示这是一件转换链探测：probe.Model 是模型、probe.Protocol 是上游协议 P，
+	// clientProtocol 是客户端协议 C（plan-m3 §3.2/§3.3）。原生工作为空串。
+	clientProtocol string
 }
 
 // chooseWork 按四档优先级选出一件工作（FR-POOL-016）：
 // manual > recovery（退避结束的失败/重试）> revalidation（通过但临期）> discovery（从未验证）。
+//
+// 注意：planToken 的 manual 档改用 chooseManualWork（把转换探测与原生探测合并排序，
+// 避免已通过的原生复审饿死转换探测）；这里的 manual 分支保留给直接调用与原生单测。
 //
 // M0 差距：recovery 档用"失败/重试且 next_at 已到"近似"Key 冷却到期后的一次复测"，
 // 因为持久层不提供已过期冷却的读取接口；语义与 FR-RT-025 一致（退避结束后先复测）。
@@ -522,6 +576,143 @@ func chooseWork(probes []domain.Probe, now time.Time, manual bool, validity time
 }
 
 func due(at *time.Time, now time.Time) bool { return at == nil || !at.After(now) }
+
+// chooseConversionWork 按四档优先级为转换链探测选出一件工作（plan-m3 §3.2；FR-POOL-016）：
+// recovery（failed/retry 且 next_at 到期）> discovery（pending 且到期）。
+//
+// 与原生 chooseWork 的差异：转换链通过是永久证据（FR-POOL-030），普通轮次不再复审已 passed 的行；
+// manual 档的顺序由 chooseManualWork 统一决定（原生与转换合并排序）。
+func chooseConversionWork(rows []domain.ConversionProbe, now time.Time) (*probeWork, string) {
+	if len(rows) == 0 {
+		return nil, reasonQueueEmpty
+	}
+	for i := range rows {
+		row := rows[i]
+		if (row.Status == domain.ConversionProbeFailed || row.Status == domain.ConversionProbeRetry) && due(row.NextAt, now) {
+			return conversionWork(row, TierRecovery), ""
+		}
+	}
+	for i := range rows {
+		row := rows[i]
+		if row.Status == domain.ConversionProbePending && due(row.NextAt, now) {
+			return conversionWork(row, TierDiscovery), ""
+		}
+	}
+	return nil, reasonNotDue
+}
+
+// chooseManualWork 是 manual 档（Worker.Trigger 后 1 分钟内）的选择顺序（plan-m3 §3.2）：
+//
+//  1. 原生 pending 或失败/重试已到期；
+//  2. 转换 pending 或失败/重试已到期；
+//  3. 原生已通过行（复审/复测）；
+//  4. 兜底：原生未到期的失败/重试行，再转换未到期的失败/重试行（manual 仍跨过 next_at，不空转）。
+//
+// 同一桶内取最久未测的一行（与原生 manual 口径一致；nil tested_at 排在已测之前）。
+// 这样已通过的原生复审不会在 manual 窗口内把"待验证/失败到期"的转换探测饿死（e2e 开启
+// allowConversion 后调 Trigger 并连续 RunOnce 期望转换探测执行）。
+func chooseManualWork(probes []domain.Probe, conversions []domain.ConversionProbe, now time.Time) (*probeWork, string) {
+	if len(probes) == 0 && len(conversions) == 0 {
+		return nil, reasonQueueEmpty
+	}
+	// 1) 原生 pending / 失败到期。
+	if pick := pickManualNative(probes, now, true); pick != nil {
+		return &probeWork{probe: *pick, tier: TierManual}, ""
+	}
+	// 2) 转换 pending / 失败到期。
+	if pick := pickManualConversion(conversions, now, true); pick != nil {
+		return conversionWork(*pick, TierManual), ""
+	}
+	// 3) 原生已通过行（复审/复测）。
+	if pick := pickManualNativePassed(probes); pick != nil {
+		return &probeWork{probe: *pick, tier: TierManual}, ""
+	}
+	// 4) 兜底：未到期的失败行（原生优先），manual 忽略 next_at。
+	if pick := pickManualNative(probes, now, false); pick != nil {
+		return &probeWork{probe: *pick, tier: TierManual}, ""
+	}
+	if pick := pickManualConversion(conversions, now, false); pick != nil {
+		return conversionWork(*pick, TierManual), ""
+	}
+	return nil, reasonNotDue
+}
+
+// pickManualNative 在原生探测行里挑最久未测的非通过行；requireDue=true 时只取 next_at 已到期的。
+// 沿用原生 manual 既有的 testedBefore 口径（多个从未测过的行时取排序靠后者），保持 M0/M2 行为不变。
+func pickManualNative(probes []domain.Probe, now time.Time, requireDue bool) *domain.Probe {
+	var pick *domain.Probe
+	for i := range probes {
+		p := probes[i]
+		if p.Status == domain.ProbePassed {
+			continue
+		}
+		if requireDue && !due(p.NextAt, now) {
+			continue
+		}
+		if pick == nil || testedBefore(p, *pick) {
+			pick = &probes[i]
+		}
+	}
+	return pick
+}
+
+// pickManualNativePassed 在原生探测行里挑最久未测的已通过行（manual 复审/复测），口径同 pickManualNative。
+func pickManualNativePassed(probes []domain.Probe) *domain.Probe {
+	var pick *domain.Probe
+	for i := range probes {
+		p := probes[i]
+		if p.Status != domain.ProbePassed {
+			continue
+		}
+		if pick == nil || testedBefore(p, *pick) {
+			pick = &probes[i]
+		}
+	}
+	return pick
+}
+
+// pickManualConversion 在转换探测行里挑最久未测的非通过行；requireDue=true 时只取 next_at 已到期的。
+// 未测行之间取排序靠前者（与转换探测的确定性顺序一致，避免同一批 pending 反复挑最后一条）。
+func pickManualConversion(rows []domain.ConversionProbe, now time.Time, requireDue bool) *domain.ConversionProbe {
+	var pick *domain.ConversionProbe
+	for i := range rows {
+		row := rows[i]
+		if row.Status == domain.ConversionProbePassed {
+			continue
+		}
+		if requireDue && !due(row.NextAt, now) {
+			continue
+		}
+		if pick == nil || manualTestedBefore(row.TestedAt, pick.TestedAt) {
+			pick = &rows[i]
+		}
+	}
+	return pick
+}
+
+// manualTestedBefore 比较两行的 tested_at：nil（从未测过）排在已测之前；
+// 两个都未测时保持候选顺序里的先来者（与原生 testedBefore 的"后者覆盖前者"区分开）。
+func manualTestedBefore(a, b *time.Time) bool {
+	if a == nil {
+		return b != nil
+	}
+	if b == nil {
+		return false
+	}
+	return a.Before(*b)
+}
+
+// conversionWork 把一条转换探测行包装成探测工作：probe.Protocol 记上游协议 P，
+// probe.FailCount 供退避阶梯使用；clientProtocol 记客户端协议 C。
+func conversionWork(row domain.ConversionProbe, tier string) *probeWork {
+	return &probeWork{
+		probe: domain.Probe{
+			TokenID: row.TokenID, Model: row.Model, Protocol: row.UpstreamProtocol, FailCount: row.FailCount,
+		},
+		tier:           tier,
+		clientProtocol: row.ClientProtocol,
+	}
+}
 
 // revalidateDue 判定通过证据是否临期：due_at 已到，或剩余有效期 < 有效期 1/6（FR-POOL-016/017）。
 func revalidateDue(p domain.Probe, now time.Time, validity time.Duration) bool {

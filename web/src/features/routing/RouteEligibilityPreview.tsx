@@ -23,6 +23,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import type { Candidate, Route } from '@/api/types';
 import { api } from '@/api/endpoints';
+import { candidateRate } from '@/lib/candidate-display';
 import { DASH, formatMicro, formatNumber, formatRate } from '@/lib/format';
 import { enumLabel, toggleBusinessState } from '@/lib/status';
 import { RequestErrorAlert } from './RequestError';
@@ -96,10 +97,26 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
     </Button>
   );
 
+  // FR-RT-013 / FR-PROTO-013: converted candidates need conversion-chain evidence and never
+  // outrank native ones. The preview sends no body, so field-level convertibility is not checked.
+  const hintAlert = (
+    <Alert
+      type="info"
+      showIcon
+      message={t('routing:preview.hint')}
+      description={
+        <Flex vertical gap={4}>
+          <Typography.Text>{t('routing:preview.conversionHint')}</Typography.Text>
+          <Typography.Text type="secondary">{t('routing:preview.bodyHint')}</Typography.Text>
+        </Flex>
+      }
+    />
+  );
+
   if (keysQuery.isPending) {
     return (
       <Flex vertical gap="middle">
-        <Alert type="info" showIcon message={t('routing:preview.hint')} />
+        {hintAlert}
         <Skeleton active paragraph={{ rows: 4 }} />
       </Flex>
     );
@@ -108,7 +125,7 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
   if (keysQuery.isError) {
     return (
       <Flex vertical gap="middle">
-        <Alert type="info" showIcon message={t('routing:preview.hint')} />
+        {hintAlert}
         <RequestErrorAlert
           error={keysQuery.error}
           title={t('routing:preview.keysErrorTitle')}
@@ -130,7 +147,7 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
   if (keyOptions.length === 0) {
     return (
       <Flex vertical gap="middle">
-        <Alert type="info" showIcon message={t('routing:preview.hint')} />
+        {hintAlert}
         <Empty description={t('routing:preview.noKeys')} image={Empty.PRESENTED_IMAGE_SIMPLE}>
           {navigationButton}
         </Empty>
@@ -138,7 +155,12 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
     );
   }
 
+  const result = mutation.data;
   const routeChannels = route.channels ?? [];
+  // FR-RT-011/014: only render the smoothed success-rate column when the planner returned it;
+  // an absent rate is unknown, never 0.
+  const showSuccessRate =
+    result?.candidates.some((candidate) => candidateRate(candidate) !== null) ?? false;
   const candidateColumns: TableColumnsType<Candidate> = [
     {
       title: t('routing:preview.candidateModel'),
@@ -209,13 +231,34 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
       align: 'right',
       render: (_value, candidate) => formatRate(candidate.score, locale),
     },
+    ...(showSuccessRate
+      ? [
+          {
+            title: t('routing:preview.successRate'),
+            key: 'successRate',
+            align: 'right' as const,
+            render: (_value: unknown, candidate: Candidate) => {
+              const rate = candidateRate(candidate);
+              if (!rate) return DASH;
+              return (
+                <Tooltip
+                  title={t('routing:preview.successRateHint', {
+                    rate: formatRate(rate.successRate, locale),
+                    samples: rate.samples === null ? DASH : formatNumber(rate.samples, locale),
+                  })}
+                >
+                  <Typography.Text>{formatRate(rate.successRate, locale)}</Typography.Text>
+                </Tooltip>
+              );
+            },
+          },
+        ]
+      : []),
   ];
-
-  const result = mutation.data;
 
   return (
     <Flex vertical gap="middle">
-      <Alert type="info" showIcon message={t('routing:preview.hint')} />
+      {hintAlert}
 
       <Form<PreviewFormValues>
         form={form}
@@ -339,7 +382,7 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
               columns={candidateColumns}
               dataSource={result.candidates}
               size="small"
-              scroll={{ x: 1240 }}
+              scroll={{ x: 1380 }}
               pagination={false}
               locale={{ emptyText: t('common:table.empty') }}
             />

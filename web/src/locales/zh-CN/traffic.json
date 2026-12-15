@@ -165,7 +165,8 @@
         "modelValue": "{{model}} → {{upstreamModel}}",
         "protocol": "协议",
         "reason": "原因",
-        "estimated": "估算（微单位）"
+        "estimated": "估算（微单位）",
+        "successRateHint": "平滑成功率 {{rate}}（0–1）；样本数 {{samples}}（未返回显示 —）；冷启动按 19/20 先验平滑。"
       },
       "attempt": {
         "sequence": "顺序",
@@ -176,6 +177,8 @@
         "upstreamModel": "上游模型",
         "http": "HTTP",
         "errorCode": "错误码",
+        "diagnosticCode": "诊断码",
+        "diagnosticHint": "网关诊断码：记录转换失败的具体原因，不会出现在客户端错误响应中；空值不显示。",
         "costMicro": "费用（微单位）"
       }
     }

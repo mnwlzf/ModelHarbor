@@ -69,6 +69,8 @@
     "effective_rate_above_maximum": "Effective rate above maximum",
     "model_not_available": "Model unavailable",
     "request_cost_limit": "Per-request cost limit exceeded",
+    "cost_requires_known_price": "Cost-first needs a known price",
+    "cost_reliability_below_floor": "Smoothed success rate below the 90% floor",
     "budget_requires_known_price": "Budget requires a known price",
     "budget_exceeded": "Budget exceeded",
     "upstream_concurrency_full": "Upstream concurrency full",

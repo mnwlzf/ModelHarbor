@@ -165,7 +165,8 @@
         "modelValue": "{{model}} → {{upstreamModel}}",
         "protocol": "Protocol",
         "reason": "Reason",
-        "estimated": "Estimate (micro-units)"
+        "estimated": "Estimate (micro-units)",
+        "successRateHint": "Smoothed success rate {{rate}} (0–1); samples {{samples}} (shown as — when omitted); cold start is smoothed with a 19/20 prior."
       },
       "attempt": {
         "sequence": "Sequence",
@@ -176,6 +177,8 @@
         "upstreamModel": "Upstream model",
         "http": "HTTP",
         "errorCode": "Error code",
+        "diagnosticCode": "Diagnostic code",
+        "diagnosticHint": "Gateway diagnostic code: records why conversion failed and is not part of the client error envelope; empty values are not shown.",
         "costMicro": "Cost (micro-units)"
       }
     }

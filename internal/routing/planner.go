@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"math"
-	"sort"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -14,32 +13,109 @@ import (
 	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/persistence"
+	"modelharbor/internal/protocol"
 )
 
-// RoundRobin 是分层轮询的进程内游标（FR-RT-011）：按路由维护原子计数。
-// 只对需要轮转的策略（round_robin / fair_share）消耗计数，priority 等策略不动它。
+// RoundRobin 是分层轮转与站点加权的进程内游标（FR-RT-011）。
+//
+// 键按 (routeID, strategy, priority 层, 作用域/父级) 隔离，作用域包括
+// site / account:<siteID> / token:<accountID>；balanced 的站点信用另存
+// <routeID>/balanced/p<priority>/credit:<siteID>。真实请求每次 Plan 每个用到的游标
+// 前进一次；预演（Input.Preview=true，FR-RT-010）只读当前游标（PeekKey / cursor(_, false)），
+// 不推进游标也不写回站点信用。
 type RoundRobin struct {
-	counters sync.Map // routeID(int64) -> *atomic.Uint64
+	counters sync.Map // key string -> *atomic.Uint64
+	mu       sync.Mutex
+	credits  map[string]int64
 }
 
-func NewRoundRobin() *RoundRobin { return &RoundRobin{} }
+func NewRoundRobin() *RoundRobin { return &RoundRobin{credits: map[string]int64{}} }
 
-// Next 返回该路由第 n 次调用的序号（从 0 开始）。
+// Next 返回该路由第 n 次调用的序号（从 0 开始）；保留与既有调用方/测试兼容。
 func (r *RoundRobin) Next(routeID int64) uint64 {
-	value, ok := r.counters.Load(routeID)
+	return r.NextKey("route:" + strconv.FormatInt(routeID, 10))
+}
+
+// NextKey 推进字符串键对应的游标一次，返回推进前的值。
+func (r *RoundRobin) NextKey(key string) uint64 {
+	value, ok := r.counters.Load(key)
 	if !ok {
-		value, _ = r.counters.LoadOrStore(routeID, new(atomic.Uint64))
+		value, _ = r.counters.LoadOrStore(key, new(atomic.Uint64))
 	}
 	return value.(*atomic.Uint64).Add(1) - 1
 }
 
-// Planner 实现 routing.Engine：一次请求的全部候选与原因码（MH-SPEC-05 §4.3）。
+// PeekKey 返回键对应游标的当前值但不推进（预演用，FR-RT-010 不占轮询位置）。
+func (r *RoundRobin) PeekKey(key string) uint64 {
+	value, ok := r.counters.Load(key)
+	if !ok {
+		return 0
+	}
+	return value.(*atomic.Uint64).Load()
+}
+
+// cursor 在 advance=true 时推进并返回推进前的值；advance=false 时只读取当前值，
+// 使预演返回"下一个真实请求会选到"的同一顺序且不改变游标（FR-RT-010）。
+func (r *RoundRobin) cursor(key string, advance bool) uint64 {
+	if advance {
+		return r.NextKey(key)
+	}
+	return r.PeekKey(key)
+}
+
+// cursorKey 生成分层轮转游标键（按路由、策略、priority 层与作用域隔离）。
+func cursorKey(routeID int64, strategy string, priority int, scope string) string {
+	return strconv.FormatInt(routeID, 10) + "/" + strategy + "/p" + strconv.Itoa(priority) + "/" + scope
+}
+
+// pickWeightedSite 执行站点级平滑加权轮转（FR-RT-011 / FR-RT-008）：
+// 每个站点先加本次固定点权重（×1000），取信用最高者，再从胜者扣掉总权重；
+// 信用按路由与 priority 层保存（进程内）。weights 已是固定点单位且 ≥1。
+// advance=false（预演，FR-RT-010）时只按当前信用计算下一站点，不写回信用与扣减。
+func (r *RoundRobin) pickWeightedSite(routeID int64, priority int, sites []int64, weights map[int64]int64, advance bool) int64 {
+	if len(sites) == 0 {
+		return 0
+	}
+	if len(sites) == 1 {
+		return sites[0]
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.credits == nil {
+		r.credits = map[string]int64{}
+	}
+	prefix := strconv.FormatInt(routeID, 10) + "/balanced/p" + strconv.Itoa(priority) + "/credit:"
+	bestSite := sites[0]
+	best := int64(math.MinInt64)
+	var total int64
+	for _, site := range sites {
+		units := weights[site]
+		if units < 1 {
+			units = 1
+		}
+		total += units
+		key := prefix + strconv.FormatInt(site, 10)
+		credit := r.credits[key] + units
+		if advance {
+			r.credits[key] = credit
+		}
+		if credit > best {
+			best = credit
+			bestSite = site
+		}
+	}
+	if advance {
+		r.credits[prefix+strconv.FormatInt(bestSite, 10)] -= total
+	}
+	return bestSite
+}
+
+// Planner 实现 routing.Engine：一次请求的全部候选与原因码（MH-SPEC-05 §4.3 / plan-m3 §4）。
 //
-// M0 差距（见 docs/plan-mainline.md §7）：
-//   - 只做同协议原生转发，跨协议一律 protocol_conversion_unsupported（GAP-M0-03）；
-//   - 不做 Responses 续接判定（GAP-M0-07）；
-//   - stable_first / balanced 退化为 priority（缺少成功率与首响应时间的本地样本）；
-//   - fair_share 与 round_robin 相同，尚不按 Token 或消费均摊。
+// M3 起支持：
+//   - 跨协议转换候选（原生层优先，转换层按 plan-m3 §4.2 的准入门槛）；
+//   - 六种策略完整排序（priority / round_robin / fair_share / cost_first / stable_first / balanced）；
+//   - 策略统计来自 proxy_attempts 最近 50 条（FR-RT-011）。
 type Planner struct {
 	Store  *persistence.Store
 	Clock  *bizclock.Clock
@@ -61,7 +137,8 @@ func New(store *persistence.Store, clock *bizclock.Clock, logger *slog.Logger, r
 	return &Planner{Store: store, Clock: clock, Logger: logger, RR: rr}
 }
 
-// Plan 按 MH-SPEC-05 §4.3 的顺序做硬过滤，再按策略排序（FR-RT-012）。
+// Plan 按 plan-m3 §4.2 生成候选、按 §4.3 排序（FR-RT-011/012/013/014）。
+// Input.Preview=true 时（FR-RT-010 预演）结果与真实请求同一套算法，但不推进轮转游标与站点信用。
 // 路由不存在时返回空候选 + ErrNoEligible，由调用方映射 no_eligible_upstream。
 func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
 	now := in.Now
@@ -111,26 +188,30 @@ func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
 	}
 
 	ec := &evalContext{
-		now:       now,
-		route:     route,
-		settings:  settings,
-		source:    source,
-		committed: committed,
-		active:    active,
-		in:        in,
-		facts:     &factsLoader{store: p.Store, now: now, cache: map[int64]*tokenFacts{}},
+		now:         now,
+		route:       route,
+		settings:    settings,
+		strategy:    strategy,
+		source:      source,
+		committed:   committed,
+		active:      active,
+		in:          in,
+		facts:       &factsLoader{store: p.Store, now: now, cache: map[int64]*tokenFacts{}},
+		history:     &historyLoader{store: p.Store, cache: map[int64][]persistence.ChannelHistoryStat{}},
+		siteWeights: map[int64]int{},
 	}
 
 	candidates := make([]domain.Candidate, 0, len(route.Channels))
 	for _, channel := range route.Channels {
-		candidate, err := p.evaluate(ctx, ec, channel)
+		items, err := p.evaluate(ctx, ec, channel)
 		if err != nil {
 			return Plan{}, err
 		}
-		candidates = append(candidates, candidate)
+		candidates = append(candidates, items...)
 	}
 
-	arranged, degraded := p.arrange(route.ID, candidates, strategy)
+	// FR-RT-010：预演不推进轮转游标 / balanced 站点信用；真实请求（Preview=false）正常推进。
+	arranged, degraded := p.arrange(route, candidates, strategy, ec.siteWeights, !in.Preview)
 
 	return Plan{
 		Route:      route,
@@ -140,103 +221,35 @@ func (p *Planner) Plan(ctx context.Context, in Input) (Plan, error) {
 	}, nil
 }
 
-// arrange 先按优先级分层，再在层内应用策略；层内合格候选排在前面，
-// 这样 Plan.First() 取到的就是策略选中的那条（FR-RT-011/FR-RT-012）。
-func (p *Planner) arrange(routeID int64, candidates []domain.Candidate, strategy string) ([]domain.Candidate, bool) {
-	// 稳定基线序：priority 升序、channelID 升序（FR-RT-015：每条候选都可解释）。
-	domain.SortCandidatesStable(candidates)
-
-	var offset uint64
-	switch strategy {
-	case domain.StrategyRoundRobin, domain.StrategyFairShare:
-		// FR-RT-011：分层轮询；fair_share 的站点/账号公平轮转在 M0 与轮询等价
-		// （尚未按 Token 或消费均摊，见交付报告差距）。
-		offset = p.RR.Next(routeID)
-	}
-
-	out := make([]domain.Candidate, 0, len(candidates))
-	for start := 0; start < len(candidates); {
-		end := start
-		for end < len(candidates) && candidates[end].Priority == candidates[start].Priority {
-			end++
-		}
-		layer := append([]domain.Candidate(nil), candidates[start:end]...)
-		eligible := make([]domain.Candidate, 0, len(layer))
-		blocked := make([]domain.Candidate, 0, len(layer))
-		for _, candidate := range layer {
-			if candidate.Reason == domain.ReasonEligible {
-				eligible = append(eligible, candidate)
-			} else {
-				blocked = append(blocked, candidate)
-			}
-		}
-		switch strategy {
-		case domain.StrategyRoundRobin, domain.StrategyFairShare:
-			if n := len(eligible); n > 1 {
-				shift := int(offset % uint64(n))
-				eligible = append(eligible[shift:], eligible[:shift]...)
-			}
-		case domain.StrategyCostFirst:
-			// FR-RT-011/014：按本次估计费用升序；未知价格排在已知价格之后
-			// （M0 不把"未知"当成 0，也不剔除候选，见交付报告差距）。
-			sort.SliceStable(eligible, func(i, j int) bool {
-				left, right := eligible[i].EstimatedMicro, eligible[j].EstimatedMicro
-				if left == nil || right == nil {
-					return left != nil && right == nil
-				}
-				return *left < *right
-			})
-		default:
-			// priority / stable_first / balanced 在 M0 都是"稳定顺序优先"。
-			// stable_first 需要平滑成功率样本，balanced 需要费用/首响应/负载权重，
-			// 本地还没有这些样本，因此不做伪排序（见交付报告差距）。
-		}
-		out = append(out, eligible...)
-		out = append(out, blocked...)
-		start = end
-	}
-
-	// FR-RT-018 全冷却兜底：没有可执行候选时，取最健康的被冷却候选放行并标降级。
-	for _, candidate := range out {
-		if candidate.Reason == domain.ReasonEligible {
-			return out, false
-		}
-	}
-	fallback := -1
-	for i, candidate := range out {
-		if candidate.Reason != domain.ReasonCooldownActive {
-			continue
-		}
-		if fallback < 0 {
-			fallback = i
-			continue
-		}
-		if candidate.Priority < out[fallback].Priority ||
-			(candidate.Priority == out[fallback].Priority && candidate.ChannelID < out[fallback].ChannelID) {
-			fallback = i
-		}
-	}
-	if fallback < 0 {
-		return out, false
-	}
-	out[fallback].Reason = domain.ReasonAllCoolingFallback
-	return out, true
-}
-
 // evalContext 是一次 Plan 的共享事实（每路由只查一次）。
 type evalContext struct {
 	now       time.Time
 	route     domain.Route
 	settings  domain.RouteGatewaySettings
+	strategy  string
 	source    *domain.SourceSet
 	committed int64
 	active    map[string]bool
 	in        Input
 	facts     *factsLoader
+	history   *historyLoader
+	// siteWeights 记录站点级调度权重（globalWeight），供 balanced 的站点加权轮转使用（FR-RT-008）。
+	siteWeights map[int64]int
 }
 
-// evaluate 对一个渠道按 MH-SPEC-05 §4.3 的顺序判定，返回带第一个失败原因码的候选。
-func (p *Planner) evaluate(ctx context.Context, ec *evalContext, channel domain.RouteChannel) (domain.Candidate, error) {
+// protocolPath 是一条可承载本次请求的协议路径（原生或转换，plan-m3 §4.2）。
+type protocolPath struct {
+	upstreamProtocol string
+	converted        bool
+}
+
+// evaluate 对一个渠道按 plan-m3 §4.2 的顺序判定：
+//   - 渠道级硬过滤（Key 状态、路由授权/启停、渠道停用、三级启停、模型手动禁用、来源、
+//     订阅/计费、倍率窗口、目录可用性、价格/预算、并发、冷却）任一失败 → 只产出一条被排除候选；
+//   - 协议路径（原生 + 转换）按证据与请求体可转换性生成；有 ≥1 条可用路径时每条路径一条候选，
+//     无可用路径时只产出一条被排除候选（原因 media > evidence_failed > protocol_conversion_unsupported）；
+//   - already_attempted 按 domain.CandidateKey(channel.ID, upstreamProtocol) 判定（FR-RT-016）。
+func (p *Planner) evaluate(ctx context.Context, ec *evalContext, channel domain.RouteChannel) ([]domain.Candidate, error) {
 	candidate := domain.Candidate{
 		RouteID:          ec.route.ID,
 		ChannelID:        channel.ID,
@@ -246,28 +259,28 @@ func (p *Planner) evaluate(ctx context.Context, ec *evalContext, channel domain.
 		PublicModel:      ec.in.Model,
 		UpstreamModel:    channel.UpstreamModel,
 		ClientProtocol:   ec.in.ClientProtocol,
-		UpstreamProtocol: ec.in.ClientProtocol, // M0 只做原生（FR-RT-013）
+		UpstreamProtocol: ec.in.ClientProtocol,
 		Priority:         channel.Priority,
 	}
-	fail := func(reason string) (domain.Candidate, error) {
+	single := func(reason string) ([]domain.Candidate, error) {
 		candidate.Reason = reason
-		return candidate, nil
+		return []domain.Candidate{candidate}, nil
 	}
 
 	// 1. 分发 Key 状态（FR-DK-004）。
 	if ok, reason := ec.in.Key.KeyStateProblem(ec.now); !ok {
-		return fail(reason)
+		return single(reason)
 	}
 	// 2. 路由授权与路由启停（FR-RT-002/005）。
 	if ok, _, _ := ec.in.Key.ModelsAllow(ec.in.Model); !ok {
-		return fail(domain.ReasonRouteNotAllowed)
+		return single(domain.ReasonRouteNotAllowed)
 	}
 	if !ec.route.Enabled {
-		return fail(domain.ReasonRouteDisabled)
+		return single(domain.ReasonRouteDisabled)
 	}
 	// 3. 渠道人工停用（FR-RT-002）。
 	if !channel.Enabled {
-		return fail(domain.ReasonChannelDisabled)
+		return single(domain.ReasonChannelDisabled)
 	}
 
 	facts, err := ec.facts.get(ctx, channel.TokenID)
@@ -275,85 +288,83 @@ func (p *Planner) evaluate(ctx context.Context, ec *evalContext, channel domain.
 		if errors.Is(err, persistence.ErrNotFound) {
 			// token 已删除（渠道应已被级联删除）：不构造证据，只标记不可用。
 			p.Logger.Warn("routing channel points to missing token", "channelId", channel.ID, "tokenId", channel.TokenID)
-			return fail(domain.ReasonChannelDisabled)
+			return single(domain.ReasonChannelDisabled)
 		}
-		return domain.Candidate{}, err
+		return nil, err
 	}
+	// 站点级调度权重（FR-RT-008）：只影响 balanced 的站点加权轮转，不改变硬过滤。
+	ec.siteWeights[channel.SiteID] = facts.site.Options.GlobalWeight
 
 	// 4. 站点/账号/上游 Key 三级启停（FR-RT-005）：只做运行时判定，不级联写库。
 	if !facts.site.Enabled {
-		return fail(domain.ReasonSiteDisabled)
+		return single(domain.ReasonSiteDisabled)
 	}
 	if !facts.account.Enabled {
-		return fail(domain.ReasonAccountDisabled)
+		return single(domain.ReasonAccountDisabled)
 	}
 	if !facts.token.Enabled {
-		return fail(domain.ReasonKeySourceDisabled)
+		return single(domain.ReasonKeySourceDisabled)
 	}
 	// 5. 模型手动禁用（FR-UP-029）。
 	model, hasModel := facts.models[channel.UpstreamModel]
 	if hasModel && !model.Enabled {
-		return fail(domain.ReasonModelManuallyDisabled)
+		return single(domain.ReasonModelManuallyDisabled)
 	}
 	// 6. 来源授权（FR-DK-017~020）。
 	if !ec.source.Allows(domain.Source{
 		SiteID: channel.SiteID, AccountID: channel.AccountID, TokenID: channel.TokenID,
 		SiteName: channel.SiteName, AccountName: channel.AccountName, TokenName: channel.TokenName,
 	}) {
-		return fail(domain.ReasonSourceNotAllowed)
+		return single(domain.ReasonSourceNotAllowed)
 	}
 	// 7. 订阅/计费准入（FR-POOL-002 / FR-UP-031）。
 	if facts.settings.BillingMode == domain.BillingSubscription {
-		return fail(domain.ReasonSubscriptionNotSupported)
+		return single(domain.ReasonSubscriptionNotSupported)
 	}
 	if ready, reason := facts.settings.BillingReady(ec.now); !ready {
-		return fail(reason)
+		return single(reason)
 	}
-	// 8. 协议：M0 只做原生（client == upstream）。渠道声明的协议与客户端不一致时
-	//    需要转换链，而转换链在 M0 不实现 → 显式拒绝，不静默改协议（GAP-M0-03）。
-	clientProtocol := ec.in.ClientProtocol
-	if len(channel.Settings.Protocols) > 0 {
-		// FR-POOL-024：可承载集合是逐协议成立的；有 Protocols 时以它为准，
-		// 不再用单一 Protocol 字段否决（该字段只在"只支持一个协议"时有意义）。
-		if !contains(channel.Settings.Protocols, clientProtocol) {
-			return fail(domain.ReasonProtocolUnsupported)
+
+	// 8. 协议路径（FR-PROTO-013 / FR-RT-013 / FR-POOL-024）：原生路径 + 允许时的转换路径。
+	paths, failReason, err := ec.protocolPaths(channel, facts)
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		return single(failReason)
+	}
+	// 渠道级失败（倍率/目录/价格/并发/冷却）只产出一条被排除候选，但仍带上首条可用路径的
+	// 协议投影：全冷却兜底（FR-RT-018）放行时网关才能按正确协议/转换路径转发。
+	candidate.UpstreamProtocol = paths[0].upstreamProtocol
+	candidate.Converted = paths[0].converted
+
+	// 9. 已尝试的链路（FR-RT-016）：按 (channelID, upstreamProtocol) 判定；
+	//    全部路径都尝试过 → 只产出一条 already_attempted（渠道级失败语义）。
+	attempted := make([]bool, len(paths))
+	unattempted := 0
+	for i, path := range paths {
+		attempted[i] = ec.in.Attempted[domain.CandidateKey(channel.ID, path.upstreamProtocol)]
+		if !attempted[i] {
+			unattempted++
 		}
-	} else if channel.Settings.Protocol != "" && channel.Settings.Protocol != clientProtocol {
-		return fail(domain.ReasonProtocolUnsupported)
 	}
-	if !facts.evidence[nativeKey(channel.UpstreamModel, clientProtocol)] {
-		return fail(domain.ReasonProtocolUnsupported)
+	if unattempted == 0 {
+		return single(domain.ReasonAlreadyAttempted)
 	}
-	// 9. 健康证据必须通过且在有效期内（FR-POOL-005）。
-	probe, ok := facts.probes[probeKey(channel.UpstreamModel, clientProtocol)]
-	if !ok || !probe.EvidenceValid(ec.now) {
-		return fail(domain.ReasonEvidenceFailed)
-	}
-	// 10. 本次请求已尝试过的链路不重复（FR-RT-016）。
-	if ec.in.Attempted[channel.ID] {
-		return fail(domain.ReasonAlreadyAttempted)
-	}
-	// 11. 倍率窗口（FR-DK-023）：M0 只有人工锁定倍率，未知即原因码。
+
+	// 10. 倍率窗口（FR-DK-023）：M0 只有人工锁定倍率，未知即原因码。
 	if ok, reason := ec.in.Key.RateWithin(facts.settings.ManualRate); !ok {
-		return fail(reason)
+		return single(reason)
 	}
-	// 12. Responses 续接（FR-RT-041~046）在 M0 不实现：不做任何续接判定，
-	//     也不把"未实现"当成可用（GAP-M0-07）。
-	// 13. 目录可用性（FR-POOL-001/005）。
+	// 11. 目录可用性（FR-POOL-001/005）。
 	if !hasModel || !model.Available {
-		return fail(domain.ReasonModelNotAvailable)
+		return single(domain.ReasonModelNotAvailable)
 	}
-	// 14. 价格与预算（FR-RT-009/033/034）。
+	// 12. 价格与预算（FR-RT-009/033/034）。
 	estimated, overflow, reason := ec.checkPrice(channel)
 	if overflow {
 		// 金额是 int64 微单位：溢出时按"成本不可判定"排除，绝不截断成错的值（FR-RT-033）。
-		return fail(domain.ReasonCostOverflow)
-	}
-	if reason != "" {
-		candidate.InputPriceMicro = channel.Settings.InputPriceMicro
-		candidate.OutputPriceMicro = channel.Settings.OutputPriceMicro
-		candidate.EstimatedMicro = estimated
-		return fail(reason)
+		return single(domain.ReasonCostOverflow)
 	}
 	candidate.InputPriceMicro = channel.Settings.InputPriceMicro
 	candidate.OutputPriceMicro = channel.Settings.OutputPriceMicro
@@ -363,23 +374,145 @@ func (p *Planner) evaluate(ctx context.Context, ec *evalContext, channel domain.
 		candidate.OutputPriceMicro = nil
 	}
 	candidate.EstimatedMicro = estimated
-	// 15. 并发已满（FR-RT-029）。
-	if ec.in.BusyTokens[channel.TokenID] {
-		return fail(domain.ReasonConcurrencyFull)
+	if reason != "" {
+		return single(reason)
 	}
-	// 16. 冷却中（FR-RT-023）。
+	// 13. 并发已满（FR-RT-029）。
+	if ec.in.BusyTokens[channel.TokenID] {
+		return single(domain.ReasonConcurrencyFull)
+	}
+	// 14. 冷却中（FR-RT-023）。
 	for _, scope := range []string{
 		"token:" + strconv.FormatInt(channel.TokenID, 10),
 		"account:" + strconv.FormatInt(channel.AccountID, 10),
 		"channel:" + strconv.FormatInt(channel.ID, 10),
 	} {
 		if ec.active[scope] {
-			return fail(domain.ReasonCooldownActive)
+			return single(domain.ReasonCooldownActive)
 		}
 	}
-	// 17. 全部通过。
-	candidate.Reason = domain.ReasonEligible
-	return candidate, nil
+
+	// 15. 每条可用路径各产出一条候选（原生路径在前，转换路径按 U 顺序，plan-m3 §4.2.5）。
+	out := make([]domain.Candidate, 0, len(paths))
+	for i, path := range paths {
+		item := candidate
+		item.UpstreamProtocol = path.upstreamProtocol
+		item.Converted = path.converted
+		if attempted[i] {
+			item.Reason = domain.ReasonAlreadyAttempted
+		} else {
+			item.Reason = domain.ReasonEligible
+		}
+		if err := ec.applyStrategyFacts(ctx, &item, facts, channel); err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// protocolPaths 生成一个渠道的可承载协议路径（plan-m3 §4.2）：
+//   - 原生路径：client ∈ U 且原生证据 (client, client) 与健康证据有效；
+//   - 转换路径：allowConversion 且 P ∈ U、P != client、原生证据 (P, P) 与健康证据有效、
+//     转换链证据 (client, P) 为 supported 且在有效期、SupportedConversion 为真、
+//     请求体非空时 ConvertRequest 成功；
+//   - 无可用路径时返回原因（media > evidence_failed > protocol_conversion_unsupported）。
+func (ec *evalContext) protocolPaths(channel domain.RouteChannel, facts *tokenFacts) ([]protocolPath, string, error) {
+	client := ec.in.ClientProtocol
+	upstreams := channelUpstreamProtocols(channel, client)
+	evidenceFailed := false
+
+	paths := make([]protocolPath, 0, len(upstreams))
+	// 原生路径（FR-RT-013：原生永远在转换层之前，排序阶段再分层）。
+	if contains(upstreams, client) {
+		if !facts.evidence[nativeKey(channel.UpstreamModel, client)] {
+			// 无原生协议支持证据：不因配置或探测通过就放行（不变量 6）。
+		} else if probe, ok := facts.probes[probeKey(channel.UpstreamModel, client)]; !ok || !probe.EvidenceValid(ec.now) {
+			// 原生证据有效但健康证据不可用（FR-POOL-005）。
+			evidenceFailed = true
+		} else {
+			paths = append(paths, protocolPath{upstreamProtocol: client})
+		}
+	}
+
+	mediaFailed := false
+	if ec.settings.AllowConversion { // FR-RT-013 / FR-PROTO-013
+		for _, upstream := range upstreams {
+			if upstream == client {
+				continue
+			}
+			// 上游确实会说 P：原生证据 + 健康证据必须有效（不能由 client 的原生证据推断）。
+			if !facts.evidence[nativeKey(channel.UpstreamModel, upstream)] {
+				continue
+			}
+			if probe, ok := facts.probes[probeKey(channel.UpstreamModel, upstream)]; !ok || !probe.EvidenceValid(ec.now) {
+				evidenceFailed = true
+				continue
+			}
+			// 转换链证据 (token, model, client, upstream, basic)（FR-POOL-024/025）。
+			switch facts.conversion[conversionKey(channel.UpstreamModel, client, upstream)] {
+			case conversionSupported:
+				// 证据有效，继续检查桥与请求体。
+			case conversionUnsupported:
+				// 存在有效但为 unsupported 的转换证据 → evidence_failed（plan-m3 §4.2.5）。
+				evidenceFailed = true
+				continue
+			default:
+				// 无证据：不能用原生通过推断转换通过（FR-POOL-024）。
+				continue
+			}
+			if !protocol.SupportedConversion(protocol.Kind(client), protocol.Kind(upstream)) {
+				continue
+			}
+			if len(ec.in.RequestBody) > 0 {
+				// 请求体可转换性（FR-PROTO-011/013）：预演缺省 body 时只按协议对/证据判定。
+				if _, err := protocol.ConvertRequest(protocol.Kind(client), protocol.Kind(upstream), ec.in.RequestBody, channel.UpstreamModel); err != nil {
+					if ce, ok := protocol.AsConversionError(err); ok && ce.Media {
+						// 媒体不可转换优先于其它原因（plan-m3 §4.2.5）。
+						mediaFailed = true
+					}
+					continue
+				}
+			}
+			paths = append(paths, protocolPath{upstreamProtocol: upstream, converted: true})
+		}
+	}
+
+	if len(paths) > 0 {
+		return paths, "", nil
+	}
+	// FR-RT-015：原因按 media > evidence_failed > protocol_conversion_unsupported 取。
+	switch {
+	case mediaFailed:
+		return nil, domain.ReasonMediaConversionUnsupported, nil
+	case evidenceFailed:
+		return nil, domain.ReasonEvidenceFailed, nil
+	default:
+		return nil, domain.ReasonProtocolUnsupported, nil
+	}
+}
+
+// channelUpstreamProtocols 返回渠道可承载的上游协议集合 U（plan-m3 §4.2.2）：
+// settings.protocols 非空取它；否则 settings.protocol 非空取单元素；都空取 [client]。
+func channelUpstreamProtocols(channel domain.RouteChannel, client string) []string {
+	raw := channel.Settings.Protocols
+	if len(raw) == 0 && channel.Settings.Protocol != "" {
+		raw = []string{channel.Settings.Protocol}
+	}
+	if len(raw) == 0 {
+		return []string{client}
+	}
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		if p == "" || contains(out, p) {
+			continue
+		}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		return []string{client}
+	}
+	return out
 }
 
 // checkPrice 计算本次请求的估计费用并检查上限/预算；返回值分别是估算、是否溢出、失败原因码。
@@ -450,6 +583,12 @@ func mulDivCeilMicro(tokens, priceMicro int64) (int64, bool) {
 	return value, true
 }
 
+// 转换链证据状态（factsLoader 的解析结果）。
+const (
+	conversionSupported   = "supported"
+	conversionUnsupported = "unsupported"
+)
+
 // factsLoader 按上游 Key 缓存静态事实，避免每个渠道重复查库。
 type factsLoader struct {
 	store *persistence.Store
@@ -464,7 +603,11 @@ type tokenFacts struct {
 	account  domain.Account
 	models   map[string]domain.TokenModel
 	probes   map[string]domain.Probe
+	// evidence 只存"原生 + basic + 仍在有效期"的支持证据（FR-POOL-024/030）。
 	evidence map[string]bool
+	// conversion 存转换链证据：key = model\x00client\x00upstream（client != upstream），
+	// 值为 conversionSupported / conversionUnsupported（unsupported 用于 evidence_failed 判定）。
+	conversion map[string]string
 }
 
 func (l *factsLoader) get(ctx context.Context, tokenID int64) (*tokenFacts, error) {
@@ -502,17 +645,27 @@ func (l *factsLoader) get(ctx context.Context, tokenID int64) (*tokenFacts, erro
 		facts.probes[probeKey(probe.Model, probe.Protocol)] = probe
 	}
 	facts.evidence = map[string]bool{}
+	facts.conversion = map[string]string{}
 	evidence, err := l.store.ListProtocolEvidence(ctx, tokenID)
 	if err != nil {
 		return nil, err
 	}
 	for _, e := range evidence {
-		// 只认"原生 + 基础能力 + 仍在有效期"的协议支持证据（FR-POOL-024/030）。
-		if e.Feature != "basic" || e.ClientProtocol != e.UpstreamProtocol {
+		if e.Feature != "basic" {
 			continue
 		}
-		if e.Supported(l.now) {
-			facts.evidence[nativeKey(e.Model, e.ClientProtocol)] = true
+		if e.ClientProtocol == e.UpstreamProtocol {
+			// 原生证据：必须 supported 且在有效期。
+			if e.Supported(l.now) {
+				facts.evidence[nativeKey(e.Model, e.ClientProtocol)] = true
+			}
+			continue
+		}
+		// 转换链证据：supported 有效 → supported；明确拒绝且在有效期内 → unsupported。
+		if domain.ConversionChainSupported(e, l.now) {
+			facts.conversion[conversionKey(e.Model, e.ClientProtocol, e.UpstreamProtocol)] = conversionSupported
+		} else if e.Status == domain.SupportUnsupported && e.ValidUntil.After(l.now) {
+			facts.conversion[conversionKey(e.Model, e.ClientProtocol, e.UpstreamProtocol)] = conversionUnsupported
 		}
 	}
 	l.cache[tokenID] = facts
@@ -521,8 +674,13 @@ func (l *factsLoader) get(ctx context.Context, tokenID int64) (*tokenFacts, erro
 
 func probeKey(model, protocol string) string { return model + "\x00" + protocol }
 
-func nativeKey(model, clientProtocol string) string {
-	return model + "\x00" + clientProtocol + "\x00" + clientProtocol
+func nativeKey(model, protocol string) string {
+	return model + "\x00" + protocol + "\x00" + protocol
+}
+
+// conversionKey 是转换链证据键：(model, clientProtocol, upstreamProtocol)。
+func conversionKey(model, clientProtocol, upstreamProtocol string) string {
+	return model + "\x00" + clientProtocol + "\x00" + upstreamProtocol
 }
 
 func contains(values []string, target string) bool {

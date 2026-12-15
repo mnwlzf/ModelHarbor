@@ -1,7 +1,9 @@
 package routeapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -178,6 +180,28 @@ type gatewayPreviewRequest struct {
 	Protocol string `json:"protocol"`
 	Input    int64  `json:"input"`
 	Output   int64  `json:"output"`
+	// Body 是可选的下游协议请求体（JSON 对象）：提供时按真实请求同一套算法做
+	// 转换可行性判定；缺省时转换只按协议对/证据判定（plan-m3 §4.4 / GAP-M3-05）。
+	Body json.RawMessage `json:"body,omitempty"`
+}
+
+// previewRequestBody 校验可选的预演请求体：必须是 JSON 对象；缺省或显式 null 返回 nil。
+// 返回的字节交给 routing.Input.RequestBody（与真实请求体同形），保证预演与真实一致（FR-RT-020）。
+func previewRequestBody(w http.ResponseWriter, raw json.RawMessage) ([]byte, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, true
+	}
+	if trimmed[0] != '{' {
+		writeError(w, http.StatusBadRequest, domain.CodeInvalidJSON, "body 必须是 JSON 对象")
+		return nil, false
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &obj); err != nil {
+		writeError(w, http.StatusBadRequest, domain.CodeInvalidJSON, "body 必须是 JSON 对象")
+		return nil, false
+	}
+	return trimmed, true
 }
 
 // handleGatewayPreview 用真实规划器做预演（FR-RT-010/020：同一套算法，只读本地证据）。
@@ -210,6 +234,10 @@ func (d Deps) handleGatewayPreview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, domain.CodeInvalidJSON, "protocol 必须是 chat/messages/responses/gemini")
 		return
 	}
+	requestBody, ok := previewRequestBody(w, body.Body)
+	if !ok {
+		return
+	}
 	key, err := d.Store.GetKey(r.Context(), body.KeyID)
 	if err != nil {
 		if writeStoreError(w, err, domain.CodeKeyNotFound) {
@@ -229,7 +257,10 @@ func (d Deps) handleGatewayPreview(w http.ResponseWriter, r *http.Request) {
 		ClientProtocol: body.Protocol,
 		InputTokens:    body.Input,
 		OutputTokens:   body.Output,
-		Now:            d.now(),
+		RequestBody:    requestBody,
+		// FR-RT-010：预演与真实请求共用同一套算法，但不占轮询位置（不推进轮转游标/站点信用）。
+		Preview: true,
+		Now:     d.now(),
 	})
 	if err != nil && !errors.Is(err, routing.ErrNoEligible) {
 		d.logger().Error("gateway preview failed", "routeId", id, "error", err.Error())

@@ -377,7 +377,7 @@ func TestPlanHardFilterReasons(t *testing.T) {
 			name:   "already attempted",
 			reason: domain.ReasonAlreadyAttempted,
 			mutate: func(_ *testing.T, f *fixture, in *Input) {
-				in.Attempted = map[int64]bool{f.channel.ID: true}
+				in.Attempted = map[string]bool{domain.CandidateKey(f.channel.ID, domain.ProtocolChat): true}
 			},
 		},
 		{

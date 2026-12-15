@@ -13,19 +13,22 @@ import (
 
 // timelineItem 是事件与决策合并展示的一行（FR-POOL-034）。
 type timelineItem struct {
-	Type         string    `json:"type"` // event | decision
-	At           time.Time `json:"at"`
-	TokenID      int64     `json:"tokenId"`
-	Model        string    `json:"model,omitempty"`
-	Protocol     string    `json:"protocol,omitempty"`
-	Tier         string    `json:"tier,omitempty"`
-	Status       string    `json:"status,omitempty"`
-	Decision     string    `json:"decision,omitempty"`
-	Reason       string    `json:"reason,omitempty"`
-	HTTPStatus   int       `json:"httpStatus,omitempty"`
-	ErrorCode    string    `json:"errorCode,omitempty"`
-	FailureClass string    `json:"failureClass,omitempty"`
-	DurationMS   int64     `json:"durationMs,omitempty"`
+	Type     string    `json:"type"` // event | decision
+	At       time.Time `json:"at"`
+	TokenID  int64     `json:"tokenId"`
+	Model    string    `json:"model,omitempty"`
+	Protocol string    `json:"protocol,omitempty"`
+	// ClientProtocol 仅转换链探测事件有值（protocol 记上游协议 P，clientProtocol 记客户端协议 C）；
+	// 原生事件缺省。见 plan-m3 §6.2 / FR-POOL-024。
+	ClientProtocol string `json:"clientProtocol,omitempty"`
+	Tier           string `json:"tier,omitempty"`
+	Status         string `json:"status,omitempty"`
+	Decision       string `json:"decision,omitempty"`
+	Reason         string `json:"reason,omitempty"`
+	HTTPStatus     int    `json:"httpStatus,omitempty"`
+	ErrorCode      string `json:"errorCode,omitempty"`
+	FailureClass   string `json:"failureClass,omitempty"`
+	DurationMS     int64  `json:"durationMs,omitempty"`
 }
 
 // handleProbeFlowOverview 汇总探测状态（只读本地记录，FR-POOL-035）。
@@ -51,6 +54,16 @@ func (d Deps) handleProbeFlowOverview(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, domain.CodeStorageError, "读取协议证据失败")
 		return
+	}
+	// 转换链探测队列计数（plan-m3 §6.2 / FR-POOL-024）：独立于原生 probes，只读本地行。
+	conversionProbes, err := d.Store.ListAllConversionProbes(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, domain.CodeStorageError, "读取转换探测失败")
+		return
+	}
+	conversionStates := map[string]int{}
+	for _, probe := range conversionProbes {
+		conversionStates[probe.Status]++
 	}
 	supported, unsupported := 0, 0
 	for _, item := range evidence {
@@ -81,6 +94,14 @@ func (d Deps) handleProbeFlowOverview(w http.ResponseWriter, r *http.Request) {
 			"retry":   states[domain.ProbeRetry],
 		},
 		"failureClasses": failures,
+		// 转换链探测计数（plan-m3 §6.2）：total/passed/pending/failed/retry 与原生 probes 同口径。
+		"conversion": map[string]any{
+			"total":   len(conversionProbes),
+			"passed":  conversionStates[domain.ConversionProbePassed],
+			"pending": conversionStates[domain.ConversionProbePending],
+			"failed":  conversionStates[domain.ConversionProbeFailed],
+			"retry":   conversionStates[domain.ConversionProbeRetry],
+		},
 		"evidence": map[string]any{
 			"total":       len(evidence),
 			"supported":   supported,
@@ -173,7 +194,7 @@ func (d Deps) handleProbeFlowTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, timelineItem{
 			Type: "event", At: event.At, TokenID: event.TokenID,
-			Model: event.Model, Protocol: event.Protocol, Tier: event.Tier,
+			Model: event.Model, Protocol: event.Protocol, ClientProtocol: event.ClientProtocol, Tier: event.Tier,
 			Status: event.Status, HTTPStatus: event.HTTPStatus,
 			ErrorCode: event.ErrorCode, FailureClass: event.FailureClass, DurationMS: event.DurationMS,
 		})

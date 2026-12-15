@@ -6,8 +6,16 @@ import { api } from '@/api/endpoints';
 import type { Attempt, Candidate, KeyPolicy, RequestRecord, Usage } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { errorText, requestIdOf } from '@/lib/errors';
+import { candidateRate } from '@/lib/candidate-display';
 import { DASH, formatDateTime, formatMicro, formatNumber, formatRate } from '@/lib/format';
+import { protocolChain } from '@/lib/protocol-chain';
 import { businessColor, businessLabel, enumLabel, requestBusinessState, toggleBusinessState } from '@/lib/status';
+import {
+  attemptConverted,
+  attemptDiagnosticCode,
+  attemptProtocolInputs,
+  diagnosticCodeLabelKey,
+} from './attempt-display';
 
 // FR-UI-015 请求详情：根记录、Key 快照（不含密钥）、候选链、尝试表与用量/费用来源。
 // FR-RT-032 请求详情保存候选完整快照与每次尝试的站点/账号/Key、HTTP、耗时、usage、费用来源。
@@ -345,9 +353,23 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
     {
       title: t('requests.detail.candidate.reason'),
       dataIndex: 'reason',
-      render: (value: string) => (
-        <Tag color={value === 'eligible' ? 'green' : 'default'}>{enumLabel('reason', value)}</Tag>
-      ),
+      render: (value: string, candidate) => {
+        const tag = (
+          <Tag color={value === 'eligible' ? 'green' : 'default'}>{enumLabel('reason', value)}</Tag>
+        );
+        const rate = candidateRate(candidate);
+        if (!rate) return tag;
+        return (
+          <Tooltip
+            title={t('requests.detail.candidate.successRateHint', {
+              rate: formatRate(rate.successRate, locale),
+              samples: rate.samples === null ? DASH : formatNumber(rate.samples, locale),
+            })}
+          >
+            {tag}
+          </Tooltip>
+        );
+      },
     },
     {
       title: t('requests.detail.candidate.estimated'),
@@ -357,16 +379,25 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
     },
   ];
 
-  const attemptProtocol = (attempt: Attempt): string => {
-    const client = attempt.data.clientProtocol || data.protocol;
-    const upstream = attempt.data.upstreamProtocol || client;
-    if (client && upstream && client !== upstream) {
+  // FR-RT-013: show client → upstream when the attempt was converted; otherwise a single
+  // protocol label. FR-RT-032: fall back to the request protocol when the attempt omitted it.
+  const attemptProtocolText = (attempt: Attempt): string => {
+    const inputs = attemptProtocolInputs(attempt.data, data.protocol);
+    const chain = inputs ? protocolChain(inputs.client, inputs.upstream) : null;
+    if (!chain) return enumLabel('protocol', undefined);
+    if (chain.converted) {
       return t('requests.detail.protocolChain', {
-        client: enumLabel('protocol', client),
-        upstream: enumLabel('protocol', upstream),
+        client: enumLabel('protocol', chain.client),
+        upstream: enumLabel('protocol', chain.upstream),
       });
     }
-    return enumLabel('protocol', client || upstream);
+    return enumLabel('protocol', chain.client);
+  };
+
+  // FR-PROTO-014 / FR-I18N-006: the raw code stays visible; a localized label is added when known.
+  const diagnosticLabel = (code: string): string | null => {
+    const key = diagnosticCodeLabelKey(code);
+    return i18n.exists(key) ? i18n.t(key) : null;
   };
 
   const attemptColumns: TableColumnsType<Attempt> = [
@@ -413,7 +444,14 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
     {
       title: t('common:field.protocol'),
       key: 'protocol',
-      render: (_, attempt) => attemptProtocol(attempt),
+      render: (_, attempt) => (
+        <Space size={4} wrap>
+          <Typography.Text>{attemptProtocolText(attempt)}</Typography.Text>
+          {attemptConverted(attempt.data) ? (
+            <Tag color="processing">{t('routing:preview.converted')}</Tag>
+          ) : null}
+        </Space>
+      ),
     },
     {
       title: t('requests.detail.attempt.http'),
@@ -430,6 +468,23 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
       title: t('requests.detail.attempt.errorCode'),
       key: 'errorCode',
       render: (_, attempt) => codeLabel(attempt.data.errorCode),
+    },
+    {
+      title: t('requests.detail.attempt.diagnosticCode'),
+      key: 'diagnosticCode',
+      render: (_, attempt) => {
+        const code = attemptDiagnosticCode(attempt.data);
+        if (!code) return DASH;
+        const label = diagnosticLabel(code);
+        return (
+          <Tooltip title={t('requests.detail.attempt.diagnosticHint')}>
+            <Space size={4} wrap>
+              {label ? <Typography.Text>{label}</Typography.Text> : null}
+              <Typography.Text code>{code}</Typography.Text>
+            </Space>
+          </Tooltip>
+        );
+      },
     },
     {
       title: t('requests.table.usage'),
@@ -587,7 +642,7 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
             rowKey={attemptRowKey}
             size="small"
             pagination={false}
-            scroll={{ x: 1500 }}
+            scroll={{ x: 1700 }}
             dataSource={attempts}
             columns={attemptColumns}
           />

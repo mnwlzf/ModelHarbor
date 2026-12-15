@@ -60,6 +60,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		return fmt.Errorf("apply schema: %w", err)
 	}
 	// M2：旧库的 model_pool_probe_events 缺少探测计费列，按列幂等补齐后再建索引。
+	// M3：再补 client_protocol（转换探测事件记录客户端协议，原生事件为空串）。
 	if err := ensureColumns(ctx, tx, "model_pool_probe_events", []columnDef{
 		{"account_id", "INTEGER NOT NULL DEFAULT 0"},
 		{"external_id", "TEXT NOT NULL DEFAULT ''"},
@@ -70,6 +71,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"output_tokens", "INTEGER"},
 		{"cache_read_tokens", "INTEGER"},
 		{"cache_write_tokens", "INTEGER"},
+		{"client_protocol", "TEXT NOT NULL DEFAULT ''"},
 	}); err != nil {
 		return fmt.Errorf("migrate probe billing columns: %w", err)
 	}

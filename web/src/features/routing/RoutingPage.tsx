@@ -18,7 +18,6 @@ import {
   Statistic,
   Table,
   Tabs,
-  Tag,
   Tooltip,
   Typography,
 } from 'antd';
@@ -40,7 +39,6 @@ import {
   CHANNEL_STATES,
   PAGE_SIZE_OPTIONS,
   formatLocale,
-  limitedStrategy,
   pageSizeParam,
   positiveIntParam,
   routingKeys,
@@ -234,14 +232,7 @@ export default function RoutingPage() {
       key: 'strategy',
       render: (_value, route) => {
         const strategy = route.settings.strategy || route.strategy;
-        return (
-          <Space size={4} wrap>
-            <Typography.Text>{enumLabel('strategy', strategy)}</Typography.Text>
-            {limitedStrategy(strategy) ? (
-              <Tag color="warning">{t('routing:routes.strategyLimited')}</Tag>
-            ) : null}
-          </Space>
-        );
+        return enumLabel('strategy', strategy);
       },
     },
     {

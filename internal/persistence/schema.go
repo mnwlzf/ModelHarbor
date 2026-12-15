@@ -133,6 +133,21 @@ CREATE TABLE IF NOT EXISTS model_pool_probes (
 	PRIMARY KEY (token_id, model, protocol)
 );
 
+-- M3：按需的转换链探测队列（FR-PROTO-013 / FR-POOL-024）。
+-- 只有路由开启 allowConversion 且上游协议原生已证、客户端协议无原生支持时才排期。
+CREATE TABLE IF NOT EXISTS model_pool_conversion_probes (
+	token_id          INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,
+	model             TEXT NOT NULL,
+	client_protocol   TEXT NOT NULL,
+	upstream_protocol TEXT NOT NULL,
+	status            TEXT NOT NULL DEFAULT 'pending',
+	tested_at         TEXT,
+	next_at           TEXT,
+	fail_count        INTEGER NOT NULL DEFAULT 0,
+	error_code        TEXT,
+	PRIMARY KEY (token_id, model, client_protocol, upstream_protocol)
+);
+
 CREATE TABLE IF NOT EXISTS protocol_evidence (
 	token_id          INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,
 	model             TEXT NOT NULL,
@@ -199,7 +214,9 @@ CREATE TABLE IF NOT EXISTS model_pool_probe_events (
 	input_tokens       INTEGER,
 	output_tokens      INTEGER,
 	cache_read_tokens  INTEGER,
-	cache_write_tokens INTEGER
+	cache_write_tokens INTEGER,
+	-- M3：转换探测事件记录客户端协议（原生事件为空串）；protocol 列记上游协议。
+	client_protocol    TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_probe_events_token ON model_pool_probe_events(token_id, at);

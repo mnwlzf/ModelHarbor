@@ -283,6 +283,10 @@ export interface Candidate {
   priority: number;
   reason: string;
   score?: number;
+  // FR-RT-011/014: planner explainability fields; omitempty on the backend, so absent is unknown.
+  samples?: number;
+  successRate?: number;
+  averageTtftMs?: number;
   inputPriceMicro?: number | null;
   outputPriceMicro?: number | null;
   estimatedMicro?: number | null;
@@ -407,6 +411,15 @@ export interface TokenModelPool {
   };
 }
 
+// FR-POOL-024, FR-RT-013: conversion probe counts (by controller/client-to-upstream pair).
+export interface ProbeFlowConversion {
+  total: number;
+  passed: number;
+  pending: number;
+  failed: number;
+  retry: number;
+}
+
 export interface ProbeFlowOverview {
   generatedAt: string;
   tokens: number;
@@ -417,6 +430,8 @@ export interface ProbeFlowOverview {
     failed: number;
     retry: number;
   };
+  // FR-POOL-024: omitted by pre-M3 backends; never interpreted as zero.
+  conversion?: ProbeFlowConversion;
   failureClasses: Record<string, number>;
   evidence: {
     total: number;
@@ -448,6 +463,8 @@ export interface ProbeTimelineItem {
   tokenId: number;
   model?: string;
   protocol?: string;
+  // FR-POOL-024: present on conversion probe events; empty/absent on native events.
+  clientProtocol?: string;
   tier?: string;
   status?: string;
   decision?: string;
@@ -486,6 +503,8 @@ export interface AttemptData {
   clientProtocol?: string;
   upstreamProtocol?: string;
   converted?: boolean;
+  // FR-PROTO-014: stable gateway diagnostic code for conversion failures; absent otherwise.
+  diagnosticCode?: string;
   httpStatus?: number;
   errorCode?: string;
   errorClass?: string;

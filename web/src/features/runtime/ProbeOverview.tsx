@@ -19,6 +19,7 @@ import { useRuntime } from '@/app/runtime';
 import { DASH, formatDateTime, formatNumber } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
 import { ErrorNotice, LoadingBlock } from './RuntimeStateBlocks';
+import { conversionCountCells } from './probe-display';
 import { useFormatLocale } from './runtimeFormat';
 
 // FR-UI-019: probe overview is a read-only view of local probe records (FR-POOL-035).
@@ -63,6 +64,9 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
   if (!data) return null;
 
   const failureEntries = Object.entries(data.failureClasses);
+  // FR-POOL-024: hide the conversion block when an older backend omits overview.conversion;
+  // omitted individual counts render as "—" instead of a fabricated 0.
+  const conversionCells = conversionCountCells(data.conversion);
 
   return (
     <Flex vertical gap="middle">
@@ -108,6 +112,25 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
               </Col>
             ))}
           </Row>
+          {conversionCells ? (
+            <>
+              <Divider>{t('runtime:overview.conversionTitle')}</Divider>
+              <Row gutter={[16, 16]}>
+                {conversionCells.map((cell) => (
+                  <Col key={cell.field} xs={12} sm={8} md={4}>
+                    <Statistic
+                      title={
+                        cell.field === 'total'
+                          ? t('runtime:overview.conversionTotal')
+                          : enumLabel('probe', cell.field)
+                      }
+                      value={formatNumber(cell.count, locale)}
+                    />
+                  </Col>
+                ))}
+              </Row>
+            </>
+          ) : null}
           <Divider />
           <Row gutter={[16, 16]}>
             <Col xs={12} md={8}>

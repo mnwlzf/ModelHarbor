@@ -29,6 +29,7 @@ import {
   LoadingBlock,
 } from './RuntimeStateBlocks';
 import { parsePositiveInt, useFormatLocale } from './runtimeFormat';
+import { timelineProtocolPair } from './probe-display';
 import type { TokenOption } from './types';
 
 // FR-UI-019 / FR-POOL-034: timeline merges probe events and decisions; filters stay in the URL.
@@ -160,6 +161,19 @@ export function ProbeTimeline({
   const data = query.data;
   const hasDecisionRows = items.some((item) => item.type === 'decision');
 
+  // FR-POOL-024: conversion probe events carry clientProtocol and show "client → upstream";
+  // native events leave it empty and keep the single protocol label.
+  const protocolText = (clientProtocol?: string, upstreamProtocol?: string): string => {
+    const pair = timelineProtocolPair({ clientProtocol, protocol: upstreamProtocol });
+    if (pair) {
+      return t('runtime:timeline.protocolChain', {
+        client: enumLabel('protocol', pair.client),
+        upstream: enumLabel('protocol', pair.upstream),
+      });
+    }
+    return enumLabel('protocol', clientProtocol || upstreamProtocol);
+  };
+
   const columns: TableProps<ProbeTimelineItem>['columns'] = [
     {
       title: t('common:field.time'),
@@ -187,9 +201,8 @@ export function ProbeTimeline({
     },
     {
       title: t('common:field.protocol'),
-      dataIndex: 'protocol',
       key: 'protocol',
-      render: (value: string | undefined) => enumLabel('protocol', value),
+      render: (_value, item) => protocolText(item.clientProtocol, item.protocol),
     },
     {
       title: t('runtime:timeline.tierColumn'),
@@ -262,7 +275,7 @@ export function ProbeTimeline({
         {
           key: 'protocol',
           label: t('common:field.protocol'),
-          children: enumLabel('protocol', selected.protocol),
+          children: protocolText(selected.clientProtocol, selected.protocol),
         },
         {
           key: 'tier',
@@ -447,7 +460,7 @@ export function ProbeTimeline({
           ) : (
             <Table<ProbeTimelineItem>
               rowKey={(item, index) =>
-                `${item.type}-${item.at}-${item.tokenId}-${item.model ?? ''}-${item.protocol ?? ''}-${index ?? 0}`
+                `${item.type}-${item.at}-${item.tokenId}-${item.model ?? ''}-${item.clientProtocol ?? ''}-${item.protocol ?? ''}-${index ?? 0}`
               }
               columns={columns}
               dataSource={items}

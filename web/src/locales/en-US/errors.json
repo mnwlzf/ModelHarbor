@@ -181,5 +181,21 @@
   "upstream_response_read_failed": "Reading the upstream usage response failed; collection retries with backoff.",
   "upstream_defense_or_invalid_response": "The upstream returned a non-JSON response; collection is paused.",
   "upstream_unavailable": "The upstream is temporarily unreachable; collection retries with backoff.",
-  "billing_paused": "Collection is paused. Check the account or resume it above."
+  "billing_paused": "Collection is paused. Check the account or resume it above.",
+  "request_conversion_media_unsupported": "The request contains media fields that cannot be converted.",
+  "request_conversion_failed": "Converting the request failed.",
+  "request_conversion_reasoning_unsupported": "The request contains reasoning or signature fields that cannot be converted.",
+  "request_conversion_tool_arguments_invalid": "Tool arguments in the request cannot be converted.",
+  "request_conversion_cache_usage_unrepresentable": "Cache usage cannot be represented in the target protocol.",
+  "request_conversion_terminal_state_unsupported": "The terminal state cannot be converted to the target protocol.",
+  "request_conversion_unsupported_semantics": "The request contains semantics or fields the target protocol cannot express.",
+  "request_conversion_invalid_request": "The request structure is invalid and cannot be converted.",
+  "request_conversion_invalid_response": "The response structure is invalid and cannot be converted.",
+  "upstream_response_conversion_failed": "Converting the upstream response failed.",
+  "upstream_response_conversion_unsupported_reasoning": "Reasoning or signature fields in the upstream response cannot be converted.",
+  "upstream_response_conversion_invalid_tool_arguments": "Tool arguments in the upstream response are invalid and cannot be converted.",
+  "upstream_response_conversion_cache_usage_unrepresentable": "Cache usage in the upstream response cannot be represented in the client protocol.",
+  "upstream_response_conversion_terminal_state_unsupported": "The upstream terminal state cannot be mapped to the client protocol.",
+  "upstream_response_conversion_unsupported_semantics": "The upstream response contains semantics the client protocol cannot express.",
+  "upstream_response_conversion_invalid_response": "The upstream response structure is invalid and cannot be converted."
 }

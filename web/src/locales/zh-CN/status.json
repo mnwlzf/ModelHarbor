@@ -69,6 +69,8 @@
     "effective_rate_above_maximum": "有效倍率高于上限",
     "model_not_available": "模型不可用",
     "request_cost_limit": "超过单请求费用上限",
+    "cost_requires_known_price": "成本优先需要已知价格",
+    "cost_reliability_below_floor": "平滑成功率低于 90% 门槛",
     "budget_requires_known_price": "预算校验需要已知价格",
     "budget_exceeded": "预算不足",
     "upstream_concurrency_full": "上游并发已满",

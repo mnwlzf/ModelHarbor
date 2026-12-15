@@ -12,7 +12,6 @@ import {
   Skeleton,
   Space,
   Tabs,
-  Tag,
   Typography,
 } from 'antd';
 import { DeleteOutlined } from '@ant-design/icons';
@@ -30,7 +29,6 @@ import { RouteEligibilityPreview } from './RouteEligibilityPreview';
 import { RouteSettingsForm } from './RouteSettingsForm';
 import {
   formatLocale,
-  limitedStrategy,
   routingKeys,
 } from './routing-utils';
 
@@ -303,14 +301,7 @@ export function RouteDrawer({
             {
               key: 'strategy',
               label: t('routing:routes.drawer.strategy'),
-              children: (
-                <Space size={4} wrap>
-                  <Typography.Text>{enumLabel('strategy', strategy)}</Typography.Text>
-                  {limitedStrategy(strategy) ? (
-                    <Tag color="warning">{t('routing:routes.strategyLimited')}</Tag>
-                  ) : null}
-                </Space>
-              ),
+              children: enumLabel('strategy', strategy),
             },
             {
               key: 'state',

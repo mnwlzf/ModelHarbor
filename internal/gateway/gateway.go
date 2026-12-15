@@ -171,6 +171,8 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, kind protocol.Ki
 
 	now := g.clock.Now()
 	// 4 规划：硬过滤/证据/冷却/预占全部由 Planner 完成（FR-RT-012/015/018）。
+	// M3：把真实请求体（转换可行性判定）、已尝试键与上游 Key 在途数交给规划器
+	// （plan-m3 §4.1/§5.1、FR-PROTO-011/013、FR-RT-011/016）。
 	plan, err := g.planner.Plan(ctx, routing.Input{
 		Key:            key,
 		KeyID:          key.ID,
@@ -178,8 +180,10 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, kind protocol.Ki
 		ClientProtocol: string(kind),
 		InputTokens:    protocol.EstimateInputTokens(kind, body),
 		OutputTokens:   protocol.OutputLimit(kind, body),
-		Attempted:      map[int64]bool{},
+		RequestBody:    meta.body,
+		Attempted:      map[string]bool{},
 		BusyTokens:     g.capacity.BusyTokens(),
+		TokenInflight:  g.capacity.TokenLoads(),
 		Now:            now,
 	})
 	if err != nil {
@@ -257,8 +261,9 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, kind protocol.Ki
 		timeout = 1800 * time.Second
 	}
 
-	// 6 尝试循环：只在"明确未执行"（401/403/429/404/405）时换候选（FR-RT-021）。
-	attempted := make(map[int64]bool, len(plan.Candidates))
+	// 6 尝试循环：只在"明确未执行"（401/403/429/404/405/请求侧转换失败）时换候选
+	// （FR-RT-021）；每个 (channel, upstreamProtocol) 最多尝试一次（FR-RT-016）。
+	attempted := make(map[string]bool, len(plan.Candidates))
 	var final *attemptResult
 	for seq := 1; seq <= maxAttempts; seq++ {
 		if ctx.Err() != nil {
@@ -273,7 +278,7 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, kind protocol.Ki
 				errorCode: domain.ReasonCandidateRetryExhausted, httpStatus: http.StatusServiceUnavailable}
 			break
 		}
-		attempted[cand.ChannelID] = true
+		attempted[candidateAttemptKey(cand, kind)] = true
 
 		// 再次检查 Key 状态：请求期间被停用/吊销 → key_disabled_during_request。
 		if fresh, err := g.store.GetKey(ctx, key.ID); err != nil || !keyUsable(fresh, g.clock.Now()) {
@@ -316,18 +321,17 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, kind protocol.Ki
 
 // nextCandidate 取下一个"可执行且未尝试"的候选。
 //
-// M0 只做同协议原生转发（GAP-M0-03）：UpstreamProtocol/ClientProtocol 与请求协议
-// 不一致或标记了 Converted 的候选不会被使用，避免静默改协议（FR-PROTO-009/013）。
-func nextCandidate(candidates []domain.Candidate, kind protocol.Kind, attempted map[int64]bool) (domain.Candidate, bool) {
+// M3（plan-m3 §5.2 / FR-RT-013）：原生优先由规划器排序保证，网关按候选顺序取第一个
+// eligible/all_cooling_fallback 且 (channel, upstreamProtocol) 未尝试的候选，
+// **不再跳过 converted**。同一渠道可有多条协议路径（原生 + 转换），已尝试键用
+// domain.CandidateKey 区分（FR-RT-016）。
+func nextCandidate(candidates []domain.Candidate, kind protocol.Kind, attempted map[string]bool) (domain.Candidate, bool) {
 	for _, cand := range candidates {
 		if cand.Reason != domain.ReasonEligible && cand.Reason != domain.ReasonAllCoolingFallback {
 			continue // FR-RT-015/018：eligible 与全冷却兜底才可执行
 		}
-		if attempted[cand.ChannelID] {
-			continue // FR-RT-016：同一条链路不重复尝试
-		}
-		if cand.Converted || cand.UpstreamProtocol != "" && cand.UpstreamProtocol != string(kind) {
-			continue
+		if attempted[candidateAttemptKey(cand, kind)] {
+			continue // FR-RT-016：同一 (channel, upstreamProtocol) 链路不重复尝试
 		}
 		if cand.ClientProtocol != "" && cand.ClientProtocol != string(kind) {
 			continue
@@ -337,15 +341,30 @@ func nextCandidate(candidates []domain.Candidate, kind protocol.Kind, attempted 
 	return domain.Candidate{}, false
 }
 
-// planErrorCode 把"无候选"翻译成稳定错误码（FR-PROTO-014/026）。
+// candidateAttemptKey 是网关尝试循环使用的链路键（FR-RT-016 / FR-POOL-032）。
+// 候选未标 upstreamProtocol 时按客户端协议（原生路径）处理，与 recordAttempt 回填一致。
+func candidateAttemptKey(cand domain.Candidate, kind protocol.Kind) string {
+	return domain.CandidateKey(cand.ChannelID, string(upstreamProtocolOf(cand, kind)))
+}
+
+// planErrorCode 把"无候选"翻译成稳定错误码（plan-m3 §5.8 / FR-PROTO-014/026）：
+// 候选原因含 media_conversion_unsupported → 媒介码；含 protocol_conversion_unsupported /
+// evidence_failed → 协议转换码；其余（含 cost_* 门槛）→ no_eligible_upstream。
 func planErrorCode(plan routing.Plan) string {
+	var hasMedia, hasProtocol bool
 	for _, cand := range plan.Candidates {
 		switch cand.Reason {
-		case domain.ReasonProtocolUnsupported:
-			return domain.ReasonProtocolUnsupported
 		case domain.ReasonMediaConversionUnsupported:
-			return domain.ReasonMediaConversionUnsupported
+			hasMedia = true
+		case domain.ReasonProtocolUnsupported, domain.ReasonEvidenceFailed:
+			hasProtocol = true
 		}
+	}
+	if hasMedia {
+		return domain.ReasonMediaConversionUnsupported
+	}
+	if hasProtocol {
+		return domain.ReasonProtocolUnsupported
 	}
 	return domain.ReasonNoEligibleUpstream
 }

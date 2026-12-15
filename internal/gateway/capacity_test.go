@@ -77,6 +77,50 @@ func TestCapacityTokenAndBusyTokens(t *testing.T) {
 	}
 }
 
+// TestCapacityTokenLoads 覆盖 plan-m3 §4.3/§5.1：TokenLoads 返回每个上游 Key 的
+// 在途数供 balanced 负载项使用；并发上限 0（不限）的 token 同样计数，释放后消失。
+func TestCapacityTokenLoads(t *testing.T) {
+	capacity := NewCapacity()
+	if loads := capacity.TokenLoads(); len(loads) != 0 {
+		t.Fatalf("初始不应有在途负载: %+v", loads)
+	}
+	// 上限 >0：在途 2 个。
+	if !capacity.AcquireToken(7, 2) || !capacity.AcquireToken(7, 2) {
+		t.Fatalf("前两个请求应被允许")
+	}
+	// 上限 0（不限并发）：在途 3 个。
+	for i := 0; i < 3; i++ {
+		if !capacity.AcquireToken(8, 0) {
+			t.Fatalf("0 应表示无限制")
+		}
+	}
+	loads := capacity.TokenLoads()
+	if loads[7] != 2 || loads[8] != 3 {
+		t.Fatalf("TokenLoads = %+v, want 7→2、8→3", loads)
+	}
+	// 返回独立副本：修改返回值不影响计数器。
+	loads[7] = 99
+	if got := capacity.TokenInflight(7); got != 2 {
+		t.Fatalf("TokenLoads 返回了共享 map: TokenInflight = %d", got)
+	}
+	// 释放后没有在途请求的 token 不再出现。
+	capacity.ReleaseToken(7)
+	capacity.ReleaseToken(7)
+	loads = capacity.TokenLoads()
+	if _, ok := loads[7]; ok {
+		t.Fatalf("释放后仍出现在 TokenLoads: %+v", loads)
+	}
+	if loads[8] != 3 {
+		t.Fatalf("TokenLoads[8] = %d, want 3", loads[8])
+	}
+	for i := 0; i < 3; i++ {
+		capacity.ReleaseToken(8)
+	}
+	if loads := capacity.TokenLoads(); len(loads) != 0 {
+		t.Fatalf("全部释放后应为空: %+v", loads)
+	}
+}
+
 // TestCapacityRPMWindow 覆盖 FR-DK-024：分发 Key 的 1 分钟滑动窗口。
 func TestCapacityRPMWindow(t *testing.T) {
 	capacity := NewCapacity()
@@ -129,6 +173,7 @@ func TestCapacityConcurrentSafety(t *testing.T) {
 			}
 			capacity.AllowRPM(1, 1000)
 			capacity.BusyTokens()
+			capacity.TokenLoads()
 		}()
 	}
 	for i := 0; i < workers; i++ {

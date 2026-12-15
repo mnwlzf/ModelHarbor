@@ -166,6 +166,12 @@ func messageFor(code string) string {
 		return "路由规划暂不可用"
 	case domain.ReasonProtocolUnsupported:
 		return "该链路不支持请求协议"
+	case domain.ReasonEvidenceFailed:
+		return "转换链路尚未通过验证"
+	case domain.ReasonCostRequiresKnownPrice:
+		return "成本优先需要已知价格"
+	case domain.ReasonCostReliabilityBelowFloor:
+		return "上游成功率低于成本优先门槛"
 	case domain.ReasonMediaConversionUnsupported:
 		return "媒体字段无法转换"
 	case domain.ReasonKeyLimitOrBudgetExceeded:

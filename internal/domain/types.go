@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -122,6 +123,9 @@ const (
 	ReasonDegraded                   = "degraded"
 	ReasonMediaConversionUnsupported = "media_conversion_unsupported"
 	ReasonRequestCapabilityFailed    = "request_capability_failed"
+	// FR-RT-014：成本优先的门槛原因（M3 补齐）。
+	ReasonCostRequiresKnownPrice    = "cost_requires_known_price"
+	ReasonCostReliabilityBelowFloor = "cost_reliability_below_floor"
 )
 
 // ----------------------------- 接入三层 -----------------------------
@@ -457,9 +461,21 @@ type Candidate struct {
 	Priority         int     `json:"priority"`
 	Reason           string  `json:"reason"`
 	Score            float64 `json:"score,omitempty"`
+	// M3 策略可解释字段（FR-RT-011）：平滑成功率、样本数、平均首响应时间。
+	// 未取得样本时为 0 且不参与展示；冷启动先验 19/20 体现在 SuccessRate。
+	Samples          int     `json:"samples,omitempty"`
+	SuccessRate      float64 `json:"successRate,omitempty"`
+	AverageTTFTMs    float64 `json:"averageTtftMs,omitempty"`
 	InputPriceMicro  *int64  `json:"inputPriceMicro,omitempty"`
 	OutputPriceMicro *int64  `json:"outputPriceMicro,omitempty"`
 	EstimatedMicro   *int64  `json:"estimatedMicro,omitempty"`
+}
+
+// CandidateKey 是一次请求内"链路"的唯一键（FR-RT-016 / FR-POOL-032）：
+// 同一渠道可以承载多个协议路径（原生与转换、或转换到不同上游协议），
+// 已尝试判定按 (channelID, upstreamProtocol) 而不是只按渠道。
+func CandidateKey(channelID int64, upstreamProtocol string) string {
+	return strconv.FormatInt(channelID, 10) + "/" + upstreamProtocol
 }
 
 type Decision struct {
@@ -513,12 +529,15 @@ type AttemptData struct {
 	HTTPStatus       int    `json:"httpStatus,omitempty"`
 	ErrorCode        string `json:"errorCode,omitempty"`
 	ErrorClass       string `json:"errorClass,omitempty"`
-	DurationMS       int64  `json:"durationMs,omitempty"`
-	TTFTMS           int64  `json:"ttftMs,omitempty"`
-	Bytes            int64  `json:"bytes,omitempty"`
-	Usage            *Usage `json:"usage,omitempty"`
-	CostMicro        *int64 `json:"costMicro,omitempty"`
-	Switched         bool   `json:"switched,omitempty"`
+	// DiagnosticCode 是转换失败的稳定细码（FR-PROTO-014），只进尝试记录与日志，
+	// 不进客户端错误信封；非转换失败为空。
+	DiagnosticCode string `json:"diagnosticCode,omitempty"`
+	DurationMS     int64  `json:"durationMs,omitempty"`
+	TTFTMS         int64  `json:"ttftMs,omitempty"`
+	Bytes          int64  `json:"bytes,omitempty"`
+	Usage          *Usage `json:"usage,omitempty"`
+	CostMicro      *int64 `json:"costMicro,omitempty"`
+	Switched       bool   `json:"switched,omitempty"`
 
 	// 账单对账关联（MH-SPEC-07 FR-BILL-001/006）：只有真正发往上游的尝试才入账单队。
 	UpstreamSent            bool       `json:"upstreamSent,omitempty"`

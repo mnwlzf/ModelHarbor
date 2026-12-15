@@ -181,5 +181,21 @@
   "upstream_response_read_failed": "读取上游 usage 响应失败，将按退避重试",
   "upstream_defense_or_invalid_response": "上游返回了非 JSON 响应，采集已暂停",
   "upstream_unavailable": "上游暂不可达，采集将按退避重试",
-  "billing_paused": "采集已暂停，请检查账号或在上方恢复采集"
+  "billing_paused": "采集已暂停，请检查账号或在上方恢复采集",
+  "request_conversion_media_unsupported": "请求包含无法转换的媒体字段",
+  "request_conversion_failed": "请求转换失败",
+  "request_conversion_reasoning_unsupported": "请求包含无法转换的思考或签名字段",
+  "request_conversion_tool_arguments_invalid": "请求中的工具参数无法转换",
+  "request_conversion_cache_usage_unrepresentable": "缓存用量无法在目标协议中表示",
+  "request_conversion_terminal_state_unsupported": "终止状态无法转换为目标协议",
+  "request_conversion_unsupported_semantics": "请求包含目标协议无法表达的语义或字段",
+  "request_conversion_invalid_request": "请求结构非法，无法转换",
+  "request_conversion_invalid_response": "响应结构非法，无法转换",
+  "upstream_response_conversion_failed": "上游响应转换失败",
+  "upstream_response_conversion_unsupported_reasoning": "上游响应中的思考或签名字段无法转换",
+  "upstream_response_conversion_invalid_tool_arguments": "上游响应中的工具参数非法，无法转换",
+  "upstream_response_conversion_cache_usage_unrepresentable": "上游响应的缓存用量无法在客户端协议中表示",
+  "upstream_response_conversion_terminal_state_unsupported": "上游响应的终止状态无法映射到客户端协议",
+  "upstream_response_conversion_unsupported_semantics": "上游响应包含客户端协议无法表达的语义",
+  "upstream_response_conversion_invalid_response": "上游响应结构非法，无法转换"
 }

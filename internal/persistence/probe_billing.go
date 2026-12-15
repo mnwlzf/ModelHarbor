@@ -27,17 +27,20 @@ import (
 // ProbeBillingEvent 是一条带账单关联字段的探测事件（新增记录路径）。
 // 金额字段初始为空：只有账本命中后才由 matchProbeBillingTx 写回 cost_usd/rate_multiplier。
 type ProbeBillingEvent struct {
-	TokenID      int64
-	AccountID    int64
-	Model        string
-	Protocol     string
-	Tier         string
-	Status       string
-	HTTPStatus   int
-	ErrorCode    string
-	FailureClass string
-	DurationMS   int64
-	At           time.Time
+	TokenID   int64
+	AccountID int64
+	Model     string
+	Protocol  string
+	// ClientProtocol 仅转换链探测事件有值：Protocol 记上游协议 P，ClientProtocol 记客户端协议 C
+	// （原生事件留空）。见 plan-m3 §3.3 / §6.1。
+	ClientProtocol string
+	Tier           string
+	Status         string
+	HTTPStatus     int
+	ErrorCode      string
+	FailureClass   string
+	DurationMS     int64
+	At             time.Time
 	// ExternalID 是上游响应头 X-Client-Request-ID 的原始值（不带 client: 前缀）。
 	ExternalID   string
 	InputTokens  *int64
@@ -50,18 +53,19 @@ type ProbeBillingEvent struct {
 // ProbeBillingEventRow 是探测事件的完整读取视图（含账单写回列），供测试与排查使用；
 // 报表侧按自身口径只读查询，不依赖该方法。
 type ProbeBillingEventRow struct {
-	ID           int64
-	TokenID      int64
-	AccountID    int64
-	Model        string
-	Protocol     string
-	Tier         string
-	Status       string
-	HTTPStatus   int
-	ErrorCode    string
-	FailureClass string
-	DurationMS   int64
-	At           time.Time
+	ID             int64
+	TokenID        int64
+	AccountID      int64
+	Model          string
+	Protocol       string
+	ClientProtocol string
+	Tier           string
+	Status         string
+	HTTPStatus     int
+	ErrorCode      string
+	FailureClass   string
+	DurationMS     int64
+	At             time.Time
 
 	ExternalID     string
 	CostUSD        *string
@@ -112,13 +116,13 @@ func (s *Store) AddProbeBillingEvent(ctx context.Context, ev ProbeBillingEvent) 
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO model_pool_probe_events(token_id, model, protocol, tier, status, http_status,
 			error_code, failure_class, duration_ms, at, account_id, external_id,
-			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_source)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'')`,
+			input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_source, client_protocol)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?)`,
 		ev.TokenID, ev.Model, ev.Protocol, ev.Tier, ev.Status, ev.HTTPStatus,
 		nullString(ev.ErrorCode), nullString(ev.FailureClass), ev.DurationMS, FormatTime(at),
 		ev.AccountID, externalID,
 		nullInt64(ev.InputTokens), nullInt64(ev.OutputTokens),
-		nullInt64(ev.CacheReadTokens), nullInt64(ev.CacheCreationTokens))
+		nullInt64(ev.CacheReadTokens), nullInt64(ev.CacheCreationTokens), ev.ClientProtocol)
 	if err != nil {
 		return 0, wrap("insert probe billing event", err)
 	}
@@ -162,7 +166,7 @@ func (s *Store) ListProbeBillingEvents(ctx context.Context, tokenID int64, limit
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, token_id, account_id, model, protocol, tier, status, http_status,
+		SELECT id, token_id, account_id, model, protocol, client_protocol, tier, status, http_status,
 		       error_code, failure_class, duration_ms, at,
 		       external_id, cost_usd, rate_multiplier, cost_source,
 		       input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
@@ -182,7 +186,7 @@ func (s *Store) ListProbeBillingEvents(ctx context.Context, tokenID int64, limit
 			cacheRead        sql.NullInt64
 			cacheWrite       sql.NullInt64
 		)
-		if err := rows.Scan(&r.ID, &r.TokenID, &r.AccountID, &r.Model, &r.Protocol, &r.Tier,
+		if err := rows.Scan(&r.ID, &r.TokenID, &r.AccountID, &r.Model, &r.Protocol, &r.ClientProtocol, &r.Tier,
 			&r.Status, &r.HTTPStatus, &errCode, &failCls, &r.DurationMS, &at,
 			&r.ExternalID, &cost, &rate, &r.CostSource,
 			&in, &outTok, &cacheRead, &cacheWrite); err != nil {

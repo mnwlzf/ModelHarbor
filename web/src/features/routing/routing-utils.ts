@@ -7,7 +7,6 @@ export const PROTOCOLS = ['chat', 'messages', 'responses', 'gemini'] as const;
 export const PROBE_STATUSES = ['pending', 'passed', 'failed', 'retry'] as const;
 export const CHANNEL_STATES = ['ready', 'cooling', 'disabled'] as const;
 export const STRATEGIES = ['priority', 'round_robin', 'fair_share', 'cost_first', 'stable_first', 'balanced'] as const;
-export const LIMITED_STRATEGIES: ReadonlySet<string> = new Set(['fair_share', 'cost_first', 'stable_first', 'balanced']);
 export const PAGE_SIZE_OPTIONS = [10, 20, 50] as const;
 export const MAX_PAGE_SIZE = 50;
 
@@ -23,10 +22,7 @@ export const routingKeys = {
   health: (routeId: number) => ['routing', 'route', routeId, 'health'] as const,
 };
 
-export function limitedStrategy(strategy: string | null | undefined): boolean {
-  return !!strategy && LIMITED_STRATEGIES.has(strategy);
-}
-
+// FR-RT-011: all six strategies are implemented; there is no "limited" strategy marker.
 export function businessStateOf(state: string): BusinessState | null {
   switch (state) {
     case 'available':

@@ -259,6 +259,11 @@ func (s *Store) DeleteProbesByToken(ctx context.Context, tokenID int64) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM model_pool_probes WHERE token_id=?`, tokenID); err != nil {
 		return wrap("delete probes", err)
 	}
+	// FR-POOL-033：人工"重新探测"清空支持结论；转换探测队列与转换证据必须一并清空，
+	// 否则旧的转换行/证据会让 Maintain 误以为该链已处理而不再重新排期（plan-m3 §3.2）。
+	if err := s.DeleteConversionProbesByToken(ctx, tokenID); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM protocol_evidence WHERE token_id=?`, tokenID)
 	if err == nil {
 		s.bumpCatalogFromWrite(ctx)
@@ -269,6 +274,9 @@ func (s *Store) DeleteProbesByToken(ctx context.Context, tokenID int64) error {
 func (s *Store) DeleteProbesByModel(ctx context.Context, tokenID int64, model string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM model_pool_probes WHERE token_id=? AND model=?`, tokenID, model); err != nil {
 		return wrap("delete model probes", err)
+	}
+	if err := s.DeleteConversionProbesByModel(ctx, tokenID, model); err != nil {
+		return err
 	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM protocol_evidence WHERE token_id=? AND model=?`, tokenID, model)
 	if err == nil {
@@ -452,13 +460,21 @@ func (s *Store) GetAccountBackoff(ctx context.Context, accountID int64) (*time.T
 
 // ----------------------------- 事件与决策 -----------------------------
 
+// AddProbeEvent 记录一条探测事件（旧记录路径，供 timeline 与兼容调用使用）。
+//
+// clientProtocol 是可选尾参：普通原生探测为空（历史调用不传），转换链探测传客户端协议 C，
+// protocol 列记上游协议 P（plan-m3 §3.3 / §6.1）。
 func (s *Store) AddProbeEvent(ctx context.Context, tokenID int64, model, protocol, tier, status string,
-	httpStatus int, errorCode, failureClass string, durationMS int64, at time.Time) (int64, error) {
+	httpStatus int, errorCode, failureClass string, durationMS int64, at time.Time, clientProtocol ...string) (int64, error) {
+	client := ""
+	if len(clientProtocol) > 0 {
+		client = clientProtocol[0]
+	}
 	res, err := s.db.ExecContext(ctx, `
 		INSERT INTO model_pool_probe_events(token_id, model, protocol, tier, status, http_status, error_code,
-			failure_class, duration_ms, at) VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			failure_class, duration_ms, at, client_protocol) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		tokenID, model, protocol, tier, status, httpStatus, nullString(errorCode), nullString(failureClass),
-		durationMS, FormatTime(at))
+		durationMS, FormatTime(at), client)
 	if err != nil {
 		return 0, wrap("add probe event", err)
 	}
@@ -473,17 +489,20 @@ func (s *Store) AddProbeDecision(ctx context.Context, tokenID int64, decision, r
 }
 
 type ProbeEvent struct {
-	ID           int64     `json:"id"`
-	TokenID      int64     `json:"tokenId"`
-	Model        string    `json:"model"`
-	Protocol     string    `json:"protocol"`
-	Tier         string    `json:"tier"`
-	Status       string    `json:"status"`
-	HTTPStatus   int       `json:"httpStatus"`
-	ErrorCode    string    `json:"errorCode,omitempty"`
-	FailureClass string    `json:"failureClass,omitempty"`
-	DurationMS   int64     `json:"durationMs"`
-	At           time.Time `json:"at"`
+	ID       int64  `json:"id"`
+	TokenID  int64  `json:"tokenId"`
+	Model    string `json:"model"`
+	Protocol string `json:"protocol"`
+	// ClientProtocol 仅转换链探测事件有值：protocol 是上游协议 P，ClientProtocol 是客户端协议 C
+	// （原生事件为空串，JSON 缺省）。见 plan-m3 §3.3 / §6.2。
+	ClientProtocol string    `json:"clientProtocol,omitempty"`
+	Tier           string    `json:"tier"`
+	Status         string    `json:"status"`
+	HTTPStatus     int       `json:"httpStatus"`
+	ErrorCode      string    `json:"errorCode,omitempty"`
+	FailureClass   string    `json:"failureClass,omitempty"`
+	DurationMS     int64     `json:"durationMs"`
+	At             time.Time `json:"at"`
 }
 
 func (s *Store) ListProbeEvents(ctx context.Context, tokenID int64, limit int) ([]ProbeEvent, error) {
@@ -491,7 +510,7 @@ func (s *Store) ListProbeEvents(ctx context.Context, tokenID int64, limit int) (
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, token_id, model, protocol, tier, status, http_status, error_code, failure_class, duration_ms, at
+		SELECT id, token_id, model, protocol, tier, status, http_status, error_code, failure_class, duration_ms, at, client_protocol
 		FROM model_pool_probe_events WHERE token_id=? ORDER BY id DESC LIMIT ?`, tokenID, limit)
 	if err != nil {
 		return nil, wrap("list probe events", err)
@@ -503,7 +522,7 @@ func (s *Store) ListProbeEvents(ctx context.Context, tokenID int64, limit int) (
 		var errCode, failClass sql.NullString
 		var at string
 		if err := rows.Scan(&e.ID, &e.TokenID, &e.Model, &e.Protocol, &e.Tier, &e.Status, &e.HTTPStatus,
-			&errCode, &failClass, &e.DurationMS, &at); err != nil {
+			&errCode, &failClass, &e.DurationMS, &at, &e.ClientProtocol); err != nil {
 			return nil, wrap("scan probe event", err)
 		}
 		e.ErrorCode = errCode.String

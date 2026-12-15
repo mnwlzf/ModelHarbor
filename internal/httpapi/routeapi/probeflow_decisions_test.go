@@ -13,19 +13,20 @@ import (
 )
 
 type timelineItemJSON struct {
-	Type         string `json:"type"`
-	At           string `json:"at"`
-	TokenID      int64  `json:"tokenId"`
-	Model        string `json:"model"`
-	Protocol     string `json:"protocol"`
-	Tier         string `json:"tier"`
-	Status       string `json:"status"`
-	Decision     string `json:"decision"`
-	Reason       string `json:"reason"`
-	HTTPStatus   int    `json:"httpStatus"`
-	ErrorCode    string `json:"errorCode"`
-	FailureClass string `json:"failureClass"`
-	DurationMS   int64  `json:"durationMs"`
+	Type           string `json:"type"`
+	At             string `json:"at"`
+	TokenID        int64  `json:"tokenId"`
+	Model          string `json:"model"`
+	Protocol       string `json:"protocol"`
+	ClientProtocol string `json:"clientProtocol"`
+	Tier           string `json:"tier"`
+	Status         string `json:"status"`
+	Decision       string `json:"decision"`
+	Reason         string `json:"reason"`
+	HTTPStatus     int    `json:"httpStatus"`
+	ErrorCode      string `json:"errorCode"`
+	FailureClass   string `json:"failureClass"`
+	DurationMS     int64  `json:"durationMs"`
 }
 
 type timelineJSON struct {
@@ -201,6 +202,97 @@ func TestProbeFlowTimelineDecisionReadError(t *testing.T) {
 	Mount(mux, Deps{Store: f.store, Clock: f.clock, Planner: f.planner, Worker: f.worker, Decisions: failingDecisionReader{}})
 	rec := getFromMux(t, mux, "/api/v1/admin/probe-flow/timeline?limit=10")
 	expectError(t, rec, http.StatusInternalServerError, domain.CodeStorageError)
+}
+
+// TestProbeFlowConversionOverviewAndTimeline 覆盖 plan-m3 §6.2：
+//   - /probe-flow/overview 增 conversion {total,passed,pending,failed,retry}（基于转换探测行）；
+//   - /probe-flow/timeline 事件项带 clientProtocol（原生事件缺省）；
+//   - Model Pool/matrix 语义不变：原生 probes 计数不混入转换探测行。
+func TestProbeFlowConversionOverviewAndTimeline(t *testing.T) {
+	f := newAPIFixture(t, 1)
+	ctx := context.Background()
+	now := f.now
+	next := now.Add(24 * time.Hour)
+
+	// 转换探测队列：通过 / 待验证 / 失败 / 重试各一条（含不同上游协议）。
+	conversions := []domain.ConversionProbe{
+		{TokenID: f.token.ID, Model: f.model, ClientProtocol: domain.ProtocolMessages, UpstreamProtocol: domain.ProtocolChat,
+			Status: domain.ConversionProbePassed, TestedAt: &now},
+		{TokenID: f.token.ID, Model: f.model, ClientProtocol: domain.ProtocolResponses, UpstreamProtocol: domain.ProtocolChat,
+			Status: domain.ConversionProbeFailed, TestedAt: &now, NextAt: &next, FailCount: 1, ErrorCode: "upstream_model_not_found"},
+		{TokenID: f.token.ID, Model: f.model, ClientProtocol: domain.ProtocolGemini, UpstreamProtocol: domain.ProtocolChat,
+			Status: domain.ConversionProbePending},
+		{TokenID: f.token.ID, Model: f.model, ClientProtocol: domain.ProtocolResponses, UpstreamProtocol: domain.ProtocolMessages,
+			Status: domain.ConversionProbeRetry, TestedAt: &now, NextAt: &next, FailCount: 2, ErrorCode: "upstream_rate_limited"},
+	}
+	for _, cp := range conversions {
+		if err := f.store.UpsertConversionProbe(ctx, cp); err != nil {
+			t.Fatalf("upsert conversion probe: %v", err)
+		}
+	}
+
+	// 事件：一条原生（client_protocol 空）与一条转换探测（protocol=chat, client_protocol=messages）。
+	if _, err := f.store.AddProbeEvent(ctx, f.token.ID, f.model, domain.ProtocolChat, "discovery",
+		domain.ProbePassed, 200, "", "none", 10, now.Add(-2*time.Hour)); err != nil {
+		t.Fatalf("add native event: %v", err)
+	}
+	if _, err := f.store.AddProbeEvent(ctx, f.token.ID, f.model, domain.ProtocolChat, "discovery",
+		domain.ProbePassed, 200, "", "none", 11, now.Add(-1*time.Hour), domain.ProtocolMessages); err != nil {
+		t.Fatalf("add conversion event: %v", err)
+	}
+
+	// 1) overview 增 conversion 计数。
+	overview := decodeEnvelope(t, f.do(t, http.MethodGet, "/api/v1/admin/probe-flow/overview", nil))
+	raw, ok := overview["conversion"]
+	if !ok {
+		t.Fatalf("overview missing conversion: %v", overview)
+	}
+	conv, ok := raw.(map[string]any)
+	if !ok {
+		t.Fatalf("overview.conversion type = %T, want object", raw)
+	}
+	wantConv := map[string]float64{"total": 4, "passed": 1, "pending": 1, "failed": 1, "retry": 1}
+	for key, want := range wantConv {
+		got, ok := conv[key].(float64)
+		if !ok || got != want {
+			t.Fatalf("overview.conversion.%s = %v, want %v (conversion=%v)", key, conv[key], want, conv)
+		}
+	}
+	// 原生 probes 计数不混入转换探测行（fixture 有 1 条原生 passed）。
+	probes, ok := overview["probes"].(map[string]any)
+	if !ok {
+		t.Fatalf("overview.probes type = %T, want object", overview["probes"])
+	}
+	if got := probes["total"]; got != float64(1) {
+		t.Fatalf("overview.probes.total = %v, want 1 (native probes only)", got)
+	}
+
+	// 2) timeline 事件项带 clientProtocol；原生事件缺省。
+	tl := decodeTimeline(t, f.do(t, http.MethodGet, "/api/v1/admin/probe-flow/timeline?limit=10", nil))
+	if tl.Total != 2 || len(tl.Items) != 2 {
+		t.Fatalf("timeline total/items = %d/%d, want 2/2: %s", tl.Total, len(tl.Items), f.mustTimelineBody(t))
+	}
+	// 倒序：转换事件（-1h）在前，原生事件（-2h）在后。
+	if tl.Items[0].Type != "event" || tl.Items[0].Protocol != domain.ProtocolChat ||
+		tl.Items[0].ClientProtocol != domain.ProtocolMessages {
+		t.Fatalf("conversion event item = %+v, want protocol=chat clientProtocol=messages", tl.Items[0])
+	}
+	if tl.Items[1].Type != "event" || tl.Items[1].Protocol != domain.ProtocolChat || tl.Items[1].ClientProtocol != "" {
+		t.Fatalf("native event item = %+v, want empty clientProtocol", tl.Items[1])
+	}
+	// 原生事件的 JSON 不得输出 clientProtocol 键（omitempty）。
+	var rawBody struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(f.do(t, http.MethodGet, "/api/v1/admin/probe-flow/timeline?limit=10", nil).Body.Bytes(), &rawBody); err != nil {
+		t.Fatalf("decode raw timeline: %v", err)
+	}
+	if _, exists := rawBody.Items[1]["clientProtocol"]; exists {
+		t.Fatalf("native event must omit clientProtocol: %v", rawBody.Items[1])
+	}
+	if got, _ := rawBody.Items[0]["clientProtocol"].(string); got != domain.ProtocolMessages {
+		t.Fatalf("raw conversion event clientProtocol = %q, want messages", got)
+	}
 }
 
 func (f *apiFixture) mustTimelineBody(t *testing.T) string {

@@ -153,6 +153,23 @@ func (c *Capacity) TokenInflight(tokenID int64) int {
 	return c.tokenflight[tokenID]
 }
 
+// TokenLoads 返回每个上游 Key 的当前在途数，传给 routing.Input.TokenInflight
+// 作为 balanced 策略的负载项（plan-m3 §4.3 / FR-RT-011）。
+//
+// 包含并发上限 >0 与 =0（不限并发）的 token：只要当前 inflight>0 就出现；
+// 没有在途请求的 token 不出现（规划器按 0 处理）。返回独立副本，调用方可安全读取。
+func (c *Capacity) TokenLoads() map[int64]int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[int64]int, len(c.tokenflight))
+	for tokenID, inflight := range c.tokenflight {
+		if inflight > 0 {
+			out[tokenID] = inflight
+		}
+	}
+	return out
+}
+
 // BusyTokens 返回"并发已满"的上游 Key 集合，传给 routing.Input.BusyTokens
 // 让规划器以 upstream_concurrency_full 排除（FR-RT-029 / FR-DK-024）。
 func (c *Capacity) BusyTokens() map[int64]bool {

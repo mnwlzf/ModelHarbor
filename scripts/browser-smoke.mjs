@@ -396,7 +396,13 @@ try {
     ['/routing', 'routing', true, ['deepseek-v4-pro'], {}],
     ['/keys', 'keys', true, ['demo-key'], {}],
     ['/requests', 'requests', true, ['deepseek-v4-pro'], {}],
-    ['/runtime', 'runtime', true, ['deepseek-v4-pro'], {}],
+    [
+      '/runtime',
+      'runtime',
+      true,
+      ['deepseek-v4-pro', '转换探测'],
+      { waitApi: ['/api/v1/admin/probe-flow/overview'] },
+    ],
     ['/settings', 'settings', true, [], {}],
     [
       '/cost',
@@ -590,7 +596,13 @@ try {
     ['/routing', 'routing', true, ['deepseek-v4-pro'], {}],
     ['/keys', 'keys', true, ['demo-key'], {}],
     ['/requests', 'requests', true, ['deepseek-v4-pro'], {}],
-    ['/runtime', 'runtime', true, ['deepseek-v4-pro'], {}],
+    [
+      '/runtime',
+      'runtime',
+      true,
+      ['deepseek-v4-pro', 'Conversion probes'],
+      { waitApi: ['/api/v1/admin/probe-flow/overview'] },
+    ],
     ['/settings', 'settings', true, [], {}],
     [
       '/cost',
