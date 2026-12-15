@@ -59,6 +59,23 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err := tx.ExecContext(ctx, schemaV1); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
+	// M2：旧库的 model_pool_probe_events 缺少探测计费列，按列幂等补齐后再建索引。
+	if err := ensureColumns(ctx, tx, "model_pool_probe_events", []columnDef{
+		{"account_id", "INTEGER NOT NULL DEFAULT 0"},
+		{"external_id", "TEXT NOT NULL DEFAULT ''"},
+		{"cost_usd", "TEXT"},
+		{"rate_multiplier", "TEXT"},
+		{"cost_source", "TEXT NOT NULL DEFAULT ''"},
+		{"input_tokens", "INTEGER"},
+		{"output_tokens", "INTEGER"},
+		{"cache_read_tokens", "INTEGER"},
+		{"cache_write_tokens", "INTEGER"},
+	}); err != nil {
+		return fmt.Errorf("migrate probe billing columns: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_probe_events_billing ON model_pool_probe_events(account_id, external_id)`); err != nil {
+		return fmt.Errorf("create probe billing index: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO schema_migrations(name, applied_at) VALUES('v1', ?) ON CONFLICT(name) DO NOTHING`,
 		nowString()); err != nil {
@@ -186,6 +203,47 @@ func wrap(op string, err error) error {
 		return fmt.Errorf("%w: %v", ErrDuplicate, err)
 	}
 	return fmt.Errorf("%s: %w", op, err)
+}
+
+// columnDef 是幂等加列所需的最小描述（列名 + 列定义）。
+type columnDef struct {
+	Name       string
+	Definition string
+}
+
+// ensureColumns 在事务内按 PRAGMA table_info 补齐缺失列；只做 ADD COLUMN，不重建表
+// （MH-SPEC-10 §2.3 / NFR-REL-002）。表名与列定义只能来自代码常量，不拼接外部输入。
+func ensureColumns(ctx context.Context, tx *sql.Tx, table string, columns []columnDef) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return err
+	}
+	existing := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, ctype string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &ctype, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return err
+		}
+		existing[strings.ToLower(name)] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, col := range columns {
+		if existing[strings.ToLower(col.Name)] {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `ALTER TABLE `+table+` ADD COLUMN `+col.Name+` `+col.Definition); err != nil {
+			return fmt.Errorf("add column %s.%s: %w", table, col.Name, err)
+		}
+	}
+	return nil
 }
 
 func execAffected(res sql.Result, err error) error {

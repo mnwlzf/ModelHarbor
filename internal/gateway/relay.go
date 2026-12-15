@@ -49,6 +49,46 @@ const (
 
 var errSSELineTooLarge = errors.New("upstream sse line too large")
 
+// attemptExchange 是一次"真正发往上游"的尝试在响应阶段捕获的账单关联事实
+// （MH-SPEC-07 FR-BILL-001/002/006）。它通过 context 传给 recordAttempt，
+// 避免改动既有调用签名（gateway.go 的并发/容量分支也调用 recordAttempt，
+// 那些分支未发往上游，不应带 exchange）。
+type attemptExchange struct {
+	startedAt               time.Time
+	upstreamStatus          int
+	upstreamRequestID       string
+	upstreamClientRequestID string
+}
+
+type attemptExchangeKey struct{}
+
+// withAttemptExchange 把捕获到的上游关联事实挂到上下文；recordAttempt 读取后写入
+// AttemptData（upstreamSent / startedAt / finishedAt / upstreamRequestId /
+// upstreamClientRequestId）。持久层按 upstreamSent=true 播种账单（FR-BILL-001）。
+func withAttemptExchange(ctx context.Context, ex *attemptExchange) context.Context {
+	return context.WithValue(ctx, attemptExchangeKey{}, ex)
+}
+
+func attemptExchangeFrom(ctx context.Context) *attemptExchange {
+	ex, _ := ctx.Value(attemptExchangeKey{}).(*attemptExchange)
+	return ex
+}
+
+// correlationHeader 读取上游响应头里的关联 ID（FR-BILL-002/006）：
+// 必须恰好一个值且通过平台层合法性校验（可见 ASCII、无空白/逗号、≤200 字符）；
+// 多值/非法一律视为缺失（记 unmatchable 的 upstream_client_request_id_missing），
+// 不拼接一个永远对不上的关联 ID。
+func correlationHeader(header http.Header, name string) string {
+	values := header.Values(name)
+	if len(values) != 1 {
+		return ""
+	}
+	if !platform.ValidCorrelationID(values[0]) {
+		return ""
+	}
+	return values[0]
+}
+
 // runAttempt 执行一次尝试：构造上游请求 → 转发 → 判定响应/中继。
 //
 // 失败切换边界（FR-RT-021）：只有 401/403/429（明确未执行）与 404/405（协议不存在）
@@ -95,8 +135,21 @@ func (g *Gateway) runAttempt(parent context.Context, w http.ResponseWriter, r *h
 
 	resp, err := g.adapter.Forward(attemptCtx, site, credential, upstreamReq)
 	if err != nil {
+		// 已发起上游调用（结果未知/未拿到响应）：入账单队后按
+		// upstream_response_missing 归为 unmatchable（FR-BILL-001）；不重放。
+		parent = withAttemptExchange(parent, &attemptExchange{startedAt: attemptStart})
 		return g.handleForwardError(parent, attemptCtx, reqID, seq, meta, cand, switched, attemptStart, err)
 	}
+
+	// 真正发往上游并拿到响应：捕获关联 ID 与起止时间，供账单精确 ID 对账
+	// （MH-SPEC-07 FR-BILL-001/002/006）。优先级：X-Client-Request-ID 是账本关联 ID，
+	// X-Request-ID 是上游诊断 ID；两者都只接受合法单值。
+	parent = withAttemptExchange(parent, &attemptExchange{
+		startedAt:               attemptStart,
+		upstreamStatus:          resp.StatusCode,
+		upstreamRequestID:       correlationHeader(resp.Header, "X-Request-ID"),
+		upstreamClientRequestID: correlationHeader(resp.Header, "X-Client-Request-ID"),
+	})
 
 	status := resp.StatusCode
 	if status >= 200 && status < 300 {
@@ -560,6 +613,29 @@ func (g *Gateway) recordAttempt(parent context.Context, reqID int64, seq int, me
 	}
 	data.Converted = cand.Converted
 	data.Switched = switched
+
+	// 账单关联事实（MH-SPEC-07 FR-BILL-001）：只有真正发往上游的尝试才带 exchange；
+	// 本地失败（缺站点/凭证、并发已满、候选耗尽）不带，upstreamSent=false 不入账单队。
+	if ex := attemptExchangeFrom(parent); ex != nil {
+		data.UpstreamSent = true
+		if data.StartedAt == nil && !ex.startedAt.IsZero() {
+			started := ex.startedAt
+			data.StartedAt = &started
+		}
+		finished := g.clock.Now()
+		data.FinishedAt = &finished
+		if data.UpstreamRequestID == "" {
+			data.UpstreamRequestID = ex.upstreamRequestID
+		}
+		if data.UpstreamClientRequestID == "" {
+			data.UpstreamClientRequestID = ex.upstreamClientRequestID
+		}
+		// 流式失败等分支只记"结果未知"没带状态码：补上已收到的上游状态，
+		// 让播种能区分"有响应但没带关联 ID"与"没有响应"（FR-BILL-001）。
+		if data.HTTPStatus == 0 && ex.upstreamStatus > 0 {
+			data.HTTPStatus = ex.upstreamStatus
+		}
+	}
 
 	// 落库用与请求生命周期解耦的上下文，避免客户端断连时丢尝试记录。
 	pctx, cancel := g.persistCtx(parent)

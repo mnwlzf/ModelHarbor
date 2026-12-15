@@ -519,6 +519,13 @@ type AttemptData struct {
 	Usage            *Usage `json:"usage,omitempty"`
 	CostMicro        *int64 `json:"costMicro,omitempty"`
 	Switched         bool   `json:"switched,omitempty"`
+
+	// 账单对账关联（MH-SPEC-07 FR-BILL-001/006）：只有真正发往上游的尝试才入账单队。
+	UpstreamSent            bool       `json:"upstreamSent,omitempty"`
+	StartedAt               *time.Time `json:"startedAt,omitempty"`
+	FinishedAt              *time.Time `json:"finishedAt,omitempty"`
+	UpstreamRequestID       string     `json:"upstreamRequestId,omitempty"`
+	UpstreamClientRequestID string     `json:"upstreamClientRequestId,omitempty"`
 }
 
 type RequestRecord struct {

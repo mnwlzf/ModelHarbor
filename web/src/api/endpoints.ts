@@ -1,7 +1,15 @@
 import { del, get, patch, post, put, request, withQuery } from './client';
 import type {
   Account,
+  AccountBillingScopes,
+  BillingOptionsResult,
+  BillingResumeResult,
+  BillingSync,
+  CacheReport,
+  CacheTrend,
   ChannelHealth,
+  ConsumptionRecordPage,
+  ConsumptionReport,
   DeleteResult,
   GatewayPreview,
   GatewaySettings,
@@ -13,10 +21,15 @@ import type {
   ModelPoolConfig,
   ModelPoolsResponse,
   PlatformDetect,
+  PricingRecordPage,
+  PricingReport,
+  PricingSeries,
   ProbeFlowMatrix,
   ProbeFlowOverview,
   ProbeTargetsResponse,
   ProbeTimeline,
+  ReportPageQuery,
+  ReportQuery,
   RequestFilters,
   RequestListResponse,
   RequestRecord,
@@ -148,4 +161,25 @@ export const api = {
   probeFlowMatrix: () => get<ProbeFlowMatrix>(`${ADMIN}/probe-flow/matrix`),
   probeFlowTimeline: (query: { limit?: number; tokenId?: number } = {}) =>
     get<ProbeTimeline>(withQuery(`${ADMIN}/probe-flow/timeline`, query)),
+
+  // M2 billing reports (plan-m2 §4). Read-only; none of these triggers an upstream call.
+  consumption: (query: ReportQuery) =>
+    get<ConsumptionReport>(withQuery(`${ADMIN}/consumption`, query)),
+  consumptionRecords: (query: ReportPageQuery) =>
+    get<ConsumptionRecordPage>(withQuery(`${ADMIN}/consumption/records`, query)),
+  pricing: (query: ReportQuery) => get<PricingReport>(withQuery(`${ADMIN}/pricing`, query)),
+  pricingRecords: (query: ReportPageQuery) =>
+    get<PricingRecordPage>(withQuery(`${ADMIN}/pricing/records`, query)),
+  pricingSeries: (query: ReportQuery & { model: string }) =>
+    get<PricingSeries>(withQuery(`${ADMIN}/pricing/series`, query)),
+  cache: (query: ReportQuery) => get<CacheReport>(withQuery(`${ADMIN}/cache`, query)),
+  cacheTrend: (query: ReportQuery & { limit?: number }) =>
+    get<CacheTrend>(withQuery(`${ADMIN}/cache/trend`, query)),
+  billingSync: () => get<BillingSync>(`${ADMIN}/billing-sync`),
+  accountBillingScopes: (id: number) =>
+    get<AccountBillingScopes>(`${ADMIN}/accounts/${id}/billing-scopes`),
+  resumeAccountBilling: (id: number) =>
+    post<BillingResumeResult>(`${ADMIN}/accounts/${id}/billing-resume`),
+  updateAccountBillingOptions: (id: number, pageSize: number) =>
+    put<BillingOptionsResult>(`${ADMIN}/accounts/${id}/billing-options`, { pageSize }),
 };

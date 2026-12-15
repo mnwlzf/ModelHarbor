@@ -13,11 +13,13 @@ import (
 	"path/filepath"
 	"time"
 
+	"modelharbor/internal/billing"
 	"modelharbor/internal/bizclock"
 	"modelharbor/internal/catalog"
 	"modelharbor/internal/config"
 	"modelharbor/internal/gateway"
 	"modelharbor/internal/httpapi"
+	"modelharbor/internal/httpapi/billingapi"
 	"modelharbor/internal/httpapi/keyapi"
 	"modelharbor/internal/httpapi/requestapi"
 	"modelharbor/internal/httpapi/routeapi"
@@ -43,6 +45,7 @@ type App struct {
 
 	Catalog *catalog.Catalog
 	Worker  *modelpool.Worker
+	Billing *billing.Worker
 	Sync    *upstreamsync.Service
 	Gateway *gateway.Gateway
 	Handler http.Handler
@@ -86,6 +89,8 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 		Store: store, Vault: vault, Clock: clock, Config: cfg, Logger: logger,
 		Adapter: adapter, Planner: planner, Catalog: cat,
 	})
+	// M2 Wave A：上游账单对账采集 worker（MH-SPEC-07 FR-BILL-001~012）。
+	billingWorker := billing.NewWorker(store, vault, clock, logger, billing.OptionsFromConfig(cfg))
 
 	root, adminMux := buildRootMux(core, adminToken, gw)
 	upstreamapi.Mount(adminMux, upstreamapi.Deps{
@@ -96,13 +101,20 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 	})
 	routeapi.Mount(adminMux, routeapi.Deps{
 		Store: store, Clock: clock, Planner: planner, Worker: worker, Logger: logger,
+		// GAP-26：*persistence.Store 满足 DecisionReader，决策进入 timeline。
+		Decisions: store,
 	})
 	requestapi.Mount(adminMux, requestapi.Deps{Store: store, Clock: clock, Logger: logger})
+	// 金额/价格/缓存三类报表与采集状态端点（docs/plan-m2.md §4；全部只读本地库）。
+	billingapi.Mount(adminMux, billingapi.Deps{
+		Store: store, Clock: clock, Logger: logger,
+		WorkersEnabled: !cfg.DisableWorkers,
+	})
 
 	return &App{
 		Config: cfg, Version: version, Vault: vault, Store: store, Clock: clock,
 		Logger: logger, AdminToken: adminToken, Catalog: cat, Worker: worker,
-		Sync: syncService, Gateway: gw,
+		Billing: billingWorker, Sync: syncService, Gateway: gw,
 		Handler: httpapi.WithMiddleware(root, logger),
 	}, nil
 }
@@ -113,6 +125,9 @@ func (a *App) StartWorkers(ctx context.Context) {
 		return
 	}
 	a.Worker.Start(ctx)
+	if a.Billing != nil {
+		a.Billing.Start(ctx)
+	}
 }
 
 // Close 释放存储。

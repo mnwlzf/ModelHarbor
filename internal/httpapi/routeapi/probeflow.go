@@ -87,7 +87,7 @@ func (d Deps) handleProbeFlowOverview(w http.ResponseWriter, r *http.Request) {
 			"unsupported": unsupported,
 		},
 		"lastEventAt": lastEvent,
-		// 决策读取能力：M0 的持久层尚未提供 ListProbeDecisions，见交付报告差距。
+		// 决策读取能力：注入 DecisionReader 即可用（GAP-26 已由 ListProbeDecisions 关闭）。
 		"decisionsAvailable": d.Decisions != nil,
 	})
 }
@@ -178,6 +178,7 @@ func (d Deps) handleProbeFlowTimeline(w http.ResponseWriter, r *http.Request) {
 			ErrorCode: event.ErrorCode, FailureClass: event.FailureClass, DurationMS: event.DurationMS,
 		})
 	}
+	// 决策读取窗口与探测历史保留期一致（168 小时，FR-POOL-034）。
 	if d.Decisions != nil {
 		decisions, err := d.Decisions.ListProbeDecisions(ctx, d.now().Add(-7*24*time.Hour), limit)
 		if err != nil {

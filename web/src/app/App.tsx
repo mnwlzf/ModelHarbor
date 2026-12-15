@@ -14,9 +14,11 @@ const UpstreamPage = lazy(() => import('@/features/upstream/UpstreamPage'));
 const RoutingPage = lazy(() => import('@/features/routing/RoutingPage'));
 const KeysPage = lazy(() => import('@/features/keys/KeysPage'));
 const RequestsPage = lazy(() => import('@/features/requests/RequestsPage'));
+const CostPage = lazy(() => import('@/features/cost/CostPage'));
+const PricingPage = lazy(() => import('@/features/pricing/PricingPage'));
+const CachePage = lazy(() => import('@/features/cache/CachePage'));
 const RuntimePage = lazy(() => import('@/features/runtime/RuntimePage'));
 const SettingsPage = lazy(() => import('@/features/settings/SettingsPage'));
-const UnavailablePage = lazy(() => import('@/features/unavailable/UnavailablePage'));
 const NotFoundPage = lazy(() => import('@/features/not-found/NotFoundPage'));
 
 function PublicOnly() {
@@ -62,9 +64,9 @@ export default function App() {
                       <Route path="/routing" element={<RoutingPage />} />
                       <Route path="/keys" element={<KeysPage />} />
                       <Route path="/requests" element={<RequestsPage />} />
-                      <Route path="/cost" element={<UnavailablePage />} />
-                      <Route path="/pricing" element={<UnavailablePage />} />
-                      <Route path="/cache" element={<UnavailablePage />} />
+                      <Route path="/cost" element={<CostPage />} />
+                      <Route path="/pricing" element={<PricingPage />} />
+                      <Route path="/cache" element={<CachePage />} />
                       <Route path="/runtime" element={<RuntimePage />} />
                       <Route path="/settings" element={<SettingsPage />} />
                       <Route path="/404" element={<NotFoundPage />} />

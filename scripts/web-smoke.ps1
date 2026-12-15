@@ -1,6 +1,8 @@
 # Browser smoke for the embedded console: builds the app, starts mock upstream +
 # an isolated harbormaster, seeds one site/account/key/route/request, then drives
 # the real UI with a local Edge/Chrome over DevTools (no browser library).
+# M2 Wave A: browser-smoke.mjs also walks /cost, /pricing and /cache (zh + en),
+# preflights the report endpoints and tolerates empty billing data (no amount required).
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $data = Join-Path $env:TEMP ('modelharbor-web-smoke-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
@@ -75,6 +77,14 @@ try {
     $env:MODELHARBOR_ADDRESS = "127.0.0.1:$appPort"
     $env:MODELHARBOR_DATA_DIR = $data
     $env:MODELHARBOR_ADMIN_TOKEN = $admin
+    # M2: let the reconciliation worker settle within the smoke run so /cost, /pricing and
+    # /cache are walked with real settled rows when the mock usage ledger is available.
+    # The walkthrough never requires amounts: an empty billing state still passes.
+    $env:MODELHARBOR_BILLING_TICK_SECONDS = '1'
+    $env:MODELHARBOR_BILLING_FIRST_READ_DELAY_SECONDS = '0'
+    $env:MODELHARBOR_BILLING_PAGE_INTERVAL_SECONDS = '0'
+    $env:MODELHARBOR_BILLING_PAGE_JITTER_SECONDS = '0'
+    $env:MODELHARBOR_BILLING_ROUND_INTERVAL_SECONDS = '1'
     $appProc = Start-Process -FilePath (Join-Path $root 'bin\harbormaster.exe') `
         -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $data 'app.out.log') `
         -RedirectStandardError (Join-Path $data 'app.err.log')
@@ -125,6 +135,30 @@ try {
     Invoke-RestMethod -Uri "$appBase/v1/chat/completions" -Method Post `
         -Headers @{ Authorization = "Bearer $secret" } `
         -ContentType 'application/json; charset=utf-8' -Body $chatBody -TimeoutSec 60 | Out-Null
+
+    # Billing state is informational here: browser-smoke.mjs preflights the M2 report
+    # endpoints (/consumption, /pricing, /cache, /billing-sync, ...) and fails with the
+    # exact missing endpoint when the backend integration has not landed yet.
+    try {
+        $sync = Admin 'GET' '/api/v1/admin/billing-sync'
+        Write-Host ("billing-sync: enabled={0} scopes={1}" -f $sync.enabled, @($sync.scopes).Count)
+    } catch {
+        Write-Host "billing-sync not available yet: $($_.Exception.Message)"
+    }
+
+    # Give the worker a short, bounded window to match the seeded rows so the pages can be
+    # walked with real amounts. This never fails the run: empty billing data is valid.
+    $billingDeadline = (Get-Date).AddSeconds(25)
+    $billingReport = $null
+    do {
+        Start-Sleep -Milliseconds 500
+        try { $billingReport = Admin 'GET' '/api/v1/admin/consumption' } catch { $billingReport = $null }
+    } while (($null -eq $billingReport -or [int]$billingReport.totals.matched -lt 1) -and ((Get-Date) -lt $billingDeadline))
+    if ($null -ne $billingReport) {
+        Write-Host ("billing seed: matched={0} pending={1} probeCalls={2}" -f $billingReport.totals.matched, $billingReport.totals.pending, $billingReport.totals.probe.calls)
+    } else {
+        Write-Host 'billing seed: report not ready yet (empty-state walkthrough)'
+    }
 
     $env:WEB_BASE = $appBase
     $env:ADMIN_TOKEN = $admin

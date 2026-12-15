@@ -180,20 +180,30 @@ CREATE TABLE IF NOT EXISTS model_pool_account_backoffs (
 );
 
 CREATE TABLE IF NOT EXISTS model_pool_probe_events (
-	id            INTEGER PRIMARY KEY AUTOINCREMENT,
-	token_id      INTEGER NOT NULL,
-	model         TEXT NOT NULL,
-	protocol      TEXT NOT NULL,
-	tier          TEXT NOT NULL,
-	status        TEXT NOT NULL,
-	http_status   INTEGER NOT NULL DEFAULT 0,
-	error_code    TEXT,
-	failure_class TEXT,
-	duration_ms   INTEGER NOT NULL DEFAULT 0,
-	at            TEXT NOT NULL
+	id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+	token_id           INTEGER NOT NULL,
+	model              TEXT NOT NULL,
+	protocol           TEXT NOT NULL,
+	tier               TEXT NOT NULL,
+	status             TEXT NOT NULL,
+	http_status        INTEGER NOT NULL DEFAULT 0,
+	error_code         TEXT,
+	failure_class      TEXT,
+	duration_ms        INTEGER NOT NULL DEFAULT 0,
+	at                 TEXT NOT NULL,
+	account_id         INTEGER NOT NULL DEFAULT 0,
+	external_id        TEXT NOT NULL DEFAULT '',
+	cost_usd           TEXT,
+	rate_multiplier    TEXT,
+	cost_source        TEXT NOT NULL DEFAULT '',
+	input_tokens       INTEGER,
+	output_tokens      INTEGER,
+	cache_read_tokens  INTEGER,
+	cache_write_tokens INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_probe_events_token ON model_pool_probe_events(token_id, at);
+
 
 CREATE TABLE IF NOT EXISTS model_pool_probe_decisions (
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -248,4 +258,111 @@ CREATE TABLE IF NOT EXISTS gateway_settings (
 CREATE INDEX IF NOT EXISTS idx_token_models_name ON token_models(name);
 CREATE INDEX IF NOT EXISTS idx_route_channels_token ON route_channels(token_id);
 CREATE INDEX IF NOT EXISTS idx_pool_probes_due ON model_pool_probes(status, next_at);
+
+-- ----------------------------- M2 上游账单对账（MH-SPEC-07） -----------------------------
+-- 见 docs/plan-m2.md §2。金额统一十进制字符串，未知为 NULL，不写 0。
+
+CREATE TABLE IF NOT EXISTS billing_pending (
+	request_id  INTEGER NOT NULL,
+	sequence    INTEGER NOT NULL,
+	account_id  INTEGER NOT NULL DEFAULT 0,
+	site_id     INTEGER NOT NULL DEFAULT 0,
+	token_id    INTEGER NOT NULL DEFAULT 0,
+	origin      TEXT NOT NULL DEFAULT '',
+	upstream_id TEXT NOT NULL DEFAULT '',
+	model       TEXT NOT NULL DEFAULT '',
+	day         TEXT NOT NULL DEFAULT '',
+	queued_at   TEXT NOT NULL,
+	started_at  TEXT NOT NULL DEFAULT '',
+	status      TEXT NOT NULL DEFAULT 'pending',
+	billing     TEXT NOT NULL DEFAULT '{}',
+	matched_at  TEXT,
+	PRIMARY KEY (request_id, sequence)
+);
+
+CREATE INDEX IF NOT EXISTS idx_billing_pending_day ON billing_pending(day, status);
+CREATE INDEX IF NOT EXISTS idx_billing_pending_upstream ON billing_pending(account_id, upstream_id, model);
+CREATE INDEX IF NOT EXISTS idx_billing_pending_status ON billing_pending(status);
+
+CREATE TABLE IF NOT EXISTS billing_ledger (
+	account_id  INTEGER NOT NULL,
+	external_id TEXT NOT NULL,
+	request_id  TEXT NOT NULL DEFAULT '',
+	model       TEXT NOT NULL DEFAULT '',
+	record      TEXT NOT NULL DEFAULT '{}',
+	expires_at  TEXT NOT NULL,
+	conflicted  INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (account_id, external_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_billing_ledger_request ON billing_ledger(account_id, request_id);
+CREATE INDEX IF NOT EXISTS idx_billing_ledger_expires ON billing_ledger(expires_at);
+
+CREATE TABLE IF NOT EXISTS billing_matches (
+	request_id  INTEGER NOT NULL,
+	sequence    INTEGER NOT NULL,
+	account_id  INTEGER NOT NULL DEFAULT 0,
+	external_id TEXT NOT NULL DEFAULT '',
+	matched_at  TEXT NOT NULL,
+	PRIMARY KEY (request_id, sequence)
+);
+
+CREATE TABLE IF NOT EXISTS billing_tasks (
+	account_id       INTEGER NOT NULL,
+	model            TEXT NOT NULL,
+	day              TEXT NOT NULL,
+	page             INTEGER NOT NULL DEFAULT 1,
+	page_size        INTEGER NOT NULL DEFAULT 20,
+	total            INTEGER NOT NULL DEFAULT -1,
+	head_time        TEXT NOT NULL DEFAULT '',
+	head_id          INTEGER NOT NULL DEFAULT 0,
+	scan_count       INTEGER NOT NULL DEFAULT 0,
+	next_at          TEXT NOT NULL DEFAULT '',
+	last_at          TEXT NOT NULL DEFAULT '',
+	last_error       TEXT NOT NULL DEFAULT '',
+	checkpoint_time  TEXT NOT NULL DEFAULT '',
+	checkpoint_id    INTEGER NOT NULL DEFAULT 0,
+	checkpoint_hit   INTEGER NOT NULL DEFAULT 0,
+	approximate      INTEGER NOT NULL DEFAULT 0,
+	cursor_version   INTEGER NOT NULL DEFAULT 1,
+	active_until     TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (account_id, model, day)
+);
+
+CREATE INDEX IF NOT EXISTS idx_billing_tasks_next ON billing_tasks(next_at);
+
+CREATE TABLE IF NOT EXISTS billing_gates (
+	scope      TEXT PRIMARY KEY,
+	next_at    TEXT NOT NULL DEFAULT '',
+	cooldown   TEXT NOT NULL DEFAULT '',
+	paused     INTEGER NOT NULL DEFAULT 0,
+	last_error TEXT NOT NULL DEFAULT '',
+	failures   INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS billing_reads (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	origin     TEXT NOT NULL,
+	account_id INTEGER NOT NULL DEFAULT 0,
+	at         TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_billing_reads_origin ON billing_reads(origin, at);
+CREATE INDEX IF NOT EXISTS idx_billing_reads_account ON billing_reads(account_id, at);
+
+CREATE TABLE IF NOT EXISTS billing_options (
+	account_id INTEGER PRIMARY KEY,
+	page_size  INTEGER NOT NULL DEFAULT 20
+);
+
+CREATE TABLE IF NOT EXISTS token_log_rates (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	token_id    INTEGER NOT NULL,
+	rate        TEXT NOT NULL,
+	occurred_at TEXT NOT NULL,
+	matched_at  TEXT NOT NULL,
+	request_id  INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_token_log_rates_token ON token_log_rates(token_id, occurred_at);
 `

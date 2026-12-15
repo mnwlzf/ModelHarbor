@@ -105,6 +105,7 @@ let nextId = 0;
 const pending = new Map();
 const events = [];
 const apiFailures = [];
+const apiResponses = [];
 const externalRequests = [];
 const consoleErrors = [];
 const pageReports = [];
@@ -132,8 +133,11 @@ function emit(method, params) {
     const url = params.response.url;
     try {
       const parsed = new URL(url);
-      if (parsed.origin === baseUrl.origin && parsed.pathname.startsWith('/api/') && params.response.status >= 400) {
-        apiFailures.push(`${params.response.status} ${parsed.pathname}${parsed.search}`);
+      if (parsed.origin === baseUrl.origin && parsed.pathname.startsWith('/api/')) {
+        apiResponses.push({ path: parsed.pathname, status: params.response.status });
+        if (params.response.status >= 400) {
+          apiFailures.push(`${params.response.status} ${parsed.pathname}${parsed.search}`);
+        }
       }
     } catch {
       // Ignore non-URL response entries.
@@ -192,10 +196,65 @@ async function screenshot(name) {
   screenshotCount += 1;
 }
 
+async function waitForApiPaths(description, paths, mark, timeoutMs = 20000) {
+  for (const apiPath of paths) {
+    await poll(`${description} api ${apiPath}`, async () =>
+      apiResponses.slice(mark).some((item) => item.path === apiPath), timeoutMs);
+  }
+}
+
+// M2 billing reports: /cost, /pricing and /cache only render real data once these endpoints
+// exist. Check them before driving the browser so a missing backend produces a clear
+// failure instead of a page full of generic errors. Empty data is fine; the pages must
+// pass without any amounts.
+async function preflightBillingEndpoints() {
+  const paths = [
+    '/api/v1/admin/consumption',
+    '/api/v1/admin/consumption/records',
+    '/api/v1/admin/pricing',
+    '/api/v1/admin/pricing/records',
+    '/api/v1/admin/cache',
+    '/api/v1/admin/cache/trend',
+    '/api/v1/admin/billing-sync',
+  ];
+  const failures = [];
+  for (const path of paths) {
+    let status = 0;
+    let detail = '';
+    try {
+      const response = await fetch(new URL(path, baseUrl), {
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+      });
+      status = response.status;
+      if (status !== 200) detail = (await response.text()).slice(0, 180);
+    } catch (error) {
+      detail = error instanceof Error ? error.message : String(error);
+    }
+    if (status !== 200) failures.push(`${path} -> HTTP ${status}${detail ? ` (${detail})` : ''}`);
+  }
+  if (failures.length > 0) {
+    throw new Error(
+      `M2 billing report endpoints are not ready; /cost, /pricing and /cache cannot be verified yet:\n  - ${failures.join('\n  - ')}`,
+    );
+  }
+}
+
 async function openPage(name, path, options = {}) {
   const url = options.lang ? `${path}${path.includes('?') ? '&' : '?'}lang=${options.lang}` : path;
+  const mark = apiResponses.length;
   await navigate(url);
   await poll(`content ${path}`, async () => (await contentText()).length > 40);
+  if (options.waitApi?.length) {
+    await waitForApiPaths(path, options.waitApi, mark);
+    await sleep(options.waitMs ?? 500);
+  } else {
+    await sleep(options.waitMs ?? 900);
+  }
+  for (const forbidden of options.forbidApi ?? []) {
+    if (apiResponses.slice(mark).some((item) => item.path === forbidden)) {
+      throw new Error(`${path} requested ${forbidden} on load, before any row was selected`);
+    }
+  }
   const text = await contentText();
   const body = await pageText();
   const heading = await evaluate(`(() => {
@@ -217,6 +276,31 @@ async function openPage(name, path, options = {}) {
   writeFileSync(join(shotDir, `${name}.txt`), body);
   if (options.screenshot) await screenshot(options.screenshot);
   return { text, body, report };
+}
+
+async function clickTabAndWait(label, paths) {
+  const mark = apiResponses.length;
+  const clicked = await evaluate(`(() => {
+    const tab = [...document.querySelectorAll('[role="tab"]')].find((element) => element.innerText.trim() === ${JSON.stringify(label)});
+    if (!tab) return false;
+    tab.click();
+    return true;
+  })()`);
+  if (!clicked) throw new Error(`tab not found: ${label}`);
+  if (paths.length > 0) await waitForApiPaths(`tab ${label}`, paths, mark);
+  await sleep(500);
+}
+
+async function closeDrawer() {
+  const closed = await evaluate(`(() => {
+    const button = document.querySelector('.ant-drawer-open .ant-drawer-close') || document.querySelector('.ant-drawer-close');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  if (!closed) throw new Error('drawer close button not found');
+  await poll('drawer close', async () => !(await evaluate("Boolean(document.querySelector('.ant-drawer-open'))")));
+  await sleep(300);
 }
 
 try {
@@ -302,24 +386,148 @@ try {
   await evaluate('document.querySelector(".ant-modal-close")?.click()');
   await poll('global search close', async () => !(await evaluate('Boolean(document.querySelector(".ant-modal"))')));
 
+  // M2 billing reports: fail early with a precise list when the backend is not ready.
+  await preflightBillingEndpoints();
+  const billingChecks = [];
+
   const zhPages = [
-    ['/', 'overview', true, []],
-    ['/upstream', 'upstream', true, ['Demo Site']],
-    ['/routing', 'routing', true, ['deepseek-v4-pro']],
-    ['/keys', 'keys', true, ['demo-key']],
-    ['/requests', 'requests', true, ['deepseek-v4-pro']],
-    ['/runtime', 'runtime', true, ['deepseek-v4-pro']],
-    ['/settings', 'settings', true, []],
-    ['/cost', 'cost-unavailable', false, []],
-    ['/pricing', 'pricing-unavailable', false, []],
-    ['/cache', 'cache-unavailable', false, []],
+    ['/', 'overview', true, [], { waitApi: ['/api/v1/admin/consumption'] }],
+    ['/upstream', 'upstream', true, ['Demo Site'], {}],
+    ['/routing', 'routing', true, ['deepseek-v4-pro'], {}],
+    ['/keys', 'keys', true, ['demo-key'], {}],
+    ['/requests', 'requests', true, ['deepseek-v4-pro'], {}],
+    ['/runtime', 'runtime', true, ['deepseek-v4-pro'], {}],
+    ['/settings', 'settings', true, [], {}],
+    [
+      '/cost',
+      'cost',
+      true,
+      ['实际消费'],
+      {
+        waitApi: [
+          '/api/v1/admin/consumption',
+          '/api/v1/admin/key-sources',
+          '/api/v1/admin/downstream-keys',
+        ],
+      },
+    ],
+    [
+      '/pricing',
+      'pricing',
+      true,
+      ['价格变动'],
+      {
+        waitApi: ['/api/v1/admin/pricing', '/api/v1/admin/key-sources'],
+        forbidApi: ['/api/v1/admin/pricing/series'],
+      },
+    ],
+    [
+      '/cache',
+      'cache',
+      true,
+      ['缓存命中率'],
+      {
+        waitApi: [
+          '/api/v1/admin/cache',
+          '/api/v1/admin/cache/trend',
+          '/api/v1/admin/key-sources',
+          '/api/v1/admin/downstream-keys',
+        ],
+      },
+    ],
   ];
-  for (const [path, name, shot, mustContain] of zhPages) {
+  for (const [path, name, shot, mustContain, options] of zhPages) {
     await openPage(`zh-${name}`, path, {
       screenshot: shot ? `zh-${name}.png` : undefined,
       mustContain,
+      ...options,
     });
   }
+
+  // /cost: methodology drawer, reconciliation tab (billing-sync) and ledger detail tab
+  // (consumption/records). Empty data is fine; no amount is required.
+  await openPage('zh-cost-interactions', '/cost', {
+    waitApi: ['/api/v1/admin/consumption', '/api/v1/admin/key-sources', '/api/v1/admin/downstream-keys'],
+  });
+  const notesOpened = await evaluate(`(() => {
+    const button = [...document.querySelectorAll('.ant-layout-content button')].find((element) => element.innerText.trim() === '数据口径');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  if (!notesOpened) throw new Error('/cost methodology button not found');
+  await poll('cost methodology drawer', async () => evaluate("Boolean(document.querySelector('.ant-drawer-open'))"));
+  await sleep(300);
+  await screenshot('zh-cost-notes.png');
+  await closeDrawer();
+  billingChecks.push('cost-notes-drawer');
+
+  await clickTabAndWait('费用构成', []);
+  billingChecks.push('cost-mix-tab');
+
+  await clickTabAndWait('维度拆分', []);
+  billingChecks.push('cost-dims-tab');
+
+  await clickTabAndWait('补账与采集', ['/api/v1/admin/billing-sync']);
+  await screenshot('zh-cost-fresh.png');
+  billingChecks.push('cost-fresh-tab');
+
+  await clickTabAndWait('账单明细', ['/api/v1/admin/consumption/records']);
+  await screenshot('zh-cost-records.png');
+  billingChecks.push('cost-records-tab');
+
+  // /pricing: no /pricing/series request before a model is picked (asserted by forbidApi
+  // above); exercise the tabs and open the trend drawer only when the ledger has rows.
+  await openPage('zh-pricing-interactions', '/pricing', {
+    waitApi: ['/api/v1/admin/pricing', '/api/v1/admin/key-sources'],
+    forbidApi: ['/api/v1/admin/pricing/series'],
+  });
+  await clickTabAndWait('上游单价', []);
+  billingChecks.push('pricing-upstreams-tab');
+  const trendClicked = await evaluate(`(() => {
+    const content = document.querySelector('.ant-layout-content') || document.body;
+    const button = [...content.querySelectorAll('button')].find((element) => element.innerText.trim() === '趋势');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  if (trendClicked) {
+    await poll('pricing series request', async () =>
+      apiResponses.some((item) => item.path === '/api/v1/admin/pricing/series'));
+    await sleep(700);
+    await screenshot('zh-pricing-trend.png');
+    await closeDrawer();
+    billingChecks.push('pricing-trend-drawer');
+  } else {
+    billingChecks.push('pricing-trend-drawer-skipped-no-rows');
+  }
+  await clickTabAndWait('模型对比', []);
+  await clickTabAndWait('日志明细', ['/api/v1/admin/pricing/records']);
+  await screenshot('zh-pricing-records.png');
+  billingChecks.push('pricing-records-tab');
+
+  // /cache: the "compare with cost" link keeps the window (FR-BILL-034).
+  await openPage('zh-cache-interactions', '/cache', {
+    waitApi: [
+      '/api/v1/admin/cache',
+      '/api/v1/admin/cache/trend',
+      '/api/v1/admin/key-sources',
+      '/api/v1/admin/downstream-keys',
+    ],
+  });
+  const compareHref = await evaluate(
+    `document.querySelector('.ant-layout-content a[href^="/cost?"]')?.getAttribute('href') || ''`,
+  );
+  if (!compareHref.includes('costStart=') || !compareHref.includes('costEnd=')) {
+    throw new Error(`/cache compare-with-cost link does not carry the window: ${compareHref}`);
+  }
+  billingChecks.push('cache-compare-link');
+  await clickTabAndWait('分发 Key', []);
+  const cacheDimSearch = await evaluate('location.search');
+  if (!cacheDimSearch.includes('cacheDim=keys')) {
+    throw new Error(`/cache dimension tab did not write cacheDim: ${cacheDimSearch}`);
+  }
+  billingChecks.push('cache-dim-tab');
 
   // Tailwind preflight must not erase antd component styling (DEC-003 risk).
   await navigate('/upstream');
@@ -377,19 +585,57 @@ try {
   await sleep(400);
   await evaluate("localStorage.setItem('mh.language', 'en-US')");
   const enPages = [
-    ['/', 'overview', true, []],
-    ['/upstream', 'upstream', true, ['Demo Site']],
-    ['/routing', 'routing', true, ['deepseek-v4-pro']],
-    ['/keys', 'keys', true, ['demo-key']],
-    ['/requests', 'requests', true, ['deepseek-v4-pro']],
-    ['/runtime', 'runtime', true, ['deepseek-v4-pro']],
-    ['/settings', 'settings', true, []],
+    ['/', 'overview', true, [], { waitApi: ['/api/v1/admin/consumption'] }],
+    ['/upstream', 'upstream', true, ['Demo Site'], {}],
+    ['/routing', 'routing', true, ['deepseek-v4-pro'], {}],
+    ['/keys', 'keys', true, ['demo-key'], {}],
+    ['/requests', 'requests', true, ['deepseek-v4-pro'], {}],
+    ['/runtime', 'runtime', true, ['deepseek-v4-pro'], {}],
+    ['/settings', 'settings', true, [], {}],
+    [
+      '/cost',
+      'cost',
+      true,
+      ['Actual spend'],
+      {
+        waitApi: [
+          '/api/v1/admin/consumption',
+          '/api/v1/admin/key-sources',
+          '/api/v1/admin/downstream-keys',
+        ],
+      },
+    ],
+    [
+      '/pricing',
+      'pricing',
+      true,
+      ['Price changes'],
+      {
+        waitApi: ['/api/v1/admin/pricing', '/api/v1/admin/key-sources'],
+        forbidApi: ['/api/v1/admin/pricing/series'],
+      },
+    ],
+    [
+      '/cache',
+      'cache',
+      true,
+      ['Cache hit rate'],
+      {
+        waitApi: [
+          '/api/v1/admin/cache',
+          '/api/v1/admin/cache/trend',
+          '/api/v1/admin/key-sources',
+          '/api/v1/admin/downstream-keys',
+        ],
+      },
+    ],
   ];
-  for (const [path, name, shot, mustContain] of enPages) {
+  for (const [path, name, shot, mustContain, options] of enPages) {
     const { body } = await openPage(`en-${name}`, path, {
       lang: 'en-US',
       screenshot: shot ? `en-${name}.png` : undefined,
       mustContain,
+      ...options,
     });
     const cjk = body.match(/[\u3400-\u4dbf\u4e00-\u9fff]+/g);
     if (cjk) {
@@ -413,6 +659,7 @@ try {
     base,
     loginHeading,
     pages: pageReports,
+    billingChecks,
     darkTheme,
     htmlLang,
     externalRequests: [...new Set(externalRequests)],

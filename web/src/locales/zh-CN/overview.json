@@ -13,8 +13,13 @@
     "partialDescription": "部分数据暂时无法加载：{{message}}。其余卡片按各自可用数据显示。"
   },
   "billing": {
-    "title": "上游账单与费用在 M0 暂不可用",
-    "description": "M0 后端未提供消费与账单端点，因此本页不显示金额，也不会用零或估算值代替。"
+    "title": "今日实际消费",
+    "description": "业务日 {{date}}（{{timeZone}}）的上游账单：业务实际 + 探测消耗；未知显示 —，失败不影响其他卡片。",
+    "actual": "实际消费（含探测）",
+    "business": "业务实际",
+    "probe": "探测消耗",
+    "pending": "待补账行数",
+    "openCost": "查看金额与消费"
   },
   "health": {
     "title": "系统健康",

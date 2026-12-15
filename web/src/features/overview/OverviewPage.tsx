@@ -21,6 +21,7 @@ import {
   CloudServerOutlined,
   CloseOutlined,
   DatabaseOutlined,
+  DollarOutlined,
   FileTextOutlined,
   PartitionOutlined,
   ReloadOutlined,
@@ -42,6 +43,7 @@ import {
   formatNumber,
   formatPercentFloor,
   formatShortTime,
+  formatUsd,
   isoDateTimeInZone,
   todayInZone,
 } from '@/lib/format';
@@ -240,6 +242,14 @@ export default function OverviewPage() {
     queryKey: ['requests', 'summary', { from, to }],
     queryFn: () => api.requestSummary({ from, to }),
   });
+  // FR-UI-011: today's amount uses the same combinedActualUsd as /cost. This query is
+  // deliberately outside overviewQueries: a billing failure degrades only this card and
+  // never blocks the rest of the overview.
+  const consumptionQuery = useQuery({
+    queryKey: ['consumption', 'overview', { start: today, end: today }],
+    queryFn: () => api.consumption({ start: today, end: today }),
+    retry: false,
+  });
 
   const refresh = async () => {
     setRefreshing(true);
@@ -252,6 +262,7 @@ export default function OverviewPage() {
         queryClient.invalidateQueries({ queryKey: ['downstream-keys'] }),
         queryClient.invalidateQueries({ queryKey: ['requests'] }),
         queryClient.invalidateQueries({ queryKey: ['scheduler'] }),
+        queryClient.invalidateQueries({ queryKey: ['consumption', 'overview'] }),
       ]);
     } finally {
       setRefreshing(false);
@@ -717,14 +728,45 @@ export default function OverviewPage() {
         </OverviewCard>
       </div>
 
-      {/* M0 has no consumption endpoint, so never render an amount or a fabricated 0. */}
-      <Alert status="warning">
-        <Alert.Indicator />
-        <Alert.Content>
-          <Alert.Title>{t('billing.title')}</Alert.Title>
-          <Alert.Description>{t('billing.description')}</Alert.Description>
-        </Alert.Content>
-      </Alert>
+      {/* FR-UI-011: today's upstream bill uses the same combinedActualUsd as /cost. A
+          billing failure only degrades this card; unknown values show "—", never 0. */}
+      <OverviewCard
+        icon={<DollarOutlined />}
+        title={t('billing.title')}
+        description={t('billing.description', { date: today, timeZone })}
+        footer={
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" variant="secondary" onPress={() => navigate('/cost')}>
+              {t('billing.openCost')}
+            </Button>
+          </div>
+        }
+      >
+        {consumptionQuery.isLoading ? (
+          <LoadingLines lines={4} />
+        ) : consumptionQuery.isError && !consumptionQuery.data ? (
+          <p className="text-sm text-muted">{t('card.unavailable')}</p>
+        ) : (
+          <dl className="flex flex-col gap-3">
+            <StatRow
+              label={t('billing.actual')}
+              value={formatUsd(consumptionQuery.data?.totals.combinedActualUsd, locale)}
+            />
+            <StatRow
+              label={t('billing.business')}
+              value={formatUsd(consumptionQuery.data?.totals.actualUsd, locale)}
+            />
+            <StatRow
+              label={t('billing.probe')}
+              value={formatUsd(consumptionQuery.data?.totals.probe.actualUsd, locale)}
+            />
+            <StatRow
+              label={t('billing.pending')}
+              value={formatNumber(consumptionQuery.data?.totals.pending, locale)}
+            />
+          </dl>
+        )}
+      </OverviewCard>
 
       {!checklistDismissed ? (
         checklistLoading ? (

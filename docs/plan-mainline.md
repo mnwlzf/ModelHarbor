@@ -5,7 +5,7 @@
 | 目标 | 先把"接入 → 目录 → 探测 → 路由 → 分发 Key → 转发 → 证据/请求日志"一条链路打通 |
 | 上位文档 | `docs/README.md`、MH-SPEC-01 §3.3、MH-SPEC-02~06、MH-SPEC-09、MH-SPEC-10 |
 | 决策记录 | [DEC-004 技术栈与部署形态](decisions/DEC-004-技术栈与部署形态.md) |
-| 状态 | M0 完成；M1 前端基线已交付（T7，证据见 [plan-frontend.md](plan-frontend.md)） |
+| 状态 | M0 完成；M1 前端基线已交付（T7，证据见 [plan-frontend.md](plan-frontend.md)）；M2 Wave A 计费对账与报表已交付（T9，证据见 [plan-m2.md](plan-m2.md)） |
 
 > 本文是**实施计划与进度**，不是需求。需求以 `docs/01~12` 为准；两者冲突时以分册为准，
 > 并按 `AGENTS.md` §9 登记差异。
@@ -32,12 +32,12 @@
 | 项 | 原因 | 去向 |
 |---|---|---|
 | React 管理台十页面 | 不阻塞链路验证；先以管理 API 验收 | M1（已交付基线，见 [plan-frontend.md](plan-frontend.md)） |
-| Sub2API 管理快照（余额/分组/倍率/Key 列表） | 需要真实控制面契约；先走调用面目录 | M1（GAP-M0-01） |
-| 上游账单对账 + 三类报表 | 独立账单域，不影响转发 | M2（GAP-M0-02） |
-| 跨协议字段转换（chat↔messages↔responses↔gemini） | 先只做同协议原生转发；转换按证据与许可后续加 | M2（GAP-M0-03） |
-| 能力矩阵 11 维 / coding 档 / 续接 | 先保证基础对话证据 | M2（GAP-M0-04） |
+| Sub2API 管理快照（余额/分组/倍率/Key 列表） | 需要真实控制面契约；先走调用面目录 | M1（GAP-M0-01；未开始，见 GAP-22） |
+| 上游账单对账 + 三类报表 | 独立账单域，不影响转发 | M2 Wave A **已交付**，见 [plan-m2.md](plan-m2.md)（GAP-M0-02 关闭；剩余差异 GAP-32~38） |
+| 跨协议字段转换（chat↔messages↔responses↔gemini） | 先只做同协议原生转发；转换按证据与许可后续加 | M2 Wave B（GAP-M0-03；未开始，见 GAP-23） |
+| 能力矩阵 11 维 / coding 档 / 续接 | 先保证基础对话证据 | M2（GAP-M0-04；未开始） |
 | 首探队列 / 多模态 / 多实例 / 桌面壳 | 规格已标 ◐/✗ | 后续 |
-| `token_log_rates` 与真实倍率证据 | M0 用人工锁定倍率 `manualRate`；无证据时按"未知"排除 | M1（GAP-M0-05） |
+| `token_log_rates` 与真实倍率证据 | M0 用人工锁定倍率 `manualRate`；无证据时按"未知"排除 | M2 Wave A 已写实测倍率；漂移门未实现（GAP-M0-05 → GAP-35） |
 
 > 不在 M0 的能力必须在页面上/接口上**明确拒绝或标未验证**，不能静默当成可用。
 
@@ -174,6 +174,7 @@ node scripts/check-spec.mjs --code internal
 | T6 | ✅ 完成 | `internal/protocol`、`internal/billing`、`internal/httpapi/requestapi` |
 | T7 | ✅ 完成（M1 前端基线） | `web/` 管理台（React 19 + TS + Vite；7 个 M0 API 页面 + 3 个 M2 显式占位页）；证据见 [plan-frontend.md](plan-frontend.md) |
 | T8 | ✅ 完成 | `scripts/e2e.ps1`、`scripts/verify.ps1`、`docs/11` 重写进度表 |
+| T9 | ✅ 完成（M2 Wave A） | 账单对账采集、金额/价格/缓存三类报表与 11 个管理端点、管理台三页、探测决策读取；证据见 [plan-m2.md](plan-m2.md) §6、`internal/e2e/billing_test.go`、`docs/11` §3.15 |
 
 ### 6.1 M0 验收证据（可复现）
 
@@ -225,15 +226,15 @@ node scripts/check-spec.mjs --code web/src
 | 编号 | 差异 | 影响需求 | 处置 |
 |---|---|---|---|
 | GAP-M0-01 | 管理快照（余额/分组/倍率）未接入，目录只来自调用面 `/v1/models` | FR-UP-013~020 | M1 补；M0 计费准入需显式配置 `billingMode=balance` + 有效期 |
-| GAP-M0-02 | 上游账单对账与金额/价格/缓存报表未实现 | FR-BILL-001~034 | M2 |
-| GAP-M0-03 | 跨协议转换未实现（仅同协议原生） | FR-PROTO-013~020 | M2；当前返回 `protocol_conversion_unsupported` |
-| GAP-M0-04 | 能力矩阵只验基础对话；coding/thinking/continuation 未验 | FR-POOL-009/023~028 | M2 |
-| GAP-M0-05 | 倍率只有人工锁定值 `manualRate`，无日志/快照倍率 | FR-DK-023 | M1 |
+| GAP-M0-02 | 上游账单对账与金额/价格/缓存报表未实现 | FR-BILL-001~034 | **已关闭**（M2 Wave A，见 [plan-m2.md](plan-m2.md)）；剩余差异见 GAP-32~38 |
+| GAP-M0-03 | 跨协议转换未实现（仅同协议原生） | FR-PROTO-013~020 | M2 Wave B；当前返回 `protocol_conversion_unsupported` |
+| GAP-M0-04 | 能力矩阵只验基础对话；coding/thinking/continuation 未验 | FR-POOL-009/023~028 | M2（未开始） |
+| GAP-M0-05 | 倍率只有人工锁定值 `manualRate`，无日志/快照倍率 | FR-DK-023 | M2 Wave A 匹配成功已写 `token_log_rates` 实测倍率；漂移门未实现（GAP-35） |
 | GAP-M0-06 | 首探队列（24h 过期、每对一次）未单独建表；用 `discovery` 档替代 | FR-POOL-020 | M1 |
 | GAP-M0-07 | Responses 续接未实现 | FR-RT-041~046 | M2 |
 | GAP-M0-08 | M0 仅管理 API；M1 已交付 React 管理台基线（7 个 M0 API 页面 + 3 个 M2 显式占位页） | FR-UI-001~025 | 已关闭 M1 前端基线，证据见 [plan-frontend.md](plan-frontend.md)；M2 报表占位见 GAP-M0-02 |
-| GAP-M0-09 | 策略只完整实现 priority/round_robin；fair_share 等同轮询，cost_first 未知价不剔除，stable_first/balanced 退化为稳定顺序 | FR-RT-011/014 | M1 |
-| GAP-M0-10 | 探测决策已落库但无读取接口，`/probe-flow/timeline` 的 decisions 为空数组 | FR-POOL-022/034 | M1 |
+| GAP-M0-09 | 策略只完整实现 priority/round_robin；fair_share 等同轮询，cost_first 未知价不剔除，stable_first/balanced 退化为稳定顺序 | FR-RT-011/014 | M1（未开始，GAP-21） |
+| GAP-M0-10 | 探测决策已落库但无读取接口，`/probe-flow/timeline` 的 decisions 为空数组 | FR-POOL-022/034 | **已关闭**（M2 Wave A：`ListProbeDecisions` + `routeapi.Deps.Decisions`，见 GAP-26） |
 | GAP-M0-11 | 首探队列已有 1 秒节拍与 bootstrap 免发现额度；仍未建独立队列表、24h 过期与"每对只尝试一次" | FR-POOL-020 | M1 |
 | GAP-M0-12 | 上游会话校验 `POST /sites/{id}/accounts/verify` 返回 501 `not_implemented`；`/connect`、`/session*`、`/credential` 未挂载 | FR-UP-009/021~025 | M1 |
 | GAP-M0-13 | 目录刷新不自动触发（建 Key 后需显式 `POST /tokens/{id}/models` 或 sync），避免创建请求被上游阻塞 | FR-UP-019 | M1 |

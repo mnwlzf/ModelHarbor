@@ -8,7 +8,7 @@
 
 ---
 
-## 当前进度（M0 主链路 + M1 前端基线）
+## 当前进度（M0 主链路 + M1 前端基线 + M2 Wave A 计费对账与报表）
 
 已实现并带测试：
 
@@ -19,19 +19,21 @@
 - 分发 Key：签发/更新/启停/吊销/轮换/查看；模型范围、来源范围、倍率窗口、限额、预算；
 - 转发：`/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1beta/*`（同协议原生），
   非流式与 SSE 流式；规划原因码、预占/结算、故障转移、冷却、全冷却兜底、请求日志；
-- 观测：`/healthz`、管理面状态/设置/请求日志；请求候选快照与尝试链可查；
-- 管理台：内嵌 React 19 + TypeScript + Vite 的 M1 前端基线；登录/应用壳/业务时区、
-  7 个 M0 API 页面（概览、上游、路由、Key、请求、探测、设置）、
-  `/cost` `/pricing` `/cache` 显式 M2 占位、8 套主题、zh-CN/en-US/pseudo、
-  URL 筛选、全局搜索与旧地址跳转；`web/embed.go` 单二进制内嵌。
+- 观测：`/healthz`、管理面状态/设置/请求日志；请求候选快照与尝试链可查；探测决策进入时间线；
+- 上游账单对账（M2 Wave A）：转发/探测记录 `X-Client-Request-ID`，按 Sub2API `GET /api/v1/usage`
+  分页扫描（预算、检查点、退避、暂停/恢复、页大小）并按精确 ID 匹配；金额/价格/缓存三类报表
+  （`/consumption`、`/pricing`、`/cache`、`/billing-sync` 等 11 个管理端点）全部只读本地库；
+  未知保持 `null`、金额十进制精确求和；
+- 管理台：内嵌 React 19 + TypeScript + Vite；登录/应用壳/业务时区、10 个功能页
+  （概览、上游、路由、Key、请求、探测、设置，以及 `/cost` `/pricing` `/cache` 三页）、
+  8 套主题、zh-CN/en-US/pseudo、URL 筛选、全局搜索与旧地址跳转；`web/embed.go` 单二进制内嵌。
 
-M2 报表页当前为**显式占位**：`/cost`、`/pricing`、`/cache` 已注册路由，但因后端未提供
-`/consumption`、`/pricing`、`/cache` 端点，页面明确提示不可用，不伪造金额、单价或缓存数字。
-页面→API 映射、验证证据与已知缺口见 [`docs/plan-frontend.md`](docs/plan-frontend.md)。
+M2 Wave A 的范围、接口契约、实现与简化项、差距登记见
+[`docs/plan-m2.md`](docs/plan-m2.md) 与 [`docs/11`](docs/11-验收准则与追踪矩阵.md) §3.15、GAP-32~38。
 
-尚未实现（见 [`docs/plan-mainline.md`](docs/plan-mainline.md) §7、[`docs/11`](docs/11-验收准则与追踪矩阵.md) GAP-21~31）：
-跨协议字段转换、上游账单对账与 M2 报表端点、管理快照/会话续期、Responses 续接；
-前端视觉回归基线与 ICU 复数等缺口见 plan-frontend §6。
+尚未实现（见 [`docs/plan-mainline.md`](docs/plan-mainline.md) §7、[`docs/11`](docs/11-验收准则与追踪矩阵.md) GAP-21~38）：
+跨协议字段转换（M2 Wave B）、管理快照/会话续期/写回、调度策略补齐、Responses 续接、
+前端视觉回归基线与 ICU 复数等。
 
 > **数据访问层现状**：M0 持久层是 SQLite + `schema_migrations` + 手写 SQL，暂时偏离
 > [DEC-002](docs/decisions/DEC-002-数据访问层选型.md) 的 ent + 迁移工具方案；
@@ -101,7 +103,7 @@ TypeScript，CI 使用 Node 24；`scripts/build.ps1` 会先构建 `web/`）。
 .\scripts\web-smoke.ps1 # 内嵌管理台浏览器走查（真实登录、页面、搜索、暗色）
 
 cd web
-npm run check          # typecheck + i18n/ui/theme/lint:web + 20 项单测
+npm run check          # typecheck + i18n/ui/theme/lint:web + 35 项单测
 npm run build          # typecheck + Vite build（含 antd/HeroUI chunk 边界检查）
 cd ..
 
@@ -115,8 +117,9 @@ node scripts/setup-git-hooks.mjs              # 启用中文 Conventional Commit
 > 先执行 `.\scripts\build.ps1`（或 `cd web; npm run build`）。`verify.ps1`、`e2e.ps1`、`smoke.ps1`
 > 会在缺少 `web/dist` 时自动触发构建。
 >
-> 浏览器 smoke 的页面走查报告与截图保存在 `.tmp/web-smoke`（17 个页面状态、15 张截图）；
-> 详情见 [`docs/plan-frontend.md`](docs/plan-frontend.md) §5。
+> 浏览器 smoke 的页面走查报告与截图保存在 `.tmp/web-smoke`（M2 Wave A 后 26 张截图，含
+> `/cost`、`/pricing`、`/cache` 的 zh/en 与抽屉/页签状态）；详情见
+> [`docs/plan-frontend.md`](docs/plan-frontend.md) §5 与 [`docs/plan-m2.md`](docs/plan-m2.md) §9。
 
 > `scripts/check-no-raw-sql.mjs` 对 M0 的手写 SQL 持久层会失败，这是 GAP-28 的已知差异，
 > 不纳入 CI；M1 迁移 ent 后恢复通过。
@@ -139,11 +142,11 @@ internal/modelpool/     探测 worker、证据、路由自动维护
 internal/routing/       候选规划、原因码、策略
 internal/gateway/       转发主链路、SSE、故障转移、冷却、请求落库
 internal/protocol/      四协议解析/校验/错误信封/模型名回写
-internal/billing/       整数微单位预占/结算
-internal/httpapi/       管理 API（core/upstreamapi/keyapi/routeapi/requestapi）
-internal/mockupstream/  上游测试替身
+internal/billing/       本地额度预占/结算 + 上游账单对账 worker（M2）
+internal/httpapi/       管理 API（core/upstreamapi/keyapi/routeapi/requestapi/billingapi）
+internal/mockupstream/  上游测试替身（四协议 + usage 端点 + X-Client-Request-ID）
 internal/e2e/           主链路端到端测试
-web/                    React 管理台（M1；Vite 构建产物由 Go embed 提供）
+web/                    React 管理台（M1 基线 + M2 三页；Vite 构建产物由 Go embed 提供）
 docs/                   规格、计划、决策记录
 scripts/                go/build/e2e/smoke/verify、web-smoke 与规格守卫
 ```
@@ -158,6 +161,7 @@ scripts/                go/build/e2e/smoke/verify、web-smoke 与规格守卫
 - DEC-004 技术栈与部署形态（Go 单二进制 + SQLite）
 - DEC-005 M0 主链路范围
 - DEC-006 M0 数据访问层手写 SQL（临时偏离 DEC-002）
+- DEC-007 M2 Wave A 范围：先交付本地账单闭环与三页基线，转换/代次/完整度延后
 
 ## 约定（摘要，完整见 AGENTS.md §3）
 

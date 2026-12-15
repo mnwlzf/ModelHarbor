@@ -112,7 +112,8 @@ export default function RequestsPage() {
       ? 'custom'
       : undefined;
   const reason = searchParams.get('reason')?.trim() || undefined;
-  const requestId = positiveInt(searchParams.get('request'));
+  // 金额/价格明细的请求 ID 深链使用 ?q=<id>（MH-SPEC-07 §5.1）；保留 ?request=<id> 兼容旧入口。
+  const requestId = positiveInt(searchParams.get('request')) ?? positiveInt(searchParams.get('q'));
 
   useEffect(() => {
     setModelDraft(model ?? '');

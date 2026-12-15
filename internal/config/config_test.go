@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 )
 
 // configEnvNames 是 Load 读取的全部环境变量，测试前统一清空，避免受宿主环境影响。
@@ -22,6 +23,13 @@ var configEnvNames = []string{
 	"MODELHARBOR_PROBE_EVENT_RETENTION_HOURS",
 	"MODELHARBOR_PROBE_DECISION_RETENTION_HOURS",
 	"MODELHARBOR_PROBE_PRUNE_INTERVAL_MINUTES",
+	"MODELHARBOR_BILLING_TICK_SECONDS",
+	"MODELHARBOR_BILLING_FIRST_READ_DELAY_SECONDS",
+	"MODELHARBOR_BILLING_PAGE_INTERVAL_SECONDS",
+	"MODELHARBOR_BILLING_PAGE_JITTER_SECONDS",
+	"MODELHARBOR_BILLING_ROUND_INTERVAL_SECONDS",
+	"MODELHARBOR_BILLING_ACCOUNT_BUDGET_PER_HOUR",
+	"MODELHARBOR_BILLING_ORIGIN_BUDGET_PER_HOUR",
 }
 
 func resetEnv(t *testing.T) {
@@ -148,6 +156,65 @@ func TestLoadRejectsInvalid(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), tc.wantSub) {
 				t.Errorf("错误信息 %q 未包含 %q", err.Error(), tc.wantSub)
+			}
+		})
+	}
+}
+
+// TestBillingConfig 覆盖 M2 计费采集节拍/预算环境变量：默认值、0 延迟与非法值拒绝。
+func TestBillingConfig(t *testing.T) {
+	resetEnv(t)
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("默认配置应合法: %v", err)
+	}
+	if cfg.BillingTickInterval != 10*time.Second || cfg.BillingFirstReadDelay != 90*time.Second ||
+		cfg.BillingPageInterval != 60*time.Second || cfg.BillingPageJitter != 20*time.Second ||
+		cfg.BillingRoundInterval != 300*time.Second || cfg.BillingAccountBudgetPerHour != 12 ||
+		cfg.BillingOriginBudgetPerHour != 30 {
+		t.Fatalf("billing defaults = %+v", cfg)
+	}
+	resetEnv(t)
+	for k, v := range map[string]string{
+		"MODELHARBOR_BILLING_TICK_SECONDS":             "2",
+		"MODELHARBOR_BILLING_FIRST_READ_DELAY_SECONDS": "0",
+		"MODELHARBOR_BILLING_PAGE_INTERVAL_SECONDS":    "0",
+		"MODELHARBOR_BILLING_PAGE_JITTER_SECONDS":      "0",
+		"MODELHARBOR_BILLING_ROUND_INTERVAL_SECONDS":   "1",
+		"MODELHARBOR_BILLING_ACCOUNT_BUDGET_PER_HOUR":  "5",
+		"MODELHARBOR_BILLING_ORIGIN_BUDGET_PER_HOUR":   "9",
+	} {
+		t.Setenv(k, v)
+	}
+	cfg, err = Load()
+	if err != nil {
+		t.Fatalf("合法 billing 环境变量被拒绝: %v", err)
+	}
+	if cfg.BillingTickInterval != 2*time.Second || cfg.BillingFirstReadDelay != 0 ||
+		cfg.BillingPageInterval != 0 || cfg.BillingPageJitter != 0 || cfg.BillingRoundInterval != time.Second ||
+		cfg.BillingAccountBudgetPerHour != 5 || cfg.BillingOriginBudgetPerHour != 9 {
+		t.Fatalf("billing overrides = %+v", cfg)
+	}
+	// 非法值必须拒绝启动（NFR-REL-008）。
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+	}{
+		{"tick 为 0", map[string]string{"MODELHARBOR_BILLING_TICK_SECONDS": "0"}},
+		{"tick 非数字", map[string]string{"MODELHARBOR_BILLING_TICK_SECONDS": "soon"}},
+		{"首读延迟为负", map[string]string{"MODELHARBOR_BILLING_FIRST_READ_DELAY_SECONDS": "-1"}},
+		{"页间隔为负", map[string]string{"MODELHARBOR_BILLING_PAGE_INTERVAL_SECONDS": "-1"}},
+		{"轮间隔为 0", map[string]string{"MODELHARBOR_BILLING_ROUND_INTERVAL_SECONDS": "0"}},
+		{"账号预算为 0", map[string]string{"MODELHARBOR_BILLING_ACCOUNT_BUDGET_PER_HOUR": "0"}},
+		{"同源预算非法", map[string]string{"MODELHARBOR_BILLING_ORIGIN_BUDGET_PER_HOUR": "x"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if _, err := Load(); err == nil {
+				t.Fatalf("非法 billing 配置 %v 应被拒绝", tc.env)
 			}
 		})
 	}

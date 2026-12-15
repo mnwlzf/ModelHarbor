@@ -30,6 +30,16 @@ type Config struct {
 	ProbeEventRetentionHours    int
 	ProbeDecisionRetentionHours int
 	ProbePruneIntervalMinutes   int
+
+	// M2 上游账单对账采集节拍（MH-SPEC-07 FR-BILL-003/007）。默认值即规格值；
+	// 环境变量只用于测试与运维调优，见 MH-SPEC-09 环境变量表。
+	BillingTickInterval         time.Duration
+	BillingFirstReadDelay       time.Duration
+	BillingPageInterval         time.Duration
+	BillingPageJitter           time.Duration
+	BillingRoundInterval        time.Duration
+	BillingAccountBudgetPerHour int
+	BillingOriginBudgetPerHour  int
 }
 
 const (
@@ -51,6 +61,13 @@ func Load() (Config, error) {
 		ProbeEventRetentionHours:    168,
 		ProbeDecisionRetentionHours: 168,
 		ProbePruneIntervalMinutes:   60,
+		BillingTickInterval:         10 * time.Second,
+		BillingFirstReadDelay:       90 * time.Second,
+		BillingPageInterval:         60 * time.Second,
+		BillingPageJitter:           20 * time.Second,
+		BillingRoundInterval:        300 * time.Second,
+		BillingAccountBudgetPerHour: 12,
+		BillingOriginBudgetPerHour:  30,
 	}
 	if _, _, err := net.SplitHostPort(cfg.Address); err != nil {
 		return cfg, fmt.Errorf("MODELHARBOR_ADDRESS must be host:port: %w", err)
@@ -127,6 +144,45 @@ func Load() (Config, error) {
 			return cfg, fmt.Errorf("MODELHARBOR_PROBE_PRUNE_INTERVAL_MINUTES must be a positive integer")
 		}
 		cfg.ProbePruneIntervalMinutes = v
+	}
+	for _, item := range []struct {
+		name string
+		// nonNegative 为 true 时允许 0（测试/验收用），否则必须为正。
+		min int
+		dst *time.Duration
+	}{
+		{"MODELHARBOR_BILLING_TICK_SECONDS", 1, &cfg.BillingTickInterval},
+		{"MODELHARBOR_BILLING_FIRST_READ_DELAY_SECONDS", 0, &cfg.BillingFirstReadDelay},
+		{"MODELHARBOR_BILLING_PAGE_INTERVAL_SECONDS", 0, &cfg.BillingPageInterval},
+		{"MODELHARBOR_BILLING_PAGE_JITTER_SECONDS", 0, &cfg.BillingPageJitter},
+		{"MODELHARBOR_BILLING_ROUND_INTERVAL_SECONDS", 1, &cfg.BillingRoundInterval},
+	} {
+		raw := os.Getenv(item.name)
+		if raw == "" {
+			continue
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil || v < item.min {
+			return cfg, fmt.Errorf("%s must be an integer >= %d", item.name, item.min)
+		}
+		*item.dst = time.Duration(v) * time.Second
+	}
+	for _, item := range []struct {
+		name string
+		dst  *int
+	}{
+		{"MODELHARBOR_BILLING_ACCOUNT_BUDGET_PER_HOUR", &cfg.BillingAccountBudgetPerHour},
+		{"MODELHARBOR_BILLING_ORIGIN_BUDGET_PER_HOUR", &cfg.BillingOriginBudgetPerHour},
+	} {
+		raw := os.Getenv(item.name)
+		if raw == "" {
+			continue
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil || v <= 0 {
+			return cfg, fmt.Errorf("%s must be a positive integer", item.name)
+		}
+		*item.dst = v
 	}
 	return cfg, nil
 }

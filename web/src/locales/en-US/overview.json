@@ -13,8 +13,13 @@
     "partialDescription": "Some data is temporarily unavailable: {{message}}. The other cards show whichever data is available."
   },
   "billing": {
-    "title": "Upstream billing and cost are unavailable in M0",
-    "description": "The M0 backend does not provide a consumption or billing endpoint, so this page shows no amount and does not substitute zero or an estimate."
+    "title": "Today's actual spend",
+    "description": "Upstream ledger for business day {{date}} ({{timeZone}}): business actual + probe spend; unknown shows — and a failure never blocks the other cards.",
+    "actual": "Actual spend (incl. probe)",
+    "business": "Business actual",
+    "probe": "Probe spend",
+    "pending": "Pending rows",
+    "openCost": "Open amounts & consumption"
   },
   "health": {
     "title": "System health",

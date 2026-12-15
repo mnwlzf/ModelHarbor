@@ -606,3 +606,459 @@ export interface RequestFilters {
   from?: string;
   to?: string;
 }
+
+// ---------------------------------------------------------------------------
+// Billing reports (M2, docs/plan-m2.md §4). Amounts are decimal strings or null;
+// null means the upstream did not report the value and must never be shown as 0.
+// ---------------------------------------------------------------------------
+
+export interface ReportWindow {
+  start: string;
+  end: string;
+  days: number;
+  timeZone: string;
+}
+
+export type ReportDayState = 'settled' | 'partial' | 'empty' | 'today';
+export type ReportGroupKind = 'model' | 'site' | 'account' | 'token' | 'key';
+
+export interface ReportQuery {
+  start: string;
+  end: string;
+  siteId?: number;
+  accountId?: number;
+  tokenId?: number;
+  keyId?: number;
+  model?: string;
+}
+
+export interface ReportPageQuery extends ReportQuery {
+  page?: number;
+  pageSize?: number;
+}
+
+export interface ConsumptionFreshness {
+  lastMatchedAt: string | null;
+  lastHeartbeatAt: string | null;
+  oldestPendingMinutes: number | null;
+  nextQueryAt: string | null;
+  targetDelaySeconds: number;
+  pendingRows: number;
+  paused: boolean;
+  pauseReasons: string[];
+}
+
+export interface ConsumptionProbeSpend {
+  actualUsd: string | null;
+  listedUsd: string | null;
+  calls: number;
+  unpriced: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheCreation: number;
+}
+
+export interface ConsumptionTotals {
+  actualUsd: string | null;
+  listedUsd: string | null;
+  combinedActualUsd: string | null;
+  combinedListedUsd: string | null;
+  inputCostUsd: string | null;
+  outputCostUsd: string | null;
+  cacheReadCostUsd: string | null;
+  cacheCreationCostUsd: string | null;
+  quotaUnits: number | null;
+  requests: number;
+  matched: number;
+  quotaDerived: number;
+  pending: number;
+  unknown: number;
+  notApplicable: number;
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheCreation: number;
+  probe: ConsumptionProbeSpend;
+}
+
+export interface ConsumptionDay extends ConsumptionTotals {
+  day: string;
+  state: ReportDayState;
+}
+
+export interface ConsumptionGroup extends ConsumptionTotals {
+  kind: ReportGroupKind;
+  name: string;
+  detail: string;
+  id: number;
+  siteId: number;
+  accountId: number;
+  tokenId: number;
+  keyId: number;
+}
+
+export interface ConsumptionReport {
+  window: ReportWindow;
+  totals: ConsumptionTotals;
+  freshness: ConsumptionFreshness;
+  days: ConsumptionDay[];
+  models: ConsumptionGroup[];
+  sites: ConsumptionGroup[];
+  accounts: ConsumptionGroup[];
+  tokens: ConsumptionGroup[];
+  keys: ConsumptionGroup[];
+  generatedAt: string;
+}
+
+export interface ConsumptionRecord {
+  requestId: number;
+  sequence: number;
+  day: string;
+  model: string;
+  siteId: number;
+  siteName: string;
+  accountId: number;
+  accountName: string;
+  tokenId: number;
+  tokenName: string;
+  keyId: number;
+  keyName: string;
+  status: string;
+  queuedAt: string | null;
+  matchedAt: string | null;
+  actualCostUsd: string | null;
+  listedCostUsd: string | null;
+  inputCostUsd: string | null;
+  outputCostUsd: string | null;
+  cacheReadCostUsd: string | null;
+  cacheCreationCostUsd: string | null;
+  rateMultiplier: string | null;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  imageInputTokens: number | null;
+  imageOutputTokens: number | null;
+  costSource: string;
+  costCheck: string;
+  reconcileError: string;
+}
+
+export interface ConsumptionRecordPage {
+  items: ConsumptionRecord[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface PricingRate {
+  min: string | null;
+  max: string | null;
+  current: string | null;
+  changed: boolean;
+}
+
+export interface PricingClass {
+  rows: number;
+  tokens: number;
+  costUsd: string | null;
+  weighted: string | null;
+  min: string | null;
+  max: string | null;
+  baseline: string | null;
+  baselineAt: string | null;
+  current: string | null;
+  currentAt: string | null;
+  currentEffective: string | null;
+  levels: number;
+  direction: string;
+  change: string | null;
+}
+
+export interface PricingConfigured {
+  input: string | null;
+  output: string | null;
+  inputBeforeRate: string | null;
+  outputBeforeRate: string | null;
+  inputRatio: string | null;
+  outputRatio: string | null;
+  status: string;
+}
+
+export interface PricingUpstream {
+  model: string;
+  siteId: number;
+  siteName: string;
+  accountId: number;
+  accountName: string;
+  tokenId: number;
+  tokenName: string;
+  rows: number;
+  priced: number;
+  unpriced: number;
+  rate: PricingRate;
+  input: PricingClass;
+  output: PricingClass;
+  cacheRead: PricingClass;
+  cacheCreation: PricingClass;
+  peerInput: string | null;
+  peerOutput: string | null;
+  configured: PricingConfigured | null;
+  flags: string[];
+}
+
+export interface PricingChange {
+  model: string;
+  siteId: number;
+  siteName: string;
+  accountId: number;
+  accountName: string;
+  tokenId: number;
+  tokenName: string;
+  class: string;
+  direction: string;
+  from: string | null;
+  to: string | null;
+  ratio: string | null;
+  oldLastAt: string | null;
+  newFirstAt: string | null;
+  oldRows: number;
+  newRows: number;
+  newTokens: number;
+  longContextRows: number;
+}
+
+export interface PricingModel {
+  model: string;
+  upstreams: number;
+  rows: number;
+  inputMin: string | null;
+  inputMax: string | null;
+  outputMin: string | null;
+  outputMax: string | null;
+  raises: number;
+}
+
+export interface PricingTotals {
+  rows: number;
+  matched: number;
+  priced: number;
+  unpriced: number;
+  pending: number;
+  unknown: number;
+  notApplicable: number;
+  models: number;
+  upstreams: number;
+  raises: number;
+  lowers: number;
+  multiLevel: number;
+  abovePeers: number;
+  aboveConfigured: number;
+  rateChanges: number;
+}
+
+export interface PricingReport {
+  window: ReportWindow;
+  totals: PricingTotals;
+  changes: PricingChange[];
+  upstreams: PricingUpstream[];
+  models: PricingModel[];
+  generatedAt: string;
+}
+
+export interface PricingRecord {
+  requestId: number;
+  sequence: number;
+  day: string;
+  startedAt: string | null;
+  model: string;
+  siteId: number;
+  siteName: string;
+  accountId: number;
+  accountName: string;
+  tokenId: number;
+  tokenName: string;
+  keyId: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheCreationTokens: number;
+  imageInputTokens: number | null;
+  imageOutputTokens: number | null;
+  inputCostUsd: string | null;
+  outputCostUsd: string | null;
+  cacheReadCostUsd: string | null;
+  cacheCreationCostUsd: string | null;
+  inputPrice: string | null;
+  outputPrice: string | null;
+  cacheReadPrice: string | null;
+  cacheCreationPrice: string | null;
+  effectiveInputPrice: string | null;
+  effectiveOutputPrice: string | null;
+  rateMultiplier: string | null;
+  actualCostUsd: string | null;
+  listedCostUsd: string | null;
+  costCheck: string;
+  costSource: string;
+  longContext: boolean;
+  serviceTier: string;
+  billingMode: string;
+}
+
+export interface PricingRecordPage {
+  items: PricingRecord[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+export interface PricingSeriesClass {
+  tokens: number;
+  costUsd: string | null;
+  weighted: string | null;
+  min: string | null;
+  max: string | null;
+}
+
+export interface PricingSeriesDay {
+  day: string;
+  rows: number;
+  input: PricingSeriesClass;
+  output: PricingSeriesClass;
+  cacheRead: PricingSeriesClass;
+  cacheCreation: PricingSeriesClass;
+  rateMin: string | null;
+  rateMax: string | null;
+  longContextRows: number;
+}
+
+export interface PricingLevel {
+  class: string;
+  price: string | null;
+  effective: string | null;
+  min: string | null;
+  max: string | null;
+  rows: number;
+  tokens: number;
+  firstAt: string | null;
+  lastAt: string | null;
+  minTokens: number;
+  maxTokens: number;
+  longContextRows: number;
+}
+
+export interface PricingSeries {
+  model: string;
+  window: ReportWindow;
+  days: PricingSeriesDay[];
+  levels: PricingLevel[];
+  generatedAt: string;
+}
+
+export interface CacheStats {
+  matched: number;
+  unpriced: number;
+  pending: number;
+  unknown: number;
+  notApplicable: number;
+  unreported: number;
+  input: number;
+  cacheRead: number;
+  cacheCreation: number;
+  output: number;
+  prompt: number;
+  inputCostUsd: string | null;
+  outputCostUsd: string | null;
+  cacheReadCostUsd: string | null;
+  cacheCreationCostUsd: string | null;
+  cacheCostUsd: string | null;
+  listedCostUsd: string | null;
+  grossSavedUsd: string | null;
+  writePremiumUsd: string | null;
+  netSavedUsd: string | null;
+  savingsRows: number;
+}
+
+export interface CacheDay extends CacheStats {
+  day: string;
+  state: ReportDayState;
+}
+
+export interface CacheGroup extends CacheStats {
+  kind: ReportGroupKind;
+  name: string;
+  detail: string;
+  id: number;
+  siteId: number;
+  accountId: number;
+  tokenId: number;
+  keyId: number;
+}
+
+export interface CacheReport {
+  window: ReportWindow;
+  totals: CacheStats;
+  freshness: ConsumptionFreshness;
+  days: CacheDay[];
+  models: CacheGroup[];
+  sites: CacheGroup[];
+  accounts: CacheGroup[];
+  tokens: CacheGroup[];
+  keys: CacheGroup[];
+  generatedAt: string;
+}
+
+export interface CacheTrend {
+  window: ReportWindow;
+  days: CacheDay[];
+  generatedAt: string;
+}
+
+export interface BillingScope {
+  accountId: number;
+  accountName: string;
+  siteId: number;
+  siteName: string;
+  model: string;
+  day: string;
+  page: number;
+  pageSize: number;
+  total: number;
+  scanCount: number;
+  nextAt: string | null;
+  lastAt: string | null;
+  lastError: string;
+  approximate: boolean;
+  paused: boolean;
+  pausedReason: string;
+  cooldownUntil: string | null;
+}
+
+export interface BillingSync {
+  enabled: boolean;
+  freshness: ConsumptionFreshness;
+  scopes: BillingScope[];
+  generatedAt: string;
+}
+
+export interface AccountBillingScopes {
+  accountId: number;
+  accountName: string;
+  options: { pageSize: number };
+  paused: boolean;
+  pausedReason: string;
+  cooldownUntil: string | null;
+  scopes: BillingScope[];
+}
+
+export interface BillingResumeResult {
+  accountId: number;
+  resumed: boolean;
+  paused: boolean;
+}
+
+export interface BillingOptionsResult {
+  accountId: number;
+  pageSize: number;
+}

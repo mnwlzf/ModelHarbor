@@ -30,25 +30,22 @@ type Deps struct {
 	Planner *routing.Planner
 	Worker  *modelpool.Worker
 	Logger  *slog.Logger
-	// Decisions 读取本地探测决策（FR-POOL-022）。
-	// M0 的持久层尚未提供 ListProbeDecisions，未注入时 timeline 只返回探测事件，
-	// 字段保持稳定（decisions 恒为数组）。见交付报告差距清单。
+	// Decisions 读取本地探测决策（FR-POOL-022/034），由 *persistence.Store 实现。
+	// 未注入时 timeline 只返回探测事件、overview/timeline 的 decisionsAvailable=false，
+	// 不返回伪造的决策行；注入后 timeline 按 at 合并事件与决策。
 	Decisions DecisionReader
 }
 
-// ProbeDecision 是探测决策的只读视图。
-type ProbeDecision struct {
-	TokenID  int64     `json:"tokenId"`
-	Decision string    `json:"decision"`
-	Reason   string    `json:"reason,omitempty"`
-	Tier     string    `json:"tier,omitempty"`
-	At       time.Time `json:"at"`
+// DecisionReader 读取本地探测决策；持久层 *persistence.Store 满足该接口（app 装配注入）。
+type DecisionReader interface {
+	ListProbeDecisions(ctx context.Context, since time.Time, limit int) ([]domain.ProbeDecision, error)
 }
 
-// DecisionReader 读取本地探测决策；由持久层实现后注入。
-type DecisionReader interface {
-	ListProbeDecisions(ctx context.Context, since time.Time, limit int) ([]ProbeDecision, error)
-}
+// ProbeDecision 是 domain.ProbeDecision 的别名（保留旧引用可用；定义在 internal/domain）。
+type ProbeDecision = domain.ProbeDecision
+
+// 编译期确认持久层满足决策读取接口（app.Build 以 Decisions: store 装配）。
+var _ DecisionReader = (*persistence.Store)(nil)
 
 func (d Deps) logger() *slog.Logger {
 	if d.Logger != nil {

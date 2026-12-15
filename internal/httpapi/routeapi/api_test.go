@@ -151,7 +151,8 @@ func newAPIFixture(t *testing.T, channels int) *apiFixture {
 	f.route = route
 
 	mux := http.NewServeMux()
-	Mount(mux, Deps{Store: store, Clock: clock, Planner: f.planner, Worker: f.worker, Logger: logger})
+	// 与 app.Build 的装配一致：*persistence.Store 满足 DecisionReader（GAP-26）。
+	Mount(mux, Deps{Store: store, Clock: clock, Planner: f.planner, Worker: f.worker, Logger: logger, Decisions: store})
 	f.mux = mux
 	return f
 }

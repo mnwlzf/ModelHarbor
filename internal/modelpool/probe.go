@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"modelharbor/internal/domain"
+	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
+	"modelharbor/internal/protocol"
 )
 
 // 探测请求形态（FR-POOL-009 基础档）：随机算术挑战，最多输出 32 tokens。
@@ -74,6 +76,13 @@ type probeOutcome struct {
 	errorCode    string
 	httpStatus   int
 	durationMS   int64
+
+	// 账单关联（MH-SPEC-07 FR-BILL-016 / docs/plan-m2.md §3.4）：
+	// externalID 是上游响应头 X-Client-Request-ID 的原始值（不带 client: 前缀），
+	// usage 是上游响应里解析出的用量。两者只用于探测事件与探测费用写回，
+	// 不参与探测成败判定（探测判定逻辑不变）。
+	externalID string
+	usage      *domain.Usage
 }
 
 type challenge struct {
@@ -144,6 +153,11 @@ func (w *Worker) runProbe(ctx context.Context, task probeTask) error {
 	}
 	defer resp.Body.Close()
 
+	// 上游关联 ID（MH-SPEC-07 FR-BILL-016）：探测也是真实计费调用，响应头里的
+	// X-Client-Request-ID 是账本关联 ID，命中后实报金额会写回这条事件。
+	// 多值/非法/缺失一律留空（不建探测对账任务，也不猜测关联关系）。
+	externalID := probeClientRequestID(resp.Header)
+
 	body, readErr := io.ReadAll(io.LimitReader(resp.Body, probeBodyLimit))
 	if readErr != nil {
 		return w.applyOutcome(ctx, task, probeOutcome{
@@ -152,12 +166,26 @@ func (w *Worker) runProbe(ctx context.Context, task probeTask) error {
 			errorCode:    errUpstreamNetwork,
 			httpStatus:   resp.StatusCode,
 			durationMS:   durationMS,
+			externalID:   externalID,
 		}, now)
 	}
 
 	outcome := classify(task.probe.Protocol, resp.StatusCode, body)
 	outcome.durationMS = durationMS
+	outcome.externalID = externalID
+	// 已解析用量（上游响应里报的 token）；没有 usage 保持 nil，不补 0（AGENTS.md §3）。
+	outcome.usage = protocol.UsageFromResponse(protocol.Kind(task.probe.Protocol), body)
 	return w.applyOutcome(ctx, task, outcome, now)
+}
+
+// probeClientRequestID 读取探测响应头里的 X-Client-Request-ID：
+// 必须恰好一个值且通过平台层合法性校验；否则返回空串（不建对账任务）。
+func probeClientRequestID(header http.Header) string {
+	values := header.Values("X-Client-Request-ID")
+	if len(values) != 1 || !platform.ValidCorrelationID(values[0]) {
+		return ""
+	}
+	return values[0]
 }
 
 func transportErrorCode(err error) string {
@@ -408,10 +436,29 @@ func (w *Worker) applyOutcome(ctx context.Context, task probeTask, outcome probe
 		}
 	}
 
-	// 单次执行记录（FR-POOL-034）；正文、凭证、用量明细都不落库（FR-POOL-013）。
-	if _, err := w.store.AddProbeEvent(ctx, task.token.ID, task.probe.Model, task.probe.Protocol,
-		task.tier, probe.Status, outcome.httpStatus, outcome.errorCode, outcome.failureClass,
-		outcome.durationMS, now); err != nil {
+	// 单次执行记录（FR-POOL-034）：正文与凭证永不落库（FR-POOL-013）；
+	// 账单关联字段（account_id / external_id / 模型 / 用量 token）随事件写入，
+	// 拿到合法 client id 时由持久层建/续探测对账任务（MH-SPEC-07 FR-BILL-016）。
+	event := persistence.ProbeBillingEvent{
+		TokenID:      task.token.ID,
+		AccountID:    task.token.AccountID,
+		Model:        task.probe.Model,
+		Protocol:     task.probe.Protocol,
+		Tier:         task.tier,
+		Status:       probe.Status,
+		HTTPStatus:   outcome.httpStatus,
+		ErrorCode:    outcome.errorCode,
+		FailureClass: outcome.failureClass,
+		DurationMS:   outcome.durationMS,
+		At:           now,
+		ExternalID:   outcome.externalID,
+	}
+	if outcome.usage != nil {
+		// 未知 token 保持 nil（列可空），不写 0 冒充"未消耗"。
+		event.InputTokens = outcome.usage.PromptTokens
+		event.OutputTokens = outcome.usage.CompletionTokens
+	}
+	if _, err := w.store.AddProbeBillingEvent(ctx, event); err != nil {
 		return err
 	}
 	return w.recordDecision(ctx, task.token.ID, decisionProbed, probe.Status, task.tier, now)

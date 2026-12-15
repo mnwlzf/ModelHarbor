@@ -53,6 +53,14 @@ func newEnv(t *testing.T) *env {
 		SSEMaxLineBytes:  1 << 20,
 		SSEMaxEventBytes: 1 << 20,
 		SSEMaxEventLines: 4096,
+		// M2 账单对账：e2e 用 0 延迟与短轮间隔，便于在测试内手动驱动 RunOnce（FR-BILL-003）。
+		BillingTickInterval:         10 * time.Millisecond,
+		BillingFirstReadDelay:       0,
+		BillingPageInterval:         0,
+		BillingPageJitter:           0,
+		BillingRoundInterval:        100 * time.Millisecond,
+		BillingAccountBudgetPerHour: 100,
+		BillingOriginBudgetPerHour:  100,
 	}
 	logger := slog.New(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 	application, err := app.Build(cfg, "e2e", logger)

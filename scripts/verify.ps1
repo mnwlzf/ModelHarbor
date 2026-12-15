@@ -8,16 +8,25 @@ try {
     if (Test-Path -LiteralPath (Join-Path $webDir 'package.json')) {
         Push-Location -LiteralPath $webDir
         try {
-            if (!(Test-Path -LiteralPath (Join-Path $webDir 'node_modules'))) {
-                npm ci --no-audit --no-fund
+            # Windows PowerShell 5.1 turns native stderr into a terminating error when
+            # ErrorActionPreference=Stop; npm.ps1 forwards Node's ExperimentalWarning
+            # (type stripping) on stderr. Run npm with Continue and judge by exit code.
+            $npmEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                if (!(Test-Path -LiteralPath (Join-Path $webDir 'node_modules'))) {
+                    npm ci --no-audit --no-fund 2>&1 | ForEach-Object { Write-Host "$_" }
+                    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                }
+                Write-Host '== web check =='
+                npm run check 2>&1 | ForEach-Object { Write-Host "$_" }
                 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                Write-Host '== web build =='
+                npm run build 2>&1 | ForEach-Object { Write-Host "$_" }
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            } finally {
+                $ErrorActionPreference = $npmEap
             }
-            Write-Host '== web check =='
-            npm run check
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            Write-Host '== web build =='
-            npm run build
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
             Pop-Location
         }
