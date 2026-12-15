@@ -19,3 +19,12 @@ export function errorText(error: unknown): string {
 export function requestIdOf(error: unknown): string | null {
   return error instanceof ApiError ? error.requestId : null;
 }
+
+// FR-I18N-006: stable server codes (sync lastError, bulk failure reasons, ...) are looked
+// up in errors.json; an unknown code stays visible as-is instead of being hidden.
+export function codeText(code: string | null | undefined): string {
+  if (!code) return '';
+  const key = `errors:${code}`;
+  if (i18n.exists(key)) return i18n.t(key);
+  return code;
+}

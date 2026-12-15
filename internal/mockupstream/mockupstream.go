@@ -60,6 +60,8 @@ type Options struct {
 	// Pricing 是 usage 记账用的固定单价与倍率；零值字段取默认值
 	// （input $1.00/M、output $2.00/M、cache_read $0.10/M、cache_creation $1.25/M、倍率 "1"）。
 	Pricing Pricing
+	// Management 非空时启用 Sub2API 管理面端点（M4；见 management.go）。
+	Management *ManagementConfig
 }
 
 // Pricing 是 mock 上游记账的固定计费参数（MH-SPEC-07 FR-BILL-002/013）。
@@ -93,6 +95,9 @@ type Server struct {
 	// X-Client-Request-ID（mock-<n>）与 usage.id。
 	usageRows []usageRecord
 	seq       int64
+	// M4 管理面：令牌轮换/Key 创建的确定性序号（受 s.mu 保护）。
+	managementRefreshSeq int64
+	managementKeySeq     int64
 }
 
 // usageRecord 是一次成功调用的内存账本行；金额是十进制字符串，未知为 nil。
@@ -247,6 +252,8 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/v1beta/models/", s.handleGemini)
 	// Sub2API 账单日志端点，供计费对账联调与 e2e 使用（MH-SPEC-07 FR-BILL-002）。
 	mux.HandleFunc("GET /api/v1/usage", s.handleUsage)
+	// M4 管理面端点（/api/v1/auth/*、/groups/*、/keys*、/v1/sub2api/billing）。
+	s.buildManagementMux(mux)
 	return mux
 }
 

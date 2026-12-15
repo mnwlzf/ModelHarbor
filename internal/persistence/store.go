@@ -12,6 +12,8 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"modelharbor/internal/secure"
 )
 
 var (
@@ -25,8 +27,35 @@ var (
 
 // Store 是唯一的持久化入口。同一数据目录只允许单进程（NFR-REL-005）。
 type Store struct {
-	db   *sql.DB
-	path string
+	db    *sql.DB
+	path  string
+	vault *secure.Vault
+}
+
+// SetVault 注入主密钥加解密能力（M4）：会话 Refresh Token 托管、Key 导入与凭证轮换
+// 需要在持久层内完成加密/解密与常量时间比对。app.Build 与测试助手必须调用；
+// 未注入时相关方法返回明确错误，而不是落明文。
+func (s *Store) SetVault(v *secure.Vault) { s.vault = v }
+
+// encrypt / decrypt 是持久层内部的加解密入口；未注入主密钥时报错（FR-UP-021）。
+func (s *Store) encrypt(plain string) (string, error) {
+	if plain == "" {
+		return "", nil
+	}
+	if s.vault == nil {
+		return "", fmt.Errorf("主密钥未配置")
+	}
+	return s.vault.Encrypt(plain)
+}
+
+func (s *Store) decrypt(cipher string) (string, error) {
+	if cipher == "" {
+		return "", nil
+	}
+	if s.vault == nil {
+		return "", fmt.Errorf("主密钥未配置")
+	}
+	return s.vault.Decrypt(cipher)
 }
 
 func Open(path string) (*Store, error) {
@@ -77,6 +106,39 @@ func (s *Store) migrate(ctx context.Context) error {
 	}
 	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_probe_events_billing ON model_pool_probe_events(account_id, external_id)`); err != nil {
 		return fmt.Errorf("create probe billing index: %w", err)
+	}
+	// M4（docs/plan-m4.md §2）：管理面闭环的旧库补列；全部幂等，旧行取默认值。
+	// account_sessions 由 schemaV1 的 CREATE TABLE IF NOT EXISTS 新建；唯一索引见 schema.go。
+	if err := ensureColumns(ctx, tx, "accounts", []columnDef{
+		{"management_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	}); err != nil {
+		return fmt.Errorf("migrate account management epoch: %w", err)
+	}
+	if err := ensureColumns(ctx, tx, "account_tokens", []columnDef{
+		{"upstream_id", "INTEGER NOT NULL DEFAULT 0"},
+	}); err != nil {
+		return fmt.Errorf("migrate token upstream id: %w", err)
+	}
+	if err := ensureColumns(ctx, tx, "billing_pending", []columnDef{
+		{"account_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	}); err != nil {
+		return fmt.Errorf("migrate billing pending epoch: %w", err)
+	}
+	if err := ensureColumns(ctx, tx, "billing_matches", []columnDef{
+		{"account_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	}); err != nil {
+		return fmt.Errorf("migrate billing matches epoch: %w", err)
+	}
+	if err := ensureColumns(ctx, tx, "billing_tasks", []columnDef{
+		{"account_epoch", "INTEGER NOT NULL DEFAULT 0"},
+	}); err != nil {
+		return fmt.Errorf("migrate billing tasks epoch: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_account_tokens_upstream ON account_tokens(account_id, upstream_id)`); err != nil {
+		return fmt.Errorf("create token upstream index: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_billing_pending_epoch ON billing_pending(account_id, account_epoch, status)`); err != nil {
+		return fmt.Errorf("create billing pending epoch index: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO schema_migrations(name, applied_at) VALUES('v1', ?) ON CONFLICT(name) DO NOTHING`,

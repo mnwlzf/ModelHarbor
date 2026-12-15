@@ -5,6 +5,47 @@
     "blocked": "Blocked",
     "disabled": "Disabled"
   },
+  "sessionStatus": {
+    "ready": "Ready",
+    "refresh_due": "Renewal due",
+    "refresh_backoff": "Renewal backoff",
+    "unmanaged": "Access token only",
+    "unbound": "Upstream user unbound",
+    "reauth_required": "Re-authentication required"
+  },
+  "sessionHint": {
+    "ready": "Managed renewal is ready; the session is refreshed before it expires.",
+    "refresh_due": "The session reached its renewal window; background renewal will run.",
+    "refresh_backoff": "Renewal failed and is backing off; the current access token is still used.",
+    "unmanaged": "No refresh token is managed; the current access token keeps being used and must be replaced once it expires.",
+    "unbound": "The upstream user has not been verified yet; verify the management credential first.",
+    "reauth_required": "The management request was rejected or the renewal outcome is unknown. Verify and update the credential; a possibly rotated refresh token is never reused."
+  },
+  "accessState": {
+    "unknown": "Not confirmed",
+    "usable": "Last request worked",
+    "rejected": "Rejected upstream"
+  },
+  "billingSource": {
+    "manual": "Manual",
+    "sub2api_snapshot": "Upstream snapshot",
+    "sub2api_key_group": "Inspected now",
+    "management_identity_changed": "Rebound; not verified",
+    "unknown": "Unknown"
+  },
+  "upstreamStatus": {
+    "active": "Active",
+    "inactive": "Inactive",
+    "disabled": "Disabled"
+  },
+  "groupStatus": {
+    "active": "Active",
+    "disabled": "Disabled"
+  },
+  "subscriptionType": {
+    "standard": "Standard",
+    "subscription": "Subscription"
+  },
   "probe": {
     "pending": "Pending",
     "passed": "Passed",
@@ -103,7 +144,17 @@
     "unknown_allowed": "Unknown but allowed",
     "degraded": "Degraded",
     "media_conversion_unsupported": "Media conversion unsupported",
-    "request_capability_failed": "Capability failed"
+    "request_capability_failed": "Capability failed",
+    "upstream_status_expired": "Upstream snapshot expired; re-sync required",
+    "upstream_status_unverified": "Upstream status not verified yet; sync first",
+    "upstream_account_unavailable": "Upstream account unavailable",
+    "upstream_balance_exhausted": "Upstream balance exhausted",
+    "upstream_key_identity_unverified": "Upstream key identity not verified yet; sync first",
+    "upstream_key_unavailable": "Upstream key disabled",
+    "upstream_key_expired": "Upstream key expired",
+    "upstream_quota_exhausted": "Upstream key quota exhausted",
+    "upstream_group_unavailable": "Upstream group unavailable",
+    "upstream_key_missing": "Key not found in the upstream snapshot"
   },
   "tier": {
     "manual": "Manual",
@@ -119,7 +170,10 @@
     "transport": "Transport"
   },
   "rateSource": {
+    "log": "Measured log rate",
     "manual": "Manual override",
+    "snapshot": "Snapshot rate",
+    "effective": "Effective rate",
     "unknown": "Unknown"
   },
   "schedulerTask": {

@@ -243,9 +243,10 @@ type protocolPath struct {
 	converted        bool
 }
 
-// evaluate 对一个渠道按 plan-m3 §4.2 的顺序判定：
+// evaluate 对一个渠道按 plan-m3 §4.2 / plan-m4 §8 的顺序判定：
 //   - 渠道级硬过滤（Key 状态、路由授权/启停、渠道停用、三级启停、模型手动禁用、来源、
-//     订阅/计费、倍率窗口、目录可用性、价格/预算、并发、冷却）任一失败 → 只产出一条被排除候选；
+//     上游状态时效、订阅/计费、倍率窗口、目录可用性、价格/预算、并发、冷却）任一失败
+//     → 只产出一条被排除候选；
 //   - 协议路径（原生 + 转换）按证据与请求体可转换性生成；有 ≥1 条可用路径时每条路径一条候选，
 //     无可用路径时只产出一条被排除候选（原因 media > evidence_failed > protocol_conversion_unsupported）；
 //   - already_attempted 按 domain.CandidateKey(channel.ID, upstreamProtocol) 判定（FR-RT-016）。
@@ -294,6 +295,9 @@ func (p *Planner) evaluate(ctx context.Context, ec *evalContext, channel domain.
 	}
 	// 站点级调度权重（FR-RT-008）：只影响 balanced 的站点加权轮转，不改变硬过滤。
 	ec.siteWeights[channel.SiteID] = facts.site.Options.GlobalWeight
+	// 管理代次（FR-UP-012 / plan-m4 §8）：事实里已有 account 时，候选一律携带准入时的
+	// 账号代次，由网关写入 attempt.data.managementEpoch 供计费代次隔离使用。
+	candidate.ManagementEpoch = facts.account.ManagementEpoch
 
 	// 4. 站点/账号/上游 Key 三级启停（FR-RT-005）：只做运行时判定，不级联写库。
 	if !facts.site.Enabled {
@@ -316,6 +320,12 @@ func (p *Planner) evaluate(ctx context.Context, ec *evalContext, channel domain.
 		SiteName: channel.SiteName, AccountName: channel.AccountName, TokenName: channel.TokenName,
 	}) {
 		return single(domain.ReasonSourceNotAllowed)
+	}
+	// 6.5 上游状态时效过滤（FR-UP-016/038；plan-m4 §8）：在三级启停/模型禁用/来源之后、
+	// 订阅/计费之前应用管理快照证据。本地手工录入未绑定 Key（upstreamId=0 且无快照项）
+	// 由 UpstreamStatusReason 返回空串，不受影响，继续走独立计费证据。
+	if facts.upstreamStatus != "" {
+		return single(facts.upstreamStatus)
 	}
 	// 7. 订阅/计费准入（FR-POOL-002 / FR-UP-031）。
 	if facts.settings.BillingMode == domain.BillingSubscription {
@@ -352,8 +362,10 @@ func (p *Planner) evaluate(ctx context.Context, ec *evalContext, channel domain.
 		return single(domain.ReasonAlreadyAttempted)
 	}
 
-	// 10. 倍率窗口（FR-DK-023）：M0 只有人工锁定倍率，未知即原因码。
-	if ok, reason := ec.in.Key.RateWithin(facts.settings.ManualRate); !ok {
+	// 10. 倍率窗口（FR-DK-023）：24h 内日志倍率 → 人工锁定 → 快照 → 实际有效倍率；
+	// 全无证据即未知，设了窗口的 Key 以原因码排除（未知不等于在范围内）。
+	windowRate, _ := facts.settings.WindowRate(ec.now)
+	if ok, reason := ec.in.Key.RateWithin(windowRate); !ok {
 		return single(reason)
 	}
 	// 11. 目录可用性（FR-POOL-001/005）。
@@ -608,6 +620,10 @@ type tokenFacts struct {
 	// conversion 存转换链证据：key = model\x00client\x00upstream（client != upstream），
 	// 值为 conversionSupported / conversionUnsupported（unsupported 用于 evidence_failed 判定）。
 	conversion map[string]string
+	// upstreamStatus 是管理快照时效证据给出的原因码（FR-UP-016/038）：
+	// 空串表示不在上游状态层排除（非 sub2api / 未绑定本地 Key / 快照与 Key 均健康）。
+	// 只用于规划器候选过滤，不参与目录可见性（不变量 8：可见性不含健康）。
+	upstreamStatus string
 }
 
 func (l *factsLoader) get(ctx context.Context, tokenID int64) (*tokenFacts, error) {
@@ -667,6 +683,12 @@ func (l *factsLoader) get(ctx context.Context, tokenID int64) (*tokenFacts, erro
 		} else if e.Status == domain.SupportUnsupported && e.ValidUntil.After(l.now) {
 			facts.conversion[conversionKey(e.Model, e.ClientProtocol, e.UpstreamProtocol)] = conversionUnsupported
 		}
+	}
+	// 上游状态原因码（FR-UP-016/038）：只读本地快照/设置，不联网；缺少快照或本地未绑定
+	// Key 返回空串。查询失败按存储错误上抛（由 Plan 返回，网关映射为 routing_unavailable），
+	// 不静默当作"健康"放行，也不因单个 Key 的问题吞掉状态事实。
+	if facts.upstreamStatus, err = l.store.UpstreamStatusReason(ctx, tokenID, l.now); err != nil {
+		return nil, err
 	}
 	l.cache[tokenID] = facts
 	return facts, nil

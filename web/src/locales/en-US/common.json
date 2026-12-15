@@ -152,7 +152,8 @@
   },
   "unit": {
     "ms": "ms",
-    "seconds": "seconds"
+    "seconds": "seconds",
+    "minutes": "minutes"
   },
   "timezone": {
     "label": "Business time zone",

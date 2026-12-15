@@ -25,6 +25,9 @@ export interface Account {
   enabled: boolean;
   createdAt: string;
   siteName?: string;
+  // M4 management surface (docs/plan-m4.md §3/§7): read-only epoch and credential flag.
+  managementEpoch?: number;
+  hasManagementCredential?: boolean;
 }
 
 export interface UpstreamToken {
@@ -38,6 +41,16 @@ export interface UpstreamToken {
   siteId?: number;
   siteName?: string;
   platform?: string;
+  // M4: upstream key binding and snapshot-derived read-only fields (never fetched online).
+  upstreamId?: number;
+  upstreamStatus?: string;
+  upstreamExpiresAt?: string;
+  quota?: number | null;
+  quotaUsed?: number | null;
+  groupId?: number | null;
+  groupName?: string;
+  groupRate?: number | null;
+  upstreamSyncedAt?: string;
 }
 
 export interface TokenModel {
@@ -54,6 +67,20 @@ export interface TokenGatewaySettings {
   concurrency: number;
   rpmLimit: number;
   manualRate?: number;
+  // M4 management fields (docs/plan-m4.md §3): billingSource/groupId/groupRate/effectiveRate/
+  // snapshotRate persist; logRate* are transient fill-ins; windowRate/windowRateSource are
+  // read-only computed values on GET (plan §7).
+  billingSource?: string;
+  groupId?: string;
+  groupRate?: number | null;
+  effectiveRate?: number | null;
+  snapshotRate?: number | null;
+  logRate?: number | null;
+  logRateAt?: string;
+  logRateMatchedAt?: string;
+  maxAccountInflight?: number;
+  windowRate?: number | null;
+  windowRateSource?: string;
 }
 
 export interface ProbeTarget {
@@ -86,10 +113,245 @@ export interface SyncResult {
   error?: string;
 }
 
+// M4: management snapshot sync result per account (docs/plan-m4.md §6.2/§7).
+export interface ManagementSyncResult {
+  accountId: number;
+  name: string;
+  ok: boolean;
+  error?: string;
+  billingConfirmed: number;
+  billingFailed: number;
+  importedTokens: number;
+  snapshotSyncedAt?: string;
+}
+
 export interface SyncResponse {
   results: SyncResult[];
   total: number;
   failed: number;
+  // M4: account-level management sync summary. `failed` above keeps counting failed catalog
+  // refreshes; account failures are derived from `management` (or accounts - synced).
+  accounts?: number;
+  synced?: number;
+  management?: ManagementSyncResult[];
+  warning?: string;
+  billingConfirmed?: number;
+  billingFailed?: number;
+  importedTokens?: number;
+  snapshotSyncedAt?: string;
+}
+
+// M4: management snapshot job row returned by GET /sync-jobs (plan §7).
+export interface ManagementSyncJob {
+  accountId: number;
+  name: string;
+  lastAttemptAt?: string | null;
+  nextAttemptAt?: string | null;
+  expiresAt?: string | null;
+  lastError?: string;
+  intervalMinutes: number;
+  syncedAt?: string | null;
+}
+
+export interface SyncJobsResponse {
+  jobs: SyncJob[];
+  total: number;
+  management?: ManagementSyncJob[];
+  managementTotal?: number;
+}
+
+// ---------------------------------------------------------------------------
+// M4 management surface (docs/plan-m4.md §3/§7, internal/domain/management.go).
+// Upstream values are float64 + null (unknown is never 0); credentials never
+// appear in any response type here.
+// ---------------------------------------------------------------------------
+
+export interface ManagementSettings {
+  intervalMinutes: number;
+  notes?: string;
+}
+
+export interface ManagementProfile {
+  id: number;
+  username: string;
+  balance: number | null;
+  frozenBalance: number | null;
+  concurrency: number | null;
+  rpmLimit: number | null;
+  status: string;
+  allowedGroups?: number[];
+}
+
+export interface ManagementGroup {
+  id: number;
+  name: string;
+  platform: string;
+  status: string;
+  subscriptionType: string;
+  rate: number | null;
+  userRate: number | null;
+  peakEnabled: boolean;
+  peakStart: string;
+  peakEnd: string;
+  peakRate: number | null;
+  rpmLimit: number | null;
+}
+
+export interface ManagementUsage {
+  timezone: string;
+  todayActualCost: number | null;
+  totalActualCost: number | null;
+  todayOriginalCost: number | null;
+  totalOriginalCost: number | null;
+  todayRequests: number | null;
+  totalRequests: number | null;
+  todayTokens: number | null;
+  totalTokens: number | null;
+}
+
+export interface ManagementKey {
+  id: number;
+  name: string;
+  groupId: number | null;
+  status: string;
+  quota: number | null;
+  quotaUsed: number | null;
+  expiresAt: string;
+  ipWhitelist?: string[];
+  ipBlacklist?: string[];
+  rateLimit5h?: number | null;
+  rateLimit1d?: number | null;
+  rateLimit7d?: number | null;
+  localTokenId: number;
+}
+
+export interface ManagementSnapshot {
+  profile: ManagementProfile;
+  groups: ManagementGroup[];
+  keys: ManagementKey[];
+  usage: ManagementUsage;
+  syncedAt: string;
+  source: string;
+}
+
+export interface ManagementState {
+  settings: ManagementSettings;
+  snapshot: ManagementSnapshot | null;
+  lastAttemptAt: string;
+  lastError: string;
+  // Computed by GET/PUT /accounts/{id}/management when derivable (plan §7).
+  snapshotExpiresAt?: string | null;
+  nextAttemptAt?: string | null;
+}
+
+export interface SessionLifecycle {
+  refreshRecoveryRequired: boolean;
+  lastRefreshAt?: string;
+  lastRefreshAttemptAt?: string;
+  lastRefreshError?: string;
+  refreshRetryAt?: number | null;
+  refreshFailCount: number;
+  accessState: string;
+}
+
+// GET/PUT /accounts/{id}/session and POST .../session/refresh (no refresh token echoed).
+export interface AccountSession extends SessionLifecycle {
+  hasRefreshToken: boolean;
+  tokenExpiresAt?: number | null;
+  upstreamUserId?: number | null;
+  managementEpoch: number;
+  status: string;
+  statusMessage: string;
+}
+
+export interface SessionVerifyResult {
+  id: number;
+  username: string;
+  balance: number | null;
+  status: string;
+}
+
+export interface ConnectAccountInput {
+  name?: string;
+  accessToken: string;
+  refreshToken?: string;
+  tokenExpiresAt?: number;
+  skipModelFetch?: boolean;
+}
+
+export interface ConnectAccountResult {
+  id: number;
+  initialized: boolean;
+  sessionStatus?: string;
+  sessionMessage?: string;
+  message?: string;
+  modelInitialization?: string;
+  warning?: string;
+}
+
+export interface UpdateSessionInput {
+  refreshToken?: string;
+  tokenExpiresAt?: number;
+  clearRefreshToken?: boolean;
+}
+
+export interface CredentialUpdateInput {
+  accessToken: string;
+  refreshToken?: string;
+  tokenExpiresAt?: number;
+  name?: string;
+}
+
+export type RefreshTokenOutcome = 'stored' | 'cleared' | 'unchanged';
+
+export interface CredentialUpdateResult {
+  ok: boolean;
+  refreshToken?: RefreshTokenOutcome;
+}
+
+export interface KeyGroupInfo {
+  groupId: number;
+  name: string;
+  platform: string;
+  status: string;
+  rate: number | null;
+  subscriptionType: string;
+  keyCount: number;
+}
+
+export interface KeyGroupsResponse {
+  groups: KeyGroupInfo[];
+  requiresSync: boolean;
+  syncedAt?: string;
+}
+
+export interface BulkCreateKeysInput {
+  groupIds?: number[];
+  createMissing?: boolean;
+  namePrefix?: string;
+}
+
+export interface BulkCreateKeysResult {
+  created: Array<{ groupId: number; groupName: string; upstreamId: number }>;
+  failed: Array<{ groupName: string; reason: string }>;
+  skipped: string[];
+  enabledLocal: number;
+  syncWarning?: string;
+}
+
+export interface TokenUpdateInput {
+  name?: string;
+  credential?: string;
+  enabled?: boolean;
+  quota?: number;
+  // Empty string clears the upstream expiry (plan §4 UpdateSub2APIKey).
+  expiresAt?: string;
+}
+
+export interface TokenUpdateResult {
+  token: UpstreamToken;
+  upstreamSynced?: boolean;
+  message?: string;
 }
 
 export interface ModelScope {
@@ -514,6 +776,8 @@ export interface AttemptData {
   usage?: Usage;
   costMicro?: number | null;
   switched?: boolean;
+  // M4 (FR-UP-012): management epoch of the account the attempt was routed to.
+  managementEpoch?: number;
 }
 
 export interface Attempt {

@@ -24,6 +24,7 @@ import (
 	"modelharbor/internal/httpapi/requestapi"
 	"modelharbor/internal/httpapi/routeapi"
 	"modelharbor/internal/httpapi/upstreamapi"
+	"modelharbor/internal/managementauth"
 	"modelharbor/internal/modelpool"
 	"modelharbor/internal/observability"
 	"modelharbor/internal/persistence"
@@ -47,8 +48,11 @@ type App struct {
 	Worker  *modelpool.Worker
 	Billing *billing.Worker
 	Sync    *upstreamsync.Service
-	Gateway *gateway.Gateway
-	Handler http.Handler
+	// M4：管理会话托管与管理快照同步服务（FR-UP-009/013~025）。
+	Auth       *managementauth.Manager
+	Management *upstreamsync.ManagementService
+	Gateway    *gateway.Gateway
+	Handler    http.Handler
 }
 
 // Build 打开主密钥/存储并装配所有依赖。logger 为空时使用配置的 JSON 日志。
@@ -70,6 +74,8 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 	if err != nil {
 		return nil, fmt.Errorf("打开存储失败: %w", err)
 	}
+	// M4：会话 Refresh Token 托管、快照导入与凭证轮换需要在持久层内加解密（FR-UP-021）。
+	store.SetVault(vault)
 	clock := bizclock.New(cfg.Location)
 	core := httpapi.NewCore(cfg, store, vault, clock, logger, adminToken, version)
 
@@ -91,10 +97,21 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 	})
 	// M2 Wave A：上游账单对账采集 worker（MH-SPEC-07 FR-BILL-001~012）。
 	billingWorker := billing.NewWorker(store, vault, clock, logger, billing.OptionsFromConfig(cfg))
+	// M4 Wave C：管理会话托管（续期/401 重试）与管理快照同步（FR-UP-009/013~025）。
+	// 两者共享同一个 Manager 实例，保证每账号互斥同时覆盖会话续期与快照同步。
+	authManager := managementauth.New(store, clock, logger)
+	managementService := upstreamsync.NewManagementService(store, clock, authManager, logger,
+		func(int64) {
+			cat.Bump()
+			worker.Trigger()
+		},
+		syncService.DiscoverToken,
+	)
 
 	root, adminMux := buildRootMux(core, adminToken, gw)
 	upstreamapi.Mount(adminMux, upstreamapi.Deps{
 		Store: store, Vault: vault, Clock: clock, Adapter: adapter, Sync: syncService, Logger: logger,
+		Auth: authManager, Management: managementService,
 	})
 	keyapi.Mount(adminMux, keyapi.Deps{
 		Store: store, Vault: vault, Clock: clock, Catalog: cat, Logger: logger,
@@ -114,8 +131,8 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 	return &App{
 		Config: cfg, Version: version, Vault: vault, Store: store, Clock: clock,
 		Logger: logger, AdminToken: adminToken, Catalog: cat, Worker: worker,
-		Billing: billingWorker, Sync: syncService, Gateway: gw,
-		Handler: httpapi.WithMiddleware(root, logger),
+		Billing: billingWorker, Sync: syncService, Auth: authManager, Management: managementService,
+		Gateway: gw, Handler: httpapi.WithMiddleware(root, logger),
 	}, nil
 }
 
@@ -127,6 +144,13 @@ func (a *App) StartWorkers(ctx context.Context) {
 	a.Worker.Start(ctx)
 	if a.Billing != nil {
 		a.Billing.Start(ctx)
+	}
+	// M4：会话续期扫描（启动先扫一次，之后每 60 秒）与管理快照同步（每 60 秒）。
+	if a.Auth != nil {
+		go a.Auth.Run(ctx)
+	}
+	if a.Management != nil {
+		go a.Management.Run(ctx)
 	}
 }
 

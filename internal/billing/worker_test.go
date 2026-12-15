@@ -40,6 +40,7 @@ type workerHarness struct {
 	account domain.Account
 	token   domain.UpstreamToken
 	logs    *bytes.Buffer
+	dir     string
 }
 
 // testWorkerOptions 返回节拍设小/置 0 的测试选项：保留规格默认的预算与上限。
@@ -104,7 +105,7 @@ func newWorkerHarness(t *testing.T, opts WorkerOptions) *workerHarness {
 	worker := NewWorker(store, vault, clock, logger, opts)
 	return &workerHarness{
 		t: t, ctx: ctx, store: store, vault: vault, clock: clock, worker: worker,
-		site: site, account: account, token: token, logs: logs,
+		site: site, account: account, token: token, logs: logs, dir: dir,
 	}
 }
 

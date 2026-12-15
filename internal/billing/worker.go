@@ -48,6 +48,9 @@ const (
 
 	// credentialFailureCode 表示任务所属账号缺少可用的管理凭证（FR-BILL-007：账号 scope 暂停）。
 	credentialFailureCode = "management_credential_required"
+	// managementEpochChangedReason 表示任务所属账号的管理代次已变化（换绑；FR-UP-012 / FR-BILL-009）：
+	// 旧代次任务本轮停止，不扣预算、不联网、不写账，也绝不视为内部错误或重试打转。
+	managementEpochChangedReason = "management_epoch_changed"
 	// commitTimeout 是一次分页提交/失败落库的时间上限（与请求上下文解耦）。
 	commitTimeout = 10 * time.Second
 )
@@ -278,12 +281,27 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 		w.logger.Warn("billing.task_load_failed", "errorCode", "storage_error")
 		return errors.Join(append(errs, err)...)
 	}
+	// skippedAccounts 记录本轮因管理代次变化而停止的账号（FR-UP-012 / FR-BILL-009）：
+	// 同一账号的后续任务直接跳过，不重复尝试、不重试打转，也不影响其它账号。
+	skippedAccounts := make(map[int64]string)
 	for _, task := range tasks {
 		if ctx.Err() != nil {
 			break
 		}
-		if err := w.processTask(ctx, task, now); err != nil {
+		if reason, skipped := skippedAccounts[task.AccountID]; skipped {
+			w.logger.Debug("billing.task_skipped",
+				"accountId", task.AccountID, "siteId", task.SiteID,
+				"model", task.Model, "day", task.Day, "page", task.Page,
+				"reason", reason)
+			continue
+		}
+		skipReason, err := w.processTask(ctx, task, now)
+		if err != nil {
 			errs = append(errs, err)
+			continue
+		}
+		if skipReason != "" {
+			skippedAccounts[task.AccountID] = skipReason
 		}
 	}
 
@@ -298,8 +316,11 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 }
 
 // processTask 处理一个到期任务：取凭证 → 扣预算 → 读一页 → 提交/失败落库 → 记日志。
-// 返回值只用于汇总存储类错误；上游失败与预算等待已在内部落库并记日志。
-func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, now time.Time) error {
+//
+// 返回值 skipReason 非空表示该任务所属账号本轮因管理代次变化而停止（FR-UP-012）：调用方
+// 据此跳过同账号剩余任务；这种停止是预期状态而不是错误，不计入 RunOnce 的错误汇总。
+// error 只用于汇总存储类错误；上游失败与预算等待已在内部落库并记日志。
+func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, now time.Time) (string, error) {
 
 	base := []any{
 		"accountId", task.AccountID,
@@ -317,10 +338,15 @@ func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, 
 		failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
 		defer cancel()
 		if ferr := w.store.BillingReadFailed(failCtx, task, now, credentialFailureCode, 15*time.Minute, true); ferr != nil {
+			if errors.Is(ferr, persistence.ErrManagementChanged) {
+				// 账号被换绑/删除：旧代次任务不得把暂停写进新代次的门。
+				w.logAccountSkipped(base)
+				return managementEpochChangedReason, nil
+			}
 			w.logger.Error("billing.failure_state_persist_failed", append(base, "errorCode", "storage_error")...)
-			return ferr
+			return "", ferr
 		}
-		return nil
+		return "", nil
 	}
 
 	// 先扣预算（写 billing_reads）再联网（FR-BILL-003）；被门/预算挡住不是错误。
@@ -328,12 +354,18 @@ func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, 
 	accepted, err := w.store.ReserveBillingRead(ctx, task, now, w.opts.PageInterval, jitter,
 		w.opts.AccountBudget, w.opts.OriginBudget)
 	if err != nil {
+		if errors.Is(err, persistence.ErrManagementChanged) {
+			// 管理代次已变（FR-UP-012 / FR-BILL-009）：旧任务不扣预算、不联网、不写账；
+			// 记录可读原因并停止该账号本轮，不当作内部错误。
+			w.logAccountSkipped(base)
+			return managementEpochChangedReason, nil
+		}
 		w.logger.Error("billing.read_budget_check_failed", append(base, "errorCode", "storage_error")...)
-		return err
+		return "", err
 	}
 	if !accepted {
 		w.logger.Debug("billing.page_waiting", append(base, "reason", "gate_or_budget")...)
-		return nil
+		return "", nil
 	}
 
 	readID := newReadID()
@@ -357,16 +389,21 @@ func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, 
 		if ctx.Err() != nil {
 			// 进程收尾/取消：预算已计次，但不把取消当成上游失败（不冷却账号）。
 			w.logger.Debug("billing.page_aborted", append(base, "readId", readID, "reason", "context_cancelled")...)
-			return nil
+			return "", nil
 		}
 		failure := platform.ClassifyUsageError(fetchErr)
 		failCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
 		perr := w.store.BillingReadFailed(failCtx, task, now, failure.Code, failure.Retry, failure.Pause)
 		cancel()
 		if perr != nil {
+			if errors.Is(perr, persistence.ErrManagementChanged) {
+				// 读取期间发生换绑：失败状态不得写进新代次的冷却/暂停门与任务。
+				w.logAccountSkipped(append(base, "readId", readID))
+				return managementEpochChangedReason, nil
+			}
 			w.logger.Error("billing.failure_state_persist_failed",
 				append(base, "readId", readID, "errorCode", "storage_error")...)
-			return perr
+			return "", perr
 		}
 		w.logger.Warn("billing.page_failed", append(base,
 			"readId", readID,
@@ -374,7 +411,7 @@ func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, 
 			"retryAfterSeconds", int64(failure.Retry/time.Second),
 			"paused", failure.Pause,
 			"elapsedMs", time.Since(started).Milliseconds())...)
-		return nil
+		return "", nil
 	}
 
 	// 提交：即使父 context 在读取后被取消，已取回的页也要落库（原子事务）。
@@ -388,7 +425,13 @@ func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, 
 				"readId", readID,
 				"errorCode", "checkpoint_conflict",
 				"elapsedMs", time.Since(started).Milliseconds())...)
-			return nil
+			return "", nil
+		}
+		if errors.Is(applyErr, persistence.ErrManagementChanged) {
+			// 读取期间发生换绑（FR-UP-012 / FR-BILL-009）：整页回滚，旧代次数据不写入新代次
+			// 账目/游标；保留旧账与旧 pending，记录可读原因并停止该账号本轮。
+			w.logAccountSkipped(append(base, "readId", readID))
+			return managementEpochChangedReason, nil
 		}
 		w.logger.Error("billing.page_commit_failed", append(base,
 			"readId", readID,
@@ -396,7 +439,7 @@ func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, 
 			"records", len(page.Records),
 			"total", page.Total,
 			"elapsedMs", time.Since(started).Milliseconds())...)
-		return applyErr
+		return "", applyErr
 	}
 
 	w.rememberPosition(task, outcome)
@@ -417,7 +460,16 @@ func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, 
 
 	// billing.request_matched / billing.probe_matched 只在事务提交后打印（FR-BILL-012）。
 	w.logMatched(outcome.Matched, outcome.ProbeMatched)
-	return nil
+	return "", nil
+}
+
+// logAccountSkipped 记录"该账号本轮因管理代次变化停止补账"的可读原因（FR-UP-012 /
+// FR-BILL-009）：不是内部错误，不重试；旧账、旧 pending 与任务游标保持原样。
+func (w *Worker) logAccountSkipped(args []any) {
+	fields := make([]any, 0, len(args)+2)
+	fields = append(fields, args...)
+	fields = append(fields, "reason", managementEpochChangedReason)
+	w.logger.Info("billing.account_skipped", fields...)
 }
 
 // managementCredential 读取并解密账号的管理凭证（usage 端点用）。

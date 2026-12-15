@@ -119,7 +119,7 @@ func (s *Store) CountAccounts(ctx context.Context, siteID int64) (int, error) {
 
 func (s *Store) ListAccounts(ctx context.Context, siteID int64) ([]domain.Account, error) {
 	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id, a.site_id, a.name, a.credential, a.enabled, a.created_at, s.name
+		SELECT a.id, a.site_id, a.name, a.credential, a.enabled, a.created_at, a.management_epoch, s.name
 		FROM accounts a JOIN sites s ON s.id = a.site_id
 		WHERE a.site_id = ? ORDER BY a.id`, siteID)
 	if err != nil {
@@ -131,11 +131,12 @@ func (s *Store) ListAccounts(ctx context.Context, siteID int64) ([]domain.Accoun
 		var a domain.Account
 		var enabled int
 		var created string
-		if err := rows.Scan(&a.ID, &a.SiteID, &a.Name, &a.Credential, &enabled, &created, &a.SiteName); err != nil {
+		if err := rows.Scan(&a.ID, &a.SiteID, &a.Name, &a.Credential, &enabled, &created, &a.ManagementEpoch, &a.SiteName); err != nil {
 			return nil, wrap("scan account", err)
 		}
 		a.Enabled = intBool(enabled)
 		a.CreatedAt = parseTime(created)
+		a.HasManagementCredential = a.Credential != ""
 		out = append(out, a)
 	}
 	return out, wrap("list accounts", rows.Err())
@@ -146,11 +147,12 @@ func (s *Store) GetAccount(ctx context.Context, id int64) (domain.Account, error
 	var enabled int
 	var created string
 	err := s.db.QueryRowContext(ctx, `
-		SELECT a.id, a.site_id, a.name, a.credential, a.enabled, a.created_at, s.name
+		SELECT a.id, a.site_id, a.name, a.credential, a.enabled, a.created_at, a.management_epoch, s.name
 		FROM accounts a JOIN sites s ON s.id = a.site_id WHERE a.id = ?`, id).
-		Scan(&a.ID, &a.SiteID, &a.Name, &a.Credential, &enabled, &created, &a.SiteName)
+		Scan(&a.ID, &a.SiteID, &a.Name, &a.Credential, &enabled, &created, &a.ManagementEpoch, &a.SiteName)
 	a.Enabled = intBool(enabled)
 	a.CreatedAt = parseTime(created)
+	a.HasManagementCredential = a.Credential != ""
 	return a, wrap("get account", err)
 }
 
@@ -197,7 +199,7 @@ func (s *Store) DeleteAccount(ctx context.Context, id int64) error {
 
 const tokenSelect = `
 	SELECT t.id, t.account_id, t.name, t.credential, t.enabled, t.is_default, t.created_at,
-	       a.name, a.site_id, s.name, s.platform
+	       t.upstream_id, a.name, a.site_id, s.name, s.platform
 	FROM account_tokens t
 	JOIN accounts a ON a.id = t.account_id
 	JOIN sites s ON s.id = a.site_id`
@@ -207,7 +209,7 @@ func scanToken(row rowScanner) (domain.UpstreamToken, error) {
 	var enabled, isDefault int
 	var created string
 	if err := row.Scan(&t.ID, &t.AccountID, &t.Name, &t.Credential, &enabled, &isDefault, &created,
-		&t.AccountName, &t.SiteID, &t.SiteName, &t.Platform); err != nil {
+		&t.UpstreamID, &t.AccountName, &t.SiteID, &t.SiteName, &t.Platform); err != nil {
 		return t, err
 	}
 	t.Enabled = intBool(enabled)
@@ -257,9 +259,9 @@ func (s *Store) GetToken(ctx context.Context, id int64) (domain.UpstreamToken, e
 
 func (s *Store) CreateToken(ctx context.Context, t domain.UpstreamToken) (domain.UpstreamToken, error) {
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO account_tokens(account_id, name, credential, enabled, is_default, created_at)
-		VALUES(?,?,?,?,?,?)`,
-		t.AccountID, t.Name, t.Credential, boolInt(t.Enabled), boolInt(t.IsDefault), nowString())
+		INSERT INTO account_tokens(account_id, name, credential, enabled, is_default, created_at, upstream_id)
+		VALUES(?,?,?,?,?,?,?)`,
+		t.AccountID, t.Name, t.Credential, boolInt(t.Enabled), boolInt(t.IsDefault), nowString(), t.UpstreamID)
 	if err != nil {
 		return t, wrap("create token", err)
 	}
@@ -387,27 +389,40 @@ func (s *Store) SetTokenModelsEnabled(ctx context.Context, tokenID int64, names 
 func (s *Store) GetTokenSettings(ctx context.Context, tokenID int64) (domain.TokenGatewaySettings, error) {
 	var raw string
 	err := s.db.QueryRowContext(ctx, `SELECT settings FROM token_gateway_settings WHERE token_id=?`, tokenID).Scan(&raw)
-	if err == sql.ErrNoRows {
-		return domain.TokenGatewaySettings{BillingMode: domain.BillingUnknown}, nil
-	}
-	if err != nil {
-		return domain.TokenGatewaySettings{}, wrap("get token settings", err)
-	}
 	var out domain.TokenGatewaySettings
-	if err := decodeJSON(raw, &out); err != nil {
-		return out, wrap("decode token settings", err)
+	switch {
+	case err == sql.ErrNoRows:
+		out = domain.TokenGatewaySettings{BillingMode: domain.BillingUnknown}
+	case err != nil:
+		return domain.TokenGatewaySettings{}, wrap("get token settings", err)
+	default:
+		if err := decodeJSON(raw, &out); err != nil {
+			return out, wrap("decode token settings", err)
+		}
+		if out.BillingMode == "" {
+			out.BillingMode = domain.BillingUnknown
+		}
 	}
-	if out.BillingMode == "" {
-		out.BillingMode = domain.BillingUnknown
+	// 瞬时字段：实测日志倍率只从 token_log_rates 读最近一条，不落 token_gateway_settings
+	// （docs/plan-m4.md §3/§5.4；FR-DK-023 倍率窗口第一顺位）。
+	rate, rateAt, matchedAt, err := tokenLogRate(ctx, s.db, tokenID)
+	if err != nil {
+		return out, err
 	}
+	out.LogRate, out.LogRateAt, out.LogRateMatchedAt = rate, rateAt, matchedAt
 	return out, nil
 }
 
 func (s *Store) PutTokenSettings(ctx context.Context, tokenID int64, settings domain.TokenGatewaySettings) error {
-	_, err := s.db.ExecContext(ctx, `
+	// 落库前清空瞬时字段，避免把读取时回填的日志倍率写进设置 JSON。
+	encoded, err := marshalTokenSettings(settings)
+	if err != nil {
+		return wrap("encode token settings", err)
+	}
+	_, err = s.db.ExecContext(ctx, `
 		INSERT INTO token_gateway_settings(token_id, settings) VALUES(?,?)
 		ON CONFLICT(token_id) DO UPDATE SET settings=excluded.settings`,
-		tokenID, jsonString(settings))
+		tokenID, encoded)
 	if err == nil {
 		s.bumpCatalogFromWrite(ctx)
 	}

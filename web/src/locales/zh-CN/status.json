@@ -5,6 +5,47 @@
     "blocked": "受阻",
     "disabled": "停用"
   },
+  "sessionStatus": {
+    "ready": "就绪",
+    "refresh_due": "待续期",
+    "refresh_backoff": "续期退避中",
+    "unmanaged": "仅 Access Token",
+    "unbound": "未绑定上游用户",
+    "reauth_required": "需要重新认证"
+  },
+  "sessionHint": {
+    "ready": "会话托管已就绪，后台会在到期前自动续期。",
+    "refresh_due": "会话已到续期窗口，后台将尝试续期。",
+    "refresh_backoff": "续期失败，正在退避；仍会尝试使用当前 Access Token。",
+    "unmanaged": "未托管 Refresh Token；继续使用当前 Access Token，过期后需重新认证。",
+    "unbound": "尚未验证上游用户身份，请先验证管理凭证。",
+    "reauth_required": "当前管理请求被拒绝或续期结果未知，请重新验证并更新凭证；不会重复使用可能已轮换的 Refresh Token。"
+  },
+  "accessState": {
+    "unknown": "尚未确认",
+    "usable": "最近请求可用",
+    "rejected": "上游已拒绝"
+  },
+  "billingSource": {
+    "manual": "人工配置",
+    "sub2api_snapshot": "上游快照",
+    "sub2api_key_group": "现场核验",
+    "management_identity_changed": "换绑后待核验",
+    "unknown": "未知"
+  },
+  "upstreamStatus": {
+    "active": "可用",
+    "inactive": "停用",
+    "disabled": "停用"
+  },
+  "groupStatus": {
+    "active": "可用",
+    "disabled": "停用"
+  },
+  "subscriptionType": {
+    "standard": "标准",
+    "subscription": "订阅"
+  },
   "probe": {
     "pending": "待验证",
     "passed": "通过",
@@ -103,7 +144,17 @@
     "unknown_allowed": "未确认但放行",
     "degraded": "降级",
     "media_conversion_unsupported": "媒体字段无法转换",
-    "request_capability_failed": "能力检测失败"
+    "request_capability_failed": "能力检测失败",
+    "upstream_status_expired": "上游快照已过期，等待重新同步",
+    "upstream_status_unverified": "上游状态尚未验证，请先同步",
+    "upstream_account_unavailable": "上游账号不可用",
+    "upstream_balance_exhausted": "上游余额不足",
+    "upstream_key_identity_unverified": "上游 Key 身份尚未验证，请先同步",
+    "upstream_key_unavailable": "上游 Key 已停用",
+    "upstream_key_expired": "上游 Key 已到期",
+    "upstream_quota_exhausted": "上游 Key 配额已用尽",
+    "upstream_group_unavailable": "上游分组不可用",
+    "upstream_key_missing": "上游快照中找不到该 Key"
   },
   "tier": {
     "manual": "人工触发",
@@ -119,7 +170,10 @@
     "transport": "传输级"
   },
   "rateSource": {
+    "log": "实测日志倍率",
     "manual": "人工锁定",
+    "snapshot": "快照倍率",
+    "effective": "实际有效倍率",
     "unknown": "未知"
   },
   "schedulerTask": {

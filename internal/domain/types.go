@@ -126,6 +126,18 @@ const (
 	// FR-RT-014：成本优先的门槛原因（M3 补齐）。
 	ReasonCostRequiresKnownPrice    = "cost_requires_known_price"
 	ReasonCostReliabilityBelowFloor = "cost_reliability_below_floor"
+
+	// M4 上游状态时效过滤（FR-UP-016/038，docs/plan-m4.md §5.4/§8）。
+	ReasonUpstreamStatusExpired         = "upstream_status_expired"
+	ReasonUpstreamStatusUnverified      = "upstream_status_unverified"
+	ReasonUpstreamAccountUnavailable    = "upstream_account_unavailable"
+	ReasonUpstreamBalanceExhausted      = "upstream_balance_exhausted"
+	ReasonUpstreamKeyIdentityUnverified = "upstream_key_identity_unverified"
+	ReasonUpstreamKeyUnavailable        = "upstream_key_unavailable"
+	ReasonUpstreamKeyExpired            = "upstream_key_expired"
+	ReasonUpstreamQuotaExhausted        = "upstream_quota_exhausted"
+	ReasonUpstreamGroupUnavailable      = "upstream_group_unavailable"
+	ReasonUpstreamKeyMissing            = "upstream_key_missing"
 )
 
 // ----------------------------- 接入三层 -----------------------------
@@ -155,6 +167,9 @@ type Account struct {
 	Enabled    bool      `json:"enabled"`
 	CreatedAt  time.Time `json:"createdAt"`
 	SiteName   string    `json:"siteName,omitempty"`
+	// M4：管理代次与是否已有管理凭证（只读展示；FR-UP-012/FR-UP-021）。
+	ManagementEpoch         int64 `json:"managementEpoch,omitempty"`
+	HasManagementCredential bool  `json:"hasManagementCredential,omitempty"`
 }
 
 // UpstreamToken 是真正计费与限流的单位（03 分册 §2）。
@@ -170,6 +185,17 @@ type UpstreamToken struct {
 	SiteID      int64     `json:"siteId,omitempty"`
 	SiteName    string    `json:"siteName,omitempty"`
 	Platform    string    `json:"platform,omitempty"`
+	// M4：上游 Key 编号（快照导入/写回绑定；0 = 本地手工录入未绑定）。
+	UpstreamID int64 `json:"upstreamId,omitempty"`
+	// 以下为列表富化只读字段（只从本地快照读取，不联网；未知为空/nil）。
+	UpstreamStatus    string   `json:"upstreamStatus,omitempty"`
+	UpstreamExpiresAt string   `json:"upstreamExpiresAt,omitempty"`
+	Quota             *float64 `json:"quota,omitempty"`
+	QuotaUsed         *float64 `json:"quotaUsed,omitempty"`
+	GroupID           *int64   `json:"groupId,omitempty"`
+	GroupName         string   `json:"groupName,omitempty"`
+	GroupRate         *float64 `json:"groupRate,omitempty"`
+	UpstreamSyncedAt  string   `json:"upstreamSyncedAt,omitempty"`
 }
 
 type TokenModel struct {
@@ -184,6 +210,11 @@ type TokenModel struct {
 
 // TokenGatewaySettings 是每个上游 Key 的计费/容量设置（MH-SPEC-02 FR-UP-031）。
 // BillingMode 为空视为"未确认"，不能被选路（FR-POOL-002）。
+//
+// M4 字段对齐见 docs/plan-m4.md §3 / DEC-009：
+//   - 保留 M0 既有字段名（billingValidUntil/concurrency/rpmLimit/manualRate），不破坏既有 API/前端；
+//   - 增量新增 billingSource/groupId/groupRate/effectiveRate/snapshotRate/logRate*；
+//   - LogRate* 是瞬时字段（GetTokenSettings 从 token_log_rates 最近一条填充），不落库。
 type TokenGatewaySettings struct {
 	BillingMode       string     `json:"billingMode"`
 	BillingValidUntil *time.Time `json:"billingValidUntil,omitempty"`
@@ -192,6 +223,18 @@ type TokenGatewaySettings struct {
 	// ManualRate 是人工锁定的有效倍率（FR-DK-023 的"人工锁定"档）。
 	// 未设置时倍率未知；设了窗口的分发 Key 会以 effective_rate_unknown 排除。
 	ManualRate *float64 `json:"manualRate,omitempty"`
+
+	// 以下为 M4 管理面对接字段（FR-UP-031 / FR-UP-018）。
+	BillingSource    string   `json:"billingSource,omitempty"`
+	GroupID          string   `json:"groupId,omitempty"`
+	GroupRate        *float64 `json:"groupRate,omitempty"`
+	EffectiveRate    *float64 `json:"effectiveRate,omitempty"`
+	SnapshotRate     *float64 `json:"snapshotRate,omitempty"`
+	LogRate          *float64 `json:"logRate,omitempty"`
+	LogRateAt        string   `json:"logRateAt,omitempty"`
+	LogRateMatchedAt string   `json:"logRateMatchedAt,omitempty"`
+	// MaxAccountInflight 为账号级并发预留字段；本波不接入限流（GAP-M4-03）。
+	MaxAccountInflight int `json:"maxAccountInflight,omitempty"`
 }
 
 func (s TokenGatewaySettings) BillingReady(now time.Time) (bool, string) {
@@ -469,6 +512,8 @@ type Candidate struct {
 	InputPriceMicro  *int64  `json:"inputPriceMicro,omitempty"`
 	OutputPriceMicro *int64  `json:"outputPriceMicro,omitempty"`
 	EstimatedMicro   *int64  `json:"estimatedMicro,omitempty"`
+	// ManagementEpoch 是准入时该账号的管理代次（FR-UP-012），由网关注入尝试记录。
+	ManagementEpoch int64 `json:"managementEpoch,omitempty"`
 }
 
 // CandidateKey 是一次请求内"链路"的唯一键（FR-RT-016 / FR-POOL-032）：
@@ -545,6 +590,8 @@ type AttemptData struct {
 	FinishedAt              *time.Time `json:"finishedAt,omitempty"`
 	UpstreamRequestID       string     `json:"upstreamRequestId,omitempty"`
 	UpstreamClientRequestID string     `json:"upstreamClientRequestId,omitempty"`
+	// M4：尝试所属账号的管理代次（FR-UP-012 / GAP-32）。
+	ManagementEpoch int64 `json:"managementEpoch,omitempty"`
 }
 
 type RequestRecord struct {
@@ -657,6 +704,40 @@ const (
 	CodeRequestNotFound              = "request_not_found"
 	CodeInvalidCooldownReset         = "invalid_cooldown_reset"
 	CodeUnsupportedBillingInspection = "unsupported_billing_inspection"
+
+	// M4 管理面闭环新增错误码（docs/10 §5.1；docs/plan-m4.md §3/§7）。
+	CodeSessionVerificationFailed  = "session_verification_failed"
+	CodeInvalidSessionAccount      = "invalid_session_account"
+	CodeSessionAccountDisabled     = "session_account_disabled"
+	CodeDuplicateSessionAccount    = "duplicate_session_account"
+	CodeInvalidSessionSettings     = "invalid_session_settings"
+	CodeSessionUpdateFailed        = "session_update_failed"
+	CodeReauthRequired             = "reauth_required"
+	CodeRefreshBackoff             = "refresh_backoff"
+	CodeInvalidSyncSettings        = "invalid_sync_settings"
+	CodeSyncBusy                   = "sync_busy"
+	CodeSyncDisabled               = "sync_disabled"
+	CodeSyncUnsupported            = "sync_unsupported"
+	CodeSyncIdentityChanged        = "sync_identity_changed"
+	CodeManagementSyncFailed       = "management_sync_failed"
+	CodeManagementIdentityMismatch = "management_identity_mismatch"
+	CodeAccountHasKeys             = "account_has_keys"
+	CodeCredentialSetUnverified    = "credential_set_unverified"
+	CodeInvalidTokenEdit           = "invalid_token_edit"
+	CodeInvalidTokenName           = "invalid_token_name"
+	CodeUpstreamWriteFailed        = "upstream_write_failed"
+	CodeUpstreamKeyGone            = "upstream_key_gone"
+	CodeUpstreamForbidden          = "upstream_forbidden"
+	CodeUpstreamSyncRequired       = "upstream_sync_required"
+	CodeManagementSessionRequired  = "management_session_required"
+	CodeManagementBackoff          = "management_backoff"
+	CodeBillingManualLocked        = "billing_manual_locked"
+	CodeBillingInspectionStale     = "billing_inspection_stale"
+	CodeBillingInspectionFailed    = "billing_inspection_failed"
+	CodeInvalidPrefix              = "invalid_prefix"
+	CodeInvalidSelection           = "invalid_selection"
+	CodeInvalidBilling             = "invalid_billing"
+	CodeInvalidAccountManagement   = "invalid_account_management"
 )
 
 // SortCandidatesStable 让输出顺序稳定（测试与页面都依赖）。

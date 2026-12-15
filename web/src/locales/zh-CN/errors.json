@@ -197,5 +197,16 @@
   "upstream_response_conversion_cache_usage_unrepresentable": "上游响应的缓存用量无法在客户端协议中表示",
   "upstream_response_conversion_terminal_state_unsupported": "上游响应的终止状态无法映射到客户端协议",
   "upstream_response_conversion_unsupported_semantics": "上游响应包含客户端协议无法表达的语义",
-  "upstream_response_conversion_invalid_response": "上游响应结构非法，无法转换"
+  "upstream_response_conversion_invalid_response": "上游响应结构非法，无法转换",
+  "account_has_keys": "账号下已有 Key；凭证无法验证为同一上游用户时不能换绑，请先确认凭证或清理 Key",
+  "credential_set_unverified": "无法验证凭证属于同一上游用户，不能保存 Refresh Token",
+  "management_identity_mismatch": "凭证属于另一个上游用户；当前账号已有 Key 或快照，不能换绑",
+  "management_identity": "上游用户身份与已绑定身份不一致",
+  "management_changed": "管理凭证已变化，本次操作未生效，请刷新后重试",
+  "management_unauthorized": "上游拒绝了管理会话，请重新验证并更新凭证",
+  "management_invalid_response": "上游管理响应无效，已保留旧快照",
+  "invalid_account_management": "账号管理字段非法",
+  "sync_timeout": "同步超时，已保留旧快照",
+  "sync_failed": "同步失败，已保留旧快照",
+  "refresh_failed": "刷新令牌失败"
 }

@@ -27,6 +27,9 @@ func main() {
 		messagesStatus  = flag.Int("messages-status", 0, "messages 固定状态码（0=正常）")
 		responsesStatus = flag.Int("responses-status", 0, "responses 固定状态码（0=正常）")
 		geminiStatus    = flag.Int("gemini-status", 0, "gemini 固定状态码（0=正常）")
+		// M4：非空时启用 Sub2API 管理面端点（/api/v1/auth/me、/groups/*、/keys*、/auth/refresh）。
+		mgmtToken   = flag.String("mgmt-token", "", "管理 Access Token（空=不启用管理面）")
+		mgmtRefresh = flag.String("mgmt-refresh", "mock-refresh-token", "管理 Refresh Token")
 	)
 	flag.Parse()
 
@@ -36,14 +39,33 @@ func main() {
 			list = append(list, v)
 		}
 	}
-	handler := mockupstream.NewHandler(mockupstream.Options{
+	opts := mockupstream.Options{
 		Models:          list,
 		RequireKey:      *key,
 		ChatStatus:      *chatStatus,
 		MessagesStatus:  *messagesStatus,
 		ResponsesStatus: *responsesStatus,
 		GeminiStatus:    *geminiStatus,
-	})
+	}
+	if strings.TrimSpace(*mgmtToken) != "" {
+		// 管理面演示：一个默认分组（ID 1，standard，倍率 1.0）与一个调用 Key（密钥 = -key）。
+		rate := 1.0
+		groupID := int64(1)
+		opts.Management = &mockupstream.ManagementConfig{
+			AccessToken:  strings.TrimSpace(*mgmtToken),
+			RefreshToken: strings.TrimSpace(*mgmtRefresh),
+			UserID:       1,
+			Username:     "mock-user",
+			Groups: []mockupstream.ManagementGroupConfig{{
+				ID: groupID, Name: "default", Platform: "openai", Status: "active",
+				SubscriptionType: "standard", Rate: &rate,
+			}},
+			Keys: []mockupstream.ManagementKeyConfig{{
+				ID: 11, Name: "mock-key", Secret: *key, Status: "active", GroupID: &groupID,
+			}},
+		}
+	}
+	handler := mockupstream.NewHandler(opts)
 	srv := &http.Server{Addr: *addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

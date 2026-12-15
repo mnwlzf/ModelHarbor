@@ -171,8 +171,10 @@ func (e *Evaluator) channelVerdict(channel domain.RouteChannel) channelVerdict {
 	if ready, reason := settings.BillingReady(e.now); !ready {
 		return channelVerdict{stage: stageBilling, reason: reason}
 	}
-	// 倍率窗口（FR-DK-023）：未知倍率不是"在范围内"。
-	if within, reason := e.key.RateWithin(settings.ManualRate); !within {
+	// 倍率窗口（FR-DK-023）：24h 日志倍率 → 人工锁定 → 快照 → 实际有效倍率；
+	// 未知倍率不是"在范围内"。
+	windowRate, _ := settings.WindowRate(e.now)
+	if within, reason := e.key.RateWithin(windowRate); !within {
 		return channelVerdict{stage: stageRate, reason: reason}
 	}
 	// 协议可承载：至少一个协议有 supported 且未过期的证据（FR-DK-031/FR-POOL-030）。

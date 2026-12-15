@@ -41,6 +41,17 @@ CREATE TABLE IF NOT EXISTS account_management (
 	last_error      TEXT
 );
 
+-- M4（docs/plan-m4.md §2）：会话凭证托管与身份绑定。
+-- refresh 为 AES-GCM 密文；expires_at 为毫秒时间戳；metadata 存 SessionLifecycle JSON。
+CREATE TABLE IF NOT EXISTS account_sessions (
+	account_id       INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+	site_id          INTEGER NOT NULL DEFAULT 0,
+	refresh          TEXT NOT NULL DEFAULT '',
+	expires_at       INTEGER,
+	upstream_user_id INTEGER,
+	metadata         TEXT NOT NULL DEFAULT '{}'
+);
+
 CREATE TABLE IF NOT EXISTS account_tokens (
 	id         INTEGER PRIMARY KEY AUTOINCREMENT,
 	account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
@@ -275,6 +286,12 @@ CREATE TABLE IF NOT EXISTS gateway_settings (
 CREATE INDEX IF NOT EXISTS idx_token_models_name ON token_models(name);
 CREATE INDEX IF NOT EXISTS idx_route_channels_token ON route_channels(token_id);
 CREATE INDEX IF NOT EXISTS idx_pool_probes_due ON model_pool_probes(status, next_at);
+
+-- M4：同站点同一上游用户只能绑定一个本地账号（FR-UP-011）。
+-- 旧库首次打开时由 migrate 补建（见 store.go）。
+CREATE UNIQUE INDEX IF NOT EXISTS account_sessions_site_user_idx
+	ON account_sessions(site_id, upstream_user_id)
+	WHERE upstream_user_id IS NOT NULL;
 
 -- ----------------------------- M2 上游账单对账（MH-SPEC-07） -----------------------------
 -- 见 docs/plan-m2.md §2。金额统一十进制字符串，未知为 NULL，不写 0。

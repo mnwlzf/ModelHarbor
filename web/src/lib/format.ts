@@ -75,6 +75,29 @@ export function formatRate(rate: number | null | undefined, locale: string): str
   return new Intl.NumberFormat(locale, { maximumFractionDigits: 6 }).format(rate);
 }
 
+// Upstream snapshot amounts arrive as JSON numbers (null = unknown). Display only:
+// the number is rendered through the same decimal-string formatter, never used for arithmetic.
+export function formatUsdValue(
+  value: number | null | undefined,
+  locale: string,
+  options: { minFractionDigits?: number; maxFractionDigits?: number } = {},
+): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return DASH;
+  return formatUsd(String(value), locale, options);
+}
+
+// Session timestamps arrive as epoch milliseconds (0/absent = unknown).
+export function formatEpochMs(
+  value: number | null | undefined,
+  locale: string,
+  timeZone: string,
+): string {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return DASH;
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return DASH;
+  return formatDateTime(date.toISOString(), locale, timeZone);
+}
+
 // Percentages are computed on the client from integer ratios and truncated downward.
 export function formatPercentFloor(
   numerator: number | bigint,

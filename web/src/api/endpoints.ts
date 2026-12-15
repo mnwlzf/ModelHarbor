@@ -2,21 +2,31 @@ import { del, get, patch, post, put, request, withQuery } from './client';
 import type {
   Account,
   AccountBillingScopes,
+  AccountSession,
   BillingOptionsResult,
   BillingResumeResult,
   BillingSync,
+  BulkCreateKeysInput,
+  BulkCreateKeysResult,
   CacheReport,
   CacheTrend,
   ChannelHealth,
+  ConnectAccountInput,
+  ConnectAccountResult,
   ConsumptionRecordPage,
   ConsumptionReport,
+  CredentialUpdateInput,
+  CredentialUpdateResult,
   DeleteResult,
   GatewayPreview,
   GatewaySettings,
+  KeyGroupsResponse,
   KeyItem,
   KeyPolicy,
   KeyPreview,
   KeySources,
+  ManagementSettings,
+  ManagementState,
   ModelCatalog,
   ModelPoolConfig,
   ModelPoolsResponse,
@@ -39,14 +49,18 @@ import type {
   RouteHealth,
   RoutePreview,
   SchedulerResponse,
+  SessionVerifyResult,
   Site,
   SiteOptions,
   StatusResponse,
-  SyncJob,
+  SyncJobsResponse,
   SyncResponse,
   TokenGatewaySettings,
   TokenModel,
   TokenModelPool,
+  TokenUpdateInput,
+  TokenUpdateResult,
+  UpdateSessionInput,
   UpstreamToken,
 } from './types';
 
@@ -78,16 +92,33 @@ export const api = {
     get<{ accounts: Account[]; total: number }>(`${ADMIN}/sites/${siteId}/accounts`),
   createAccount: (siteId: number, input: { name: string; credential?: string; enabled?: boolean }) =>
     post<{ account: Account }>(`${ADMIN}/sites/${siteId}/accounts`, input),
+  verifyAccount: (siteId: number, accessToken: string) =>
+    post<SessionVerifyResult>(`${ADMIN}/sites/${siteId}/accounts/verify`, { accessToken }),
+  connectAccount: (siteId: number, input: ConnectAccountInput) =>
+    post<ConnectAccountResult>(`${ADMIN}/sites/${siteId}/accounts/connect`, input),
   updateAccount: (id: number, input: { name?: string; credential?: string; enabled?: boolean }) =>
     put<{ account: Account }>(`${ADMIN}/accounts/${id}`, input),
   deleteAccount: (id: number) => del<void>(`${ADMIN}/accounts/${id}`),
+  accountManagement: (id: number) => get<ManagementState>(`${ADMIN}/accounts/${id}/management`),
+  updateAccountManagement: (id: number, input: ManagementSettings) =>
+    put<ManagementState>(`${ADMIN}/accounts/${id}/management`, input),
+  accountSession: (id: number) => get<AccountSession>(`${ADMIN}/accounts/${id}/session`),
+  updateAccountSession: (id: number, input: UpdateSessionInput) =>
+    put<AccountSession>(`${ADMIN}/accounts/${id}/session`, input),
+  refreshAccountSession: (id: number) =>
+    post<AccountSession>(`${ADMIN}/accounts/${id}/session/refresh`),
+  updateAccountCredential: (id: number, input: CredentialUpdateInput) =>
+    put<CredentialUpdateResult>(`${ADMIN}/accounts/${id}/credential`, input),
+  accountKeyGroups: (id: number) => get<KeyGroupsResponse>(`${ADMIN}/accounts/${id}/key-groups`),
+  bulkCreateAccountKeys: (id: number, input: BulkCreateKeysInput) =>
+    post<BulkCreateKeysResult>(`${ADMIN}/accounts/${id}/keys/bulk`, input),
 
   listTokens: (accountId: number) =>
     get<{ tokens: UpstreamToken[]; total: number }>(`${ADMIN}/accounts/${accountId}/tokens`),
   createToken: (accountId: number, input: { name: string; credential: string; enabled?: boolean; isDefault?: boolean }) =>
     post<{ token: UpstreamToken }>(`${ADMIN}/accounts/${accountId}/tokens`, input),
-  updateToken: (id: number, input: { name?: string; credential?: string; enabled?: boolean }) =>
-    put<{ token: UpstreamToken }>(`${ADMIN}/tokens/${id}`, input),
+  updateToken: (id: number, input: TokenUpdateInput) =>
+    put<TokenUpdateResult>(`${ADMIN}/tokens/${id}`, input),
   deleteToken: (id: number) => del<void>(`${ADMIN}/tokens/${id}`),
   tokenSecret: (id: number) => get<{ secret: string }>(`${ADMIN}/tokens/${id}/secret`),
   tokenModels: (id: number) => get<{ models: TokenModel[]; total: number }>(`${ADMIN}/tokens/${id}/models`),
@@ -99,11 +130,16 @@ export const api = {
   tokenGateway: (id: number) => get<TokenGatewaySettings>(`${ADMIN}/tokens/${id}/gateway`),
   updateTokenGateway: (id: number, input: TokenGatewaySettings) =>
     put<TokenGatewaySettings>(`${ADMIN}/tokens/${id}/gateway`, input),
+  inspectTokenBilling: (id: number, upstreamId: number) =>
+    post<TokenGatewaySettings>(`${ADMIN}/tokens/${id}/inspect-billing`, { upstreamId }),
 
-  syncAccount: (id: number) => post<SyncResponse>(`${ADMIN}/accounts/${id}/sync`),
+  syncAccount: (id: number, options: { billing?: boolean } = {}) =>
+    post<SyncResponse>(
+      withQuery(`${ADMIN}/accounts/${id}/sync`, { billing: options.billing === false ? 'false' : undefined }),
+    ),
   syncSite: (id: number) => post<SyncResponse>(`${ADMIN}/sites/${id}/sync`),
   syncAll: () => post<SyncResponse>(`${ADMIN}/sync`),
-  syncJobs: () => get<{ jobs: SyncJob[]; total: number }>(`${ADMIN}/sync-jobs`),
+  syncJobs: () => get<SyncJobsResponse>(`${ADMIN}/sync-jobs`),
 
   listPools: (query: { page?: number; pageSize?: number; search?: string; reach?: string; siteId?: number } = {}) =>
     get<ModelPoolsResponse>(withQuery(`${ADMIN}/model-pools`, query)),

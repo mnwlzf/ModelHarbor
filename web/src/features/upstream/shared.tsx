@@ -1,4 +1,5 @@
 import { Button, Alert, Space, Typography } from 'antd';
+import type { QueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { errorText, requestIdOf } from '@/lib/errors';
 
@@ -14,6 +15,10 @@ export const upstreamQueryKeys = {
   tokenModels: (tokenId: number) => ['token-models', tokenId] as const,
   tokenGateway: (tokenId: number) => ['token-gateway', tokenId] as const,
   syncJobs: ['sync-jobs'] as const,
+  // M4 management surface (docs/plan-m4.md §7).
+  accountManagement: (accountId: number) => ['account-management', accountId] as const,
+  accountSession: (accountId: number) => ['account-session', accountId] as const,
+  accountKeyGroups: (accountId: number) => ['account-key-groups', accountId] as const,
 };
 
 // The pseudo locale is a layout aid, not a BCP 47 tag Intl accepts.
@@ -26,6 +31,26 @@ export function errorToastText(error: unknown): string {
   const message = errorText(error);
   const requestId = requestIdOf(error);
   return requestId ? `${message} (${requestId})` : message;
+}
+
+// A management write can change snapshots, key bindings, billing and sync cursors at
+// once; refresh the whole upstream surface instead of guessing which view went stale.
+export function invalidateUpstreamSurface(queryClient: QueryClient, accountId?: number): void {
+  queryClient.invalidateQueries({ queryKey: upstreamQueryKeys.sites });
+  queryClient.invalidateQueries({ queryKey: ['site-accounts'] });
+  queryClient.invalidateQueries({ queryKey: ['account-tokens'] });
+  queryClient.invalidateQueries({ queryKey: ['token-models'] });
+  queryClient.invalidateQueries({ queryKey: ['token-gateway'] });
+  queryClient.invalidateQueries({ queryKey: upstreamQueryKeys.syncJobs });
+  if (accountId !== undefined) {
+    queryClient.invalidateQueries({ queryKey: upstreamQueryKeys.accountManagement(accountId) });
+    queryClient.invalidateQueries({ queryKey: upstreamQueryKeys.accountSession(accountId) });
+    queryClient.invalidateQueries({ queryKey: upstreamQueryKeys.accountKeyGroups(accountId) });
+  } else {
+    queryClient.invalidateQueries({ queryKey: ['account-management'] });
+    queryClient.invalidateQueries({ queryKey: ['account-session'] });
+    queryClient.invalidateQueries({ queryKey: ['account-key-groups'] });
+  }
 }
 
 interface ErrorAlertProps {

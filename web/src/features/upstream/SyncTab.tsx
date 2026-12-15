@@ -5,11 +5,13 @@ import { SyncOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
-import type { Site, SyncJob, SyncResponse } from '@/api/types';
+import type { ManagementSyncJob, Site, SyncJob, SyncResponse } from '@/api/types';
 import { formatDateTime, formatNumber } from '@/lib/format';
+import { codeText } from '@/lib/errors';
 import { businessColor, businessLabel, toggleBusinessState } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
-import { ErrorAlert, upstreamLocale, upstreamQueryKeys } from './shared';
+import { managementJobState } from './management-display';
+import { ErrorAlert, invalidateUpstreamSurface, upstreamLocale, upstreamQueryKeys } from './shared';
 import { SyncResultAlert } from './SyncResultAlert';
 
 interface SyncTabProps {
@@ -17,8 +19,9 @@ interface SyncTabProps {
   active: boolean;
 }
 
-// FR-UI-012 / FR-UP-020: M0 exposes catalog-refresh cursors only. Account
-// management sync and settings are M1, which the tab states explicitly.
+// FR-UP-020: the sync tab shows both loops: management snapshots per account (last/next
+// attempt, expiry, interval, last error) and existing catalog-refresh cursors. Nothing
+// here is fabricated: accounts without a snapshot show the "never synced" state.
 export function SyncTab({ site, active }: SyncTabProps) {
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
@@ -36,16 +39,87 @@ export function SyncTab({ site, active }: SyncTabProps) {
     mutationFn: () => api.syncSite(site.id),
     onSuccess: (result) => {
       setLastResult(result);
-      queryClient.invalidateQueries({ queryKey: upstreamQueryKeys.syncJobs });
-      queryClient.invalidateQueries({ queryKey: ['token-models'] });
-      queryClient.invalidateQueries({ queryKey: ['account-tokens'] });
+      invalidateUpstreamSurface(queryClient);
     },
   });
 
   const runSync = () => {
+    if (syncMutation.isPending) return;
     setLastResult(null);
     syncMutation.mutate();
   };
+
+  const timeText = (value: string | null | undefined): string => formatDateTime(value, locale, timeZone);
+
+  const managementColumns: TableColumnsType<ManagementSyncJob> = [
+    {
+      title: t('sync.management.account'),
+      key: 'account',
+      render: (_, job) => (
+        <Space size={6} wrap>
+          <Typography.Text strong>{job.name || `#${formatNumber(job.accountId, locale)}`}</Typography.Text>
+          <Typography.Text type="secondary">#{formatNumber(job.accountId, locale)}</Typography.Text>
+        </Space>
+      ),
+    },
+    {
+      title: t('sync.management.interval'),
+      dataIndex: 'intervalMinutes',
+      key: 'intervalMinutes',
+      align: 'right',
+      render: (value: number) => formatNumber(value, locale),
+    },
+    {
+      title: t('sync.management.lastAttemptAt'),
+      dataIndex: 'lastAttemptAt',
+      key: 'lastAttemptAt',
+      render: (value: string | null | undefined) => (value ? timeText(value) : t('sync.management.never')),
+    },
+    {
+      title: t('sync.management.nextAttemptAt'),
+      dataIndex: 'nextAttemptAt',
+      key: 'nextAttemptAt',
+      render: (value: string | null | undefined) => timeText(value),
+    },
+    {
+      title: t('sync.management.expiresAt'),
+      dataIndex: 'expiresAt',
+      key: 'expiresAt',
+      render: (value: string | null | undefined) => timeText(value),
+    },
+    {
+      title: t('sync.management.syncedAt'),
+      dataIndex: 'syncedAt',
+      key: 'syncedAt',
+      render: (value: string | null | undefined) => timeText(value),
+    },
+    {
+      title: t('common:field.status'),
+      key: 'status',
+      render: (_, job) => {
+        const state = managementJobState(job);
+        const label =
+          state === 'ok'
+            ? t('sync.management.ok')
+            : state === 'failed'
+              ? t('sync.management.failed')
+              : t('sync.management.never');
+        return (
+          <Space direction="vertical" size={2}>
+            <Tag color={state === 'ok' ? 'success' : state === 'failed' ? 'error' : 'default'}>
+              {label}
+            </Tag>
+            {job.lastError ? (
+              <Space size={4} wrap>
+                <Typography.Text type="secondary">{t('sync.management.lastError')}</Typography.Text>
+                <Typography.Text type="secondary">{codeText(job.lastError)}</Typography.Text>
+              </Space>
+            ) : null}
+          </Space>
+        );
+      },
+    },
+  ];
 
   const columns: TableColumnsType<SyncJob> = [
     {
@@ -84,10 +158,12 @@ export function SyncTab({ site, active }: SyncTabProps) {
   ];
 
   const siteState = toggleBusinessState(site.enabled);
+  const managementJobs = jobsQuery.data?.management ?? [];
+  const catalogJobs = jobsQuery.data?.jobs ?? [];
 
   return (
     <Space direction="vertical" size="middle">
-      <Alert type="info" showIcon message={t('sync.tab.m1Notice')} />
+      <Alert type="info" showIcon message={t('sync.tab.managementNotice')} />
       <Card size="small" title={t('sync.tab.settingsTitle')}>
         <Descriptions
           size="small"
@@ -124,7 +200,7 @@ export function SyncTab({ site, active }: SyncTabProps) {
       </Card>
       <Card
         size="small"
-        title={t('sync.tab.jobsTitle')}
+        title={t('sync.tab.managementTitle')}
         extra={
           <Button
             type="primary"
@@ -148,19 +224,19 @@ export function SyncTab({ site, active }: SyncTabProps) {
             <ErrorAlert error={jobsQuery.error} onRetry={() => jobsQuery.refetch()} />
           ) : null}
           {jobsQuery.isError && !jobsQuery.data ? null : (
-            <Table<SyncJob>
-              rowKey="tokenId"
+            <Table<ManagementSyncJob>
+              rowKey="accountId"
               size="small"
-              columns={columns}
-              dataSource={jobsQuery.data?.jobs ?? []}
+              columns={managementColumns}
+              dataSource={managementJobs}
               loading={jobsQuery.isFetching}
               pagination={false}
-              scroll={{ x: 720 }}
+              scroll={{ x: 1040 }}
               locale={{
                 emptyText: jobsQuery.isLoading ? (
                   <Typography.Text type="secondary">{t('common:state.loading')}</Typography.Text>
                 ) : (
-                  <Empty description={t('sync.jobs.empty')}>
+                  <Empty description={t('sync.management.empty')}>
                     <Button
                       icon={<SyncOutlined />}
                       loading={syncMutation.isPending}
@@ -175,6 +251,35 @@ export function SyncTab({ site, active }: SyncTabProps) {
             />
           )}
         </Space>
+      </Card>
+      <Card size="small" title={t('sync.tab.jobsTitle')}>
+        {jobsQuery.isError && !jobsQuery.data ? null : (
+          <Table<SyncJob>
+            rowKey="tokenId"
+            size="small"
+            columns={columns}
+            dataSource={catalogJobs}
+            loading={jobsQuery.isFetching}
+            pagination={false}
+            scroll={{ x: 720 }}
+            locale={{
+              emptyText: jobsQuery.isLoading ? (
+                <Typography.Text type="secondary">{t('common:state.loading')}</Typography.Text>
+              ) : (
+                <Empty description={t('sync.jobs.empty')}>
+                  <Button
+                    icon={<SyncOutlined />}
+                    loading={syncMutation.isPending}
+                    disabled={syncMutation.isPending}
+                    onClick={runSync}
+                  >
+                    {t('sync.tab.syncAction')}
+                  </Button>
+                </Empty>
+              ),
+            }}
+          />
+        )}
       </Card>
     </Space>
   );

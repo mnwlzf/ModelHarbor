@@ -197,5 +197,16 @@
   "upstream_response_conversion_cache_usage_unrepresentable": "Cache usage in the upstream response cannot be represented in the client protocol.",
   "upstream_response_conversion_terminal_state_unsupported": "The upstream terminal state cannot be mapped to the client protocol.",
   "upstream_response_conversion_unsupported_semantics": "The upstream response contains semantics the client protocol cannot express.",
-  "upstream_response_conversion_invalid_response": "The upstream response structure is invalid and cannot be converted."
+  "upstream_response_conversion_invalid_response": "The upstream response structure is invalid and cannot be converted.",
+  "account_has_keys": "The account already has keys, and the credential cannot be verified as the same upstream user, so rebinding is refused. Confirm the credential or remove the keys first.",
+  "credential_set_unverified": "The credential cannot be verified as the same upstream user, so a refresh token cannot be stored.",
+  "management_identity_mismatch": "The credential belongs to a different upstream user; an account with keys or a snapshot cannot be rebound.",
+  "management_identity": "The upstream user identity does not match the bound identity.",
+  "management_changed": "The management credential changed; this operation did not take effect. Refresh and retry.",
+  "management_unauthorized": "The upstream rejected the management session; verify and update the credential.",
+  "management_invalid_response": "The upstream management response was invalid; the previous snapshot was kept.",
+  "invalid_account_management": "Invalid account management fields.",
+  "sync_timeout": "Sync timed out; the previous snapshot was kept.",
+  "sync_failed": "Sync failed; the previous snapshot was kept.",
+  "refresh_failed": "Token refresh failed."
 }

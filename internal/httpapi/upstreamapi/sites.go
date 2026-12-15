@@ -2,7 +2,9 @@
 package upstreamapi
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -266,7 +268,8 @@ type createAccountRequest struct {
 }
 
 // createAccount 实现 FR-UP-009 的本地建档部分：名称同站点唯一、管理凭证加密存储。
-// M0 不做会话校验（verify 返回 501），凭证可为空。
+// M4 起会话接入走 POST /sites/{id}/accounts/connect；此端点保持"本地建档"语义
+// （credential 可空，兼容旧测试与手工录入），凭证轮换不在这里做。
 func (h *handler) createAccount(w http.ResponseWriter, r *http.Request) {
 	h.noStore(w)
 	siteID, ok := h.pathID(w, r)
@@ -313,39 +316,58 @@ func (h *handler) createAccount(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, map[string]any{"account": account})
 }
 
-// verifyAccount 是 FR-UP-009 的会话校验入口；M0 未实现上游身份校验，明确拒绝而不是伪造成功。
-func (h *handler) verifyAccount(w http.ResponseWriter, r *http.Request) {
+// getAccount 返回单个账号（含 managementEpoch/hasManagementCredential/siteName 等只读字段）。
+// 响应形状与创建/更新一致：`{"account": {...}}`；账号不存在 → 404 account_not_found。
+func (h *handler) getAccount(w http.ResponseWriter, r *http.Request) {
 	h.noStore(w)
-	if _, ok := h.pathID(w, r); !ok {
+	id, ok := h.pathID(w, r)
+	if !ok {
 		return
 	}
-	h.fail(w, http.StatusNotImplemented, codeNotImplemented,
-		"管理会话校验未实现（M0），请直接保存账号；见 docs/11 差距登记")
+	account, err := h.deps.Store.GetAccount(r.Context(), id)
+	if err != nil {
+		h.storeError(w, err, domain.CodeAccountNotFound)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"account": account})
 }
 
 type accountUpdateRequest struct {
 	// 只读字段：允许 GET 对象原样回传（MH-SPEC-10 §7），忽略即可。
-	ID        int64      `json:"id,omitempty"`
-	SiteID    int64      `json:"siteId,omitempty"`
-	SiteName  string     `json:"siteName,omitempty"`
-	CreatedAt *time.Time `json:"createdAt,omitempty"`
+	ID                      int64      `json:"id,omitempty"`
+	SiteID                  int64      `json:"siteId,omitempty"`
+	SiteName                string     `json:"siteName,omitempty"`
+	CreatedAt               *time.Time `json:"createdAt,omitempty"`
+	ManagementEpoch         int64      `json:"managementEpoch,omitempty"`
+	HasManagementCredential bool       `json:"hasManagementCredential,omitempty"`
+	Accounts                int        `json:"accounts,omitempty"`
 
-	Name       *string `json:"name"`
-	Credential *string `json:"credential"`
-	Enabled    *bool   `json:"enabled"`
+	Name           *string `json:"name"`
+	Credential     *string `json:"credential"`
+	AccessToken    *string `json:"accessToken"`
+	RefreshToken   *string `json:"refreshToken"`
+	TokenExpiresAt *int64  `json:"tokenExpiresAt"`
+	Enabled        *bool   `json:"enabled"`
 }
 
 func (h *handler) updateAccount(w http.ResponseWriter, r *http.Request) { h.saveAccount(w, r, true) }
 
 func (h *handler) patchAccount(w http.ResponseWriter, r *http.Request) { h.saveAccount(w, r, false) }
 
+// saveAccount 实现 PUT/PATCH /accounts/{id}（FR-UP-010/011/012/024；docs/plan-m4.md §7）：
+//
+//   - 仅改名/启停：UpdateAccountDetails + SetAccountEnabled（不丢 enabled）；
+//   - 带 credential/accessToken（或 refreshToken/tokenExpiresAt）：走凭证轮换路径
+//     （验证新 access 身份 → Store.RotateAccountCredential，CAS + 代次/身份规则）；
+//   - 响应保留 `{account, refreshToken?}`：旧测试只断言 account 与不泄漏凭证。
 func (h *handler) saveAccount(w http.ResponseWriter, r *http.Request, full bool) {
 	h.noStore(w)
 	id, ok := h.pathID(w, r)
 	if !ok {
 		return
 	}
-	existing, err := h.deps.Store.GetAccount(r.Context(), id)
+	ctx := r.Context()
+	existing, err := h.deps.Store.GetAccount(ctx, id)
 	if err != nil {
 		h.storeError(w, err, domain.CodeAccountNotFound)
 		return
@@ -354,46 +376,100 @@ func (h *handler) saveAccount(w http.ResponseWriter, r *http.Request, full bool)
 	if !h.readJSON(w, r, &req) {
 		return
 	}
+
+	// 名称（本地显示名）。
 	name := existing.Name
-	if req.Name != nil {
-		name, err = normalizeName(*req.Name, codeInvalidAccount, "账号名称")
-		if err != nil {
-			h.validationError(w, err)
+	nameProvided := req.Name != nil
+	if nameProvided {
+		normalized, nameErr := normalizeName(*req.Name, codeInvalidAccount, "账号名称")
+		if nameErr != nil {
+			h.validationError(w, nameErr)
 			return
 		}
+		name = normalized
 	} else if full {
 		h.fail(w, http.StatusBadRequest, codeInvalidAccount, "账号名称不能为空")
 		return
 	}
 
-	cipher := existing.Credential
-	if req.Credential != nil {
-		plain, err := normalizeCredential(*req.Credential)
-		if err != nil {
-			h.validationError(w, err)
+	// 凭证整套更新 / 轮换路径。
+	credProvided := req.Credential != nil
+	accessProvided := req.AccessToken != nil
+	refreshProvided := req.RefreshToken != nil
+	expiresProvided := req.TokenExpiresAt != nil
+	if credProvided || accessProvided || refreshProvided || expiresProvided {
+		accessRaw := ""
+		if accessProvided {
+			accessRaw = strings.TrimSpace(*req.AccessToken)
+		}
+		if credProvided {
+			cred := strings.TrimSpace(*req.Credential)
+			if cred == "" {
+				h.fail(w, http.StatusBadRequest, domain.CodeInvalidCredential, "管理凭证不能为空")
+				return
+			}
+			if accessProvided {
+				if accessRaw == "" {
+					h.fail(w, http.StatusBadRequest, domain.CodeInvalidCredential, "管理 Access Token 不能为空")
+					return
+				}
+				if accessRaw != cred {
+					h.fail(w, http.StatusBadRequest, domain.CodeInvalidCredential, "credential 与 accessToken 不一致")
+					return
+				}
+			}
+			accessRaw = cred
+		}
+		if strings.TrimSpace(accessRaw) == "" {
+			// 无法验证归属的分支要求新 access 非空；仅补 Refresh 请走会话端点。
+			h.fail(w, http.StatusBadRequest, domain.CodeInvalidCredential, "更新凭证需同时提供 Access Token；仅补录 Refresh Token 请使用会话端点")
 			return
 		}
-		if plain == "" {
-			h.fail(w, http.StatusBadRequest, domain.CodeInvalidCredential, "管理凭证不能为空")
+		in, parseErr := parseCredentialTokenInput(accessRaw, req.RefreshToken, req.TokenExpiresAt, true)
+		if parseErr != nil {
+			h.validationError(w, parseErr)
 			return
 		}
-		if cipher, ok = h.encryptCredential(w, plain); !ok {
+		if nameProvided {
+			in.Name = name
+		}
+		opCtx, cancel := context.WithTimeout(ctx, sessionOpTimeout)
+		defer cancel()
+		outcome, rotErr := h.rotateCredential(opCtx, id, in)
+		if rotErr != nil {
+			h.credentialError(w, rotErr)
 			return
 		}
+		// 启停与凭证可在同一请求中提交：轮换成功后再应用 enabled（不丢启停）。
+		if req.Enabled != nil && *req.Enabled != existing.Enabled {
+			if err := h.deps.Store.SetAccountEnabled(ctx, id, *req.Enabled); err != nil {
+				h.storeError(w, err, domain.CodeAccountNotFound)
+				return
+			}
+		}
+		h.bump(ctx)
+		updated, getErr := h.deps.Store.GetAccount(ctx, id)
+		if getErr != nil {
+			h.storeError(w, getErr, domain.CodeAccountNotFound)
+			return
+		}
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"account": updated, "refreshToken": outcome.RefreshToken})
+		return
 	}
 
-	if err := h.deps.Store.UpdateAccount(r.Context(), id, name, cipher); err != nil {
+	// 仅改名 / 启停：本地写（改名只改本地显示，不影响上游；FR-UP-010）。
+	if err := h.deps.Store.UpdateAccountDetails(ctx, id, name); err != nil {
 		h.storeError(w, err, domain.CodeAccountNotFound)
 		return
 	}
 	if req.Enabled != nil {
-		if err := h.deps.Store.SetAccountEnabled(r.Context(), id, *req.Enabled); err != nil {
+		if err := h.deps.Store.SetAccountEnabled(ctx, id, *req.Enabled); err != nil {
 			h.storeError(w, err, domain.CodeAccountNotFound)
 			return
 		}
 	}
-	h.bump(r.Context())
-	updated, err := h.deps.Store.GetAccount(r.Context(), id)
+	h.bump(ctx)
+	updated, err := h.deps.Store.GetAccount(ctx, id)
 	if err != nil {
 		h.storeError(w, err, domain.CodeAccountNotFound)
 		return

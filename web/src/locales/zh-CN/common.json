@@ -152,7 +152,8 @@
   },
   "unit": {
     "ms": "毫秒",
-    "seconds": "秒"
+    "seconds": "秒",
+    "minutes": "分钟"
   },
   "timezone": {
     "label": "业务时区",

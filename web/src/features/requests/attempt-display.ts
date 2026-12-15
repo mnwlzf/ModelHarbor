@@ -54,3 +54,23 @@ export function attemptDiagnosticCode(
 export function diagnosticCodeLabelKey(code: string): string {
   return `errors:${code}`;
 }
+
+// FR-UP-012 (M4): the attempt records the account management epoch it was routed under.
+// Zero/absent means pre-M4 or unset, and must not be rendered as a real epoch.
+export interface AttemptEpochSource {
+  managementEpoch?: number | null;
+}
+
+export function attemptManagementEpoch(data: AttemptEpochSource | null | undefined): number | null {
+  const raw = data?.managementEpoch;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+  const value = Math.trunc(raw);
+  return value > 0 ? value : null;
+}
+
+// Attempt rows only show the epoch column when at least one attempt carries a non-zero epoch.
+export function attemptsHaveManagementEpoch(
+  attempts: Array<{ data?: AttemptEpochSource | null }> | null | undefined,
+): boolean {
+  return (attempts ?? []).some((attempt) => attemptManagementEpoch(attempt.data) !== null);
+}

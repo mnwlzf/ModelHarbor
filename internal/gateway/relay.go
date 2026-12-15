@@ -1153,6 +1153,11 @@ func (g *Gateway) recordAttempt(parent context.Context, reqID int64, seq int, me
 	if data.AccountID == 0 {
 		data.AccountID = cand.AccountID
 	}
+	// 管理代次（FR-UP-012 / plan-m4 §8）：候选携带准入时的账号代次；调用方显式给出
+	// 非零代次时保留（例如按候选快照重放的路径），缺省 0 不伪造代次。
+	if data.ManagementEpoch == 0 {
+		data.ManagementEpoch = cand.ManagementEpoch
+	}
 	if data.UpstreamModel == "" {
 		data.UpstreamModel = cand.UpstreamModel
 	}

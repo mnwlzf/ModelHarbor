@@ -60,6 +60,11 @@ type TokenFacts struct {
 	SiteEnabled    bool
 	AccountEnabled bool
 	HasCredential  bool
+	// WindowRate / WindowRateSource 是快照构建时的倍率窗口只读判定（FR-DK-023/FR-DK-035）：
+	// 24h 日志 → 人工锁定 → 快照 → 实际有效；仅用于展示与排查。
+	// 可见性不读取上游健康状态（不变量 8），判定时按请求时刻重新求值（见 channelVerdict）。
+	WindowRate       *float64
+	WindowRateSource string
 }
 
 // Facts 是一次构建出来的不可变目录快照。字段全部只读；重建时整体替换。
@@ -135,15 +140,15 @@ func (f *Facts) Source(tokenID int64) (domain.Source, bool) {
 	}, true
 }
 
-// WindowRate 返回倍率窗口的判定依据：M0 只有人工锁定倍率（GAP-M0-05）。
-// nil 表示未知，unknown 不是"在范围内"（FR-DK-023）。
+// WindowRate 返回倍率窗口的判定依据（FR-DK-023/FR-DK-035）：与可见性共用
+// TokenGatewaySettings.WindowRate 的取值顺序（24h 日志 → 人工锁定 → 快照 → 实际有效）。
+// 无证据时返回 (nil, "unknown")：未知不是"在范围内"（不变量 1）。
 func (f *Facts) WindowRate(tokenID int64) (*float64, string) {
-	settings, ok := f.TokenSettings[tokenID]
-	if !ok || settings.ManualRate == nil {
+	token, ok := f.Tokens[tokenID]
+	if !ok || token.WindowRateSource == "" {
 		return nil, "unknown"
 	}
-	rate := *settings.ManualRate
-	return &rate, "manual"
+	return token.WindowRate, token.WindowRateSource
 }
 
 // ModelCount 返回一把上游 Key 的目录模型数量（来源树展示用，FR-DK-035）。
@@ -289,6 +294,9 @@ func (c *Catalog) build(ctx context.Context, version int64, now time.Time) (*Fac
 			return nil, err
 		}
 		tokenSettings[token.ID] = settings
+		// 倍率窗口的只读展示值（FR-DK-023/FR-DK-035）：与可见性共用同一取值顺序；
+		// 快照构建后 TTL 内复用（GetTokenSettings 已回填 24h 内日志倍率）。
+		windowRate, windowSource := settings.WindowRate(now)
 
 		evidence, err := c.store.ListProtocolEvidence(ctx, token.ID)
 		if err != nil {
@@ -307,10 +315,12 @@ func (c *Catalog) build(ctx context.Context, version int64, now time.Time) (*Fac
 		site := siteIndex[token.SiteID]
 		account, hasAccount := accounts[token.AccountID]
 		tokenFacts[token.ID] = TokenFacts{
-			Token:          token,
-			SiteEnabled:    site.Enabled,
-			AccountEnabled: hasAccount && account.Enabled,
-			HasCredential:  token.Credential != "",
+			Token:            token,
+			SiteEnabled:      site.Enabled,
+			AccountEnabled:   hasAccount && account.Enabled,
+			HasCredential:    token.Credential != "",
+			WindowRate:       windowRate,
+			WindowRateSource: windowSource,
 		}
 		tokenIDs = append(tokenIDs, token.ID)
 	}

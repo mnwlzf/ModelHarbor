@@ -256,6 +256,11 @@
   - 低于下限 → `effective_rate_below_minimum`；超过上限 → `effective_rate_above_maximum`；
   - **基础倍率不参与**判定（分组倍率与实际有效倍率是两回事）。
 - **来源**：`internal/gateway/engine.go:371-375`、`docs/gateway-usage.md` §倍率。
+- **重写 M4（2026-12-15）**：`domain.TokenGatewaySettings.WindowRate(now)` 按
+  `24h 内 logRate → manualRate → snapshotRate → effectiveRate` 实现；`GetTokenSettings` 从 `token_log_rates`
+  最近一条填充 `logRate/logRateAt/logRateMatchedAt`（24 小时信任窗，缺时间/不可解析视为不新鲜）；
+  规划器与 `catalog` 可见性共用同一方法；基础倍率 `groupRate` 只做展示/锚点，不参与窗口判定。
+  证据见 `internal/domain/ratewindow.go`、`internal/routing/planner.go`、`internal/catalog/visibility.go`、`docs/plan-m4.md` §8。
 
 #### FR-DK-024 RPM 与并发 · P1 · ✅
 - **字段**：`maxRpm`（≤100000）、`maxInflight`（≤1000），**0 = 无限制**。

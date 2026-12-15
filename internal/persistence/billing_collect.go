@@ -222,6 +222,8 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 	}
 
 	// 2) 选候选尝试：仅 sub2api 站点、已完成请求、真正发往上游（upstreamSent=true）。
+	// M4（FR-UP-012）：只播种管理代次与账号当前代次一致的尝试（缺省 0）；账号已删时
+	// 保留原有终态 detached 语义（旧尝试仍入队为 detached/account_deleted）。
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT a.request_id, a.sequence, a.token_id, a.status, a.data, r.started_at,
 		       COALESCE(t.account_id, 0), COALESCE(ac.site_id, 0),
@@ -230,13 +232,14 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 		JOIN proxy_requests r ON r.id = a.request_id
 		LEFT JOIN billing_pending p ON p.request_id = a.request_id AND p.sequence = a.sequence
 		LEFT JOIN account_tokens t ON t.id = a.token_id
-		LEFT JOIN accounts ac ON ac.id = t.account_id
+		LEFT JOIN accounts ac ON ac.id = COALESCE(t.account_id, CAST(json_extract(a.data, '$.accountId') AS INTEGER))
 		LEFT JOIN sites s ON s.id = COALESCE(ac.site_id,
 			CAST(json_extract(a.data, '$.siteId') AS INTEGER))
 		WHERE p.request_id IS NULL
 		  AND r.status <> 'running' AND a.status <> 'running'
 		  AND s.platform = 'sub2api'
 		  AND COALESCE(CAST(json_extract(a.data, '$.upstreamSent') AS INTEGER), 0) = 1
+		  AND (ac.id IS NULL OR COALESCE(CAST(json_extract(a.data, '$.managementEpoch') AS INTEGER), 0) = ac.management_epoch)
 		ORDER BY a.id
 		LIMIT ?`, currentBillingSeedLimit())
 	if err != nil {
@@ -289,8 +292,41 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 	activeUntil := now.Add(billingCacheTTL)
 	queuedAt := billingTime(now)
 
-	accountAlive := map[int64]bool{}
+	// 账号状态/代次缓存（同账号多条尝试只查一次）：alive 表示账号仍存在；epoch 为当前管理代次。
+	type billingAccountState struct {
+		alive bool
+		epoch int64
+	}
+	accountStates := map[int64]billingAccountState{}
+	accountState := func(accountID int64) (billingAccountState, error) {
+		if st, ok := accountStates[accountID]; ok {
+			return st, nil
+		}
+		st := billingAccountState{}
+		if accountID > 0 {
+			var epoch int64
+			err := tx.QueryRowContext(ctx, `SELECT management_epoch FROM accounts WHERE id=?`, accountID).Scan(&epoch)
+			switch {
+			case err == nil:
+				st.alive, st.epoch = true, epoch
+			case errors.Is(err, sql.ErrNoRows):
+			default:
+				return st, wrap("check billing account", err)
+			}
+		}
+		accountStates[accountID] = st
+		return st, nil
+	}
 	for _, row := range pending {
+		// 旧代次的迟到尝试不得写入新代次账目（FR-UP-012）：账号仍在但代次不符 → 不播种。
+		// 账号已删（alive=false）的旧尝试仍入队为终态 detached（原有语义）。
+		st, err := accountState(row.accountID)
+		if err != nil {
+			return err
+		}
+		if st.alive && row.data.ManagementEpoch != st.epoch {
+			continue
+		}
 		started := time.Time{}
 		if row.data.StartedAt != nil && !row.data.StartedAt.IsZero() {
 			started = row.data.StartedAt.UTC()
@@ -340,20 +376,8 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 			b.Status = status
 			b.ReconcileError = domain.ReconcileWindowExpired
 		default:
-			alive, checked := accountAlive[row.accountID]
-			if !checked {
-				alive = false
-				if row.accountID > 0 {
-					var n int
-					if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM accounts WHERE id=?`, row.accountID).Scan(&n); err != nil {
-						return wrap("check billing account", err)
-					}
-					alive = n > 0
-				}
-				accountAlive[row.accountID] = alive
-			}
-			if !alive {
-				// 账号已删：不再对账，终态 detached（FR-BILL-001；管理代次部分见 GAP-M2-01）。
+			if !st.alive {
+				// 账号已删：不再对账，终态 detached（FR-BILL-001）。
 				status = domain.BillingStatusDetached
 				b.Status = status
 				b.ReconcileError = domain.ReconcileAccountDeleted
@@ -365,14 +389,19 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 			return wrap("encode billing pending", err)
 		}
 		day := billingDay(started)
+		// 播种时写入账号当前管理代次（账号已删时保留尝试自带的代次）。
+		accountEpoch := row.data.ManagementEpoch
+		if st.alive {
+			accountEpoch = st.epoch
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO billing_pending(request_id, sequence, account_id, site_id, token_id, origin,
-				upstream_id, model, day, queued_at, started_at, status, billing)
-			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+				upstream_id, model, day, queued_at, started_at, status, billing, account_epoch)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 			ON CONFLICT(request_id, sequence) DO NOTHING`,
 			row.requestID, row.sequence, row.accountID, row.siteID, row.tokenID,
 			originOf(row.siteBaseURL), billingID, model, day, queuedAt, billingTime(started),
-			status, string(rawBilling)); err != nil {
+			status, string(rawBilling), accountEpoch); err != nil {
 			return wrap("insert billing pending", err)
 		}
 
@@ -394,19 +423,34 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 	return wrap("commit billing seed", tx.Commit())
 }
 
-// ensureBillingTaskTx 建/续一个对账任务：新建时写 next_at 与 active_until；
-// 已存在时只延长活动窗口，不改动已有页码/检查点（探测对账不能打断业务进度）。
+// ensureBillingTaskTx 建/续一个对账任务：新建时写 next_at、active_until 与账号当前管理代次；
+// 已存在且代次相同时只延长活动窗口，不改动已有页码/检查点（探测对账不能打断业务进度）；
+// 代次不同（极少数残留旧任务）则重置游标并把任务改挂到当前代次，避免旧身份进度污染新账目。
 func ensureBillingTaskTx(ctx context.Context, tx *sql.Tx, accountID int64, model, day string,
 	firstReadAt, activeUntil time.Time) error {
 	if accountID <= 0 || model == "" || day == "" {
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO billing_tasks(account_id, model, day, page, page_size, total, next_at, active_until)
-		VALUES(?,?,?,1,COALESCE((SELECT page_size FROM billing_options WHERE account_id=?),20),-1,?,?)
+		INSERT INTO billing_tasks(account_id, model, day, page, page_size, total, next_at, active_until, account_epoch)
+		VALUES(?,?,?,1,COALESCE((SELECT page_size FROM billing_options WHERE account_id=?),20),-1,?,?,
+		       COALESCE((SELECT management_epoch FROM accounts WHERE id=?),0))
 		ON CONFLICT(account_id, model, day) DO UPDATE SET
-			active_until=MAX(billing_tasks.active_until, excluded.active_until)`,
-		accountID, model, day, accountID, billingTime(firstReadAt), billingTime(activeUntil)); err != nil {
+			active_until=MAX(billing_tasks.active_until, excluded.active_until),
+			page=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN 1 ELSE billing_tasks.page END,
+			total=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN -1 ELSE billing_tasks.total END,
+			head_time=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN '' ELSE billing_tasks.head_time END,
+			head_id=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN 0 ELSE billing_tasks.head_id END,
+			scan_count=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN 0 ELSE billing_tasks.scan_count END,
+			last_error=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN '' ELSE billing_tasks.last_error END,
+			checkpoint_time=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN '' ELSE billing_tasks.checkpoint_time END,
+			checkpoint_id=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN 0 ELSE billing_tasks.checkpoint_id END,
+			checkpoint_hit=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN 0 ELSE billing_tasks.checkpoint_hit END,
+			approximate=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN 0 ELSE billing_tasks.approximate END,
+			next_at=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN excluded.next_at ELSE billing_tasks.next_at END,
+			cursor_version=CASE WHEN billing_tasks.account_epoch<>excluded.account_epoch THEN billing_tasks.cursor_version+1 ELSE billing_tasks.cursor_version END,
+			account_epoch=excluded.account_epoch`,
+		accountID, model, day, accountID, billingTime(firstReadAt), billingTime(activeUntil), accountID); err != nil {
 		return wrap("ensure billing task", err)
 	}
 	return nil
@@ -418,7 +462,10 @@ func ensureBillingTaskTx(ctx context.Context, tx *sql.Tx, accountID int64, model
 
 // BillingTask 是一个 (账号, 模型, 业务日) 扫描任务及其游标（docs/plan-m2.md §2）。
 type BillingTask struct {
-	AccountID      int64
+	AccountID int64
+	// AccountEpoch 是任务建立时账号的管理代次（FR-UP-012）：写入前必须与当前代次一致，
+	// 否则返回 ErrManagementChanged（旧身份的迟到扫描不得写入新代次账目）。
+	AccountEpoch   int64
 	SiteID         int64
 	Origin         string
 	BaseURL        string
@@ -444,7 +491,7 @@ type BillingTask struct {
 const billingTaskSelect = `SELECT t.account_id, s.id, COALESCE(s.base_url,''), t.model, t.day,
 	t.page, t.page_size, t.total, t.head_time, t.head_id, t.scan_count, t.next_at, t.last_at,
 	t.last_error, t.checkpoint_time, t.checkpoint_id, t.checkpoint_hit, t.approximate,
-	t.cursor_version, t.active_until
+	t.cursor_version, t.active_until, t.account_epoch
 FROM billing_tasks t
 JOIN accounts a ON a.id = t.account_id
 JOIN sites s ON s.id = a.site_id`
@@ -455,7 +502,7 @@ func scanBillingTask(row rowScanner) (BillingTask, error) {
 	if err := row.Scan(&t.AccountID, &t.SiteID, &baseURL, &t.Model, &t.Day,
 		&t.Page, &t.PageSize, &t.Total, &headTime, &t.HeadID, &t.ScanCount, &nextAt, &lastAt,
 		&t.LastError, &checkpointTime, &t.CheckpointID, &t.CheckpointHit, &t.Approximate,
-		&t.CursorVersion, &activeUntil); err != nil {
+		&t.CursorVersion, &activeUntil, &t.AccountEpoch); err != nil {
 		return t, err
 	}
 	t.BaseURL = baseURL
@@ -624,6 +671,11 @@ func (s *Store) ReserveBillingRead(ctx context.Context, t BillingTask, now time.
 	}
 	defer tx.Rollback()
 
+	// 管理代次校验（FR-UP-012）：旧代次任务不得再扣预算、联网或推进门。
+	if err := checkBillingEpoch(ctx, tx, t); err != nil {
+		return false, err
+	}
+
 	for _, scope := range scopes {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO billing_gates(scope) VALUES(?) ON CONFLICT(scope) DO NOTHING`, scope); err != nil {
 			return false, wrap("ensure billing gate", err)
@@ -768,6 +820,11 @@ func (s *Store) BillingReadFailed(ctx context.Context, t BillingTask, now time.T
 		return wrap("begin billing read failure", err)
 	}
 	defer tx.Rollback()
+
+	// 管理代次校验（FR-UP-012）：旧代次的失败不得写入新代次的门/任务。
+	if err := checkBillingEpoch(ctx, tx, t); err != nil {
+		return err
+	}
 
 	var failures int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(failures,0) FROM billing_gates WHERE scope=?`, scope).Scan(&failures); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -963,6 +1020,11 @@ func (s *Store) ApplyBillingPage(ctx context.Context, t BillingTask, records []d
 	}
 	defer tx.Rollback()
 
+	// 管理代次校验（FR-UP-012）：旧代次任务不得把迟到页写入新代次账目/游标。
+	if err := checkBillingEpoch(ctx, tx, t); err != nil {
+		return out, err
+	}
+
 	if err := pruneBillingLedgerTx(ctx, tx, now); err != nil {
 		return out, err
 	}
@@ -1123,17 +1185,20 @@ func cacheBillingRecordTx(ctx context.Context, tx *sql.Tx, accountID int64, rec 
 		return wrap("encode billing ledger record", err)
 	}
 	externalID := strconv.FormatInt(rec.ID, 10)
+	// 已匹配判定按管理代次判断（FR-UP-012）：旧代次已匹配的行不阻止新代次缓存同一外部行 ID。
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO billing_ledger(account_id, external_id, request_id, model, record, expires_at)
 		SELECT ?,?,?,?,?,?
-		WHERE NOT EXISTS(SELECT 1 FROM billing_matches WHERE account_id=? AND external_id=?)
+		WHERE NOT EXISTS(SELECT 1 FROM billing_matches
+			WHERE account_id=? AND external_id=?
+			  AND account_epoch=COALESCE((SELECT management_epoch FROM accounts WHERE id=?),0))
 		ON CONFLICT(account_id, external_id) DO UPDATE SET
 			conflicted=CASE WHEN billing_ledger.request_id<>excluded.request_id
 				OR billing_ledger.model<>excluded.model THEN 1 ELSE billing_ledger.conflicted END,
 			record=CASE WHEN billing_ledger.request_id=excluded.request_id
 				AND billing_ledger.model=excluded.model THEN excluded.record ELSE billing_ledger.record END`,
 		accountID, externalID, rec.RequestID, model, string(raw), billingTime(now.Add(billingCacheTTL)),
-		accountID, externalID); err != nil {
+		accountID, externalID, accountID); err != nil {
 		return wrap("cache billing ledger record", err)
 	}
 	return nil
@@ -1152,21 +1217,27 @@ func matchBillingCacheTx(ctx context.Context, tx *sql.Tx, now time.Time) ([]Bill
 	matched := make([]BillingMatch, 0)
 	nowText := billingTime(now)
 	for {
+		// 代次隔离（FR-UP-012）：只匹配"任务/待对账行代次 == 账号当前代次"的 pending；
+		// 已匹配判定与计数都带 account_epoch，旧代次匹配不会阻止新代次对账。
 		rows, err := tx.QueryContext(ctx, `
 			SELECT l.account_id, l.external_id, l.request_id, l.record,
-			       p.request_id, p.sequence, p.started_at,
+			       p.request_id, p.sequence, p.started_at, p.account_epoch,
 			       (SELECT a.token_id FROM proxy_attempts a
 			        WHERE a.request_id=p.request_id AND a.sequence=p.sequence)
 			FROM billing_ledger l
 			JOIN billing_pending p ON p.account_id=l.account_id
 				AND p.upstream_id=l.request_id AND p.model=l.model
+			JOIN accounts ac ON ac.id=l.account_id AND ac.management_epoch=p.account_epoch
 			WHERE p.status='pending' AND l.expires_at > ? AND l.conflicted=0
 			  AND (SELECT COUNT(*) FROM billing_pending b
-			       WHERE b.account_id=l.account_id AND b.upstream_id=l.request_id AND b.model=l.model)=1
+			       WHERE b.account_id=l.account_id AND b.account_epoch=p.account_epoch
+			         AND b.upstream_id=l.request_id AND b.model=l.model)=1
 			  AND (SELECT COUNT(*) FROM billing_ledger b
 			       WHERE b.account_id=l.account_id AND b.request_id=l.request_id AND b.model=l.model)=1
 			  AND NOT EXISTS(SELECT 1 FROM billing_matches m
-			       WHERE m.request_id=p.request_id AND m.sequence=p.sequence)
+			       WHERE (m.account_id=p.account_id AND m.account_epoch=p.account_epoch
+			              AND m.external_id=l.external_id)
+			          OR (m.request_id=p.request_id AND m.sequence=p.sequence))
 			ORDER BY l.expires_at, l.account_id, l.external_id
 			LIMIT 100`, nowText)
 		if err != nil {
@@ -1180,13 +1251,14 @@ func matchBillingCacheTx(ctx context.Context, tx *sql.Tx, now time.Time) ([]Bill
 			requestID  int64
 			sequence   int
 			startedAt  string
+			epoch      int64
 			tokenID    sql.NullInt64
 		}
 		candidates := make([]candidate, 0, 100)
 		for rows.Next() {
 			var c candidate
 			if err := rows.Scan(&c.accountID, &c.externalID, &c.upstreamID, &c.raw,
-				&c.requestID, &c.sequence, &c.startedAt, &c.tokenID); err != nil {
+				&c.requestID, &c.sequence, &c.startedAt, &c.epoch, &c.tokenID); err != nil {
 				rows.Close()
 				return nil, wrap("scan billing match candidate", err)
 			}
@@ -1212,15 +1284,15 @@ func matchBillingCacheTx(ctx context.Context, tx *sql.Tx, now time.Time) ([]Bill
 				return nil, wrap("encode matched billing", err)
 			}
 			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO billing_matches(request_id, sequence, account_id, external_id, matched_at)
-				VALUES(?,?,?,?,?)`,
-				c.requestID, c.sequence, c.accountID, c.externalID, nowText); err != nil {
+				INSERT INTO billing_matches(request_id, sequence, account_id, external_id, matched_at, account_epoch)
+				VALUES(?,?,?,?,?,?)`,
+				c.requestID, c.sequence, c.accountID, c.externalID, nowText, c.epoch); err != nil {
 				return nil, wrap("insert billing match", err)
 			}
 			res, err := tx.ExecContext(ctx, `
 				UPDATE billing_pending SET status='matched', billing=?, matched_at=?
-				WHERE request_id=? AND sequence=? AND status='pending'`,
-				string(data), nowText, c.requestID, c.sequence)
+				WHERE request_id=? AND sequence=? AND status='pending' AND account_epoch=?`,
+				string(data), nowText, c.requestID, c.sequence, c.epoch)
 			if err != nil {
 				return nil, wrap("update billing pending matched", err)
 			}
@@ -1383,10 +1455,13 @@ func pruneBillingLedgerTx(ctx context.Context, tx *sql.Tx, now time.Time) error 
 		billingTime(now)); err != nil {
 		return wrap("prune expired billing ledger", err)
 	}
+	// 已匹配行按 (账号, 外部行 ID, 当前代次) 判断（FR-UP-012）：旧代次匹配保留供审计，
+	// 不阻止新代次缓存同一外部行 ID。
 	if _, err := tx.ExecContext(ctx, `
 		DELETE FROM billing_ledger WHERE EXISTS(
 			SELECT 1 FROM billing_matches m
-			WHERE m.account_id = billing_ledger.account_id AND m.external_id = billing_ledger.external_id)`); err != nil {
+			WHERE m.account_id = billing_ledger.account_id AND m.external_id = billing_ledger.external_id
+			  AND m.account_epoch = COALESCE((SELECT management_epoch FROM accounts WHERE id=m.account_id),0))`); err != nil {
 		return wrap("prune matched billing ledger", err)
 	}
 	if _, err := tx.ExecContext(ctx, `

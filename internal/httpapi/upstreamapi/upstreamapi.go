@@ -17,6 +17,7 @@ import (
 	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/httpapi/httpx"
+	"modelharbor/internal/managementauth"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
 	"modelharbor/internal/secure"
@@ -50,18 +51,40 @@ const (
 
 // Deps 是管理面处理器依赖；Adapter/Sync/Vault 在对应端点缺省时返回明确错误，
 // 不伪造成功。
+//
+// M4 Wave C：Auth 与 Management 分别是管理会话托管与管理快照同步/计费核验服务
+// （docs/plan-m4.md §6/§7）。两者应共享同一个 *managementauth.Manager 实例，
+// 以保证会话续期与快照同步的每账号互斥（app.Build 已按此接线）；缺省时 Mount 会
+// 用同一 Store 构造默认实例，避免旧测试/嵌入场景直接 panic。
 type Deps struct {
-	Store   *persistence.Store
-	Vault   *secure.Vault
-	Clock   *bizclock.Clock
-	Adapter platform.Adapter
-	Sync    *upstreamsync.Service
-	Logger  *slog.Logger
+	Store      *persistence.Store
+	Vault      *secure.Vault
+	Clock      *bizclock.Clock
+	Adapter    platform.Adapter
+	Sync       *upstreamsync.Service
+	Auth       *managementauth.Manager
+	Management *upstreamsync.ManagementService
+	Logger     *slog.Logger
 }
 
 // Mount 把上游接入相关端点注册到 mux。
 func Mount(mux *http.ServeMux, d Deps) {
 	h := &handler{deps: d}
+	if h.deps.Logger == nil {
+		h.deps.Logger = slog.Default()
+	}
+	// 默认构造：Auth 与 Management 共享同一实例，保证 Auto/手动同步串行。
+	if h.deps.Auth == nil && h.deps.Store != nil {
+		h.deps.Auth = managementauth.New(h.deps.Store, h.deps.Clock, h.deps.Logger)
+	}
+	if h.deps.Management == nil && h.deps.Store != nil {
+		var discover func(context.Context, int64) ([]domain.TokenModel, error)
+		if h.deps.Sync != nil {
+			discover = h.deps.Sync.DiscoverToken
+		}
+		h.deps.Management = upstreamsync.NewManagementService(
+			h.deps.Store, h.deps.Clock, h.deps.Auth, h.deps.Logger, nil, discover)
+	}
 
 	// 站点（FR-UP-001~005）
 	mux.HandleFunc("GET "+prefix+"/sites", h.listSites)
@@ -71,17 +94,28 @@ func Mount(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("PATCH "+prefix+"/sites/{id}", h.patchSite)
 	mux.HandleFunc("DELETE "+prefix+"/sites/{id}", h.deleteSite)
 
-	// 账号（FR-UP-009~011）
+	// 账号（FR-UP-009~012/021~025）
 	mux.HandleFunc("GET "+prefix+"/sites/{id}/accounts", h.listAccounts)
 	mux.HandleFunc("POST "+prefix+"/sites/{id}/accounts", h.createAccount)
 	mux.HandleFunc("POST "+prefix+"/sites/{id}/accounts/verify", h.verifyAccount)
+	mux.HandleFunc("POST "+prefix+"/sites/{id}/accounts/connect", h.connectAccount)
+	mux.HandleFunc("GET "+prefix+"/accounts/{id}", h.getAccount)
 	mux.HandleFunc("PUT "+prefix+"/accounts/{id}", h.updateAccount)
 	mux.HandleFunc("PATCH "+prefix+"/accounts/{id}", h.patchAccount)
 	mux.HandleFunc("DELETE "+prefix+"/accounts/{id}", h.deleteAccount)
+	mux.HandleFunc("GET "+prefix+"/accounts/{id}/session", h.getAccountSession)
+	mux.HandleFunc("PUT "+prefix+"/accounts/{id}/session", h.putAccountSession)
+	mux.HandleFunc("POST "+prefix+"/accounts/{id}/session/refresh", h.refreshAccountSession)
+	mux.HandleFunc("GET "+prefix+"/accounts/{id}/management", h.getAccountManagement)
+	mux.HandleFunc("PUT "+prefix+"/accounts/{id}/management", h.putAccountManagement)
+	mux.HandleFunc("PUT "+prefix+"/accounts/{id}/credential", h.putAccountCredential)
 
-	// 上游 Key（FR-UP-026/027）
+	// 上游 Key（FR-UP-026/027/042）
 	mux.HandleFunc("GET "+prefix+"/accounts/{id}/tokens", h.listTokens)
 	mux.HandleFunc("POST "+prefix+"/accounts/{id}/tokens", h.createToken)
+	mux.HandleFunc("GET "+prefix+"/accounts/{id}/key-groups", h.accountKeyGroups)
+	mux.HandleFunc("POST "+prefix+"/accounts/{id}/keys/bulk", h.bulkCreateKeys)
+	mux.HandleFunc("GET "+prefix+"/tokens/{id}", h.getToken)
 	mux.HandleFunc("PUT "+prefix+"/tokens/{id}", h.updateToken)
 	mux.HandleFunc("PATCH "+prefix+"/tokens/{id}", h.patchToken)
 	mux.HandleFunc("DELETE "+prefix+"/tokens/{id}", h.deleteToken)
@@ -93,9 +127,10 @@ func Mount(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("PATCH "+prefix+"/tokens/{id}/models", h.patchTokenModels)
 	mux.HandleFunc("GET "+prefix+"/tokens/{id}/probe-targets", h.probeTargets)
 
-	// 计费与并发（FR-UP-031）
+	// 计费与并发（FR-UP-031/032）
 	mux.HandleFunc("GET "+prefix+"/tokens/{id}/gateway", h.getTokenGateway)
 	mux.HandleFunc("PUT "+prefix+"/tokens/{id}/gateway", h.putTokenGateway)
+	mux.HandleFunc("POST "+prefix+"/tokens/{id}/inspect-billing", h.inspectTokenBilling)
 
 	// 手动同步（FR-UP-020）
 	mux.HandleFunc("POST "+prefix+"/accounts/{id}/sync", h.syncAccount)
@@ -259,6 +294,27 @@ func validateSiteOptions(options domain.SiteOptions) error {
 		}
 	}
 	return nil
+}
+
+// auth 返回管理会话协调器；Mount 已注入默认实例，这里兜底避免 nil panic。
+func (h *handler) auth() *managementauth.Manager {
+	if h.deps.Auth == nil && h.deps.Store != nil {
+		h.deps.Auth = managementauth.New(h.deps.Store, h.deps.Clock, h.logger())
+	}
+	return h.deps.Auth
+}
+
+// management 返回管理快照同步服务；Mount 已注入默认实例。
+func (h *handler) management() *upstreamsync.ManagementService {
+	if h.deps.Management == nil && h.deps.Store != nil {
+		var discover func(context.Context, int64) ([]domain.TokenModel, error)
+		if h.deps.Sync != nil {
+			discover = h.deps.Sync.DiscoverToken
+		}
+		h.deps.Management = upstreamsync.NewManagementService(
+			h.deps.Store, h.deps.Clock, h.auth(), h.logger(), nil, discover)
+	}
+	return h.deps.Management
 }
 
 // platformDetector 是 platform.Sub2API 的可选探测能力（Adapter 契约不包含探测）。

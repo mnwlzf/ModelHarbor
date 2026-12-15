@@ -13,7 +13,9 @@ import { businessColor, businessLabel, enumLabel, requestBusinessState, toggleBu
 import {
   attemptConverted,
   attemptDiagnosticCode,
+  attemptManagementEpoch,
   attemptProtocolInputs,
+  attemptsHaveManagementEpoch,
   diagnosticCodeLabelKey,
 } from './attempt-display';
 
@@ -400,6 +402,22 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
     return i18n.exists(key) ? i18n.t(key) : null;
   };
 
+  // FR-UP-012: the management epoch column only appears when an attempt recorded one.
+  const showManagementEpoch = attemptsHaveManagementEpoch(attempts);
+  const epochColumns: TableColumnsType<Attempt> = showManagementEpoch
+    ? [
+        {
+          title: t('requests.detail.attempt.managementEpoch'),
+          key: 'managementEpoch',
+          width: 110,
+          render: (_, attempt) => {
+            const epoch = attemptManagementEpoch(attempt.data);
+            return epoch === null ? DASH : `#${formatNumber(epoch, locale)}`;
+          },
+        },
+      ]
+    : [];
+
   const attemptColumns: TableColumnsType<Attempt> = [
     {
       title: t('requests.detail.attempt.sequence'),
@@ -436,6 +454,7 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
       key: 'tokenId',
       render: (_, attempt) => idText(attempt.tokenId),
     },
+    ...epochColumns,
     {
       title: t('requests.detail.attempt.upstreamModel'),
       dataIndex: ['data', 'upstreamModel'],
@@ -642,7 +661,7 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
             rowKey={attemptRowKey}
             size="small"
             pagination={false}
-            scroll={{ x: 1700 }}
+            scroll={{ x: 1820 }}
             dataSource={attempts}
             columns={attemptColumns}
           />

@@ -16,6 +16,7 @@ import (
 
 	"modelharbor/internal/bizclock"
 	"modelharbor/internal/domain"
+	"modelharbor/internal/managementauth"
 	"modelharbor/internal/mockupstream"
 	"modelharbor/internal/persistence"
 	"modelharbor/internal/platform"
@@ -29,11 +30,21 @@ const (
 )
 
 type apiEnv struct {
-	t     *testing.T
-	store *persistence.Store
-	vault *secure.Vault
-	mock  *mockupstream.Server
-	mux   *http.ServeMux
+	t           *testing.T
+	store       *persistence.Store
+	vault       *secure.Vault
+	mock        *mockupstream.Server
+	mux         *http.ServeMux
+	dbPath      string
+	upstreamURL string
+}
+
+// siteURL 返回 mock 上游地址（普通 env 用 mockupstream.Server，hook env 用 httptest.Server）。
+func (e *apiEnv) siteURL() string {
+	if e.upstreamURL != "" {
+		return e.upstreamURL
+	}
+	return e.mock.URL()
 }
 
 func newAPIEnv(t *testing.T, opts mockupstream.Options) *apiEnv {
@@ -47,6 +58,8 @@ func newAPIEnv(t *testing.T, opts mockupstream.Options) *apiEnv {
 	if err != nil {
 		t.Fatalf("open vault: %v", err)
 	}
+	// M4：持久层内的凭证加密/解密/常量时间比对（会话、导入、轮换）依赖主密钥注入。
+	store.SetVault(vault)
 	mock := mockupstream.New(opts)
 	t.Cleanup(func() {
 		mock.Close()
@@ -54,16 +67,19 @@ func newAPIEnv(t *testing.T, opts mockupstream.Options) *apiEnv {
 	})
 	clock := bizclock.New(time.UTC)
 	adapter := platform.New()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	svc := &upstreamsync.Service{
-		Store: store, Vault: vault, Clock: clock, Adapter: adapter,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Store: store, Vault: vault, Clock: clock, Adapter: adapter, Logger: logger,
 	}
+	// M4：会话托管与管理快照同步共享同一 Manager（每账号互斥同时覆盖续期与同步）。
+	auth := managementauth.New(store, clock, logger)
+	mgmt := upstreamsync.NewManagementService(store, clock, auth, logger, nil, svc.DiscoverToken)
 	mux := http.NewServeMux()
 	Mount(mux, Deps{
 		Store: store, Vault: vault, Clock: clock, Adapter: adapter, Sync: svc,
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth: auth, Management: mgmt, Logger: logger,
 	})
-	return &apiEnv{t: t, store: store, vault: vault, mock: mock, mux: mux}
+	return &apiEnv{t: t, store: store, vault: vault, mock: mock, mux: mux, dbPath: filepath.Join(dir, "test.db"), upstreamURL: mock.URL()}
 }
 
 func (e *apiEnv) do(method, path string, body any) (int, []byte) {
@@ -534,16 +550,6 @@ func TestSyncEndpoints(t *testing.T) {
 	}
 	if total := decodeMap(t, body)["total"].(float64); total < 1 {
 		t.Fatalf("sync-jobs = %s", body)
-	}
-}
-
-// M0 未实现的会话校验必须明确拒绝，不能伪造成功（FR-UP-009）。
-func TestVerifyAccountNotImplemented(t *testing.T) {
-	t.Parallel()
-	env := newAPIEnv(t, mockupstream.Options{Models: []string{"m1"}})
-	status, body := env.do(http.MethodPost, "/api/v1/admin/sites/1/accounts/verify", map[string]any{"credential": "x"})
-	if status != http.StatusNotImplemented || errorCode(t, body) != codeNotImplemented {
-		t.Fatalf("verify status=%d body=%s", status, body)
 	}
 }
 

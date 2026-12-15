@@ -6,10 +6,11 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { Account, Site } from '@/api/types';
-import { formatDateTime } from '@/lib/format';
+import { formatDateTime, formatNumber } from '@/lib/format';
 import { businessColor, businessLabel, toggleBusinessState } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
 import { AccountFormModal } from './AccountFormModal';
+import { AccountManagementDrawer } from './AccountManagementDrawer';
 import { TokensDrawer } from './TokensDrawer';
 import {
   ErrorAlert,
@@ -24,7 +25,7 @@ interface AccountsTabProps {
 }
 
 // FR-UI-012 / FR-UP-009~011: accounts load on demand and key management lives
-// one level deeper, per account.
+// one level deeper, per account; "Sync & settings" hosts the management loop.
 export function AccountsTab({ site, active }: AccountsTabProps) {
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
@@ -34,6 +35,7 @@ export function AccountsTab({ site, active }: AccountsTabProps) {
   const [formOpen, setFormOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
   const [tokensAccount, setTokensAccount] = useState<Account | null>(null);
+  const [managementAccount, setManagementAccount] = useState<Account | null>(null);
 
   const accountsQuery = useQuery({
     queryKey: upstreamQueryKeys.siteAccounts(site.id),
@@ -108,6 +110,16 @@ export function AccountsTab({ site, active }: AccountsTabProps) {
       render: (_value: string, account) => <Typography.Text strong>{account.name}</Typography.Text>,
     },
     {
+      title: t('account.table.credential'),
+      key: 'credential',
+      render: (_, account) =>
+        account.hasManagementCredential ? (
+          <Tag color="success">{t('account.credentialConfigured')}</Tag>
+        ) : (
+          <Tag>{t('account.credentialMissing')}</Tag>
+        ),
+    },
+    {
       title: t('common:field.status'),
       key: 'status',
       render: (_, account) => {
@@ -128,6 +140,12 @@ export function AccountsTab({ site, active }: AccountsTabProps) {
       },
     },
     {
+      title: t('account.table.epoch'),
+      key: 'epoch',
+      render: (_, account) =>
+        account.managementEpoch ? `#${formatNumber(account.managementEpoch, locale)}` : '—',
+    },
+    {
       title: t('common:field.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
@@ -141,6 +159,9 @@ export function AccountsTab({ site, active }: AccountsTabProps) {
           <Button type="link" size="small" onClick={() => setTokensAccount(account)}>
             {t('account.tokensAction')}
           </Button>
+          <Button type="link" size="small" onClick={() => setManagementAccount(account)}>
+            {t('account.managementAction')}
+          </Button>
           <Button type="link" size="small" onClick={() => openEdit(account)}>
             {t('common:action.edit')}
           </Button>
@@ -151,6 +172,13 @@ export function AccountsTab({ site, active }: AccountsTabProps) {
       ),
     },
   ];
+
+  const accounts = accountsQuery.data?.accounts ?? [];
+  // Keep the open drawer bound to the freshest list row so epoch/credential tags update
+  // after sync or credential rotation without reopening the drawer.
+  const liveManagementAccount = managementAccount
+    ? accounts.find((item) => item.id === managementAccount.id) ?? managementAccount
+    : null;
 
   const emptyText = (
     <Empty
@@ -169,7 +197,7 @@ export function AccountsTab({ site, active }: AccountsTabProps) {
 
   return (
     <Space direction="vertical" size="middle">
-      <Alert type="warning" showIcon message={t('account.verifyUnavailable')} />
+      <Alert type="info" showIcon message={t('account.managementNote')} />
       {accountsQuery.isError ? (
         <ErrorAlert error={accountsQuery.error} onRetry={() => accountsQuery.refetch()} />
       ) : null}
@@ -186,20 +214,28 @@ export function AccountsTab({ site, active }: AccountsTabProps) {
           dataSource={accountsQuery.data?.accounts ?? []}
           loading={accountsQuery.isFetching}
           pagination={false}
-          scroll={{ x: 760 }}
+          scroll={{ x: 1040 }}
           locale={{ emptyText: accountsQuery.isLoading ? t('common:state.loading') : emptyText }}
         />
       )}
       <AccountFormModal
         open={formOpen}
-        siteId={site.id}
+        site={site}
         account={editingAccount}
         onClose={closeForm}
       />
       <TokensDrawer
         account={tokensAccount}
+        site={site}
         onClose={() => {
           setTokensAccount(null);
+        }}
+      />
+      <AccountManagementDrawer
+        account={liveManagementAccount}
+        site={site}
+        onClose={() => {
+          setManagementAccount(null);
         }}
       />
     </Space>
