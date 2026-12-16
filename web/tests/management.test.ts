@@ -658,8 +658,9 @@ test('upstream USD and epoch helpers keep unknown as a dash', () => {
   assert.equal(formatEpochMs(0, 'en-US', 'UTC'), DASH);
   const ms = Date.UTC(2026, 0, 2, 3, 4, 5);
   const epochText = formatEpochMs(ms, 'en-US', 'UTC');
-  assert.ok(epochText.includes('2026'), `epoch text should contain the year: ${epochText}`);
-  assert.ok(epochText.includes('UTC'), `epoch text should carry the time zone: ${epochText}`);
+  // FR-UX-013: one fixed shape, no zone suffix.
+  assert.equal(epochText, '2026/01/02 03:04:05');
+  assert.ok(!epochText.includes('UTC'), `epoch text must not repeat the zone: ${epochText}`);
 });
 
 // ---------------------------------------------------------------------------

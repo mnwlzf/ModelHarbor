@@ -5,6 +5,7 @@ import type { CacheDay } from '@/api/types';
 import {
   DASH,
   formatCacheHitRate,
+  formatDayKey,
   formatNumber,
   formatUsd,
   sharePercentValue,
@@ -45,7 +46,12 @@ export default function CacheTrend({
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
 
   const columns: TableColumnsType<CacheDay> = [
-    { title: t('trend.day'), dataIndex: 'day', width: 110 },
+    {
+      title: t('trend.day'),
+      dataIndex: 'day',
+      width: 110,
+      render: (value: string) => formatDayKey(value),
+    },
     {
       title: t('trend.state'),
       dataIndex: 'state',

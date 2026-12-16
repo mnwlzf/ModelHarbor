@@ -4,6 +4,7 @@ import {
   addDays,
   DASH,
   formatDateTime,
+  formatDayKey,
   formatDecimal,
   formatMicro,
   formatPercentFloor,
@@ -46,9 +47,11 @@ test('business dates follow the provided time zone, not the host zone', () => {
   assert.equal(todayInZone('Asia/Shanghai', new Date('2026-01-01T16:30:00Z')), '2026-01-02');
   assert.equal(todayInZone('UTC', new Date('2026-01-01T16:30:00Z')), '2026-01-01');
   assert.equal(addDays('2026-03-01', -1), '2026-02-28');
-  const rendered = formatDateTime('2026-01-01T16:30:00Z', 'en-US', 'Asia/Shanghai');
-  assert.match(rendered, /2026/);
-  assert.match(rendered, /01\/02/);
+  // FR-UX-013: one fixed shape for every language, no zone suffix.
+  assert.equal(formatDateTime('2026-01-01T16:30:00Z', 'en-US', 'Asia/Shanghai'), '2026/01/02 00:30:00');
+  assert.equal(formatDateTime('2026-01-01T16:30:00Z', 'zh-CN', 'Asia/Shanghai'), '2026/01/02 00:30:00');
+  assert.equal(formatDateTime('2026-01-01T16:30:00Z', 'en-US', 'UTC'), '2026/01/01 16:30:00');
+  assert.equal(formatDayKey('2026-12-16'), '2026/12/16');
   assert.equal(isoDateTimeInZone('2026-01-02', '00:00', 'Asia/Shanghai'), '2026-01-02T00:00:00+08:00');
   assert.equal(isoDateTimeInZone('2026-01-02', '00:00:00', 'Asia/Shanghai'), '2026-01-02T00:00:00+08:00');
 });

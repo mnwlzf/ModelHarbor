@@ -6,7 +6,7 @@ import type { TableColumnsType } from 'antd';
 import { api } from '@/api/endpoints';
 import type { ConsumptionRecord } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
-import { DASH, formatDateTime, formatNumber, formatRateString, formatUsd } from '@/lib/format';
+import { DASH, formatDateTime, formatDayKey, formatNumber, formatRateString, formatUsd } from '@/lib/format';
 import { ReportError } from './report-parts';
 import { RECORD_STATUS_COLORS, codeLabel, labelOrRaw } from './report-labels';
 import type { ReportFilterController } from './use-report-filters';
@@ -81,6 +81,7 @@ export default function CostRecords({ controller }: CostRecordsProps) {
       title: t('records.day'),
       dataIndex: 'day',
       width: 110,
+      render: (value: string) => formatDayKey(value),
     },
     {
       title: t('records.matchedAt'),

@@ -21,7 +21,7 @@ import { api } from '@/api/endpoints';
 import type { BillingScope, ConsumptionFreshness } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { errorText } from '@/lib/errors';
-import { DASH, formatDateTime, formatNumber } from '@/lib/format';
+import { DASH, formatDateTime, formatDayKey, formatNumber } from '@/lib/format';
 import { ReportError } from './report-parts';
 import { codeLabel } from './report-labels';
 import type { ReportFilterController } from './use-report-filters';
@@ -162,7 +162,12 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
       ellipsis: true,
       render: (value: string) => value || DASH,
     },
-    { title: t('fresh.scope.day'), dataIndex: 'day', width: 110 },
+    {
+      title: t('fresh.scope.day'),
+      dataIndex: 'day',
+      width: 110,
+      render: (value: string) => formatDayKey(value),
+    },
     {
       title: t('fresh.scope.page'),
       key: 'page',

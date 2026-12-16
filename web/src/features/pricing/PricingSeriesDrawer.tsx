@@ -6,7 +6,7 @@ import type { TableColumnsType } from 'antd';
 import { api } from '@/api/endpoints';
 import type { PricingLevel, PricingSeriesClass, PricingSeriesDay } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
-import { DASH, formatDateTime, formatNumber, formatRateString, formatUsd } from '@/lib/format';
+import { DASH, formatDateTime, formatDayKey, formatNumber, formatRateString, formatUsd } from '@/lib/format';
 import { buildReportQuery, type ReportFilters, type ResolvedRange } from '../cost/report-range';
 import { ReportError } from '../cost/report-parts';
 import { labelOrRaw } from '../cost/report-labels';
@@ -86,7 +86,12 @@ export default function PricingSeriesDrawer({ open, focus, range, filters, onClo
   };
 
   const dayColumns: TableColumnsType<PricingSeriesDay> = [
-    { title: t('series.day'), dataIndex: 'day', width: 110 },
+    {
+      title: t('series.day'),
+      dataIndex: 'day',
+      width: 110,
+      render: (value: string) => formatDayKey(value),
+    },
     {
       title: t('series.rows'),
       dataIndex: 'rows',

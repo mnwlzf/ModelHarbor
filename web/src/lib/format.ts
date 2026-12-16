@@ -122,50 +122,76 @@ export function formatPercentFloor(
   return `${negative ? '-' : ''}${integerText}${trimmed}%`;
 }
 
+interface ZonedParts {
+  year: string;
+  month: string;
+  day: string;
+  hour: string;
+  minute: string;
+  second: string;
+}
+
+// FR-UX-013: timestamps always read "2026/12/16 17:31:57" in the business time zone.
+// The shape is fixed (never locale-dependent) and never repeats the zone name; the
+// zone itself is shown once per page header.
+function zonedParts(date: Date, timeZone: string): ZonedParts {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const pick = (type: string): string => parts.find((part) => part.type === type)?.value ?? '';
+  return {
+    year: pick('year'),
+    month: pick('month'),
+    day: pick('day'),
+    hour: pick('hour'),
+    minute: pick('minute'),
+    second: pick('second'),
+  };
+}
+
 export function formatDateTime(
   value: string | null | undefined,
-  locale: string,
+  _locale: string,
   timeZone: string,
 ): string {
   if (!value) return DASH;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return DASH;
-  return new Intl.DateTimeFormat(locale, {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-    timeZoneName: 'short',
-  }).format(date);
+  const parts = zonedParts(date, timeZone);
+  return `${parts.year}/${parts.month}/${parts.day} ${parts.hour}:${parts.minute}:${parts.second}`;
 }
 
-export function formatDate(value: string | null | undefined, locale: string, timeZone: string): string {
+export function formatDate(value: string | null | undefined, _locale: string, timeZone: string): string {
+  if (!value) return DASH;
+  // A bare calendar day is already a business day; never re-zone it.
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value.trim())) return formatDayKey(value);
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return DASH;
+  const parts = zonedParts(date, timeZone);
+  return `${parts.year}/${parts.month}/${parts.day}`;
+}
+
+export function formatShortTime(value: string | null | undefined, _locale: string, timeZone: string): string {
   if (!value) return DASH;
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return DASH;
-  return new Intl.DateTimeFormat(locale, {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(date);
+  const parts = zonedParts(date, timeZone);
+  return `${parts.hour}:${parts.minute}:${parts.second}`;
 }
 
-export function formatShortTime(value: string | null | undefined, locale: string, timeZone: string): string {
-  if (!value) return DASH;
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return DASH;
-  return new Intl.DateTimeFormat(locale, {
-    timeZone,
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).format(date);
+// Calendar-day keys ("2026-12-16") are business days, not instants: show them with the
+// same separators as timestamps and never convert them through a time zone.
+export function formatDayKey(day: string | null | undefined): string {
+  if (!day) return DASH;
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day.trim());
+  return match ? `${match[1]}/${match[2]}/${match[3]}` : day;
 }
 
 function datePartsInZone(date: Date, timeZone: string): string {

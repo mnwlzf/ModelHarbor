@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Alert, Button, Card, Empty, Flex, Progress, Table, Tag, Tooltip, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import type { ConsumptionDay } from '@/api/types';
-import { DASH, decimalSharePercent, decimalSharePercentValue, formatCoverage, formatNumber, formatUsd } from '@/lib/format';
+import { DASH, decimalSharePercent, decimalSharePercentValue, formatCoverage, formatDayKey, formatNumber, formatUsd } from '@/lib/format';
 import { ReportError } from './report-parts';
 import { DAY_STATE_COLORS, labelOrRaw } from './report-labels';
 
@@ -50,7 +50,7 @@ export default function CostTrend({
       render: (value: string) => (
         <Tooltip title={t('trend.pickDay')}>
           <Button type="link" size="small" onClick={() => onPickDay(value)}>
-            {value}
+            {formatDayKey(value)}
           </Button>
         </Tooltip>
       ),
