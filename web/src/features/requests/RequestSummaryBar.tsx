@@ -14,7 +14,7 @@ interface RequestSummaryBarProps {
   summary?: RequestSummary;
   loading: boolean;
   disabled?: boolean;
-  activeStatus?: string;
+  activeStatus?: string[];
   activeModel?: string;
   activeReason?: string;
   onStatusClick: (status: string) => void;
@@ -128,7 +128,7 @@ export default function RequestSummaryBar({
         key: status,
         label: enumLabel('request', status),
         count: byStatus[status] ?? 0,
-        active: activeStatus === status,
+        active: activeStatus?.includes(status) ?? false,
         onClick: () => onStatusClick(status),
       })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
     : [];

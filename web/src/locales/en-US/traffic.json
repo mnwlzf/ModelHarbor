@@ -41,6 +41,8 @@
       "timeHint": "Filter by natural days in business time zone {{timeZone}}; the end day is included.",
       "timeInvalid": "The start date is after the end date, so this time range was ignored.",
       "timeInvalidClear": "Clear time range",
+      "statusInvalidTitle": "Invalid status filter",
+      "statusInvalidDescription": "The link contains unsupported status values: {{values}}. To avoid silently showing unfiltered data, the list and summary have stopped querying; clear the filter and choose again.",
       "fromDate": "Start date",
       "toDate": "End date"
     },

@@ -99,7 +99,7 @@
       "route": {
         "title": "Probe and create routes",
         "description": "Generate usable routes from probe evidence.",
-        "action": "Open model pools and routes"
+        "action": "Open probing and observation"
       },
       "key": {
         "title": "Issue a distribution key",

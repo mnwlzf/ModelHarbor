@@ -7,6 +7,7 @@ import {
   Skeleton,
   Table,
   Tag,
+  Tooltip,
   Typography,
   type TableProps,
 } from 'antd';
@@ -17,6 +18,7 @@ import type { SchedulerTask } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { DASH, formatDateTime, formatNumber } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
+import { codeText } from '@/lib/errors';
 import { SettingsErrorAlert } from './SettingsErrorAlert';
 
 function dataLocale(language: string | undefined): string {
@@ -80,7 +82,11 @@ export function SchedulerCard() {
       ),
     },
     {
-      title: t('scheduler.columns.runs'),
+      title: (
+        <Tooltip title={t('scheduler.runsHint')}>
+          <span>{t('scheduler.columns.runs')}</span>
+        </Tooltip>
+      ),
       dataIndex: 'runs',
       key: 'runs',
       align: 'right',
@@ -105,10 +111,16 @@ export function SchedulerCard() {
       title: t('scheduler.columns.lastError'),
       dataIndex: 'lastError',
       key: 'lastError',
-      render: (value: string) => (value ? t('scheduler.lastErrorGeneric') : DASH),
+      // FR-UI-007: show the stable reason code through the shared error dictionary;
+      // never replace a concrete reason with a generic "failed" label.
+      render: (value: string) => (value ? codeText(value) : DASH),
     },
     {
-      title: t('scheduler.columns.nextRunAt'),
+      title: (
+        <Tooltip title={t('scheduler.nextRunHint')}>
+          <span>{t('scheduler.columns.nextRunAt')}</span>
+        </Tooltip>
+      ),
       dataIndex: 'nextRunAt',
       key: 'nextRunAt',
       render: (value: string | null, task) =>

@@ -37,7 +37,8 @@ import RequestSummaryBar from './RequestSummaryBar';
 // FR-UI-015 请求日志：服务端分页列表、流量概览、可点筛选标签与请求详情。
 // FR-UI-004 所有筛选都在 URL；换筛选自动回到第 1 页。
 // FR-UI-005 时间预设只保存预设名，起止日按业务时区的今天重算；只有自定义日期写入 URL。
-// M0 后端：status 只支持单值；不支持逗号多值；summary 没有 timeline；没有 P50 字段。
+// FR-UI-015: status accepts comma-separated values. Unknown values are shown as an
+// explicit URL error instead of silently degrading to an unfiltered list.
 
 const REQUEST_STATUSES = ['running', 'succeeded', 'failed', 'outcome_unknown', 'cancelled'] as const;
 const PAGE_SIZES = [10, 20, 50, 100] as const;
@@ -94,7 +95,14 @@ export default function RequestsPage() {
   const pageSize = (PAGE_SIZES as readonly number[]).includes(pageSizeValue) ? pageSizeValue : 20;
   const keyId = positiveInt(searchParams.get('keyId'));
   const statusValue = searchParams.get('status')?.trim() ?? '';
-  const status = (REQUEST_STATUSES as readonly string[]).includes(statusValue) ? statusValue : undefined;
+  const statusValues = statusValue
+    ? statusValue.split(',').map((value) => value.trim()).filter(Boolean)
+    : [];
+  const invalidStatusValues = statusValues.filter(
+    (value) => !(REQUEST_STATUSES as readonly string[]).includes(value),
+  );
+  const statusInvalid = invalidStatusValues.length > 0;
+  const status = statusInvalid || statusValues.length === 0 ? undefined : statusValues.join(',');
   const model = searchParams.get('model')?.trim() || undefined;
   const switchedValue = searchParams.get('switched');
   const switched =
@@ -140,10 +148,12 @@ export default function RequestsPage() {
   const listQuery = useQuery({
     queryKey: ['requests', 'list', { ...filters, page, pageSize }],
     queryFn: () => api.listRequests({ ...filters, page, pageSize }),
+    enabled: !statusInvalid,
   });
   const summaryQuery = useQuery({
     queryKey: ['requests', 'summary', filters],
     queryFn: () => api.requestSummary(filters),
+    enabled: !statusInvalid,
   });
   const keysQuery = useQuery({
     queryKey: ['downstream-keys'],
@@ -179,7 +189,7 @@ export default function RequestsPage() {
   }, [keysQuery.data]);
 
   const hasActiveFilters = Boolean(
-    keyId !== undefined || status || model || switched !== undefined || timePreset || reason,
+    keyId !== undefined || statusValue || model || switched !== undefined || timePreset || reason,
   );
 
   const updateParams = (mutate: (next: URLSearchParams) => void, options?: { replace?: boolean }) => {
@@ -232,12 +242,11 @@ export default function RequestsPage() {
     }, { replace: true });
   };
 
-  const changeStatus = (value?: string) => {
-    applyFilters({ status: value, reason: undefined });
-  };
-
   const toggleStatus = (value: string) => {
-    changeStatus(status === value ? undefined : value);
+    const next = statusValues.includes(value)
+      ? statusValues.filter((item) => item !== value)
+      : [...statusValues, value];
+    applyFilters({ status: next.length > 0 ? next.join(',') : undefined, reason: undefined });
   };
 
   const toggleModel = (value: string) => {
@@ -577,7 +586,7 @@ export default function RequestsPage() {
           summary={summaryQuery.data}
           loading={summaryQuery.isLoading}
           disabled={busy}
-          activeStatus={status}
+          activeStatus={statusValues}
           activeModel={model}
           activeReason={reason}
           onStatusClick={toggleStatus}
@@ -641,21 +650,41 @@ export default function RequestsPage() {
                 }
               />
             )}
+            {statusInvalid ? (
+              <Alert
+                type="error"
+                showIcon
+                message={t('requests.filters.statusInvalidTitle')}
+                description={t('requests.filters.statusInvalidDescription', {
+                  values: invalidStatusValues.join(', '),
+                })}
+                action={
+                  <Button size="small" onClick={() => applyFilters({ status: undefined, reason: undefined })}>
+                    {t('common:action.clearFilters')}
+                  </Button>
+                }
+              />
+            ) : null}
             <Form layout="vertical">
               <Row gutter={[12, 0]}>
                 <Col xs={24} md={12} xl={6}>
                   <Form.Item label={t('common:field.status')}>
-                    <Select<string>
+                    <Select<string[]>
                       size="small"
-                      allowClear
-                      value={status}
+                      mode="multiple"
+                      value={statusValues.filter((value) => !invalidStatusValues.includes(value))}
                       placeholder={t('requests.filters.all')}
                       aria-label={t('common:field.status')}
                       options={REQUEST_STATUSES.map((value) => ({
                         value,
                         label: enumLabel('request', value),
                       }))}
-                      onChange={changeStatus}
+                      onChange={(values) =>
+                        applyFilters({
+                          status: values.length > 0 ? values.join(',') : undefined,
+                          reason: undefined,
+                        })
+                      }
                     />
                   </Form.Item>
                 </Col>
@@ -784,7 +813,19 @@ export default function RequestsPage() {
             scroll={{ x: 1500 }}
             locale={{ emptyText }}
             onRow={(record) => ({
+              tabIndex: 0,
+              role: 'button',
+              'aria-label': t('common:search.requestLabel', { id: record.id }),
               onClick: () => openDetail(record.id),
+              onKeyDown: (event) => {
+                // FR-UX-020: the row shortcut is keyboard reachable without
+                // hijacking Enter/Space from an explicit control inside the row.
+                if (event.target !== event.currentTarget) return;
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  openDetail(record.id);
+                }
+              },
             })}
             pagination={{
               current: page,

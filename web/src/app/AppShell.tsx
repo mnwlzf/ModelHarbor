@@ -4,9 +4,11 @@ import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
-  Badge,
   Breadcrumb,
   Button,
+  ConfigProvider,
+  Divider,
+  Flex,
   Layout,
   Menu,
   Select,
@@ -21,6 +23,7 @@ import {
   BulbOutlined,
   DashboardOutlined,
   DollarOutlined,
+  DeploymentUnitOutlined,
   FileSearchOutlined,
   KeyOutlined,
   LogoutOutlined,
@@ -86,6 +89,8 @@ export default function AppShell() {
   });
 
   useEffect(() => {
+    // FR-SU-006: an explicit local preference wins over responsive auto-collapse.
+    if (window.localStorage.getItem(SIDER_KEY) !== null) return;
     const query = window.matchMedia('(max-width: 1279px)');
     const apply = () => {
       if (query.matches) setCollapsed(true);
@@ -183,14 +188,41 @@ export default function AppShell() {
         trigger={null}
         collapsible
       >
-        <Menu
-          theme="dark"
-          mode="inline"
-          items={menuItems}
-          selectedKeys={[location.pathname]}
-          onClick={({ key }) => navigate(key)}
-          className="h-full overflow-auto"
-        />
+        <ConfigProvider
+          theme={{
+            token: {
+              colorText: tokens.sidebarText,
+              colorTextSecondary: tokens.sidebarText,
+              colorTextHeading: tokens.sidebarText,
+            },
+          }}
+        >
+          <Flex vertical className="h-full">
+            {/* FR-UX-001: the navigation shell owns a stable brand anchor, so the
+                current page never has to compete with a second logo in the utility bar. */}
+            <Flex align="center" gap="small" className="h-16 shrink-0 px-4">
+              <DeploymentUnitOutlined aria-hidden="true" />
+              {collapsed ? null : (
+                <Flex vertical gap={0} className="min-w-0">
+                  <Typography.Text strong ellipsis>
+                    {t('app.name')}
+                  </Typography.Text>
+                  <Typography.Text ellipsis type="secondary">
+                    {t('app.tagline')}
+                  </Typography.Text>
+                </Flex>
+              )}
+            </Flex>
+            <Menu
+              theme="dark"
+              mode="inline"
+              items={menuItems}
+              selectedKeys={[location.pathname]}
+              onClick={({ key }) => navigate(key)}
+              className="min-h-0 flex-1 overflow-auto"
+            />
+          </Flex>
+        </ConfigProvider>
       </Layout.Sider>
       <Layout className="min-w-0">
         <Layout.Header className="flex items-center justify-between gap-3 px-4">
@@ -201,22 +233,15 @@ export default function AppShell() {
               onClick={toggleCollapsed}
               aria-label={t(collapsed ? 'action.open' : 'action.close')}
             />
-            <div className="flex min-w-0 items-baseline gap-3">
-              <Typography.Text strong className="flex items-center gap-2">
-                <Badge color={tokens.brand} />
-                {t('app.name')}
-              </Typography.Text>
-              <Typography.Text type="secondary" className="hidden md:inline">
-                {t('app.tagline')}
-              </Typography.Text>
-            </div>
+            <Divider type="vertical" className="hidden sm:block" />
+            <Breadcrumb
+              items={[
+                { title: <DashboardOutlined aria-label={t('nav.overview')} /> },
+                { title: pageLabel },
+              ]}
+            />
           </div>
           <div className="flex items-center gap-2">
-            <Tooltip title={t('tooltip.timezone')}>
-              <Typography.Text type="secondary" className="hidden xl:inline">
-                {t('timezone.current', { timeZone })}
-              </Typography.Text>
-            </Tooltip>
             {statusLoading ? <Spin size="small" /> : null}
             <GlobalSearch />
             <Tooltip title={t('theme.preset')}>
@@ -255,15 +280,8 @@ export default function AppShell() {
             </Tooltip>
           </div>
         </Layout.Header>
+        <Divider className="m-0" />
         <Layout.Content className="overflow-auto p-4 md:p-6">
-          <div className="mb-4">
-            <Breadcrumb
-              items={[
-                { title: <DashboardOutlined aria-label={t('nav.overview')} /> },
-                { title: pageLabel },
-              ]}
-            />
-          </div>
           {statusError ? (
             <Alert
               className="mb-4"

@@ -294,6 +294,11 @@ function readableOn(background: string): string {
   return contrastRatio(WHITE, background) >= contrastRatio(BLACK, background) ? WHITE : BLACK;
 }
 
+/** FR-PAL-003/013: adapters use the same readable pole for every semantic status. */
+export function readableTextOn(background: string): string {
+  return readableOn(background);
+}
+
 function readableOnAll(backgrounds: readonly string[]): string {
   const worstFor = (candidate: string) =>
     Math.min(...backgrounds.map((background) => contrastRatio(candidate, background)));

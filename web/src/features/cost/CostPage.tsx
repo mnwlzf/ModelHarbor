@@ -89,7 +89,6 @@ export default function CostPage() {
   const reportQuery = useQuery({
     queryKey: ['consumption', 'report', controller.query],
     queryFn: () => api.consumption(controller.query),
-    refetchInterval: 30_000,
   });
 
   const report = reportQuery.data;

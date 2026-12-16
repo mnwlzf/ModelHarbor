@@ -145,6 +145,25 @@ export default function UpstreamPage() {
     },
   });
 
+  // FR-UX-005: disabling one site removes every account and upstream key below it
+  // from routing, so it gets the same consequence-first confirmation as batch disable.
+  const toggleSite = (site: Site) => {
+    if (!site.enabled) {
+      toggleSiteMutation.mutate(site);
+      return;
+    }
+    modal.confirm({
+      title: t('site.disable.title', { name: site.name }),
+      content: t('site.disable.content', {
+        accounts: site.accounts === undefined ? DASH : formatNumber(site.accounts, locale),
+      }),
+      okText: t('common:action.disable'),
+      cancelText: t('common:action.cancel'),
+      okButtonProps: { danger: true },
+      onOk: () => toggleSiteMutation.mutateAsync(site),
+    });
+  };
+
   const invalidateAfterSync = () => {
     queryClient.invalidateQueries({ queryKey: upstreamQueryKeys.syncJobs });
     queryClient.invalidateQueries({ queryKey: ['token-models'] });
@@ -334,7 +353,7 @@ export default function UpstreamPage() {
               checked={site.enabled}
               loading={pending}
               disabled={pending}
-              onChange={() => toggleSiteMutation.mutate(site)}
+              onChange={() => toggleSite(site)}
               aria-label={t('site.table.toggleAria', { name: site.name })}
             />
           </Space>
@@ -464,7 +483,7 @@ export default function UpstreamPage() {
       <Flex justify="space-between" align="flex-start" wrap gap="middle">
         <Space direction="vertical" size={0}>
           <Space size="small" align="center">
-            <Typography.Title level={3}>{t('page.title')}</Typography.Title>
+            <Typography.Title level={2}>{t('page.title')}</Typography.Title>
             {/* FR-UX-001: the header carries the page-level state next to the title. */}
             {pageState ? (
               <Tag color={businessColor(pageState)}>{businessLabel(pageState)}</Tag>

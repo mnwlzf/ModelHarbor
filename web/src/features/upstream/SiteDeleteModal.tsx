@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { Site } from '@/api/types';
 import { upstreamQueryKeys, ErrorAlert } from './shared';
+import { DASH } from '@/lib/format';
 
 interface SiteDeleteModalProps {
   open: boolean;
@@ -45,7 +46,9 @@ export function SiteDeleteModal({ open, site, onClose, onDeleted }: SiteDeleteMo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, siteId]);
 
-  const accountCount = site?.accounts ?? 0;
+  // AGENTS §3.1: an absent count is unknown. Claiming "0 affected accounts"
+  // would make an irreversible confirmation materially misleading.
+  const accountCount = site?.accounts === undefined ? DASH : site.accounts;
   const pending = deleteMutation.isPending;
   const canDelete = site !== null && confirmText === site.name && !pending;
 
@@ -88,7 +91,11 @@ export function SiteDeleteModal({ open, site, onClose, onDeleted }: SiteDeleteMo
             type="error"
             showIcon
             message={t('site.delete.irreversible')}
-            description={t('site.delete.impact', { count: accountCount })}
+            description={
+              site.accounts === undefined
+                ? t('site.delete.impactUnknown')
+                : t('site.delete.impact', { count: accountCount })
+            }
           />
           <Typography.Text>{t('common:confirm.typeName', { name: site.name })}</Typography.Text>
           <Input

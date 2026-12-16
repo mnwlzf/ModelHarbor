@@ -30,6 +30,8 @@
     "stateDisabled": "已停用",
     "stateError": "异常",
     "lastErrorGeneric": "最近一次执行失败",
+    "runsHint": "执行次数来自后台循环计数。0 次可能是循环尚未跑满第一个节拍，或后台循环被关闭；它本身不代表故障。",
+    "nextRunHint": "下次执行 = 最近一次开始时间 + 固定间隔，是推算值，不是服务端真实调度计划。",
     "staticTaskNote": "M0 静态任务：无运行时指标",
     "empty": "当前没有任务记录。",
     "columns": {

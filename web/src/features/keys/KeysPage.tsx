@@ -197,6 +197,11 @@ export default function KeysPage() {
   const statsReady = keysQuery.data !== undefined;
   const detailRow = detailId === null ? null : allKeys.find((key) => key.id === detailId) ?? null;
 
+  // FR-UI-004: a shared URL must describe the page that is actually shown.
+  useEffect(() => {
+    if (page !== safePage) changePage(safePage);
+  }, [page, safePage]);
+
   // Selection survives paging and refetches, but never points at a deleted key.
   useEffect(() => {
     setSelectedIds((previous) => {
@@ -749,7 +754,7 @@ export default function KeysPage() {
       <Flex justify="space-between" align="start" gap="middle" wrap>
         <Flex vertical gap="small">
           <Space size="small" align="center">
-            <Typography.Title level={3}>{t('common:nav.keys')}</Typography.Title>
+            <Typography.Title level={2}>{t('common:nav.keys')}</Typography.Title>
             {/* FR-UX-001: the header carries the page-level state next to the title. */}
             {pageState ? (
               <Tag color={businessColor(pageState)}>{businessLabel(pageState)}</Tag>

@@ -148,7 +148,7 @@ export function SiteFormModal({ open, site, onClose }: SiteFormModalProps) {
         </Space>
       }
     >
-      <Form<SiteFormValues> form={form} layout="vertical" onFinish={handleFinish}>
+      <Form<SiteFormValues> form={form} layout="vertical" onFinish={handleFinish} scrollToFirstError>
         {editing ? (
           <Form.Item>
             <Alert type="info" showIcon message={t('site.form.editNotice')} />

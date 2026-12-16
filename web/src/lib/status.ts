@@ -30,14 +30,17 @@ export function requestBusinessState(status: string | null | undefined): Busines
   return 'blocked';
 }
 
-export function businessColor(state: BusinessState): 'success' | 'warning' | 'danger' | 'default' {
+// FR-PAL-003/012: antd only accepts its registered status colors. `danger` is a
+// HeroUI name and renders as an invalid CSS color on antd Tag, losing both the
+// error meaning and readable contrast.
+export function businessColor(state: BusinessState): 'success' | 'warning' | 'error' | 'default' {
   switch (state) {
     case 'available':
       return 'success';
     case 'pending':
       return 'warning';
     case 'blocked':
-      return 'danger';
+      return 'error';
     default:
       return 'default';
   }

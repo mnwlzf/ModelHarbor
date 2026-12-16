@@ -8,6 +8,7 @@ import type { ReportGroupKind } from '@/api/types';
 import { todayInZone } from '@/lib/format';
 import {
   buildReportQuery,
+  DEFAULT_REPORT_PRESET,
   hasReportFilters,
   readReportFilters,
   readReportPage,
@@ -64,7 +65,11 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
     () => buildReportQuery(range, filters, { includeKey }),
     [range, filters, includeKey],
   );
-  const hasFilters = hasReportFilters(filters, { includeKey });
+  const hasEntityFilters = hasReportFilters(filters, { includeKey });
+  // FR-UX-008: a non-default window is a filter too. Otherwise an empty custom
+  // range is mislabeled as "no data yet" and offers no way back.
+  const hasWindowFilter = range.preset !== DEFAULT_REPORT_PRESET;
+  const hasFilters = hasEntityFilters || hasWindowFilter;
 
   const update = (mutate: (next: URLSearchParams) => void) => {
     setSearchParams(
@@ -127,6 +132,9 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
 
   const clearFilters = () => {
     setValues({
+      Preset: undefined,
+      Start: undefined,
+      End: undefined,
       SiteId: undefined,
       AccountId: undefined,
       TokenId: undefined,
@@ -190,6 +198,8 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
     page,
     query,
     hasFilters,
+    hasEntityFilters,
+    hasWindowFilter,
     setPreset,
     setCustomRange,
     selectSite,

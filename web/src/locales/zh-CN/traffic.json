@@ -41,6 +41,8 @@
       "timeHint": "按业务时区 {{timeZone}} 的自然日筛选，结束日包含在内。",
       "timeInvalid": "开始日期晚于结束日期，已忽略这个时间范围。",
       "timeInvalidClear": "清除时间范围",
+      "statusInvalidTitle": "状态筛选无效",
+      "statusInvalidDescription": "链接包含不支持的状态值：{{values}}。为避免静默展示全量数据，列表与概览已停止查询；请清除筛选后重新选择。",
       "fromDate": "开始日期",
       "toDate": "结束日期"
     },

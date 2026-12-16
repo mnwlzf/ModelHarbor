@@ -13,7 +13,7 @@ export default function SettingsPage() {
   return (
     <Flex vertical gap="large">
       <Flex vertical gap="small">
-        <Typography.Title level={3}>{t('page.title')}</Typography.Title>
+        <Typography.Title level={2}>{t('page.title')}</Typography.Title>
         <Typography.Text type="secondary">{t('page.description')}</Typography.Text>
       </Flex>
       <GatewaySettingsCard />

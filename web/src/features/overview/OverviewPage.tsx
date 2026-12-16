@@ -3,7 +3,7 @@
 // FR-UX-008: loading, error, empty and partial states are represented truthfully.
 // FR-I18N-012: the business time zone, not the browser zone, decides "today".
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import {
   Alert,
   Button,
@@ -116,6 +116,15 @@ function StatRow({ label, value, hint }: { label: string; value: string; hint?: 
   );
 }
 
+function MetricTile({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex flex-col gap-2 border border-border bg-surface-secondary p-4">
+      <dt className="text-xs text-muted">{label}</dt>
+      <dd className="text-xl font-semibold tracking-tight text-foreground">{value}</dd>
+    </div>
+  );
+}
+
 function StateRow({ label, state }: { label: string; state: BusinessState }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -200,6 +209,7 @@ export default function OverviewPage() {
   const queryClient = useQueryClient();
   const { status, statusLoading, statusError, timeZone } = useRuntime();
   const [refreshing, setRefreshing] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
   const [checklistCollapsed, setChecklistCollapsed] = useState(false);
   const [checklistDismissed, setChecklistDismissed] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -211,7 +221,12 @@ export default function OverviewPage() {
   });
 
   const locale = i18n.language === 'en-US' ? 'en-US' : 'zh-CN';
-  const today = todayInZone(timeZone);
+  // FR-UI-005: a page left open across business midnight rolls "today" forward.
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const today = todayInZone(timeZone, new Date(now));
   const from = isoDateTimeInZone(today, '00:00:00', timeZone);
   const to = isoDateTimeInZone(addDays(today, 1), '00:00:00', timeZone);
 
@@ -400,7 +415,7 @@ export default function OverviewPage() {
       title: t('checklist.steps.account.title'),
       description: t('checklist.steps.account.description'),
       action: t('checklist.steps.account.action'),
-      path: '/upstream',
+      path: siteCount && sources?.sites[0] ? `/upstream?site=${sources.sites[0].id}` : '/upstream',
       icon: <UserOutlined />,
       state: accountState,
     },
@@ -409,7 +424,7 @@ export default function OverviewPage() {
       title: t('checklist.steps.sync.title'),
       description: t('checklist.steps.sync.description'),
       action: t('checklist.steps.sync.action'),
-      path: '/upstream',
+      path: siteCount && sources?.sites[0] ? `/upstream?site=${sources.sites[0].id}` : '/upstream',
       icon: <SyncOutlined />,
       state: syncState,
     },
@@ -418,7 +433,7 @@ export default function OverviewPage() {
       title: t('checklist.steps.route.title'),
       description: t('checklist.steps.route.description'),
       action: t('checklist.steps.route.action'),
-      path: '/routing',
+      path: '/runtime',
       icon: <PartitionOutlined />,
       state: routeState,
     },
@@ -491,11 +506,6 @@ export default function OverviewPage() {
             <Chip variant="soft" size="sm">
               <Chip.Label>{t('common:timezone.current', { timeZone })}</Chip.Label>
             </Chip>
-            {status?.version ? (
-              <Chip variant="soft" size="sm">
-                <Chip.Label>{t('common:footer.version', { version: status.version })}</Chip.Label>
-              </Chip>
-            ) : null}
           </div>
           <p className="max-w-2xl text-sm text-muted">{t('header.subtitle')}</p>
           {updatedLabel ? <p className="text-xs text-muted">{updatedLabel}</p> : null}
@@ -748,20 +758,20 @@ export default function OverviewPage() {
         ) : consumptionQuery.isError && !consumptionQuery.data ? (
           <p className="text-sm text-muted">{t('card.unavailable')}</p>
         ) : (
-          <dl className="flex flex-col gap-3">
-            <StatRow
+          <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            <MetricTile
               label={t('billing.actual')}
               value={formatUsd(consumptionQuery.data?.totals.combinedActualUsd, locale)}
             />
-            <StatRow
+            <MetricTile
               label={t('billing.business')}
               value={formatUsd(consumptionQuery.data?.totals.actualUsd, locale)}
             />
-            <StatRow
+            <MetricTile
               label={t('billing.probe')}
               value={formatUsd(consumptionQuery.data?.totals.probe.actualUsd, locale)}
             />
-            <StatRow
+            <MetricTile
               label={t('billing.pending')}
               value={formatNumber(consumptionQuery.data?.totals.pending, locale)}
             />

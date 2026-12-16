@@ -2,9 +2,9 @@ import {
   createContext,
   useCallback,
   useContext,
-  useEffect,
   useMemo,
   useState,
+  useLayoutEffect,
   type ReactNode,
 } from 'react';
 import { ConfigProvider, theme as antdTheme } from 'antd';
@@ -19,6 +19,7 @@ import {
   THEME_SCHEMA_VERSION,
   deriveTheme,
   parsePresetJson,
+  readableTextOn,
   toCssVariables,
   validatePreset,
   type ThemeMode,
@@ -86,11 +87,11 @@ function heroUiVariables(tokens: ThemeTokens): Record<string, string> {
     '--border': tokens.border,
     '--separator': tokens.borderSubtle,
     '--success': tokens.statusSuccess,
-    '--success-foreground': tokens.brandContrast,
+    '--success-foreground': readableTextOn(tokens.statusSuccess),
     '--warning': tokens.statusWarning,
-    '--warning-foreground': tokens.brandContrast,
+    '--warning-foreground': readableTextOn(tokens.statusWarning),
     '--danger': tokens.statusError,
-    '--danger-foreground': tokens.brandContrast,
+    '--danger-foreground': readableTextOn(tokens.statusError),
     '--default': tokens.bgSunken,
     '--default-foreground': tokens.text,
     '--field-background': tokens.bgContainer,
@@ -146,7 +147,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const preset = useMemo(() => resolvePreset(presetId, customPresets), [presetId, customPresets]);
   const tokens = useMemo(() => deriveTheme(preset, mode), [preset, mode]);
 
-  useEffect(() => {
+  // FR-PAL-013: variables, document mode and antd tokens must reach the browser in
+  // the same commit; a passive effect can leave one frame of mixed component colors.
+  useLayoutEffect(() => {
     applyThemeToDocument(preset, mode);
   }, [preset, mode]);
 
@@ -204,6 +207,20 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     () => ({
       algorithm: mode === 'dark' ? antdTheme.darkAlgorithm : antdTheme.defaultAlgorithm,
       token: {
+        // FR-UX-019/020: one typographic and density baseline keeps every antd page
+        // calm, readable and visually related instead of relying on component defaults.
+        fontFamily:
+          'ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif',
+        fontSize: 14,
+        lineHeight: 1.6,
+        fontSizeHeading1: 32,
+        fontSizeHeading2: 26,
+        fontSizeHeading3: 22,
+        fontSizeHeading4: 18,
+        fontSizeHeading5: 16,
+        controlHeight: 38,
+        controlHeightSM: 32,
+        controlHeightLG: 44,
         colorPrimary: tokens.brand,
         colorPrimaryHover: tokens.brandHover,
         colorPrimaryActive: tokens.brandActive,
@@ -228,6 +245,30 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
         borderRadiusSM: Number.parseFloat(tokens.radiusSm),
       },
       components: {
+        Alert: {
+          borderRadiusLG: Number.parseFloat(tokens.radius),
+        },
+        Breadcrumb: {
+          itemColor: tokens.textTertiary,
+          lastItemColor: tokens.text,
+          separatorColor: tokens.textTertiary,
+        },
+        Button: {
+          fontWeight: 600,
+          primaryShadow: 'none',
+          defaultShadow: 'none',
+          dangerShadow: 'none',
+        },
+        Card: {
+          headerBg: 'transparent',
+          headerFontSize: 15,
+          headerFontSizeSM: 14,
+          borderRadiusLG: Number.parseFloat(tokens.radiusLg),
+        },
+        Input: {
+          activeShadow: 'none',
+          hoverBorderColor: tokens.brandHover,
+        },
         Layout: {
           bodyBg: tokens.bgPage,
           headerBg: tokens.bgContainer,
@@ -240,6 +281,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           lightTriggerColor: tokens.sidebarText,
         },
         Menu: {
+          itemHeight: 42,
+          itemMarginInline: 10,
+          itemBorderRadius: Number.parseFloat(tokens.radius),
+          groupTitleFontSize: 12,
           darkItemBg: tokens.sidebarBg,
           darkSubMenuItemBg: tokens.sidebarBg,
           darkItemColor: tokens.sidebarText,
@@ -250,6 +295,33 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           darkGroupTitleColor: tokens.sidebarText,
           darkItemDisabledColor: tokens.textDisabled,
           darkPopupBg: tokens.bgElevated,
+        },
+        Select: {
+          activeBorderColor: tokens.brand,
+          hoverBorderColor: tokens.brandHover,
+          activeOutlineColor: 'transparent',
+        },
+        Statistic: {
+          contentFontSize: 28,
+          titleFontSize: 13,
+        },
+        Table: {
+          headerBg: tokens.bgSunken,
+          headerColor: tokens.textSecondary,
+          headerSplitColor: 'transparent',
+          rowHoverBg: tokens.bgSunken,
+          cellPaddingBlock: 12,
+          cellPaddingBlockSM: 8,
+        },
+        Tabs: {
+          inkBarColor: tokens.brand,
+          itemSelectedColor: tokens.brand,
+          itemHoverColor: tokens.brandHover,
+          titleFontSize: 14,
+        },
+        Tag: {
+          defaultBg: tokens.bgSunken,
+          defaultColor: tokens.textSecondary,
         },
       },
     }),

@@ -86,6 +86,11 @@ export async function initI18n(): Promise<void> {
     supportedLngs: [...LANGUAGES],
     returnNull: false,
     interpolation: { escapeValue: false },
+    // FR-I18N-008: development never hides a missing key behind an empty string.
+    parseMissingKeyHandler: (key: string) => (import.meta.env.DEV ? `⟨${key}⟩` : key),
+    missingKeyHandler: (_languages, _namespace, key) => {
+      if (import.meta.env.DEV) console.error('i18n.missing', key);
+    },
     react: { useSuspense: false },
   });
   applyDocumentLanguage(language);

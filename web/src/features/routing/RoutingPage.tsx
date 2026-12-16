@@ -385,7 +385,7 @@ export default function RoutingPage() {
       <Flex justify="space-between" align="flex-start" gap="middle" wrap="wrap">
         <Flex vertical gap="small">
           <Space size="small" align="center">
-            <Typography.Title level={3}>{t('routing:title')}</Typography.Title>
+            <Typography.Title level={2}>{t('routing:title')}</Typography.Title>
             {/* FR-UX-001: the header carries the page-level state next to the title. */}
             {pageState ? <BusinessStateTag state={pageState} /> : null}
           </Space>

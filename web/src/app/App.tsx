@@ -70,9 +70,9 @@ export default function App() {
                       <Route path="/runtime" element={<RuntimePage />} />
                       <Route path="/settings" element={<SettingsPage />} />
                       <Route path="/404" element={<NotFoundPage />} />
+                      <Route path="*" element={<NotFoundPage />} />
                     </Route>
                   </Route>
-                  <Route path="*" element={<NotFoundPage />} />
                 </Routes>
               </BrowserRouter>
             </AntdApp>

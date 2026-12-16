@@ -199,7 +199,16 @@ export default function CachePage() {
           <Tag icon={<ClockCircleOutlined />}>{t('common:timezone.current', { timeZone })}</Tag>
           {updatedLabel ? <Typography.Text type="secondary">{updatedLabel}</Typography.Text> : null}
           <Tooltip title={t('compareCostHint')}>
-            <Button href={compareLink} icon={<DollarOutlined />}>
+            <Button
+              href={compareLink}
+              icon={<DollarOutlined />}
+              onClick={(event) => {
+                // FR-UX-021: keep the semantic link (copy/open in new tab) while
+                // navigating inside the SPA instead of reloading every report query.
+                event.preventDefault();
+                navigate(compareLink);
+              }}
+            >
               {t('compareCost')}
             </Button>
           </Tooltip>

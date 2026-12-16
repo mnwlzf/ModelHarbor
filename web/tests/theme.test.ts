@@ -19,6 +19,7 @@ import {
   deriveTheme,
   deriveThemeWithDiagnostics,
   parsePresetJson,
+  readableTextOn,
   relativeLuminance,
   toCssVariables,
   validatePreset,
@@ -258,6 +259,17 @@ test('brand hover/active are deterministic mixes of the corrected brand', () => 
     assert.ok(relativeLuminance(tokens.brandHover) > relativeLuminance(tokens.brand));
     assert.ok(relativeLuminance(tokens.brandActive) < relativeLuminance(tokens.brand));
     assert.deepEqual(deriveTheme(presets[0], mode), tokens);
+  }
+});
+
+test('status foregrounds stay readable for both component-library adapters', () => {
+  for (const { preset, mode, tokens } of allTokenSets()) {
+    for (const status of [tokens.statusSuccess, tokens.statusWarning, tokens.statusError]) {
+      assert.ok(
+        contrastRatio(readableTextOn(status), status) >= 4.5,
+        `${preset.id} ${mode}: status foreground must remain readable`,
+      );
+    }
   }
 });
 

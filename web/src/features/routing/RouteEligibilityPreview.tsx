@@ -27,6 +27,7 @@ import { candidateRate } from '@/lib/candidate-display';
 import { DASH, formatMicro, formatNumber, formatRate } from '@/lib/format';
 import { enumLabel, toggleBusinessState } from '@/lib/status';
 import { RequestErrorAlert } from './RequestError';
+import { isPreviewRejection } from '@/features/keys/helpers';
 import { BusinessStateTag } from './StatusTags';
 import {
   PROTOCOLS,
@@ -335,7 +336,7 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
         <RequestErrorAlert
           error={mutation.error}
           title={t('common:message.operationFailed')}
-          action={
+          action={isPreviewRejection(mutation.error) ? undefined : (
             <Button
               size="small"
               loading={mutation.isPending}
@@ -346,7 +347,7 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
             >
               {t('common:action.retry')}
             </Button>
-          }
+          )}
         />
       ) : null}
 

@@ -30,6 +30,8 @@
     "stateDisabled": "Disabled",
     "stateError": "Error",
     "lastErrorGeneric": "Last run failed",
+    "runsHint": "Runs come from the background-loop counter. Zero may mean the loop has not completed its first interval or that background loops are disabled; it is not a failure by itself.",
+    "nextRunHint": "Next run = last start time + fixed interval. It is an estimate, not the server's real schedule.",
     "staticTaskNote": "M0 static task: no runtime metrics",
     "empty": "There are no tasks.",
     "columns": {

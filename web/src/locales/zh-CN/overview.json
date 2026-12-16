@@ -99,7 +99,7 @@
       "route": {
         "title": "探测并生成路由",
         "description": "通过探测证据生成可用路由。",
-        "action": "查看模型池与路由"
+        "action": "查看探测与观测"
       },
       "key": {
         "title": "签发分发 Key",

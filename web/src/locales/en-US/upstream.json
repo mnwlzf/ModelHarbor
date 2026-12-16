@@ -46,6 +46,10 @@
       "accounts": "Accounts",
       "toggleAria": "Toggle site \"{{name}}\""
     },
+    "disable": {
+      "title": "Disable site \"{{name}}\"?",
+      "content": "Once disabled, the {{accounts}} account(s) and their upstream keys under this site stop taking part in sync and routing immediately; in-flight requests are unaffected and you can re-enable them at any time."
+    },
     "detect": {
       "found": "Detected {{platform}} and filled in the platform.",
       "unknown": "Could not detect a supported platform. Select one manually."
@@ -66,7 +70,8 @@
     "delete": {
       "title": "Delete site",
       "irreversible": "This action cannot be undone.",
-      "impact": "Deleting the site also deletes all of its accounts, upstream keys, model catalogs and billing settings. Affected accounts: {{count}}."
+      "impact": "Deleting the site also deletes all of its accounts, upstream keys, model catalogs and billing settings. Affected accounts: {{count}}.",
+      "impactUnknown": "Deleting the site also deletes all of its accounts, upstream keys, model catalogs and billing settings. The account count is currently unknown; deletion still cascades to every account and upstream key under this site."
     },
     "detail": {
       "title": "Site details",

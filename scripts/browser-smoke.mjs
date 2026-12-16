@@ -355,6 +355,7 @@ try {
     return (await evaluate('location.pathname')) === '/login' &&
       (await pageText()).includes('本地管理控制台');
   });
+  await screenshot('zh-login.png');
   const loginHeading = await evaluate('document.querySelector("h2,h3")?.innerText || ""');
   await evaluate(`(() => {
     const input = document.querySelector('input[type="password"]');
