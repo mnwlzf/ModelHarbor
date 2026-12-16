@@ -162,22 +162,54 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
     onClose();
   };
 
-  const runVerify = () => {
-    const token = accessToken.trim();
-    if (token === '' || pending || verifying) return;
+  const runVerify = async (token: string): Promise<boolean> => {
+    if (token === '' || pending || verifying) return false;
     setVerified(null);
     setVerifyError(null);
     setConnectError(null);
-    verifyMutation.mutate(token);
+    try {
+      await verifyMutation.mutateAsync(token);
+      return true;
+    } catch {
+      // The mutation's own onError already renders the failure inline.
+      return false;
+    }
   };
 
-  const submitConnect = (values: ConnectFormValues) => {
-    if (!verifiedValid) {
+  const submitConnect = (values: ConnectFormValues, verifiedOk: boolean) => {
+    if (!verifiedOk) {
       message.warning(t('account.form.verifyFirst'));
       return;
     }
     setConnectError(null);
     connectMutation.mutate(values);
+  };
+
+  // FR-UP-009 keeps "verify, then connect", but the operator never has to discover a
+  // second button: the primary action verifies on demand and only then connects, so a
+  // filled-in form is always submittable (FR-UX-010 / FR-UX-004).
+  const handleConnect = async (values: ConnectFormValues) => {
+    if (pending || verifying) return;
+    const token = values.accessToken.trim();
+    const alreadyVerified = verified !== null && verified.token === token;
+    const verifiedOk = alreadyVerified || (await runVerify(token));
+    submitConnect(values, verifiedOk);
+  };
+
+  const handleConnectClick = () => {
+    if (pending || verifying) return;
+    connectForm
+      .validateFields()
+      .then((values) => handleConnect(values))
+      .catch(() => undefined);
+  };
+
+  const handleVerifyClick = () => {
+    if (pending || verifying) return;
+    connectForm
+      .validateFields(['accessToken'])
+      .then((values) => runVerify(String(values.accessToken ?? '').trim()))
+      .catch(() => undefined);
   };
 
   const footer = editing ? (
@@ -195,17 +227,17 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
         {t('common:action.cancel')}
       </Button>
       <Button
-        onClick={runVerify}
+        onClick={handleVerifyClick}
         loading={verifying}
-        disabled={accessToken.trim() === '' || pending || verifiedValid}
+        disabled={pending || verifiedValid}
       >
         {t('account.form.verifyAction')}
       </Button>
       <Button
         type="primary"
-        loading={pending}
-        disabled={verifying || !verifiedValid}
-        onClick={() => connectForm.submit()}
+        loading={pending || verifying}
+        disabled={pending || verifying}
+        onClick={handleConnectClick}
       >
         {t('account.form.connectAction')}
       </Button>
@@ -262,6 +294,7 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
         <Form<ConnectFormValues>
           form={connectForm}
           layout="vertical"
+          scrollToFirstError
           onValuesChange={(changed) => {
             if ('accessToken' in changed) {
               setVerifyError(null);
@@ -269,7 +302,9 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
               if (verified && verified.token !== String(changed.accessToken ?? '').trim()) setVerified(null);
             }
           }}
-          onFinish={submitConnect}
+          onFinish={(values) => {
+            void handleConnect(values);
+          }}
         >
           <Form.Item>
             <Alert type="info" showIcon message={t('account.form.connectHint')} />
@@ -353,6 +388,7 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
         <Form<LocalFormValues>
           form={localForm}
           layout="vertical"
+          scrollToFirstError
           onFinish={(values) => saveMutation.mutate(values)}
         >
           {editing ? (

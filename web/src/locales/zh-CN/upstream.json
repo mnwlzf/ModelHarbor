@@ -104,7 +104,7 @@
       "modeLabel": "接入方式",
       "modeConnect": "会话接入",
       "modeLocal": "本地建档",
-      "connectHint": "会话接入会先验证上游用户，再创建账号并初始化管理快照；验证仅读取用户资料。",
+      "connectHint": "会话接入会先验证上游用户，再创建账号并初始化管理快照；填好后直接点主按钮即可，尚未验证时会自动先验证。验证仅读取用户资料。",
       "localNotice": "本地建档只保存本地记录，不验证凭证；适合先录入、稍后在“同步与设置”补全会话。",
       "accessTokenLabel": "管理 Access Token",
       "accessTokenPlaceholder": "粘贴 Sub2API 用户 Access Token（不是 sk- 调用 Key）",

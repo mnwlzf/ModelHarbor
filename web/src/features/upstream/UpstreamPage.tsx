@@ -267,7 +267,7 @@ export default function UpstreamPage() {
       title: t('common:field.name'),
       dataIndex: 'name',
       key: 'name',
-      width: 190,
+      width: 200,
       render: (_value: string, site) => (
         <Flex vertical gap={2}>
           <Button type="link" onClick={() => openSite(site.id)}>
@@ -290,16 +290,25 @@ export default function UpstreamPage() {
       title: t('site.table.platform'),
       dataIndex: 'platform',
       key: 'platform',
-      width: 100,
+      width: 110,
       render: (value: string) => <Tag>{value}</Tag>,
     },
     {
       title: t('site.table.baseUrl'),
       dataIndex: 'baseUrl',
       key: 'baseUrl',
-      width: 200,
+      width: 280,
       render: (value: string) => (
-        <Typography.Text ellipsis={{ tooltip: value }}>{value}</Typography.Text>
+        // FR-UX-013: long text is elided with the full value on hover and one-click copy.
+        <Typography.Text
+          ellipsis={{ tooltip: value }}
+          copyable={{
+            text: value,
+            tooltips: [t('common:action.copy'), t('common:action.copied')],
+          }}
+        >
+          {value}
+        </Typography.Text>
       ),
     },
     {
@@ -336,15 +345,19 @@ export default function UpstreamPage() {
       title: t('common:field.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
-      width: 170,
-      render: (value: string) => formatDateTime(value, locale, timeZone),
+      width: 210,
+      // FR-UX-013: one row per record, so a timestamp never wraps into two lines.
+      render: (value: string) => {
+        const text = formatDateTime(value, locale, timeZone);
+        return <Typography.Text ellipsis={{ tooltip: text }}>{text}</Typography.Text>;
+      },
     },
     {
       title: t('common:field.actions'),
       key: 'actions',
-      width: 220,
+      width: 250,
       render: (_, site) => (
-        <Space wrap size="small">
+        <Space size="small">
           <Button type="link" size="small" onClick={() => openSite(site.id)}>
             {t('common:action.details')}
           </Button>
@@ -589,7 +602,7 @@ export default function UpstreamPage() {
               loading={sitesQuery.isFetching && sitesQuery.data !== undefined}
               pagination={false}
               sticky
-              scroll={{ x: 1150 }}
+              scroll={{ x: 1280 }}
               rowSelection={{
                 selectedRowKeys: selectedIds,
                 onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),

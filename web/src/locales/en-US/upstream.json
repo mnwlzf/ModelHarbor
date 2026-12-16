@@ -104,7 +104,7 @@
       "modeLabel": "Access mode",
       "modeConnect": "Session connect",
       "modeLocal": "Local record",
-      "connectHint": "Session connect verifies the upstream user first, then creates the account and initializes the management snapshot. Verification only reads the user profile.",
+      "connectHint": "Session connect verifies the upstream user first, then creates the account and initializes the management snapshot. Fill the form and press the primary button: it verifies the token first when that has not happened yet. Verification only reads the user profile.",
       "localNotice": "A local record stores data without verifying credentials. Use it to register first and complete the session later in \"Sync and settings\".",
       "accessTokenLabel": "Management access token",
       "accessTokenPlaceholder": "Paste the Sub2API user access token (not an sk- API key)",

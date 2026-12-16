@@ -156,7 +156,9 @@ type Site struct {
 	Enabled   bool        `json:"enabled"`
 	Options   SiteOptions `json:"options,omitempty"`
 	CreatedAt time.Time   `json:"createdAt"`
-	Accounts  int         `json:"accounts,omitempty"`
+	// Accounts 是站点下的账号数（COUNT）。已知为 0 时必须序列化为 0：
+	// 省略字段会被管理台读成"未知"并显示 —（AGENTS §3.1 未知 ≠ 0）。
+	Accounts int `json:"accounts"`
 }
 
 type Account struct {
