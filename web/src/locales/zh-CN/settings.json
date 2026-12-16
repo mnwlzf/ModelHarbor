@@ -48,7 +48,7 @@
     "title": "外观",
     "description": "主题、配色预设与语言。",
     "mode": "明暗模式",
-    "presetHelp": "内置 8 套预设；导入的本地预设也会出现在此列表中。",
+    "presetHelp": "内置 10 套角色配色；导入的本地预设也会出现在此列表中。顶栏也可随时切换。",
     "localOnlyTitle": "仅影响呈现",
     "localOnlyDescription": "主题、预设与语言都只保存在本浏览器，不会改变数据、权限或业务时区。",
     "exportTitle": "导出当前预设",

@@ -48,7 +48,7 @@
     "title": "Appearance",
     "description": "Theme, color presets and language.",
     "mode": "Light/dark mode",
-    "presetHelp": "Eight built-in presets; imported local presets also appear in this list.",
+    "presetHelp": "Ten built-in character palettes; imported local presets also appear in this list. The header switcher works on every page.",
     "localOnlyTitle": "Presentation only",
     "localOnlyDescription": "Theme, presets and language are stored only in this browser and do not change data, permissions or the business time zone.",
     "exportTitle": "Export current preset",

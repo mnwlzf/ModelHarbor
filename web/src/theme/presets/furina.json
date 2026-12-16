@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "furina",
+  "name": "theme.furina",
+  "source": {
+    "primary": "#2E6FBF",
+    "sidebar": "#0D1D33",
+    "page": "#EDF3FB",
+    "surface": "#FFFFFF",
+    "text": "#11223A",
+    "border": "#C3D7EE"
+  },
+  "radius": 10,
+  "dark": {
+    "primary": "#74ACE8"
+  }
+}

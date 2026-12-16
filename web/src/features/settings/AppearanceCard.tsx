@@ -15,6 +15,7 @@ import {
 import { CopyOutlined, ImportOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '@/app/theme';
+import PresetSelect from '@/app/PresetSelect';
 import { changeAppLanguage, isSupportedLanguage, LANGUAGES, type AppLanguage } from '@/i18n';
 
 // FR-UI-021~024 / FR-PAL-007/010: theme and language are local-only presentation preferences.
@@ -23,13 +24,9 @@ export function AppearanceCard() {
   const { message } = App.useApp();
   const {
     mode,
-    presetId,
-    presets,
     setMode,
-    setPreset,
     exportPreset,
     importPreset,
-    presetLabel,
   } = useTheme();
 
   const [importText, setImportText] = useState('');
@@ -42,10 +39,6 @@ export function AppearanceCard() {
     ? resolvedLanguage
     : 'zh-CN';
 
-  const presetOptions = presets.map((preset) => ({
-    value: preset.id,
-    label: presetLabel(preset),
-  }));
   const languageOptions = LANGUAGES.map((language) => ({
     value: language,
     label:
@@ -110,12 +103,7 @@ export function AppearanceCard() {
             />
           </Form.Item>
           <Form.Item label={t('common:theme.preset')} extra={t('appearance.presetHelp')}>
-            <Select
-              value={presetId}
-              options={presetOptions}
-              onChange={setPreset}
-              aria-label={t('common:theme.preset')}
-            />
+            <PresetSelect size="middle" className="w-72" />
           </Form.Item>
           <Form.Item label={t('common:theme.language')}>
             <Select

@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "arlecchino",
+  "name": "theme.arlecchino",
+  "source": {
+    "primary": "#A6273C",
+    "sidebar": "#151013",
+    "page": "#F8F3F4",
+    "surface": "#FFFFFF",
+    "text": "#231418",
+    "border": "#E1CCD1"
+  },
+  "radius": 4,
+  "dark": {
+    "primary": "#E26C7F"
+  }
+}

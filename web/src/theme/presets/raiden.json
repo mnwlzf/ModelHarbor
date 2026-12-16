@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "raiden",
+  "name": "theme.raiden",
+  "source": {
+    "primary": "#6A4BB3",
+    "sidebar": "#1A1430",
+    "page": "#F5F2FB",
+    "surface": "#FFFFFF",
+    "text": "#211A38",
+    "border": "#D5CAEC"
+  },
+  "radius": 8,
+  "dark": {
+    "primary": "#AC8FEA"
+  }
+}

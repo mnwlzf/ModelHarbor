@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
+  Badge,
   Breadcrumb,
   Button,
   Layout,
@@ -34,6 +35,7 @@ import { useAuth } from './auth';
 import { useRuntime } from './runtime';
 import { useTheme } from './theme';
 import GlobalSearch from './GlobalSearch';
+import PresetSelect from './PresetSelect';
 import { changeAppLanguage, LANGUAGES, type AppLanguage } from '@/i18n';
 import { errorText } from '@/lib/errors';
 
@@ -72,7 +74,7 @@ export default function AppShell() {
   const { t, i18n: translator } = useTranslation('common');
   const { signOut } = useAuth();
   const { timeZone, status, statusLoading, statusError } = useRuntime();
-  const { mode, toggleMode } = useTheme();
+  const { mode, toggleMode, tokens } = useTheme();
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
@@ -200,7 +202,10 @@ export default function AppShell() {
               aria-label={t(collapsed ? 'action.open' : 'action.close')}
             />
             <div className="flex min-w-0 items-baseline gap-3">
-              <Typography.Text strong>{t('app.name')}</Typography.Text>
+              <Typography.Text strong className="flex items-center gap-2">
+                <Badge color={tokens.brand} />
+                {t('app.name')}
+              </Typography.Text>
               <Typography.Text type="secondary" className="hidden md:inline">
                 {t('app.tagline')}
               </Typography.Text>
@@ -214,6 +219,11 @@ export default function AppShell() {
             </Tooltip>
             {statusLoading ? <Spin size="small" /> : null}
             <GlobalSearch />
+            <Tooltip title={t('theme.preset')}>
+              <span>
+                <PresetSelect className="w-44" />
+              </span>
+            </Tooltip>
             <Tooltip title={t('tooltip.language')}>
               <Select
                 size="small"

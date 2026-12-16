@@ -75,19 +75,21 @@ test('toCssVariables exports the semantic --mh-* names in token order', () => {
   assert.equal(variables['--mh-radius-sm'], tokens.radiusSm);
 });
 
-test('the library has eight valid built-in presets in MH-SPEC-14 section 5 order', () => {
-  assert.equal(presets.length, 8);
+test('the library has ten valid built-in character presets in MH-SPEC-14 section 5 order', () => {
+  assert.equal(presets.length, 10);
   assert.deepEqual(PRESET_IDS, [
-    'mondstadt',
-    'liyue',
-    'inazuma',
-    'sumeru',
-    'fontaine',
-    'natlan',
-    'snezhnaya',
-    'khaenriah',
+    'furina',
+    'zhongli',
+    'raiden',
+    'nahida',
+    'mavuika',
+    'arlecchino',
+    'venti',
+    'ayaka',
+    'neuvillette',
+    'wriothesley',
   ]);
-  assert.equal(DEFAULT_PRESET_ID, 'mondstadt');
+  assert.equal(DEFAULT_PRESET_ID, 'furina');
 
   for (const preset of presets) {
     assert.deepEqual(validatePreset(preset), [], `${preset.id} must be schema-valid`);
@@ -103,7 +105,7 @@ test('the library has eight valid built-in presets in MH-SPEC-14 section 5 order
   }
 });
 
-test('all eight presets pass every contrast gate in light and dark mode', () => {
+test('all built-in presets pass every contrast gate in light and dark mode', () => {
   let gateCount = 0;
   for (const preset of presets) {
     for (const mode of MODES) {
@@ -338,7 +340,7 @@ test('validatePreset handles shape errors and radius boundaries', () => {
 test('local JSON import validation is itemized and never silently defaults', () => {
   const ok = parsePresetJson(JSON.stringify(presets[0]));
   assert.deepEqual(ok.errors, []);
-  assert.equal(ok.preset?.id, 'mondstadt');
+  assert.equal(ok.preset?.id, 'furina');
 
   const malformed = parsePresetJson('{not json');
   assert.equal(malformed.preset, null);

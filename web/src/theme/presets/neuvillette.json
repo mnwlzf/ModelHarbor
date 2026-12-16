@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "neuvillette",
+  "name": "theme.neuvillette",
+  "source": {
+    "primary": "#2B4C8C",
+    "sidebar": "#0A1626",
+    "page": "#EEF2F8",
+    "surface": "#FFFFFF",
+    "text": "#0F1C2F",
+    "border": "#C2CFE3"
+  },
+  "radius": 6,
+  "dark": {
+    "primary": "#7096D8"
+  }
+}

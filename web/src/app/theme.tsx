@@ -36,6 +36,8 @@ export interface ThemeContextValue {
   presetId: string;
   preset: ThemePreset;
   presets: ThemePreset[];
+  /** FR-PAL-008: components read derived semantic tokens, never preset source colors. */
+  tokens: ThemeTokens;
   setMode: (mode: ThemeMode) => void;
   toggleMode: () => void;
   setPreset: (id: string) => void;
@@ -260,6 +262,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       presetId: preset.id,
       preset,
       presets: allPresets,
+      tokens,
       setMode,
       toggleMode,
       setPreset,
@@ -267,7 +270,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       importPreset,
       presetLabel,
     }),
-    [mode, preset, allPresets, setMode, toggleMode, setPreset, exportPreset, importPreset, presetLabel],
+    [mode, preset, allPresets, tokens, setMode, toggleMode, setPreset, exportPreset, importPreset, presetLabel],
   );
 
   return (

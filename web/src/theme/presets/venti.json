@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "venti",
+  "name": "theme.venti",
+  "source": {
+    "primary": "#3B9A8A",
+    "sidebar": "#0F2A29",
+    "page": "#EEF7F4",
+    "surface": "#FFFFFF",
+    "text": "#122926",
+    "border": "#C2E0D7"
+  },
+  "radius": 10,
+  "dark": {
+    "primary": "#76CFBB"
+  }
+}

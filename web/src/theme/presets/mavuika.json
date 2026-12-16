@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "mavuika",
+  "name": "theme.mavuika",
+  "source": {
+    "primary": "#BF4A1E",
+    "sidebar": "#29120B",
+    "page": "#FBF2EA",
+    "surface": "#FFFFFF",
+    "text": "#2E170E",
+    "border": "#EACEBE"
+  },
+  "radius": 8,
+  "dark": {
+    "primary": "#F08C58"
+  }
+}
