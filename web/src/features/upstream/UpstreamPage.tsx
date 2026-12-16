@@ -27,7 +27,7 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { Site, SyncResponse } from '@/api/types';
-import { DASH, formatDateTime, formatNumber } from '@/lib/format';
+import { DASH, formatDateTime, formatNumber, formatUsd } from '@/lib/format';
 import { businessColor, businessLabel, toggleBusinessState } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
 import { SiteDeleteModal } from './SiteDeleteModal';
@@ -57,6 +57,15 @@ function platformTagColor(platform: string): string {
   if (platform === 'sub2api') return 'blue';
   if (platform === 'new-api') return 'purple';
   return 'default';
+}
+
+// Ordering only: amounts stay decimal strings for display, and unknown values sort
+// last instead of pretending to be the smallest amount (AGENTS §3.1).
+function compareAmounts(left: string | null | undefined, right: string | null | undefined): number {
+  const leftKnown = typeof left === 'string' && left !== '';
+  const rightKnown = typeof right === 'string' && right !== '';
+  if (!leftKnown || !rightKnown) return Number(rightKnown) - Number(leftKnown);
+  return Number(left) - Number(right);
 }
 
 export default function UpstreamPage() {
@@ -305,32 +314,23 @@ export default function UpstreamPage() {
     {
       title: t('common:field.name'),
       key: 'name',
-      width: '16%',
+      width: '13%',
       // FR-UX-013: every cell stays on one line, so rows keep one height and the
       // header stays aligned with the body.
       ellipsis: true,
       sorter: (left, right) => left.name.localeCompare(right.name, locale),
       render: (_, site) => (
-        <Space size={4}>
+        // The cell truncates long names; the tooltip keeps the full name reachable.
+        <Tooltip title={site.name}>
           <Typography.Link onClick={() => openSite(site.id)}>{site.name}</Typography.Link>
-          {/* FR-UX-013: ids are copyable so they can be pasted into logs or filters. */}
-          <Typography.Text
-            type="secondary"
-            copyable={{
-              text: String(site.id),
-              tooltips: [t('common:action.copy'), t('common:action.copied')],
-            }}
-          >
-            {t('common:field.id')} {site.id}
-          </Typography.Text>
-        </Space>
+        </Tooltip>
       ),
     },
     {
       title: t('site.table.platform'),
       dataIndex: 'platform',
       key: 'platform',
-      width: '9%',
+      width: '7%',
       ellipsis: true,
       sorter: (left, right) => left.platform.localeCompare(right.platform, locale),
       render: (value: string) => <Tag color={platformTagColor(value)}>{value}</Tag>,
@@ -341,7 +341,7 @@ export default function UpstreamPage() {
       key: 'baseUrl',
       // FR-FE-009: percentage widths under a fixed layout keep every column on one
       // line, fill the card at any window size and never overflow it.
-      width: '16%',
+      width: '15%',
       render: (value: string) => (
         // FR-UX-013: long text is elided with the full value on hover and one-click copy.
         <Typography.Text
@@ -372,9 +372,38 @@ export default function UpstreamPage() {
       render: (value: number | undefined) => formatNumber(value, locale),
     },
     {
+      // FR-UI-012: site-level upstream amounts; unknown is a dash, never 0.
+      title: (
+        <Tooltip title={t('site.table.balanceHint')}>
+          <Typography.Text type="secondary">{t('site.table.balance')}</Typography.Text>
+        </Tooltip>
+      ),
+      dataIndex: 'balance',
+      key: 'balance',
+      width: '8%',
+      align: 'right',
+      ellipsis: true,
+      sorter: (left, right) => compareAmounts(left.balance, right.balance),
+      render: (value: string | null | undefined) => formatUsd(value, locale),
+    },
+    {
+      title: (
+        <Tooltip title={t('site.table.todayCostHint')}>
+          <Typography.Text type="secondary">{t('site.table.todayCost')}</Typography.Text>
+        </Tooltip>
+      ),
+      dataIndex: 'todayCost',
+      key: 'todayCost',
+      width: '9%',
+      align: 'right',
+      ellipsis: true,
+      sorter: (left, right) => compareAmounts(left.todayCost, right.todayCost),
+      render: (value: string | null | undefined) => formatUsd(value, locale),
+    },
+    {
       title: t('common:field.status'),
       key: 'status',
-      width: '11%',
+      width: '10%',
       render: (_, site) => {
         const state = toggleBusinessState(site.enabled);
         const pending = toggleSiteMutation.isPending && toggleSiteMutation.variables?.id === site.id;
@@ -396,7 +425,7 @@ export default function UpstreamPage() {
       title: t('common:field.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
-      width: '18%',
+      width: '14%',
       sorter: (left, right) =>
         new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime(),
       // FR-UX-013: one row per record, so a timestamp never wraps into two lines.
@@ -408,7 +437,7 @@ export default function UpstreamPage() {
     {
       title: t('common:field.actions'),
       key: 'actions',
-      width: '17%',
+      width: '12%',
       // The action labels must never break mid-word into two lines.
       ellipsis: true,
       // FR-UX-011: the two frequent actions stay visible; edit and the destructive
@@ -420,19 +449,22 @@ export default function UpstreamPage() {
             <Typography.Link onClick={() => openSite(site.id)}>
               {t('common:action.details')}
             </Typography.Link>
-            <Button
-              type="link"
-              size="small"
-              icon={<SyncOutlined />}
-              loading={syncing}
-              disabled={syncPending}
-              onClick={() => {
-                setLastSync(null);
-                siteSyncMutation.mutate(site.id);
-              }}
-            >
-              {t('common:action.sync')}
-            </Button>
+            {/* Icon-only buttons keep the column narrow; the label stays reachable
+                through the tooltip and the aria-label. */}
+            <Tooltip title={t('common:action.sync')}>
+              <Button
+                type="text"
+                size="small"
+                icon={<SyncOutlined />}
+                loading={syncing}
+                disabled={syncPending}
+                aria-label={t('common:action.sync')}
+                onClick={() => {
+                  setLastSync(null);
+                  siteSyncMutation.mutate(site.id);
+                }}
+              />
+            </Tooltip>
             <Dropdown
               trigger={['click']}
               menu={{
@@ -452,13 +484,11 @@ export default function UpstreamPage() {
               }}
             >
               <Button
-                type="link"
+                type="text"
                 size="small"
                 icon={<MoreOutlined />}
                 aria-label={t('site.table.moreActions', { name: site.name })}
-              >
-                {t('site.table.more')}
-              </Button>
+              />
             </Dropdown>
           </Space>
         );

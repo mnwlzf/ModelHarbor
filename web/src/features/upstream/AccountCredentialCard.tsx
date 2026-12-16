@@ -17,7 +17,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { Account, CredentialUpdateInput, RefreshTokenOutcome, Site } from '@/api/types';
 import { credentialOutcomeTone } from './management-display';
-import { ErrorAlert, invalidateUpstreamSurface } from './shared';
+import { ErrorAlert, RefreshTokenHelp, invalidateUpstreamSurface } from './shared';
 
 interface CredentialFormValues {
   name?: string;
@@ -135,7 +135,7 @@ export function AccountCredentialCard({ account, site }: AccountCredentialCardPr
             <Form.Item
               label={t('management.credential.refreshTokenLabel')}
               name="refreshToken"
-              extra={t('management.credential.refreshTokenHint')}
+              extra={<RefreshTokenHelp hint={t('management.credential.refreshTokenHint')} />}
             >
               <Input.Password
                 autoComplete="new-password"

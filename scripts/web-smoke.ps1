@@ -8,6 +8,7 @@ $root = Split-Path -Parent $PSScriptRoot
 $data = Join-Path $env:TEMP ('modelharbor-web-smoke-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
 $shotDir = Join-Path $root '.tmp\web-smoke'
 $admin = 'web-smoke-admin-token-0123456789abcdef'
+$mgmtToken = 'smoke-mgmt-access-token'
 $appPort = 18084
 $mockPort = 19091
 $appBase = "http://127.0.0.1:$appPort"
@@ -70,7 +71,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'build mockupstream failed' }
 
     $mockProc = Start-Process -FilePath (Join-Path $root 'bin\mockupstream.exe') `
-        -ArgumentList @('-addr', "127.0.0.1:$mockPort", '-models', 'deepseek-v4-pro,qwen-max', '-key', 'sk-upstream') `
+        -ArgumentList @('-addr', "127.0.0.1:$mockPort", '-models', 'deepseek-v4-pro,qwen-max', '-key', 'sk-upstream',
+            '-mgmt-token', $mgmtToken) `
         -PassThru -WindowStyle Hidden
     if (-not (Wait-Port '127.0.0.1' $mockPort 15)) { throw 'mock upstream did not start' }
 
@@ -91,6 +93,12 @@ try {
     if (-not (Wait-Http "$appBase/healthz" 20)) { throw 'harbormaster did not start' }
 
     $site = (Admin 'POST' '/api/v1/admin/sites' @{ name = 'Demo Site'; platform = 'sub2api'; baseUrl = $mockBase; enabled = $true }).site
+    # FR-UI-012: a second site with a session-connected account, so the site list shows
+    # real upstream balance / today's cost instead of "unknown" on every row.
+    $managedSite = (Admin 'POST' '/api/v1/admin/sites' @{ name = 'Managed Site'; platform = 'sub2api'; baseUrl = $mockBase; enabled = $true }).site
+    Admin 'POST' "/api/v1/admin/sites/$($managedSite.id)/accounts/connect" @{
+        name = 'Managed Account'; accessToken = $mgmtToken; refreshToken = 'smoke-refresh-token'
+    } | Out-Null
     $account = (Admin 'POST' "/api/v1/admin/sites/$($site.id)/accounts" @{ name = 'Main Account'; credential = 'sk-upstream'; enabled = $true }).account
     $token = (Admin 'POST' "/api/v1/admin/accounts/$($account.id)/tokens" @{ name = 'Primary Key'; credential = 'sk-upstream'; enabled = $true }).token
     Admin 'PUT' "/api/v1/admin/tokens/$($token.id)/gateway" @{

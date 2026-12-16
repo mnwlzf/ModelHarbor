@@ -24,7 +24,7 @@ import { codeText } from '@/lib/errors';
 import { enumLabel } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
 import { sessionView, type Tone } from './management-display';
-import { ErrorAlert, upstreamLocale, upstreamQueryKeys } from './shared';
+import { ErrorAlert, RefreshTokenHelp, upstreamLocale, upstreamQueryKeys } from './shared';
 
 interface SessionFormValues {
   refreshToken?: string;
@@ -264,7 +264,7 @@ export function AccountSessionCard({ accountId, active }: AccountSessionCardProp
                     : t('management.session.refreshTokenAddLabel')
                 }
                 name="refreshToken"
-                extra={t('management.session.refreshTokenHint')}
+                extra={<RefreshTokenHelp hint={t('management.session.refreshTokenHint')} />}
               >
                 <Input.Password
                   autoComplete="new-password"

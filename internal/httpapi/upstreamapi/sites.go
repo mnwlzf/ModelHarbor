@@ -25,7 +25,9 @@ func (h *handler) listSites(w http.ResponseWriter, r *http.Request) {
 		h.storeError(w, err, domain.CodeSiteNotFound)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sites": sites, "total": len(sites)})
+	// FR-UI-012：每行补站点级余额与今日消耗（上游管理快照口径；未知为 null）。
+	items := h.siteListItems(r.Context(), sites)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"sites": items, "total": len(items)})
 }
 
 type createSiteRequest struct {
@@ -90,6 +92,10 @@ type siteUpdateRequest struct {
 	ID        int64      `json:"id,omitempty"`
 	CreatedAt *time.Time `json:"createdAt,omitempty"`
 	Accounts  int        `json:"accounts,omitempty"`
+	// 站点级金额（GET /sites 的聚合字段）同样是只读，原样回传时忽略。
+	Balance          *string `json:"balance,omitempty"`
+	TodayCost        *string `json:"todayCost,omitempty"`
+	SnapshotSyncedAt *string `json:"snapshotSyncedAt,omitempty"`
 
 	Name     *string             `json:"name"`
 	Platform *string             `json:"platform"`

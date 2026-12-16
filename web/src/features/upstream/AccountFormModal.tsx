@@ -19,7 +19,7 @@ import { api } from '@/api/endpoints';
 import type { Account, SessionVerifyResult, Site } from '@/api/types';
 import { DASH, formatNumber, formatUsdValue } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
-import { ErrorAlert, upstreamLocale, upstreamQueryKeys, invalidateUpstreamSurface } from './shared';
+import { ErrorAlert, RefreshTokenHelp, upstreamLocale, upstreamQueryKeys, invalidateUpstreamSurface } from './shared';
 
 type AccessMode = 'connect' | 'local';
 
@@ -364,7 +364,7 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
           <Form.Item
             label={t('account.form.refreshTokenLabel')}
             name="refreshToken"
-            extra={t('account.form.refreshTokenHint')}
+            extra={<RefreshTokenHelp hint={t('account.form.refreshTokenHint')} />}
           >
             <Input.Password autoComplete="new-password" placeholder={t('account.form.refreshTokenPlaceholder')} />
           </Form.Item>

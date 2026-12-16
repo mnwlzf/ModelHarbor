@@ -98,3 +98,16 @@ export function ErrorAlert({ error, title, onRetry, troubleshoot }: ErrorAlertPr
     />
   );
 }
+
+// FR-UP-024: the refresh token is issued by the upstream login together with the
+// access token, so every refresh-token field says where to read it instead of
+// leaving the operator to guess.
+export function RefreshTokenHelp({ hint }: { hint: string }) {
+  const { t } = useTranslation(['upstream', 'common']);
+  return (
+    <Space direction="vertical" size={2}>
+      <Typography.Text type="secondary">{hint}</Typography.Text>
+      <Typography.Text type="secondary">{t('account.form.refreshTokenHow')}</Typography.Text>
+    </Space>
+  );
+}

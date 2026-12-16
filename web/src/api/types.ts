@@ -16,6 +16,11 @@ export interface Site {
   options?: SiteOptions;
   createdAt: string;
   accounts?: number;
+  // FR-UI-012: site-level upstream amounts aggregated by GET /sites from the account
+  // management snapshots. Decimal strings (never floats); null/absent = unknown.
+  balance?: string | null;
+  todayCost?: string | null;
+  snapshotSyncedAt?: string | null;
 }
 
 export interface Account {
