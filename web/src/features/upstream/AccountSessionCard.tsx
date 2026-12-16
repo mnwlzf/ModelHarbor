@@ -5,6 +5,7 @@ import {
   Card,
   DatePicker,
   Descriptions,
+  Flex,
   Form,
   Input,
   Popconfirm,
@@ -152,7 +153,8 @@ export function AccountSessionCard({ accountId, active }: AccountSessionCardProp
       ) : null}
       {sessionQuery.isLoading && !data ? <Skeleton active paragraph={{ rows: 4 }} /> : null}
       {data ? (
-        <Space direction="vertical" size="middle">
+        // FR-FE-006: fill the card width instead of an inline-flex Space.
+        <Flex vertical gap="middle">
           <Alert
             type={alertType(view.tone)}
             showIcon
@@ -249,7 +251,7 @@ export function AccountSessionCard({ accountId, active }: AccountSessionCardProp
           {clearMutation.error ? (
             <ErrorAlert error={clearMutation.error} title={t('common:message.operationFailed')} />
           ) : null}
-          <Space direction="vertical" size="small">
+          <Flex vertical gap="small">
             <Typography.Text strong>{t('management.session.updateTitle')}</Typography.Text>
             <Form<SessionFormValues>
               form={form}
@@ -318,8 +320,8 @@ export function AccountSessionCard({ accountId, active }: AccountSessionCardProp
                 ) : null}
               </Space>
             </Form>
-          </Space>
-        </Space>
+          </Flex>
+        </Flex>
       ) : null}
     </Card>
   );

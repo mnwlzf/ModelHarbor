@@ -6,6 +6,7 @@ import {
   Button,
   Drawer,
   Empty,
+  Flex,
   Space,
   Table,
   Tag,
@@ -125,7 +126,9 @@ export function TokenModelsDrawer({ token, onClose }: TokenModelsDrawerProps) {
       maskClosable={!busy}
       keyboard={!busy}
     >
-      <Space direction="vertical" size="middle">
+      {/* FR-FE-006: the drawer body must fill the drawer width; an inline-flex
+          Space would shrink-wrap the alert and the table. */}
+      <Flex vertical gap="middle">
         <Alert type="info" showIcon message={t('token.models.enableNote')} />
         <Space wrap>
           <Button
@@ -198,7 +201,7 @@ export function TokenModelsDrawer({ token, onClose }: TokenModelsDrawerProps) {
             }}
           />
         )}
-      </Space>
+      </Flex>
     </Drawer>
   );
 }

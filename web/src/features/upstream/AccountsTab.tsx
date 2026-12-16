@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, App, Button, Empty, Space, Switch, Table, Tag, Typography } from 'antd';
+import { Alert, App, Button, Empty, Flex, Space, Switch, Table, Tag, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -199,8 +199,10 @@ export function AccountsTab({ site, active, showTokensAction = true }: AccountsT
     </Empty>
   );
 
+  // FR-FE-006: the tab body must fill the card width, so it uses the Flex layout
+  // primitive; an inline-flex Space would shrink-wrap the alert and the table.
   return (
-    <Space direction="vertical" size="middle">
+    <Flex vertical gap="middle">
       <Alert type="info" showIcon message={t('account.managementNote')} />
       {accountsQuery.isError ? (
         <ErrorAlert error={accountsQuery.error} onRetry={() => accountsQuery.refetch()} />
@@ -242,6 +244,6 @@ export function AccountsTab({ site, active, showTokensAction = true }: AccountsT
           setManagementAccount(null);
         }}
       />
-    </Space>
+    </Flex>
   );
 }

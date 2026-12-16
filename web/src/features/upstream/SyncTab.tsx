@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, Card, Descriptions, Empty, Space, Table, Tag, Typography } from 'antd';
+import { Alert, Button, Card, Descriptions, Empty, Flex, Space, Table, Tag, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { SyncOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -161,8 +161,10 @@ export function SyncTab({ site, active }: SyncTabProps) {
   const managementJobs = jobsQuery.data?.management ?? [];
   const catalogJobs = jobsQuery.data?.jobs ?? [];
 
+  // FR-FE-006: the tab body must fill the card width, so it uses the Flex layout
+  // primitive; an inline-flex Space would shrink-wrap the cards.
   return (
-    <Space direction="vertical" size="middle">
+    <Flex vertical gap="middle">
       <Alert type="info" showIcon message={t('sync.tab.managementNotice')} />
       <Card size="small" title={t('sync.tab.settingsTitle')}>
         <Descriptions
@@ -213,7 +215,7 @@ export function SyncTab({ site, active }: SyncTabProps) {
           </Button>
         }
       >
-        <Space direction="vertical" size="middle">
+        <Flex vertical gap="middle">
           {lastResult ? (
             <SyncResultAlert result={lastResult} onClose={() => setLastResult(null)} />
           ) : null}
@@ -250,7 +252,7 @@ export function SyncTab({ site, active }: SyncTabProps) {
               }}
             />
           )}
-        </Space>
+        </Flex>
       </Card>
       <Card size="small" title={t('sync.tab.jobsTitle')}>
         {jobsQuery.isError && !jobsQuery.data ? null : (
@@ -281,6 +283,6 @@ export function SyncTab({ site, active }: SyncTabProps) {
           />
         )}
       </Card>
-    </Space>
+    </Flex>
   );
 }

@@ -5,6 +5,7 @@ import {
   Button,
   Drawer,
   Empty,
+  Flex,
   Input,
   Modal,
   Skeleton,
@@ -312,7 +313,9 @@ export function TokensDrawer({ account, site, onClose }: TokensDrawerProps) {
       title={t('token.list.title', { name: account?.name ?? '' })}
       onClose={handleClose}
     >
-      <Space direction="vertical" size="middle">
+      {/* FR-FE-006: the drawer body must fill the drawer width; an inline-flex
+          Space would shrink-wrap the alert and the table. */}
+      <Flex vertical gap="middle">
         <Alert type="info" showIcon message={t('token.list.credentialNote')} />
         {tokensQuery.isError ? (
           <ErrorAlert error={tokensQuery.error} onRetry={() => tokensQuery.refetch()} />
@@ -339,7 +342,7 @@ export function TokensDrawer({ account, site, onClose }: TokensDrawerProps) {
             locale={{ emptyText: tokensQuery.isLoading ? t('common:state.loading') : emptyText }}
           />
         )}
-      </Space>
+      </Flex>
       <TokenFormModal
         open={formOpen}
         accountId={accountId}
