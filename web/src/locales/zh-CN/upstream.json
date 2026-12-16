@@ -44,6 +44,8 @@
       "platform": "平台",
       "baseUrl": "根地址",
       "accounts": "账号数",
+      "more": "更多",
+      "moreActions": "站点“{{name}}”的更多操作",
       "toggleAria": "切换站点“{{name}}”的启用状态"
     },
     "disable": {

@@ -6,6 +6,7 @@ import {
   Button,
   Card,
   Col,
+  Dropdown,
   Empty,
   Flex,
   Input,
@@ -20,7 +21,7 @@ import {
   Typography,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
-import { PlusOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
+import { MoreOutlined, PlusOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -48,6 +49,16 @@ interface BatchReport {
   failed: { name: string; reason: string }[];
 }
 
+// FR-FE-009: paging and sorting stay inside the Table; the site list is small
+// enough that the browser can do both without a server round trip.
+const PAGE_SIZE = 10;
+
+function platformTagColor(platform: string): string {
+  if (platform === 'sub2api') return 'blue';
+  if (platform === 'new-api') return 'purple';
+  return 'default';
+}
+
 export default function UpstreamPage() {
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
@@ -66,6 +77,7 @@ export default function UpstreamPage() {
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [batchPending, setBatchPending] = useState(false);
   const [batchReport, setBatchReport] = useState<BatchReport | null>(null);
+  const [page, setPage] = useState(1);
 
   const committedSearch = searchParams.get('siteSearch') ?? '';
   const siteParam = searchParams.get('site');
@@ -128,6 +140,14 @@ export default function UpstreamPage() {
   const selectedSite = drawerSiteId !== null
     ? sites.find((site) => site.id === drawerSiteId)
     : undefined;
+
+  // A new keyword means a new result set, so paging restarts at the first page.
+  useEffect(() => {
+    setPage(1);
+  }, [keyword]);
+
+  const pageCount = Math.max(1, Math.ceil(filteredSites.length / PAGE_SIZE));
+  const safePage = Math.min(page, pageCount);
 
   const toggleSiteMutation = useMutation({
     mutationFn: (site: Site) =>
@@ -284,14 +304,15 @@ export default function UpstreamPage() {
   const columns: TableColumnsType<Site> = [
     {
       title: t('common:field.name'),
-      dataIndex: 'name',
       key: 'name',
-      width: 200,
-      render: (_value: string, site) => (
-        <Flex vertical gap={2}>
-          <Button type="link" onClick={() => openSite(site.id)}>
-            {site.name}
-          </Button>
+      width: '16%',
+      // FR-UX-013: every cell stays on one line, so rows keep one height and the
+      // header stays aligned with the body.
+      ellipsis: true,
+      sorter: (left, right) => left.name.localeCompare(right.name, locale),
+      render: (_, site) => (
+        <Space size={4}>
+          <Typography.Link onClick={() => openSite(site.id)}>{site.name}</Typography.Link>
           {/* FR-UX-013: ids are copyable so they can be pasted into logs or filters. */}
           <Typography.Text
             type="secondary"
@@ -302,21 +323,25 @@ export default function UpstreamPage() {
           >
             {t('common:field.id')} {site.id}
           </Typography.Text>
-        </Flex>
+        </Space>
       ),
     },
     {
       title: t('site.table.platform'),
       dataIndex: 'platform',
       key: 'platform',
-      width: 110,
-      render: (value: string) => <Tag>{value}</Tag>,
+      width: '9%',
+      ellipsis: true,
+      sorter: (left, right) => left.platform.localeCompare(right.platform, locale),
+      render: (value: string) => <Tag color={platformTagColor(value)}>{value}</Tag>,
     },
     {
       title: t('site.table.baseUrl'),
       dataIndex: 'baseUrl',
       key: 'baseUrl',
-      width: 280,
+      // FR-FE-009: percentage widths under a fixed layout keep every column on one
+      // line, fill the card at any window size and never overflow it.
+      width: '16%',
       render: (value: string) => (
         // FR-UX-013: long text is elided with the full value on hover and one-click copy.
         <Typography.Text
@@ -334,20 +359,27 @@ export default function UpstreamPage() {
       title: t('site.table.accounts'),
       dataIndex: 'accounts',
       key: 'accounts',
-      width: 90,
+      width: '7%',
       align: 'right',
-      // FR-UX-013 / AGENTS §3.1: an absent account count is unknown, never zero.
+      // FR-UX-013 / AGENTS §3.1: an absent account count is unknown, never zero,
+      // so unknown rows sort last instead of pretending to be the smallest value.
+      sorter: (left, right) => {
+        const leftKnown = typeof left.accounts === 'number';
+        const rightKnown = typeof right.accounts === 'number';
+        if (!leftKnown || !rightKnown) return Number(rightKnown) - Number(leftKnown);
+        return (left.accounts ?? 0) - (right.accounts ?? 0);
+      },
       render: (value: number | undefined) => formatNumber(value, locale),
     },
     {
       title: t('common:field.status'),
       key: 'status',
-      width: 140,
+      width: '11%',
       render: (_, site) => {
         const state = toggleBusinessState(site.enabled);
         const pending = toggleSiteMutation.isPending && toggleSiteMutation.variables?.id === site.id;
         return (
-          <Space size="small">
+          <Space size="small" align="center">
             <Tag color={businessColor(state)}>{businessLabel(state)}</Tag>
             <Switch
               checked={site.enabled}
@@ -364,7 +396,9 @@ export default function UpstreamPage() {
       title: t('common:field.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
-      width: 210,
+      width: '18%',
+      sorter: (left, right) =>
+        new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime(),
       // FR-UX-013: one row per record, so a timestamp never wraps into two lines.
       render: (value: string) => {
         const text = formatDateTime(value, locale, timeZone);
@@ -374,33 +408,61 @@ export default function UpstreamPage() {
     {
       title: t('common:field.actions'),
       key: 'actions',
-      width: 250,
-      render: (_, site) => (
-        <Space size="small">
-          <Button type="link" size="small" onClick={() => openSite(site.id)}>
-            {t('common:action.details')}
-          </Button>
-          <Button type="link" size="small" onClick={() => openEdit(site)}>
-            {t('common:action.edit')}
-          </Button>
-          <Button
-            type="link"
-            size="small"
-            icon={<SyncOutlined />}
-            loading={siteSyncMutation.isPending && siteSyncMutation.variables === site.id}
-            disabled={syncPending}
-            onClick={() => {
-              setLastSync(null);
-              siteSyncMutation.mutate(site.id);
-            }}
-          >
-            {t('common:action.sync')}
-          </Button>
-          <Button type="link" size="small" danger onClick={() => setDeletingSite(site)}>
-            {t('common:action.delete')}
-          </Button>
-        </Space>
-      ),
+      width: '17%',
+      // The action labels must never break mid-word into two lines.
+      ellipsis: true,
+      // FR-UX-011: the two frequent actions stay visible; edit and the destructive
+      // delete move into one overflow menu so the column no longer wraps.
+      render: (_, site) => {
+        const syncing = siteSyncMutation.isPending && siteSyncMutation.variables === site.id;
+        return (
+          <Space size={4} align="center">
+            <Typography.Link onClick={() => openSite(site.id)}>
+              {t('common:action.details')}
+            </Typography.Link>
+            <Button
+              type="link"
+              size="small"
+              icon={<SyncOutlined />}
+              loading={syncing}
+              disabled={syncPending}
+              onClick={() => {
+                setLastSync(null);
+                siteSyncMutation.mutate(site.id);
+              }}
+            >
+              {t('common:action.sync')}
+            </Button>
+            <Dropdown
+              trigger={['click']}
+              menu={{
+                items: [
+                  {
+                    key: 'edit',
+                    label: t('common:action.edit'),
+                    onClick: () => openEdit(site),
+                  },
+                  {
+                    key: 'delete',
+                    label: t('common:action.delete'),
+                    danger: true,
+                    onClick: () => setDeletingSite(site),
+                  },
+                ],
+              }}
+            >
+              <Button
+                type="link"
+                size="small"
+                icon={<MoreOutlined />}
+                aria-label={t('site.table.moreActions', { name: site.name })}
+              >
+                {t('site.table.more')}
+              </Button>
+            </Dropdown>
+          </Space>
+        );
+      },
     },
   ];
 
@@ -544,7 +606,9 @@ export default function UpstreamPage() {
         />
       ) : (
         <Card>
-          <Space direction="vertical" size="middle">
+          {/* FR-FE-006: Flex (block-level) instead of Space (inline-flex) so the table
+              stretches to the full card width instead of shrinking to its content. */}
+          <Flex vertical gap="middle">
             <Row gutter={[12, 12]} align="middle">
               <Col xs={24} md={16}>
                 <Input
@@ -616,12 +680,15 @@ export default function UpstreamPage() {
 
             <Table<Site>
               rowKey="id"
+              size="middle"
+              // FR-FE-009: a fixed layout makes the declared widths authoritative and
+              // lets the table stretch to the full card width instead of stopping at
+              // the sum of its columns.
+              tableLayout="fixed"
               columns={columns}
               dataSource={filteredSites}
               loading={sitesQuery.isFetching && sitesQuery.data !== undefined}
-              pagination={false}
               sticky
-              scroll={{ x: 1280 }}
               rowSelection={{
                 selectedRowKeys: selectedIds,
                 onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),
@@ -629,9 +696,21 @@ export default function UpstreamPage() {
                   title: t('page.batch.selectRow', { name: site.name }),
                 }),
               }}
+              pagination={
+                filteredSites.length > 0
+                  ? {
+                      current: safePage,
+                      pageSize: PAGE_SIZE,
+                      total: filteredSites.length,
+                      showSizeChanger: false,
+                      showTotal: (total) => t('common:table.total', { total }),
+                      onChange: (next) => setPage(next),
+                    }
+                  : false
+              }
               locale={{ emptyText: tableEmpty }}
             />
-          </Space>
+          </Flex>
         </Card>
       )}
 

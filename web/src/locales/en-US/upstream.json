@@ -44,6 +44,8 @@
       "platform": "Platform",
       "baseUrl": "Base URL",
       "accounts": "Accounts",
+      "more": "More",
+      "moreActions": "More actions for site \"{{name}}\"",
       "toggleAria": "Toggle site \"{{name}}\""
     },
     "disable": {
