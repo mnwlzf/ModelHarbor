@@ -10,10 +10,13 @@ interface ReportErrorProps {
   error: unknown;
   onRetry: () => void;
   retrying?: boolean;
+  /** FR-UX-008: next step for the operator (open the request log, check settings, ...). */
+  triage?: ReactNode;
 }
 
 // FR-I18N-006: localize by stable code and keep the request ID for support.
-export function ReportError({ title, error, onRetry, retrying }: ReportErrorProps) {
+// FR-UX-004: the error stays on one level (page banner): retry plus a triage entry point.
+export function ReportError({ title, error, onRetry, retrying, triage }: ReportErrorProps) {
   const { t } = useTranslation('common');
   const requestId = requestIdOf(error);
   return (
@@ -32,9 +35,12 @@ export function ReportError({ title, error, onRetry, retrying }: ReportErrorProp
         </Flex>
       }
       action={
-        <Button size="small" loading={retrying} onClick={onRetry}>
-          {t('action.retry')}
-        </Button>
+        <Flex vertical gap={4} align="flex-end">
+          <Button size="small" loading={retrying} onClick={onRetry}>
+            {t('action.retry')}
+          </Button>
+          {triage}
+        </Flex>
       }
     />
   );

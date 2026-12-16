@@ -50,6 +50,7 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
       title: t('changes.upstream'),
       key: 'upstream',
       width: 240,
+      ellipsis: true,
       render: (_, change) => (
         <Typography.Text>
           {upstreamLabel({
@@ -112,7 +113,7 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
       render: (_, change) => (
         <Flex vertical gap={2}>
           <Typography.Text>{formatDateTime(change.oldLastAt, locale, timeZone)}</Typography.Text>
-          <Typography.Text type="secondary" className="text-xs">
+          <Typography.Text type="secondary">
             {formatDateTime(change.newFirstAt, locale, timeZone)}
           </Typography.Text>
         </Flex>
@@ -130,11 +131,11 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
               newRows: formatNumber(change.newRows, locale),
             })}
           </Typography.Text>
-          <Typography.Text type="secondary" className="text-xs">
+          <Typography.Text type="secondary">
             {t('changes.tokensNote', { tokens: formatNumber(change.newTokens, locale) })}
           </Typography.Text>
           {change.longContextRows > 0 ? (
-            <Typography.Text type="secondary" className="text-xs">
+            <Typography.Text type="secondary">
               {t('changes.longContextNote', { count: formatNumber(change.longContextRows, locale) })}
             </Typography.Text>
           ) : null}
@@ -200,6 +201,7 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
           loading={loading}
           columns={columns}
           dataSource={changes}
+          sticky
           scroll={{ x: 1450 }}
           locale={{ emptyText }}
           pagination={

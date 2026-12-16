@@ -1,4 +1,5 @@
 import { Button, Alert, Space, Typography } from 'antd';
+import type { ReactNode } from 'react';
 import type { QueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { errorText, requestIdOf } from '@/lib/errors';
@@ -57,11 +58,13 @@ interface ErrorAlertProps {
   error: unknown;
   title?: string;
   onRetry?: () => void;
+  // FR-UX-008: the error state offers a second step besides retry (where to look next).
+  troubleshoot?: ReactNode;
 }
 
 // FR-UI-007: errors show a readable localised reason plus retry, never a stack
 // or raw upstream body. requestIdOf() keeps the diagnostic handle visible.
-export function ErrorAlert({ error, title, onRetry }: ErrorAlertProps) {
+export function ErrorAlert({ error, title, onRetry, troubleshoot }: ErrorAlertProps) {
   const { t } = useTranslation(['upstream', 'common']);
   const requestId = requestIdOf(error);
 
@@ -81,10 +84,15 @@ export function ErrorAlert({ error, title, onRetry }: ErrorAlertProps) {
         </Space>
       }
       action={
-        onRetry ? (
-          <Button size="small" onClick={onRetry}>
-            {t('common:action.retry')}
-          </Button>
+        onRetry || troubleshoot ? (
+          <Space direction="vertical" size={4}>
+            {onRetry ? (
+              <Button size="small" onClick={onRetry}>
+                {t('common:action.retry')}
+              </Button>
+            ) : null}
+            {troubleshoot}
+          </Space>
         ) : undefined
       }
     />

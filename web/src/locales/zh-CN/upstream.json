@@ -8,8 +8,26 @@
     "searchPlaceholder": "按名称、ID、平台或根地址搜索站点",
     "summary": {
       "total": "站点总数",
+      "totalHint": "口径：当前列表接口返回的全部站点数（分子），与下方表格同一份查询；未加载时显示 —。",
       "enabled": "已启用站点",
-      "accounts": "账号总数"
+      "enabledHint": "口径：站点总数中 enabled=true 的数量；分母为站点总数。停用站点不参与同步与选路。",
+      "accounts": "账号总数",
+      "accountsHint": "口径：各站点账号数之和；只要有一个站点未返回账号数，整项显示 —，不按 0 计入。",
+      "syncFailed": "同步异常",
+      "syncFailedHint": "口径：最近一次目录刷新失败的上游 Key 数，来自同步任务快照（/sync-jobs），不是站点行推导；未加载时显示 —。"
+    },
+    "error": {
+      "troubleshoot": "查看探测与观测"
+    },
+    "batch": {
+      "selected": "已选 {{count}} 个站点",
+      "selectRow": "选择站点“{{name}}”",
+      "clear": "清空选择",
+      "disableTitle": "停用选中的 {{count}} 个站点？",
+      "disableContent": "停用后这些站点下的账号与上游 Key 立即停止参与同步与选路；进行中的请求不受影响，可随时重新启用。",
+      "resultTitle": "批量操作结果",
+      "resultSummary": "成功 {{succeeded}} / 失败 {{failed}}",
+      "resultItem": "{{name}}：{{reason}}"
     },
     "empty": {
       "title": "还没有站点",

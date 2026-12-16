@@ -17,7 +17,8 @@
     "routesEmptyTitle": "还没有路由",
     "routesEmptyDescription": "路由只能由成功探测自动生成。先接入上游、同步目录并完成探测。",
     "routesNotFoundTitle": "路由不存在",
-    "routesNotFoundDescription": "该路由可能已被删除，或链接中的路由 ID 无效。"
+    "routesNotFoundDescription": "该路由可能已被删除，或链接中的路由 ID 无效。",
+    "troubleshoot": "查看探测与观测"
   },
   "pool": {
     "summary": {
@@ -71,6 +72,24 @@
     "autoOnlyDescription": "人工只能调整网关设置、渠道优先级、启停和删除，不能创建路由或新增渠道。",
     "createRejected": "人工创建会被后端以 automatic_routes_only 拒绝，因此本页不提供创建入口。",
     "priorityGap": "M0 后端尚未提供调整渠道优先级或启停的接口；当前可执行的动作是保存网关设置、启停路由与删除路由。",
+    "summary": {
+      "total": "路由总数",
+      "totalHint": "口径：路由列表接口返回的全部路由数（分子），与下方表格同一份查询；未加载时显示 —。",
+      "disabled": "已停用路由",
+      "disabledHint": "口径：路由总数中 enabled=false 的数量；分母为路由总数。停用路由不参与选路。",
+      "cooling": "冷却渠道",
+      "coolingHint": "口径：各路由健康快照中冷却渠道数之和；只要有一条路由未返回健康快照，整项显示 —，不按 0 计入。"
+    },
+    "batch": {
+      "selected": "已选 {{count}} 条路由",
+      "selectRow": "选择路由“{{name}}”",
+      "clear": "清空选择",
+      "disableTitle": "停用选中的 {{count}} 条路由？",
+      "disableContent": "停用后这些模型不再被转发，进行中的请求不受影响；可随时重新启用。",
+      "resultTitle": "批量操作结果",
+      "resultSummary": "成功 {{succeeded}} / 失败 {{failed}}",
+      "resultItem": "{{name}}：{{reason}}"
+    },
     "table": {
       "name": "模型 / 路由",
       "health": "健康",

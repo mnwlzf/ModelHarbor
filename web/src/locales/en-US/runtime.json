@@ -3,6 +3,7 @@
     "title": "Probing and observation",
     "subtitle": "Inspect local probe records, the model × protocol matrix and timeline, and maintain probe settings per upstream key.",
     "readOnlyHint": "This page reads local admin API records only and never contacts an upstream service from the browser. Only the probe reset triggers a new backend scheduling pass.",
+    "readOnlyTag": "Read-only",
     "refreshed": "Page data refreshed"
   },
   "tab": {

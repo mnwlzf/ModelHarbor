@@ -3,13 +3,20 @@
     "subtitle": "为工具与项目签发独立入口，按模型、来源、倍率与额度控制调用范围。",
     "create": "签发 Key",
     "auxWarning": "来源或模型目录未加载",
-    "auxWarningDescription": "分发 Key 列表仍可查看，但来源树、模型目录与可见比例可能不完整；重试后可继续编辑。"
+    "auxWarningDescription": "分发 Key 列表仍可查看，但来源树、模型目录与可见比例可能不完整；重试后可继续编辑。",
+    "error": {
+      "troubleshoot": "查看请求日志"
+    }
   },
   "stats": {
     "total": "分发 Key 总数",
+    "totalHint": "口径：列表接口返回的全部 Key 数（分子），与下方表格同一份查询；未加载时显示 —。",
     "active": "可用",
+    "activeHint": "口径：总数中已启用、未吊销且未过期的 Key 数；分母为 Key 总数。",
     "disabled": "停用",
-    "revoked": "已吊销"
+    "disabledHint": "口径：总数中未吊销但当前不可用的 Key 数（含停用与已过期）；分母为 Key 总数。",
+    "revoked": "已吊销",
+    "revokedHint": "口径：总数中已吊销的 Key 数；吊销不可恢复，不计入可用与停用。"
   },
   "filter": {
     "searchPlaceholder": "按名称或前缀搜索",
@@ -29,11 +36,32 @@
     "models": "模型范围",
     "limits": "限流",
     "budget": "预算与限额",
-    "times": "最近使用 / 创建时间"
+    "times": "最近使用 / 创建时间",
+    "more": "更多",
+    "moreActions": "「{{name}}」的更多操作"
   },
   "list": {
     "clientPageHint": "M0 后端列表不分页；筛选与分页都在浏览器内完成，列表展示当前已加载的全部记录。",
     "emptyCta": "签发第一个分发 Key",
+    "empty": {
+      "title": "还没有分发 Key",
+      "description": "签发第一个 Key 后，外部调用方才能按模型、来源与额度调用本网关。"
+    },
+    "noMatch": {
+      "title": "没有匹配的分发 Key",
+      "description": "调整搜索词或状态筛选，或清除筛选查看全部 Key。"
+    },
+    "batch": {
+      "selected": "已选 {{count}} 个分发 Key",
+      "otherPages": "其中 {{count}} 项不在当前页",
+      "selectRow": "选择分发 Key「{{name}}」",
+      "clear": "清空选择",
+      "disableTitle": "停用选中的 {{count}} 个分发 Key？",
+      "disableContent": "停用后这些 Key 立即停止接收请求，进行中的请求不受影响；可随时重新启用。",
+      "resultTitle": "批量操作结果",
+      "resultSummary": "成功 {{succeeded}} / 失败 {{failed}}",
+      "resultItem": "{{name}}：{{reason}}"
+    },
     "models": {
       "all": "全部模型",
       "allWithExclude": "全部模型，排除 {{count}} 条",

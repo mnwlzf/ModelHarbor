@@ -1,12 +1,11 @@
 import { useMemo } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Alert, App, Button, Flex, Space, Tag, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Col, Flex, Row, Space, Tag, Tooltip, Typography } from 'antd';
 import { ClockCircleOutlined, DollarOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
-import { errorText } from '@/lib/errors';
 import {
   DASH,
   coverageParts,
@@ -56,11 +55,12 @@ export default function CachePage() {
   const totals = report?.totals;
 
   const busy = reportQuery.isFetching;
+  // FR-UX-004: a failed refresh is reported by the error banner only; the toast confirms
+  // success so one event never shows on two feedback levels.
   const refresh = async () => {
     const result = await reportQuery.refetch();
     await queryClient.invalidateQueries({ queryKey: ['cache', 'trend'] });
-    if (result.error) message.error(errorText(result.error));
-    else message.success(t('common:message.refreshSuccess'));
+    if (!result.error) message.success(t('common:message.refreshSuccess'));
   };
 
   const updatedLabel =
@@ -203,7 +203,13 @@ export default function CachePage() {
               {t('compareCost')}
             </Button>
           </Tooltip>
-          <Button icon={<ReloadOutlined />} loading={busy} disabled={busy} onClick={() => void refresh()}>
+          <Button
+            type="primary"
+            icon={<ReloadOutlined />}
+            loading={busy}
+            disabled={busy}
+            onClick={() => void refresh()}
+          >
             {t('common:action.refresh')}
           </Button>
         </Space>
@@ -221,22 +227,24 @@ export default function CachePage() {
             void reportQuery.refetch();
           }}
           retrying={reportQuery.isFetching}
+          triage={<Link to="/requests">{t('error.triage')}</Link>}
         />
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
+      <Row gutter={[12, 12]}>
         {cards.map((card) => (
-          <MetricCard
-            key={card.key}
-            label={card.label}
-            hint={card.hint}
-            value={card.value}
-            note={card.note}
-            extra={card.extra}
-            loading={reportQuery.isLoading}
-          />
+          <Col key={card.key} xs={24} sm={12} xl={4}>
+            <MetricCard
+              label={card.label}
+              hint={card.hint}
+              value={card.value}
+              note={card.note}
+              extra={card.extra}
+              loading={reportQuery.isLoading}
+            />
+          </Col>
         ))}
-      </div>
+      </Row>
 
       {noSettled ? (
         <Alert

@@ -5,7 +5,14 @@
       "requestId": "请求 ID：{{requestId}}",
       "summary": "读取流量概览失败",
       "list": "读取请求列表失败",
-      "keys": "读取分发 Key 列表失败"
+      "keys": "读取分发 Key 列表失败",
+      "triage": "检查站点与账号"
+    },
+    "header": {
+      "stateFailed": "有失败请求",
+      "stateUnknown": "存在结果未知",
+      "stateOk": "已结束请求全部成功",
+      "stateEmpty": "暂无请求"
     },
     "value": {
       "http": "HTTP {{status}}",
@@ -69,6 +76,7 @@
     "table": {
       "title": "请求列表",
       "startedAt": "开始时间",
+      "duration": "耗时（毫秒）",
       "keyName": "分发 Key",
       "statusHint": "业务状态由请求状态映射；技术状态在详情中显示。",
       "http": "逻辑 HTTP 结果",

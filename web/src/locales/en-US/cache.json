@@ -5,7 +5,8 @@
   "compareCost": "Compare with cost",
   "compareCostHint": "Open amounts & consumption with the same window and filters for row-by-row comparison.",
   "error": {
-    "report": "Failed to load cache & reuse"
+    "report": "Failed to load cache & reuse",
+    "triage": "Open the request log"
   },
   "empty": {
     "all": "No reconciled cache records in this window; pending and unmatched rows contribute no tokens or amounts.",
@@ -48,7 +49,7 @@
     "notInDenominator": "Not in the hit-rate denominator",
     "direction": "Direction",
     "tokens": "Tokens",
-    "cost": "Cost",
+    "cost": "Cost (USD)",
     "share": "Share",
     "gross": "Hits saved",
     "premium": "Write premium",
@@ -68,8 +69,8 @@
     "prompt": "Prompt-side tokens",
     "breakdown": "Hit / write / miss",
     "breakdownValue": "hit {{read}} · write {{write}} · miss {{miss}}",
-    "netSaved": "Net savings",
-    "cacheCost": "Cache cost",
+    "netSaved": "Net savings (USD)",
+    "cacheCost": "Cache cost (USD)",
     "counts": "Reconciled / pending / unmatched",
     "dayState": {
       "settled": "Settled",
@@ -91,8 +92,8 @@
     "hitRate": "Hit rate",
     "prompt": "Prompt-side tokens (input / read / write)",
     "promptValue": "input {{input}} · read {{read}} · write {{write}}",
-    "cacheCost": "Cache cost",
-    "netSaved": "Net savings",
+    "cacheCost": "Cache cost (USD)",
+    "netSaved": "Net savings (USD)",
     "matched": "Reconciled",
     "unpriced": "No amount",
     "pending": "Pending",

@@ -177,6 +177,7 @@ export default function CacheCompose({ totals, loading }: CacheComposeProps) {
               columns={columns}
               dataSource={rows}
               pagination={false}
+              sticky
               scroll={{ x: 700 }}
             />
             <Descriptions

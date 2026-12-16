@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -20,7 +20,6 @@ import {
 import { ClockCircleOutlined, InfoCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
-import { errorText } from '@/lib/errors';
 import {
   DASH,
   coverageParts,
@@ -98,6 +97,8 @@ export default function CostPage() {
   const freshness = report?.freshness;
 
   const busy = reportQuery.isFetching;
+  // FR-UX-004: a failed refresh is reported by the page error banner only; the toast is
+  // reserved for the success case so one event never shows on two feedback levels.
   const refresh = async () => {
     const result = await reportQuery.refetch();
     await Promise.all([
@@ -105,8 +106,7 @@ export default function CostPage() {
       queryClient.invalidateQueries({ queryKey: ['billing-sync'] }),
       queryClient.invalidateQueries({ queryKey: ['account-billing-scopes'] }),
     ]);
-    if (result.error) message.error(errorText(result.error));
-    else message.success(t('common:message.refreshSuccess'));
+    if (!result.error) message.success(t('common:message.refreshSuccess'));
   };
 
   // FR-BILL-018: header status. Only claim "normal" when the report actually loaded;
@@ -259,27 +259,30 @@ export default function CostPage() {
           </Space>
           <Space wrap>
             <Tag icon={<ClockCircleOutlined />}>{t('common:timezone.current', { timeZone })}</Tag>
+            <Tooltip title={t('status.clickHint')}>
+              <Button
+                size="small"
+                type="text"
+                onClick={() => setTab('fresh')}
+                aria-label={t('status.clickHint')}
+              >
+                <Tag color={ledgerColor}>{ledgerLabel}</Tag>
+              </Button>
+            </Tooltip>
+            {updatedLabel ? <Typography.Text type="secondary">{updatedLabel}</Typography.Text> : null}
             <Button icon={<InfoCircleOutlined />} onClick={() => setNotesOpen(true)}>
               {t('actions.notes')}
             </Button>
-            <Button icon={<ReloadOutlined />} loading={busy} disabled={busy} onClick={() => void refresh()}>
+            <Button
+              type="primary"
+              icon={<ReloadOutlined />}
+              loading={busy}
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
               {t('common:action.refresh')}
             </Button>
           </Space>
-        </Flex>
-
-        <Flex wrap gap="small" align="center">
-          <Tooltip title={t('status.clickHint')}>
-            <Button
-              size="small"
-              type="text"
-              onClick={() => setTab('fresh')}
-              aria-label={t('status.clickHint')}
-            >
-              <Tag color={ledgerColor}>{ledgerLabel}</Tag>
-            </Button>
-          </Tooltip>
-          {updatedLabel ? <Typography.Text type="secondary">{updatedLabel}</Typography.Text> : null}
         </Flex>
 
         <ReportFilterBar controller={controller} />
@@ -306,6 +309,7 @@ export default function CostPage() {
               void reportQuery.refetch();
             }}
             retrying={reportQuery.isFetching}
+            triage={<Link to="/requests">{t('error.triage')}</Link>}
           />
         ) : null}
 

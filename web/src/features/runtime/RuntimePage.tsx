@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Alert, App, Button, Card, Flex, Tabs, Typography } from 'antd';
+import { Alert, App, Button, Card, Flex, Tabs, Tag, Typography } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { errorText } from '@/lib/errors';
@@ -82,15 +82,20 @@ export default function RuntimePage() {
           <Typography.Title level={2}>{t('runtime:page.title')}</Typography.Title>
           <Typography.Text type="secondary">{t('runtime:page.subtitle')}</Typography.Text>
         </Flex>
-        <Button
-          icon={<ReloadOutlined />}
-          loading={refreshing}
-          onClick={() => {
-            void refreshAll();
-          }}
-        >
-          {t('common:action.refresh')}
-        </Button>
+        <Flex align="center" gap="small" wrap>
+          {/* FR-UX-001 / FR-UI-019: the page state is stated next to the single main action. */}
+          <Tag>{t('runtime:page.readOnlyTag')}</Tag>
+          <Button
+            type="primary"
+            icon={<ReloadOutlined />}
+            loading={refreshing}
+            onClick={() => {
+              void refreshAll();
+            }}
+          >
+            {t('common:action.refresh')}
+          </Button>
+        </Flex>
       </Flex>
 
       <Alert type="info" showIcon message={t('runtime:page.readOnlyHint')} />

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { useSearchParams, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -299,9 +299,11 @@ export default function RequestsPage() {
       summaryQuery.refetch(),
       keysQuery.refetch(),
     ]);
-    const failure = listResult.error ?? summaryResult.error ?? keysResult.error;
-    if (failure) message.error(errorText(failure));
-    else message.success(t('common:message.refreshSuccess'));
+    // FR-UX-004: a failed refresh is reported by the error banners below; the toast only
+    // confirms success so one event never shows on two feedback levels.
+    if (!listResult.error && !summaryResult.error && !keysResult.error) {
+      message.success(t('common:message.refreshSuccess'));
+    }
   };
 
   const describeError = (error: unknown) => {
@@ -351,23 +353,40 @@ export default function RequestsPage() {
     </Tooltip>
   );
 
+  // FR-UX-001: the header state tag reads the same summary query as the table and the
+  // conclusion cards; nothing here is computed from a second source.
+  const headerState: { key: string; color: string } | null = summaryQuery.data
+    ? summaryQuery.data.total === 0
+      ? { key: 'requests.header.stateEmpty', color: 'default' }
+      : (summaryQuery.data.byStatus.failed ?? 0) > 0
+        ? { key: 'requests.header.stateFailed', color: 'error' }
+        : (summaryQuery.data.byStatus.outcome_unknown ?? 0) > 0
+          ? { key: 'requests.header.stateUnknown', color: 'warning' }
+          : { key: 'requests.header.stateOk', color: 'success' }
+    : null;
+
   const columns: TableColumnsType<RequestRecord> = [
     {
       title: t('common:field.id'),
       key: 'id',
-      width: 90,
+      width: 120,
       render: (_, record) => (
-        <Button
-          type="link"
-          size="small"
-          aria-label={t('requests.table.openDetail', { id: record.id })}
-          onClick={(event) => {
-            event.stopPropagation();
-            openDetail(record.id);
-          }}
-        >
-          {String(record.id)}
-        </Button>
+        <Space size={0}>
+          <Button
+            type="link"
+            size="small"
+            aria-label={t('requests.table.openDetail', { id: record.id })}
+            onClick={(event) => {
+              event.stopPropagation();
+              openDetail(record.id);
+            }}
+          >
+            {String(record.id)}
+          </Button>
+          <span onClick={(event) => event.stopPropagation()}>
+            <Typography.Text copyable={{ text: String(record.id) }} />
+          </span>
+        </Space>
       ),
     },
     {
@@ -380,6 +399,7 @@ export default function RequestsPage() {
       title: t('requests.table.keyName'),
       key: 'keyName',
       width: 150,
+      ellipsis: true,
       render: (_, record) =>
         record.data.keyName ||
         (record.keyId !== undefined ? keyNames.get(record.keyId) : undefined) ||
@@ -390,6 +410,7 @@ export default function RequestsPage() {
       title: t('common:field.model'),
       key: 'model',
       width: 170,
+      ellipsis: true,
       render: (_, record) => record.data.model || DASH,
     },
     {
@@ -419,9 +440,9 @@ export default function RequestsPage() {
       render: (_, record) => httpText(record.data.httpStatus),
     },
     {
-      title: t('common:field.duration'),
+      title: t('requests.table.duration'),
       key: 'duration',
-      width: 110,
+      width: 120,
       align: 'right',
       render: (_, record) => durationText(record.data.durationMs),
     },
@@ -518,7 +539,9 @@ export default function RequestsPage() {
             <Tag icon={<ClockCircleOutlined />}>
               {t('common:timezone.current', { timeZone })}
             </Tag>
+            {headerState ? <Tag color={headerState.color}>{t(headerState.key)}</Tag> : null}
             <Button
+              type="primary"
               icon={<ReloadOutlined />}
               loading={busy}
               disabled={busy}
@@ -536,13 +559,16 @@ export default function RequestsPage() {
             message={t('requests.error.summary')}
             description={describeError(summaryQuery.error)}
             action={
-              <Button
-                size="small"
-                loading={summaryQuery.isFetching}
-                onClick={() => void summaryQuery.refetch()}
-              >
-                {t('common:action.retry')}
-              </Button>
+              <Flex vertical gap={4} align="flex-end">
+                <Button
+                  size="small"
+                  loading={summaryQuery.isFetching}
+                  onClick={() => void summaryQuery.refetch()}
+                >
+                  {t('common:action.retry')}
+                </Button>
+                <Link to="/upstream">{t('requests.error.triage')}</Link>
+              </Flex>
             }
           />
         )}
@@ -733,13 +759,16 @@ export default function RequestsPage() {
             message={t('requests.error.list')}
             description={describeError(listQuery.error)}
             action={
-              <Button
-                size="small"
-                loading={listQuery.isFetching}
-                onClick={() => void listQuery.refetch()}
-              >
-                {t('common:action.retry')}
-              </Button>
+              <Flex vertical gap={4} align="flex-end">
+                <Button
+                  size="small"
+                  loading={listQuery.isFetching}
+                  onClick={() => void listQuery.refetch()}
+                >
+                  {t('common:action.retry')}
+                </Button>
+                <Link to="/upstream">{t('requests.error.triage')}</Link>
+              </Flex>
             }
           />
         )}
@@ -751,6 +780,7 @@ export default function RequestsPage() {
             loading={listQuery.isFetching}
             columns={columns}
             dataSource={listQuery.data?.items ?? []}
+            sticky
             scroll={{ x: 1500 }}
             locale={{ emptyText }}
             onRow={(record) => ({

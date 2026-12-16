@@ -173,6 +173,7 @@ export default function CostDims({ report, loading, hasFilters, controller }: Co
         columns={columns}
         dataSource={groups}
         pagination={false}
+        sticky
         scroll={{ x: 1400 }}
         locale={{ emptyText }}
       />

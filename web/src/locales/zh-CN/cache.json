@@ -5,7 +5,8 @@
   "compareCost": "对照金额",
   "compareCostHint": "带当前窗口与筛选跳到「金额与消费」页，便于逐行对照。",
   "error": {
-    "report": "缓存与复用加载失败"
+    "report": "缓存与复用加载失败",
+    "triage": "查看请求日志"
   },
   "empty": {
     "all": "所选窗口内没有已对账的缓存记录；待补账与无法对账的行不贡献 token 与金额。",
@@ -48,7 +49,7 @@
     "notInDenominator": "不进命中率分母",
     "direction": "方向",
     "tokens": "Token",
-    "cost": "费用",
+    "cost": "费用（USD）",
     "share": "占比",
     "gross": "命中省下",
     "premium": "写入溢价",
@@ -68,8 +69,8 @@
     "prompt": "提示侧 Token",
     "breakdown": "命中 / 写入 / 未命中",
     "breakdownValue": "命中 {{read}} · 写入 {{write}} · 未命中 {{miss}}",
-    "netSaved": "净收益",
-    "cacheCost": "缓存花费",
+    "netSaved": "净收益（USD）",
+    "cacheCost": "缓存花费（USD）",
     "counts": "已对账 / 待补账 / 无法对账",
     "dayState": {
       "settled": "已结清",
@@ -91,8 +92,8 @@
     "hitRate": "命中率",
     "prompt": "提示侧 Token（输入 / 读 / 写）",
     "promptValue": "输入 {{input}} · 读 {{read}} · 写 {{write}}",
-    "cacheCost": "缓存花费",
-    "netSaved": "净收益",
+    "cacheCost": "缓存花费（USD）",
+    "netSaved": "净收益（USD）",
     "matched": "已对账",
     "unpriced": "无金额",
     "pending": "待补账",

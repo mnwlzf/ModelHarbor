@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -14,16 +16,17 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { PlusOutlined, SearchOutlined, SyncOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { Site, SyncResponse } from '@/api/types';
-import { formatDateTime, formatNumber } from '@/lib/format';
+import { DASH, formatDateTime, formatNumber } from '@/lib/format';
 import { businessColor, businessLabel, toggleBusinessState } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
 import { SiteDeleteModal } from './SiteDeleteModal';
@@ -39,12 +42,19 @@ import {
 
 // FR-UI-012 / FR-UP-001~011: the M0 upstream surface is site → account → key.
 // Search and the open site drawer are both addressable through the URL.
+interface BatchReport {
+  enabled: boolean;
+  succeeded: number;
+  failed: { name: string; reason: string }[];
+}
+
 export default function UpstreamPage() {
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
   const { timeZone } = useRuntime();
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [searchDraft, setSearchDraft] = useState(searchParams.get('siteSearch') ?? '');
@@ -52,6 +62,10 @@ export default function UpstreamPage() {
   const [editingSite, setEditingSite] = useState<Site | null>(null);
   const [deletingSite, setDeletingSite] = useState<Site | null>(null);
   const [lastSync, setLastSync] = useState<SyncResponse | null>(null);
+  // FR-UX-011: selection drives the batch bar; the report is the single feedback level.
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
+  const [batchPending, setBatchPending] = useState(false);
+  const [batchReport, setBatchReport] = useState<BatchReport | null>(null);
 
   const committedSearch = searchParams.get('siteSearch') ?? '';
   const siteParam = searchParams.get('site');
@@ -62,6 +76,24 @@ export default function UpstreamPage() {
     queryFn: api.listSites,
   });
   const sites = sitesQuery.data?.sites ?? [];
+
+  // FR-UX-007: the anomaly card reads the same sync-job snapshot the sync tab uses;
+  // it is never derived from the site rows.
+  const syncJobsQuery = useQuery({
+    queryKey: upstreamQueryKeys.syncJobs,
+    queryFn: api.syncJobs,
+  });
+  const syncFailed = syncJobsQuery.data
+    ? syncJobsQuery.data.jobs.filter((job) => Boolean(job.lastError)).length
+    : null;
+
+  // Selection can outlive a refetch (a site may disappear); keep only live ids.
+  useEffect(() => {
+    setSelectedIds((previous) => {
+      const live = previous.filter((id) => sites.some((site) => site.id === id));
+      return live.length === previous.length ? previous : live;
+    });
+  }, [sites]);
 
   useEffect(() => {
     setSearchDraft(committedSearch);
@@ -189,30 +221,83 @@ export default function UpstreamPage() {
 
   const syncPending = syncAllMutation.isPending || siteSyncMutation.isPending;
 
+  const selectedSites = sites.filter((site) => selectedIds.includes(site.id));
+
+  // FR-UX-011: batch writes reuse the single-site endpoint one by one, so every
+  // item reports its own outcome; nothing is aggregated on the server.
+  const runBatch = async (enabled: boolean, targets: Site[]) => {
+    if (targets.length === 0 || batchPending) return;
+    setBatchPending(true);
+    setBatchReport(null);
+    const failed: { name: string; reason: string }[] = [];
+    let succeeded = 0;
+    for (const site of targets) {
+      try {
+        await api.updateSite(site.id, {
+          name: site.name,
+          platform: site.platform,
+          baseUrl: site.baseUrl,
+          enabled,
+        });
+        succeeded += 1;
+      } catch (error) {
+        failed.push({ name: site.name, reason: errorToastText(error) });
+      }
+    }
+    await queryClient.invalidateQueries({ queryKey: upstreamQueryKeys.sites });
+    setBatchReport({ enabled, succeeded, failed });
+    setSelectedIds([]);
+    setBatchPending(false);
+  };
+
+  const confirmBatchDisable = () => {
+    if (selectedSites.length === 0) return;
+    modal.confirm({
+      title: t('page.batch.disableTitle', { count: selectedSites.length }),
+      content: t('page.batch.disableContent', { count: selectedSites.length }),
+      okText: t('common:action.disable'),
+      cancelText: t('common:action.cancel'),
+      okButtonProps: { danger: true },
+      onOk: () => runBatch(false, selectedSites),
+    });
+  };
+
   const columns: TableColumnsType<Site> = [
     {
       title: t('common:field.name'),
       dataIndex: 'name',
       key: 'name',
-      width: 200,
+      width: 190,
       render: (_value: string, site) => (
-        <Button type="link" onClick={() => openSite(site.id)}>
-          {site.name}
-        </Button>
+        <Flex vertical gap={2}>
+          <Button type="link" onClick={() => openSite(site.id)}>
+            {site.name}
+          </Button>
+          {/* FR-UX-013: ids are copyable so they can be pasted into logs or filters. */}
+          <Typography.Text
+            type="secondary"
+            copyable={{
+              text: String(site.id),
+              tooltips: [t('common:action.copy'), t('common:action.copied')],
+            }}
+          >
+            {t('common:field.id')} {site.id}
+          </Typography.Text>
+        </Flex>
       ),
     },
     {
       title: t('site.table.platform'),
       dataIndex: 'platform',
       key: 'platform',
-      width: 120,
+      width: 100,
       render: (value: string) => <Tag>{value}</Tag>,
     },
     {
       title: t('site.table.baseUrl'),
       dataIndex: 'baseUrl',
       key: 'baseUrl',
-      width: 260,
+      width: 200,
       render: (value: string) => (
         <Typography.Text ellipsis={{ tooltip: value }}>{value}</Typography.Text>
       ),
@@ -221,14 +306,15 @@ export default function UpstreamPage() {
       title: t('site.table.accounts'),
       dataIndex: 'accounts',
       key: 'accounts',
-      width: 100,
+      width: 90,
       align: 'right',
-      render: (value: number | undefined) => formatNumber(value ?? 0, locale),
+      // FR-UX-013 / AGENTS §3.1: an absent account count is unknown, never zero.
+      render: (value: number | undefined) => formatNumber(value, locale),
     },
     {
       title: t('common:field.status'),
       key: 'status',
-      width: 180,
+      width: 140,
       render: (_, site) => {
         const state = toggleBusinessState(site.enabled);
         const pending = toggleSiteMutation.isPending && toggleSiteMutation.variables?.id === site.id;
@@ -250,13 +336,13 @@ export default function UpstreamPage() {
       title: t('common:field.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
-      width: 220,
+      width: 170,
       render: (value: string) => formatDateTime(value, locale, timeZone),
     },
     {
       title: t('common:field.actions'),
       key: 'actions',
-      width: 300,
+      width: 220,
       render: (_, site) => (
         <Space wrap size="small">
           <Button type="link" size="small" onClick={() => openSite(site.id)}>
@@ -315,14 +401,62 @@ export default function UpstreamPage() {
   );
 
   const enabledSites = sites.filter((site) => site.enabled).length;
-  const accountTotal = sites.reduce((total, site) => total + (site.accounts ?? 0), 0);
+  // Unknown is never zero (AGENTS §3.1): one site without an account count hides the sum.
+  const accountsKnown = sites.every((site) => typeof site.accounts === 'number');
+  const accountTotal = accountsKnown
+    ? sites.reduce((total, site) => total + (site.accounts ?? 0), 0)
+    : null;
   const loadFailed = sitesQuery.isError && !sitesQuery.data;
+  const statsReady = sitesQuery.data !== undefined;
+  const pageState = sites.length === 0 ? null : enabledSites > 0 ? 'available' : 'disabled';
+  const troubleshootAction: ReactNode = (
+    <Button size="small" onClick={() => navigate('/runtime')}>
+      {t('page.error.troubleshoot')}
+    </Button>
+  );
+
+  const summaryCards = [
+    {
+      key: 'total',
+      label: t('page.summary.total'),
+      hint: t('page.summary.totalHint'),
+      value: statsReady ? formatNumber(sites.length, locale) : DASH,
+      loading: sitesQuery.isLoading,
+    },
+    {
+      key: 'enabled',
+      label: t('page.summary.enabled'),
+      hint: t('page.summary.enabledHint'),
+      value: statsReady ? formatNumber(enabledSites, locale) : DASH,
+      loading: sitesQuery.isLoading,
+    },
+    {
+      key: 'accounts',
+      label: t('page.summary.accounts'),
+      hint: t('page.summary.accountsHint'),
+      value: statsReady ? formatNumber(accountTotal, locale) : DASH,
+      loading: sitesQuery.isLoading,
+    },
+    {
+      key: 'syncFailed',
+      label: t('page.summary.syncFailed'),
+      hint: t('page.summary.syncFailedHint'),
+      value: syncFailed === null ? DASH : formatNumber(syncFailed, locale),
+      loading: syncJobsQuery.isLoading,
+    },
+  ];
 
   return (
     <Flex vertical gap="middle">
       <Flex justify="space-between" align="flex-start" wrap gap="middle">
         <Space direction="vertical" size={0}>
-          <Typography.Title level={3}>{t('page.title')}</Typography.Title>
+          <Space size="small" align="center">
+            <Typography.Title level={3}>{t('page.title')}</Typography.Title>
+            {/* FR-UX-001: the header carries the page-level state next to the title. */}
+            {pageState ? (
+              <Tag color={businessColor(pageState)}>{businessLabel(pageState)}</Tag>
+            ) : null}
+          </Space>
           <Typography.Text type="secondary">{t('page.subtitle')}</Typography.Text>
         </Space>
         <Space wrap>
@@ -343,33 +477,39 @@ export default function UpstreamPage() {
         </Space>
       </Flex>
 
-      <Card size="small">
-        <Space size="large" wrap>
-          <Statistic
-            title={t('page.summary.total')}
-            value={sites.length}
-            loading={sitesQuery.isLoading}
-          />
-          <Statistic
-            title={t('page.summary.enabled')}
-            value={enabledSites}
-            loading={sitesQuery.isLoading}
-          />
-          <Statistic
-            title={t('page.summary.accounts')}
-            value={accountTotal}
-            loading={sitesQuery.isLoading}
-          />
-        </Space>
-      </Card>
+      <Row gutter={[12, 12]}>
+        {summaryCards.map((card) => (
+          <Col key={card.key} xs={12} md={6}>
+            <Card size="small">
+              <Statistic
+                title={
+                  <Tooltip title={card.hint}>
+                    <Typography.Text type="secondary">{card.label}</Typography.Text>
+                  </Tooltip>
+                }
+                value={card.value}
+                loading={card.loading}
+              />
+            </Card>
+          </Col>
+        ))}
+      </Row>
 
       {lastSync ? <SyncResultAlert result={lastSync} onClose={() => setLastSync(null)} /> : null}
       {sitesQuery.isError && !loadFailed ? (
-        <ErrorAlert error={sitesQuery.error} onRetry={() => sitesQuery.refetch()} />
+        <ErrorAlert
+          error={sitesQuery.error}
+          onRetry={() => sitesQuery.refetch()}
+          troubleshoot={troubleshootAction}
+        />
       ) : null}
 
       {loadFailed ? (
-        <ErrorAlert error={sitesQuery.error} onRetry={() => sitesQuery.refetch()} />
+        <ErrorAlert
+          error={sitesQuery.error}
+          onRetry={() => sitesQuery.refetch()}
+          troubleshoot={troubleshootAction}
+        />
       ) : (
         <Card>
           <Space direction="vertical" size="middle">
@@ -392,13 +532,71 @@ export default function UpstreamPage() {
                 </Flex>
               </Col>
             </Row>
+
+            {selectedSites.length > 0 ? (
+              <Card size="small">
+                <Flex justify="space-between" align="center" wrap gap="small">
+                  <Typography.Text strong>
+                    {t('page.batch.selected', { count: selectedSites.length })}
+                  </Typography.Text>
+                  <Space wrap>
+                    <Button
+                      loading={batchPending}
+                      onClick={() => void runBatch(true, selectedSites)}
+                    >
+                      {t('common:action.enable')}
+                    </Button>
+                    <Button danger loading={batchPending} onClick={confirmBatchDisable}>
+                      {t('common:action.disable')}
+                    </Button>
+                    <Button disabled={batchPending} onClick={() => setSelectedIds([])}>
+                      {t('page.batch.clear')}
+                    </Button>
+                  </Space>
+                </Flex>
+              </Card>
+            ) : null}
+
+            {batchReport ? (
+              <Alert
+                type={batchReport.failed.length > 0 ? 'warning' : 'success'}
+                showIcon
+                closable
+                onClose={() => setBatchReport(null)}
+                message={t('page.batch.resultTitle')}
+                description={
+                  <Space direction="vertical" size={2}>
+                    <Typography.Text>
+                      {t('page.batch.resultSummary', {
+                        succeeded: batchReport.succeeded,
+                        failed: batchReport.failed.length,
+                      })}
+                    </Typography.Text>
+                    {batchReport.failed.map((item, index) => (
+                      <Typography.Text key={`${item.name}-${index}`}>
+                        {t('page.batch.resultItem', { name: item.name, reason: item.reason })}
+                      </Typography.Text>
+                    ))}
+                  </Space>
+                }
+              />
+            ) : null}
+
             <Table<Site>
               rowKey="id"
               columns={columns}
               dataSource={filteredSites}
-              loading={sitesQuery.isFetching}
+              loading={sitesQuery.isFetching && sitesQuery.data !== undefined}
               pagination={false}
-              scroll={{ x: 1320 }}
+              sticky
+              scroll={{ x: 1150 }}
+              rowSelection={{
+                selectedRowKeys: selectedIds,
+                onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),
+                getCheckboxProps: (site) => ({
+                  title: t('page.batch.selectRow', { name: site.name }),
+                }),
+              }}
               locale={{ emptyText: tableEmpty }}
             />
           </Space>

@@ -169,6 +169,7 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
           columns={columns}
           dataSource={filteredRows}
           loading={query.isFetching}
+          sticky
           scroll={{ x: 'max-content' }}
           pagination={{
             current: page,

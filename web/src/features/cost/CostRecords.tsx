@@ -97,9 +97,11 @@ export default function CostRecords({ controller }: CostRecordsProps) {
         const id = encodeURIComponent(String(record.requestId));
         return (
           <Tooltip title={t('records.requestLink', { id: record.requestId })}>
-            <Link to={`/requests?q=${id}&request=${id}`} aria-label={t('records.requestLink', { id: record.requestId })}>
-              #{record.requestId}
-            </Link>
+            <Typography.Text copyable={{ text: String(record.requestId) }}>
+              <Link to={`/requests?q=${id}&request=${id}`} aria-label={t('records.requestLink', { id: record.requestId })}>
+                #{record.requestId}
+              </Link>
+            </Typography.Text>
           </Tooltip>
         );
       },
@@ -115,12 +117,14 @@ export default function CostRecords({ controller }: CostRecordsProps) {
       title: t('records.upstream'),
       key: 'upstream',
       width: 230,
+      ellipsis: true,
       render: (_, record) => <Typography.Text>{upstreamText(record)}</Typography.Text>,
     },
     {
       title: t('records.key'),
       key: 'key',
       width: 140,
+      ellipsis: true,
       render: (_, record) => keyText(record),
     },
     {
@@ -131,7 +135,7 @@ export default function CostRecords({ controller }: CostRecordsProps) {
         <Flex vertical gap={2}>
           <Tag color={RECORD_STATUS_COLORS[value] ?? 'default'}>{labelOrRaw(STATUS_KEYS, value, 'cost')}</Tag>
           {record.reconcileError ? (
-            <Typography.Text type="secondary" className="text-xs">
+            <Typography.Text type="secondary">
               {codeLabel(record.reconcileError)}
             </Typography.Text>
           ) : null}
@@ -156,6 +160,7 @@ export default function CostRecords({ controller }: CostRecordsProps) {
       title: t('records.parts'),
       key: 'parts',
       width: 270,
+      ellipsis: true,
       render: (_, record) =>
         t('records.partsText', {
           input: formatUsd(record.inputCostUsd, locale),
@@ -175,6 +180,7 @@ export default function CostRecords({ controller }: CostRecordsProps) {
       title: t('records.tokens'),
       key: 'tokens',
       width: 250,
+      ellipsis: true,
       render: (_, record) =>
         record.status === 'matched'
           ? t('records.tokensText', {
@@ -247,6 +253,7 @@ export default function CostRecords({ controller }: CostRecordsProps) {
               void query.refetch();
             }}
             retrying={query.isFetching}
+            triage={<Link to="/requests">{t('error.triage')}</Link>}
           />
         ) : null}
         <Table<ConsumptionRecord>
@@ -255,6 +262,7 @@ export default function CostRecords({ controller }: CostRecordsProps) {
           loading={query.isFetching}
           columns={columns}
           dataSource={items}
+          sticky
           scroll={{ x: 1900 }}
           locale={{ emptyText }}
           pagination={{

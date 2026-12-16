@@ -186,6 +186,7 @@ export default function CacheDims({ report, loading, hasFilters, controller }: C
         columns={columns}
         dataSource={groups}
         pagination={false}
+        sticky
         scroll={{ x: 1550 }}
         locale={{ emptyText }}
       />

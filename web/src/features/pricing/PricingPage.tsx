@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -17,7 +18,6 @@ import {
 import { ClockCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
-import { errorText } from '@/lib/errors';
 import { formatNumber, formatShortTime } from '@/lib/format';
 import ReportFilterBar from '../cost/report-filter-bar';
 import { MetricCard, ReportError } from '../cost/report-parts';
@@ -98,14 +98,15 @@ export default function PricingPage() {
   const totals = report?.totals;
 
   const busy = reportQuery.isFetching;
+  // FR-UX-004: the error banner is the single level for a failed load; the toast only
+  // confirms a successful manual refresh. FR-UI-017: refreshing stays manual.
   const refresh = async () => {
     const result = await reportQuery.refetch();
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['pricing', 'records'] }),
       queryClient.invalidateQueries({ queryKey: ['pricing', 'series'] }),
     ]);
-    if (result.error) message.error(errorText(result.error));
-    else message.success(t('common:message.refreshSuccess'));
+    if (!result.error) message.success(t('common:message.refreshSuccess'));
   };
 
   const updatedLabel =
@@ -239,14 +240,20 @@ export default function PricingPage() {
           <Space direction="vertical" size={4}>
             <Typography.Title level={2}>{t('common:nav.pricing')}</Typography.Title>
             <Typography.Text type="secondary">{t('subtitle')}</Typography.Text>
-            <Typography.Text type="secondary" className="text-xs">
+            <Typography.Text type="secondary">
               {t('updatedHint')}
             </Typography.Text>
           </Space>
           <Space wrap>
             <Tag icon={<ClockCircleOutlined />}>{t('common:timezone.current', { timeZone })}</Tag>
             {updatedLabel ? <Typography.Text type="secondary">{updatedLabel}</Typography.Text> : null}
-            <Button icon={<ReloadOutlined />} loading={busy} disabled={busy} onClick={() => void refresh()}>
+            <Button
+              type="primary"
+              icon={<ReloadOutlined />}
+              loading={busy}
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
               {t('common:action.refresh')}
             </Button>
           </Space>
@@ -262,12 +269,13 @@ export default function PricingPage() {
               void reportQuery.refetch();
             }}
             retrying={reportQuery.isFetching}
+            triage={<Link to="/requests">{t('error.triage')}</Link>}
           />
         ) : null}
 
         <Row gutter={[12, 12]}>
           {cards.map((card) => (
-            <Col key={card.key} xs={12} sm={8} lg={6} xl={4}>
+            <Col key={card.key} flex="1 1 200px">
               <MetricCard
                 label={card.label}
                 hint={card.hint}

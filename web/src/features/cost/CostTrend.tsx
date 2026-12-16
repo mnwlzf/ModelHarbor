@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { Link } from 'react-router-dom';
 import { Alert, Button, Card, Empty, Flex, Progress, Table, Tag, Tooltip, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import type { ConsumptionDay } from '@/api/types';
@@ -45,7 +46,7 @@ export default function CostTrend({
     {
       title: t('trend.day'),
       dataIndex: 'day',
-      width: 130,
+      width: 110,
       render: (value: string) => (
         <Tooltip title={t('trend.pickDay')}>
           <Button type="link" size="small" onClick={() => onPickDay(value)}>
@@ -57,7 +58,7 @@ export default function CostTrend({
     {
       title: t('trend.state'),
       dataIndex: 'state',
-      width: 120,
+      width: 100,
       render: (value: string) => (
         <Tag color={DAY_STATE_COLORS[value] ?? 'default'}>{labelOrRaw(DAY_STATE_KEYS, value, 'cost')}</Tag>
       ),
@@ -79,28 +80,28 @@ export default function CostTrend({
     {
       title: t('trend.probe'),
       key: 'probe',
-      width: 120,
+      width: 110,
       align: 'right',
       render: (_, row) => formatUsd(row.probe.actualUsd, locale),
     },
     {
       title: t('trend.listed'),
       dataIndex: 'combinedListedUsd',
-      width: 130,
+      width: 120,
       align: 'right',
       render: (value: string | null) => formatUsd(value, locale),
     },
     {
       title: t('trend.requests'),
       dataIndex: 'requests',
-      width: 100,
+      width: 90,
       align: 'right',
       render: (value: number) => formatNumber(value, locale),
     },
     {
       title: t('trend.pendingUnknown'),
       key: 'pendingUnknown',
-      width: 140,
+      width: 130,
       align: 'right',
       render: (_, row) => (
         <Typography.Text>
@@ -111,14 +112,14 @@ export default function CostTrend({
     {
       title: t('trend.coverage'),
       key: 'coverage',
-      width: 100,
+      width: 90,
       align: 'right',
       render: (_, row) => formatCoverage({ matched: row.matched, pending: row.pending, unknown: row.unknown }, locale),
     },
     {
       title: t('trend.bar'),
       key: 'bar',
-      width: 180,
+      width: 130,
       render: (_, row) => {
         if (row.combinedActualUsd === null) return DASH;
         const percent = decimalSharePercentValue(row.combinedActualUsd, windowCombined);
@@ -161,7 +162,13 @@ export default function CostTrend({
     <Card size="small" title={t('trend.title')}>
       <Flex vertical gap="small">
         {error ? (
-          <ReportError title={t('trend.error')} error={error} onRetry={onRetry} retrying={retrying} />
+          <ReportError
+            title={t('trend.error')}
+            error={error}
+            onRetry={onRetry}
+            retrying={retrying}
+            triage={<Link to="/requests">{t('error.triage')}</Link>}
+          />
         ) : null}
         <Typography.Text type="secondary">{t('trend.hint')}</Typography.Text>
         {allEmpty && !error ? <Alert type="info" showIcon message={t('trend.empty')} /> : null}
@@ -172,8 +179,31 @@ export default function CostTrend({
           columns={columns}
           dataSource={days}
           pagination={false}
-          scroll={{ x: 1350 }}
+          sticky
+          scroll={{ x: 1160 }}
           locale={{ emptyText }}
+          summary={() => (
+            // FR-UX-013: the window total is the backend window amount, not a client-side sum
+            // of the visible rows; every column the backend does not total stays "—".
+            <Table.Summary fixed="bottom">
+              <Table.Summary.Row>
+                <Table.Summary.Cell index={0}>
+                  <Typography.Text strong>{t('trend.totalRow')}</Typography.Text>
+                </Table.Summary.Cell>
+                <Table.Summary.Cell index={1}>{DASH}</Table.Summary.Cell>
+                <Table.Summary.Cell index={2} align="right">
+                  {formatUsd(windowCombined, locale)}
+                </Table.Summary.Cell>
+                <Table.Summary.Cell index={3} align="right">{DASH}</Table.Summary.Cell>
+                <Table.Summary.Cell index={4} align="right">{DASH}</Table.Summary.Cell>
+                <Table.Summary.Cell index={5} align="right">{DASH}</Table.Summary.Cell>
+                <Table.Summary.Cell index={6} align="right">{DASH}</Table.Summary.Cell>
+                <Table.Summary.Cell index={7} align="right">{DASH}</Table.Summary.Cell>
+                <Table.Summary.Cell index={8} align="right">{DASH}</Table.Summary.Cell>
+                <Table.Summary.Cell index={9}>{DASH}</Table.Summary.Cell>
+              </Table.Summary.Row>
+            </Table.Summary>
+          )}
         />
       </Flex>
     </Card>

@@ -475,6 +475,7 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
     {
       title: t('requests.detail.attempt.http'),
       key: 'http',
+      align: 'right',
       render: (_, attempt) => httpText(attempt.data.httpStatus),
     },
     {
@@ -520,7 +521,11 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
   ];
 
   const overviewItems: DescriptionsProps['items'] = [
-    { key: 'id', label: t('requests.detail.requestId'), children: String(record.id) },
+    {
+      key: 'id',
+      label: t('requests.detail.requestId'),
+      children: <Typography.Text copyable={{ text: String(record.id) }}>{String(record.id)}</Typography.Text>,
+    },
     {
       key: 'startedAt',
       label: t('requests.table.startedAt'),
@@ -637,6 +642,7 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
               }
               size="small"
               pagination={false}
+              sticky
               scroll={{ x: 900 }}
               dataSource={candidates}
               columns={candidateColumns}
@@ -661,6 +667,7 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
             rowKey={attemptRowKey}
             size="small"
             pagination={false}
+            sticky
             scroll={{ x: 1820 }}
             dataSource={attempts}
             columns={attemptColumns}

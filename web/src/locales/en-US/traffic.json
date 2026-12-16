@@ -5,7 +5,14 @@
       "requestId": "Request ID: {{requestId}}",
       "summary": "Failed to load traffic summary",
       "list": "Failed to load request list",
-      "keys": "Failed to load distribution keys"
+      "keys": "Failed to load distribution keys",
+      "triage": "Check sites & accounts"
+    },
+    "header": {
+      "stateFailed": "Failed requests present",
+      "stateUnknown": "Outcome-unknown requests present",
+      "stateOk": "All finished requests succeeded",
+      "stateEmpty": "No requests yet"
     },
     "value": {
       "http": "HTTP {{status}}",
@@ -69,6 +76,7 @@
     "table": {
       "title": "Request list",
       "startedAt": "Started",
+      "duration": "Duration (ms)",
       "keyName": "Distribution key",
       "statusHint": "Business state mapped from the request status; the technical status is shown in the details.",
       "http": "Logical HTTP result",

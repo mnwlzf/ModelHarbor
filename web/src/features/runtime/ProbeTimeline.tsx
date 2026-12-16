@@ -465,6 +465,7 @@ export function ProbeTimeline({
               columns={columns}
               dataSource={items}
               loading={query.isFetching}
+              sticky
               scroll={{ x: 'max-content' }}
               pagination={{
                 current: page,

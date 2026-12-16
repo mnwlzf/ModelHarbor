@@ -106,11 +106,12 @@ function StepStateChip({
 function StatRow({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="flex flex-col gap-1">
-      <dt className="text-sm text-muted">{label}</dt>
-      <dd className="flex flex-col gap-1">
-        <span className="text-lg font-semibold text-foreground">{value}</span>
-        {hint ? <span className="text-xs text-muted">{hint}</span> : null}
-      </dd>
+      {/* FR-UX-019: one line per metric keeps the four overview cards the same height. */}
+      <div className="flex items-baseline justify-between gap-3">
+        <dt className="text-sm text-muted">{label}</dt>
+        <dd className="text-base font-semibold text-foreground">{value}</dd>
+      </div>
+      {hint ? <span className="text-xs text-muted">{hint}</span> : null}
     </div>
   );
 }

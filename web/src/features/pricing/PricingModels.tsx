@@ -119,6 +119,7 @@ export default function PricingModels({ models, loading, error, onOpenSeries, on
           columns={columns}
           dataSource={models}
           pagination={false}
+          sticky
           scroll={{ x: 1150 }}
           locale={{ emptyText }}
         />

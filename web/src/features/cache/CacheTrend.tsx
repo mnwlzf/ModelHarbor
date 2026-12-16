@@ -170,6 +170,7 @@ export default function CacheTrend({
           columns={columns}
           dataSource={days}
           pagination={false}
+          sticky
           scroll={{ x: 1250 }}
           locale={{ emptyText }}
         />

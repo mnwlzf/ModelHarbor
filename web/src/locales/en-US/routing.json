@@ -17,7 +17,8 @@
     "routesEmptyTitle": "No routes yet",
     "routesEmptyDescription": "Routes are generated only by successful probes. Connect an upstream, sync its catalog and complete probing first.",
     "routesNotFoundTitle": "Route not found",
-    "routesNotFoundDescription": "The route may have been deleted, or the route ID in the link is invalid."
+    "routesNotFoundDescription": "The route may have been deleted, or the route ID in the link is invalid.",
+    "troubleshoot": "Open probes and observability"
   },
   "pool": {
     "summary": {
@@ -71,6 +72,24 @@
     "autoOnlyDescription": "Manual actions are limited to gateway settings, channel priority, enable/disable and deletion; creating routes or adding channels is not allowed.",
     "createRejected": "The backend rejects manual creation with automatic_routes_only, so this page does not offer a create action.",
     "priorityGap": "The M0 backend does not yet expose endpoints for changing channel priority or enablement; available actions here are saving gateway settings, enabling/disabling the route and deleting it.",
+    "summary": {
+      "total": "Total routes",
+      "totalHint": "Definition: every route returned by the route list endpoint (numerator), from the same query as the table below; shown as — while not loaded.",
+      "disabled": "Disabled routes",
+      "disabledHint": "Definition: routes with enabled=false; the denominator is the total route count. Disabled routes take no part in routing.",
+      "cooling": "Cooling channels",
+      "coolingHint": "Definition: the sum of cooling channels across route health snapshots; if any route returns no health snapshot the whole figure shows — instead of counting it as 0."
+    },
+    "batch": {
+      "selected": "{{count}} routes selected",
+      "selectRow": "Select route \"{{name}}\"",
+      "clear": "Clear selection",
+      "disableTitle": "Disable the selected {{count}} routes?",
+      "disableContent": "Once disabled, these models are no longer forwarded; in-flight requests are unaffected and you can re-enable them at any time.",
+      "resultTitle": "Batch result",
+      "resultSummary": "Succeeded {{succeeded}} / failed {{failed}}",
+      "resultItem": "{{name}}: {{reason}}"
+    },
     "table": {
       "name": "Model / route",
       "health": "Health",

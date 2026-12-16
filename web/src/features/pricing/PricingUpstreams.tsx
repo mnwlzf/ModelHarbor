@@ -48,7 +48,7 @@ function ClassPriceCell({ item }: { item: PricingClass }) {
   return (
     <Flex vertical gap={2}>
       <Typography.Text strong>{t('upstreams.current', { price: formatUsd(item.current, locale) })}</Typography.Text>
-      <Typography.Text type="secondary" className="text-xs">
+      <Typography.Text type="secondary">
         {t('upstreams.baseline', { price: formatUsd(item.baseline, locale) })}
       </Typography.Text>
       {item.direction && item.direction !== 'flat' ? (
@@ -57,7 +57,7 @@ function ClassPriceCell({ item }: { item: PricingClass }) {
         </Tag>
       ) : null}
       {item.levels > 1 ? (
-        <Typography.Text type="secondary" className="text-xs">
+        <Typography.Text type="secondary">
           {t('upstreams.levelsNote', { count: formatNumber(item.levels, locale) })}
         </Typography.Text>
       ) : null}
@@ -100,7 +100,7 @@ function ConfiguredCell({ item }: { item: PricingConfigured | null }) {
         <Typography.Text type="secondary">{t('upstreams.configuredMissingRate')}</Typography.Text>
       )}
       {item.status !== 'expired' && hasRatio ? (
-        <Typography.Text type="secondary" className="text-xs">
+        <Typography.Text type="secondary">
           {ratioText}
         </Typography.Text>
       ) : null}
@@ -133,6 +133,7 @@ export default function PricingUpstreams({
       title: t('upstreams.upstream'),
       key: 'upstream',
       width: 230,
+      ellipsis: true,
       render: (_, item) => (
         <Typography.Text>
           {upstreamLabel({
@@ -176,14 +177,14 @@ export default function PricingUpstreams({
             {item.rate.changed ? <Tag color="purple">{t('upstreams.rateChanged')}</Tag> : null}
           </Space>
           {item.rate.changed && (item.rate.min !== null || item.rate.max !== null) ? (
-            <Typography.Text type="secondary" className="text-xs">
+            <Typography.Text type="secondary">
               {t('upstreams.rateRange', {
                 min: formatRateString(item.rate.min, locale),
                 max: formatRateString(item.rate.max, locale),
               })}
             </Typography.Text>
           ) : null}
-          <Typography.Text type="secondary" className="text-xs">
+          <Typography.Text type="secondary">
             {t('upstreams.effective', { price: formatUsd(item.input.currentEffective, locale) })}
           </Typography.Text>
         </Flex>
@@ -199,7 +200,7 @@ export default function PricingUpstreams({
         ) : (
           <Flex vertical gap={2}>
             <Typography.Text>{t('upstreams.peerInput', { price: formatUsd(item.peerInput, locale) })}</Typography.Text>
-            <Typography.Text type="secondary" className="text-xs">
+            <Typography.Text type="secondary">
               {t('upstreams.peerOutput', { price: formatUsd(item.peerOutput, locale) })}
             </Typography.Text>
           </Flex>
@@ -219,7 +220,7 @@ export default function PricingUpstreams({
       render: (value: number, item) => (
         <Flex vertical gap={2}>
           <Typography.Text>{formatNumber(value, locale)}</Typography.Text>
-          <Typography.Text type="secondary" className="text-xs">
+          <Typography.Text type="secondary">
             {t('upstreams.rowsNote', {
               priced: formatNumber(item.priced, locale),
               unpriced: formatNumber(item.unpriced, locale),
@@ -302,6 +303,7 @@ export default function PricingUpstreams({
           loading={loading}
           columns={columns}
           dataSource={upstreams}
+          sticky
           scroll={{ x: 2150 }}
           locale={{ emptyText }}
           pagination={

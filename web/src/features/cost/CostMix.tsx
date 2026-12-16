@@ -110,8 +110,9 @@ export default function CostMix({ totals, loading }: CostMixProps) {
               columns={columns}
               dataSource={segments}
               pagination={false}
+              sticky
               summary={() => (
-                <Table.Summary>
+                <Table.Summary fixed="bottom">
                   <Table.Summary.Row>
                     <Table.Summary.Cell index={0}>
                       <Typography.Text strong>{t('mix.totalRow')}</Typography.Text>

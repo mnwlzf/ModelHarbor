@@ -1,10 +1,11 @@
 {
   "subtitle": "Rebuilds input/output/cache unit prices per model and upstream from the upstream usage log, and spots price raises and parallel tiers; reconciled rows only.",
-  "updatedAt": "Updated at {{time}}",
+  "updatedAt": "Updated at {{time}} · manual refresh",
   "updatedHint": "This page does not auto-refresh; refresh manually when you need the latest result.",
   "error": {
     "report": "Failed to load the price audit",
-    "records": "Failed to load log detail"
+    "records": "Failed to load log detail",
+    "triage": "Open the request log"
   },
   "empty": {
     "all": "No upstream ledger rows in this window; pending and unmatched rows stay out of price statistics.",
@@ -160,14 +161,14 @@
     "requestLink": "Open request #{{id}} in the request log",
     "model": "Model",
     "upstream": "Upstream (site / account / upstream key)",
-    "inputPrice": "Input price",
-    "outputPrice": "Output price",
-    "cachePrice": "Cache read / write price",
+    "inputPrice": "Input price (USD / 1M tokens)",
+    "outputPrice": "Output price (USD / 1M tokens)",
+    "cachePrice": "Cache read / write price (USD / 1M tokens)",
     "cachePriceValue": "read {{read}} / write {{write}}",
-    "effective": "Effective price (input / output)",
+    "effective": "Effective price (input / output, USD / 1M tokens)",
     "effectiveValue": "in {{input}} / out {{output}}",
     "rate": "Rate",
-    "cost": "Cost (actual / listed)",
+    "cost": "Cost (actual / listed, USD)",
     "costValue": "actual {{actual}} / listed {{listed}}",
     "tokens": "Tokens (input / output / cache read / write)",
     "tokensValue": "input {{input}} / output {{output}} · cache read {{read}} / write {{write}}",

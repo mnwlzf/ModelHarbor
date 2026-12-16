@@ -70,9 +70,11 @@ export default function PricingRecords({ controller }: PricingRecordsProps) {
         const id = encodeURIComponent(String(record.requestId));
         return (
           <Tooltip title={t('records.requestLink', { id: record.requestId })}>
-            <Link to={`/requests?q=${id}&request=${id}`} aria-label={t('records.requestLink', { id: record.requestId })}>
-              #{record.requestId}
-            </Link>
+            <Typography.Text copyable={{ text: String(record.requestId) }}>
+              <Link to={`/requests?q=${id}&request=${id}`} aria-label={t('records.requestLink', { id: record.requestId })}>
+                #{record.requestId}
+              </Link>
+            </Typography.Text>
           </Tooltip>
         );
       },
@@ -88,6 +90,7 @@ export default function PricingRecords({ controller }: PricingRecordsProps) {
       title: t('records.upstream'),
       key: 'upstream',
       width: 230,
+      ellipsis: true,
       render: (_, record) => (
         <Typography.Text>
           {upstreamLabel({
@@ -236,6 +239,7 @@ export default function PricingRecords({ controller }: PricingRecordsProps) {
               void query.refetch();
             }}
             retrying={query.isFetching}
+            triage={<Link to="/requests">{t('error.triage')}</Link>}
           />
         ) : null}
         <Table<PricingRecord>
@@ -244,6 +248,7 @@ export default function PricingRecords({ controller }: PricingRecordsProps) {
           loading={query.isLoading}
           columns={columns}
           dataSource={items}
+          sticky
           scroll={{ x: 2200 }}
           locale={{ emptyText }}
           pagination={{

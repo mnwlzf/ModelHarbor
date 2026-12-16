@@ -1,10 +1,11 @@
 {
   "subtitle": "从上游 usage 日志还原每个模型、每个上游的输入/输出/缓存单价，识别调价与并行档位；只统计已对账行。",
-  "updatedAt": "更新于 {{time}}",
+  "updatedAt": "更新于 {{time}} · 手动刷新",
   "updatedHint": "本页不自动刷新；需要最新结果时请手动刷新。",
   "error": {
     "report": "价格核查加载失败",
-    "records": "日志明细加载失败"
+    "records": "日志明细加载失败",
+    "triage": "查看请求日志"
   },
   "empty": {
     "all": "所选窗口内没有上游账单记录；待补账与无法对账的行不计入价格统计。",
@@ -160,14 +161,14 @@
     "requestLink": "在请求日志中查看请求 #{{id}}",
     "model": "模型",
     "upstream": "上游（站点 / 账号 / 上游 Key）",
-    "inputPrice": "输入单价",
-    "outputPrice": "输出单价",
-    "cachePrice": "缓存读 / 写单价",
+    "inputPrice": "输入单价（USD / 百万 Token）",
+    "outputPrice": "输出单价（USD / 百万 Token）",
+    "cachePrice": "缓存读 / 写单价（USD / 百万 Token）",
     "cachePriceValue": "读 {{read}} / 写 {{write}}",
-    "effective": "实付单价（输入 / 输出）",
+    "effective": "实付单价（输入 / 输出，USD / 百万 Token）",
     "effectiveValue": "入 {{input}} / 出 {{output}}",
     "rate": "倍率",
-    "cost": "费用（实际 / 标准）",
+    "cost": "费用（实际 / 标准，USD）",
     "costValue": "实际 {{actual}} / 标准 {{listed}}",
     "tokens": "Token（输入 / 输出 / 缓存读 / 写）",
     "tokensValue": "输入 {{input}} / 输出 {{output}} · 缓存读 {{read}} / 写 {{write}}",

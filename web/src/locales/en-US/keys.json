@@ -3,13 +3,20 @@
     "subtitle": "Issue independent entry points for tools and projects, limiting models, sources, rate windows and quota.",
     "create": "Issue key",
     "auxWarning": "The source tree or model catalog is unavailable",
-    "auxWarningDescription": "The key list is still usable, but the source tree, model catalog and visibility percentage may be incomplete. Retry to edit the policy."
+    "auxWarningDescription": "The key list is still usable, but the source tree, model catalog and visibility percentage may be incomplete. Retry to edit the policy.",
+    "error": {
+      "troubleshoot": "Open request logs"
+    }
   },
   "stats": {
     "total": "Downstream keys",
+    "totalHint": "Definition: every key returned by the list endpoint (numerator), from the same query as the table below; shown as — while not loaded.",
     "active": "Available",
+    "activeHint": "Definition: keys that are enabled, not revoked and not expired; the denominator is the total key count.",
     "disabled": "Disabled",
-    "revoked": "Revoked"
+    "disabledHint": "Definition: keys that are not revoked but currently unavailable (disabled or expired); the denominator is the total key count.",
+    "revoked": "Revoked",
+    "revokedHint": "Definition: revoked keys within the total; revocation cannot be undone and they count as neither available nor disabled."
   },
   "filter": {
     "searchPlaceholder": "Search by name or prefix",
@@ -29,11 +36,32 @@
     "models": "Model scope",
     "limits": "Rate limits",
     "budget": "Budget and limits",
-    "times": "Last used / created"
+    "times": "Last used / created",
+    "more": "More",
+    "moreActions": "More actions for \"{{name}}\""
   },
   "list": {
     "clientPageHint": "The M0 backend does not paginate this list; filtering and paging happen in the browser over all loaded records.",
     "emptyCta": "Issue the first downstream key",
+    "empty": {
+      "title": "No downstream keys yet",
+      "description": "Issue the first key so external callers can reach this gateway within the models, sources and quota you allow."
+    },
+    "noMatch": {
+      "title": "No matching downstream keys",
+      "description": "Adjust the search text or status filter, or clear the filters to see every key."
+    },
+    "batch": {
+      "selected": "{{count}} downstream keys selected",
+      "otherPages": "{{count}} of them are on other pages",
+      "selectRow": "Select downstream key \"{{name}}\"",
+      "clear": "Clear selection",
+      "disableTitle": "Disable the selected {{count}} downstream keys?",
+      "disableContent": "Once disabled, these keys stop accepting requests immediately; in-flight requests are unaffected and you can re-enable them at any time.",
+      "resultTitle": "Batch result",
+      "resultSummary": "Succeeded {{succeeded}} / failed {{failed}}",
+      "resultItem": "{{name}}: {{reason}}"
+    },
     "models": {
       "all": "All models",
       "allWithExclude": "All models except {{count}} rule(s)",

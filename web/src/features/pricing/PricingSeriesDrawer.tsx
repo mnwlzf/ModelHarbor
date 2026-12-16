@@ -71,7 +71,7 @@ export default function PricingSeriesDrawer({ open, focus, range, filters, onClo
     return (
       <Flex vertical gap={2}>
         <Typography.Text>{t('series.weighted', { price: formatUsd(cls.weighted, locale) })}</Typography.Text>
-        <Typography.Text type="secondary" className="text-xs">
+        <Typography.Text type="secondary">
           {t('series.range', { min: formatUsd(cls.min, locale), max: formatUsd(cls.max, locale) })}
         </Typography.Text>
       </Flex>
@@ -185,7 +185,7 @@ export default function PricingSeriesDrawer({ open, focus, range, filters, onClo
       render: (_, level) => (
         <Flex vertical gap={2}>
           <Typography.Text>{formatDateTime(level.firstAt, locale, timeZone)}</Typography.Text>
-          <Typography.Text type="secondary" className="text-xs">
+          <Typography.Text type="secondary">
             {formatDateTime(level.lastAt, locale, timeZone)}
           </Typography.Text>
         </Flex>
@@ -266,6 +266,7 @@ export default function PricingSeriesDrawer({ open, focus, range, filters, onClo
               columns={dayColumns}
               dataSource={series.days}
               pagination={false}
+              sticky
               scroll={{ x: 1250 }}
               locale={{
                 emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('series.emptyDays')} />,
@@ -278,6 +279,7 @@ export default function PricingSeriesDrawer({ open, focus, range, filters, onClo
               columns={levelColumns}
               dataSource={series.levels}
               pagination={false}
+              sticky
               scroll={{ x: 1300 }}
               locale={{
                 emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('series.levelEmpty')} />,

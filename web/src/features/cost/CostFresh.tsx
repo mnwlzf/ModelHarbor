@@ -209,7 +209,7 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
             {scope.paused ? t('fresh.scope.pausedYes') : t('fresh.scope.pausedNo')}
           </Tag>
           {scope.paused && scope.pausedReason ? (
-            <Typography.Text type="secondary" className="text-xs">
+            <Typography.Text type="secondary">
               {codeLabel(scope.pausedReason)}
             </Typography.Text>
           ) : null}
@@ -333,6 +333,7 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
             loading={billingQuery.isFetching}
             columns={scopeColumns}
             dataSource={scopes}
+            sticky
             scroll={{ x: 1550 }}
             pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true, size: 'small' }}
             locale={{
@@ -391,7 +392,7 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
                           {accountData.paused ? t('fresh.pausedYes') : t('fresh.pausedNo')}
                         </Tag>
                         {accountData.paused && accountData.pausedReason ? (
-                          <Typography.Text type="secondary" className="text-xs">
+                          <Typography.Text type="secondary">
                             {codeLabel(accountData.pausedReason)}
                           </Typography.Text>
                         ) : null}

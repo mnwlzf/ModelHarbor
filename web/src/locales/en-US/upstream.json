@@ -8,8 +8,26 @@
     "searchPlaceholder": "Search by name, ID, platform or base URL",
     "summary": {
       "total": "Total sites",
+      "totalHint": "Definition: every site returned by the list endpoint (numerator), from the same query as the table below; shown as — while not loaded.",
       "enabled": "Enabled sites",
-      "accounts": "Total accounts"
+      "enabledHint": "Definition: sites with enabled=true; the denominator is the total site count. Disabled sites take part in neither sync nor routing.",
+      "accounts": "Total accounts",
+      "accountsHint": "Definition: the sum of per-site account counts; if any site returns no count the whole figure shows — instead of counting it as 0.",
+      "syncFailed": "Sync failures",
+      "syncFailedHint": "Definition: upstream keys whose latest catalog refresh failed, taken from the sync-job snapshot (/sync-jobs) rather than derived from site rows; shown as — while not loaded."
+    },
+    "error": {
+      "troubleshoot": "Open probes and observability"
+    },
+    "batch": {
+      "selected": "{{count}} sites selected",
+      "selectRow": "Select site \"{{name}}\"",
+      "clear": "Clear selection",
+      "disableTitle": "Disable the selected {{count}} sites?",
+      "disableContent": "Once disabled, the accounts and upstream keys under these sites stop taking part in sync and routing immediately; in-flight requests are unaffected and you can re-enable them at any time.",
+      "resultTitle": "Batch result",
+      "resultSummary": "Succeeded {{succeeded}} / failed {{failed}}",
+      "resultItem": "{{name}}: {{reason}}"
     },
     "empty": {
       "title": "No sites yet",

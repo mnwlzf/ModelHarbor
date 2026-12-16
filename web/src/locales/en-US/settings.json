@@ -85,6 +85,9 @@
     "title": "Danger zone",
     "description": "Destructive operations such as clearing data, resetting budgets, global deletion and uninstall.",
     "unavailableTitle": "No destructive actions are available",
-    "unavailableDescription": "The M0 backend provides no endpoint for clearing data, resetting budgets or uninstalling, so this page offers no such buttons and does not invent unavailable destructive actions."
+    "unavailableDescription": "The M0 backend provides no endpoint for clearing data, resetting budgets or uninstalling, so this page offers no such buttons and does not invent unavailable destructive actions.",
+    "isolatedHint": "The danger zone is collapsed by default; destructive actions require a second expansion and a per-action confirmation of their impact.",
+    "expand": "Expand danger zone",
+    "collapse": "Collapse danger zone"
   }
 }

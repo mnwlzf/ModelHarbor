@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Alert,
+  App,
   Button,
   Card,
   Col,
@@ -23,12 +24,13 @@ import {
 } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { PoolModel, Route } from '@/api/types';
 import { DASH, formatNumber } from '@/lib/format';
+import { errorText } from '@/lib/errors';
 import { enumLabel, toggleBusinessState } from '@/lib/status';
 import { RequestErrorAlert, RequestErrorResult } from './RequestError';
 import { BusinessStateTag, ChannelStateTag } from './StatusTags';
@@ -47,10 +49,19 @@ import {
 type RoutingTab = 'pools' | 'routes';
 type PoolView = 'cards' | 'matrix';
 
+// FR-UX-011: the batch report is the single feedback level for a batch write.
+type BatchReport = {
+  enabled: boolean;
+  succeeded: number;
+  failed: { name: string; reason: string }[];
+};
+
 export default function RoutingPage() {
   const { t, i18n } = useTranslation(['routing', 'common']);
   const locale = formatLocale(i18n.language);
   const navigate = useNavigate();
+  const { modal } = App.useApp();
+  const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const page = positiveIntParam(searchParams.get('page')) ?? 1;
@@ -65,6 +76,9 @@ export default function RoutingPage() {
 
   const [searchDraft, setSearchDraft] = useState(search);
   const [selectedModel, setSelectedModel] = useState<PoolModel | null>(null);
+  const [selectedRouteIds, setSelectedRouteIds] = useState<number[]>([]);
+  const [batchPending, setBatchPending] = useState(false);
+  const [batchReport, setBatchReport] = useState<BatchReport | null>(null);
 
   useEffect(() => {
     setSearchDraft(search);
@@ -191,6 +205,80 @@ export default function RoutingPage() {
     ? undefined
     : routeData.find((route) => route.id === routeId);
 
+  // Selection never points at a route that disappeared after a refetch.
+  useEffect(() => {
+    setSelectedRouteIds((previous) => {
+      const live = previous.filter((id) => routeData.some((route) => route.id === id));
+      return live.length === previous.length ? previous : live;
+    });
+  }, [routeData]);
+
+  const selectedRoutes = routeData.filter((route) => selectedRouteIds.includes(route.id));
+  const enabledRoutes = routeData.filter((route) => route.enabled).length;
+  const coolingChannels = routeData.reduce(
+    (total, route) => total + (route.health?.coolingChannels ?? 0),
+    0,
+  );
+  const coolingKnown = routeData.every((route) => typeof route.health?.coolingChannels === 'number');
+  const routesReady = routesQuery.data !== undefined;
+  const pageState =
+    !routesReady || routeData.length === 0 ? null : enabledRoutes > 0 ? 'available' : 'disabled';
+
+  // FR-UX-011: batch writes replay the single-route PATCH one by one, so each route
+  // reports its own outcome; nothing is aggregated on the server.
+  const runBatch = async (enabled: boolean, targets: Route[]) => {
+    if (targets.length === 0 || batchPending) return;
+    setBatchPending(true);
+    setBatchReport(null);
+    const failed: { name: string; reason: string }[] = [];
+    let succeeded = 0;
+    for (const route of targets) {
+      try {
+        await api.patchRoute(route.id, enabled);
+        succeeded += 1;
+      } catch (error) {
+        failed.push({ name: route.name, reason: errorText(error) });
+      }
+    }
+    await queryClient.invalidateQueries({ queryKey: routingKeys.routes() });
+    setBatchReport({ enabled, succeeded, failed });
+    setSelectedRouteIds([]);
+    setBatchPending(false);
+  };
+
+  const confirmBatchDisable = () => {
+    if (selectedRoutes.length === 0) return;
+    modal.confirm({
+      title: t('routing:routes.batch.disableTitle', { count: selectedRoutes.length }),
+      content: t('routing:routes.batch.disableContent', { count: selectedRoutes.length }),
+      okText: t('common:action.disable'),
+      cancelText: t('common:action.cancel'),
+      okButtonProps: { danger: true },
+      onOk: () => runBatch(false, selectedRoutes),
+    });
+  };
+
+  const routeSummaryCards = [
+    {
+      key: 'total',
+      label: t('routing:routes.summary.total'),
+      hint: t('routing:routes.summary.totalHint'),
+      value: routesReady ? formatNumber(routeData.length, locale) : DASH,
+    },
+    {
+      key: 'disabled',
+      label: t('routing:routes.summary.disabled'),
+      hint: t('routing:routes.summary.disabledHint'),
+      value: routesReady ? formatNumber(routeData.length - enabledRoutes, locale) : DASH,
+    },
+    {
+      key: 'cooling',
+      label: t('routing:routes.summary.cooling'),
+      hint: t('routing:routes.summary.coolingHint'),
+      value: routesReady && coolingKnown ? formatNumber(coolingChannels, locale) : DASH,
+    },
+  ];
+
   const renderRouteHealth = (route: Route) => {
     if (!route.health) return DASH;
     const counts = new Map<string, number>();
@@ -221,10 +309,23 @@ export default function RoutingPage() {
       title: t('routing:routes.table.name'),
       dataIndex: 'name',
       key: 'name',
+      width: 260,
       render: (_value, route) => (
-        <Button type="link" onClick={() => openRoute(route.id)}>
-          {route.name}
-        </Button>
+        <Flex vertical gap={2}>
+          <Button type="link" onClick={() => openRoute(route.id)}>
+            {route.name}
+          </Button>
+          {/* FR-UX-013: ids are copyable so they can be pasted into logs or filters. */}
+          <Typography.Text
+            type="secondary"
+            copyable={{
+              text: String(route.id),
+              tooltips: [t('common:action.copy'), t('common:action.copied')],
+            }}
+          >
+            {t('common:field.id')} {route.id}
+          </Typography.Text>
+        </Flex>
       ),
     },
     {
@@ -283,7 +384,11 @@ export default function RoutingPage() {
     <Flex vertical gap="middle">
       <Flex justify="space-between" align="flex-start" gap="middle" wrap="wrap">
         <Flex vertical gap="small">
-          <Typography.Title level={3}>{t('routing:title')}</Typography.Title>
+          <Space size="small" align="center">
+            <Typography.Title level={3}>{t('routing:title')}</Typography.Title>
+            {/* FR-UX-001: the header carries the page-level state next to the title. */}
+            {pageState ? <BusinessStateTag state={pageState} /> : null}
+          </Space>
           <Typography.Text type="secondary">{t('routing:subtitle')}</Typography.Text>
         </Flex>
         <Button
@@ -304,9 +409,15 @@ export default function RoutingPage() {
           message={t('routing:state.partialTitle')}
           description={t('routing:state.partialDescription')}
           action={
-            <Button size="small" onClick={refreshAll} loading={refreshing} disabled={refreshing}>
-              {t('common:action.retry')}
-            </Button>
+            <Flex vertical gap="small">
+              <Button size="small" onClick={refreshAll} loading={refreshing} disabled={refreshing}>
+                {t('common:action.retry')}
+              </Button>
+              {/* FR-UX-008: a failed block also says where to look next. */}
+              <Button size="small" onClick={() => navigate('/runtime')}>
+                {t('routing:state.troubleshoot')}
+              </Button>
+            </Flex>
           }
         />
       ) : null}
@@ -415,29 +526,30 @@ export default function RoutingPage() {
                         }
                       />
                     </Col>
-                    <Col xs={24} md={6}>
-                      <Button block onClick={clearFilters} disabled={!filtersActive}>
+                    <Col xs={12} md={3}>
+                      <Button onClick={clearFilters} disabled={!filtersActive}>
                         {t('common:action.clearFilters')}
                       </Button>
                     </Col>
+                    <Col xs={24} md={3}>
+                      <Flex justify="flex-end">
+                        <Segmented
+                          aria-label={t('routing:pool.views.aria')}
+                          value={view}
+                          options={[
+                            { value: 'cards', label: t('routing:pool.views.cards') },
+                            { value: 'matrix', label: t('routing:pool.views.matrix') },
+                          ]}
+                          onChange={(value) =>
+                            updateParams(
+                              { view: value === 'cards' ? null : String(value) },
+                              { replace: true },
+                            )
+                          }
+                        />
+                      </Flex>
+                    </Col>
                   </Row>
-
-                  <Flex justify="flex-end">
-                    <Segmented
-                      aria-label={t('routing:pool.views.aria')}
-                      value={view}
-                      options={[
-                        { value: 'cards', label: t('routing:pool.views.cards') },
-                        { value: 'matrix', label: t('routing:pool.views.matrix') },
-                      ]}
-                      onChange={(value) =>
-                        updateParams(
-                          { view: value === 'cards' ? null : String(value) },
-                          { replace: true },
-                        )
-                      }
-                    />
-                  </Flex>
 
                   {sitesQuery.isError ? (
                     <RequestErrorAlert
@@ -554,6 +666,24 @@ export default function RoutingPage() {
                 />
                 <Alert type="warning" showIcon message={t('routing:routes.priorityGap')} />
 
+                <Row gutter={[16, 16]}>
+                  {routeSummaryCards.map((card) => (
+                    <Col key={card.key} xs={24} sm={8}>
+                      <Card size="small">
+                        <Statistic
+                          title={
+                            <Tooltip title={card.hint}>
+                              <Typography.Text type="secondary">{card.label}</Typography.Text>
+                            </Tooltip>
+                          }
+                          value={card.value}
+                          loading={routesQuery.isPending}
+                        />
+                      </Card>
+                    </Col>
+                  ))}
+                </Row>
+
                 {routesQuery.isPending ? (
                   <Skeleton active paragraph={{ rows: 6 }} />
                 ) : routesQuery.isError && !routesQuery.data ? (
@@ -597,15 +727,80 @@ export default function RoutingPage() {
                         </Space>,
                       )
                     ) : (
-                      <Table<Route>
-                        rowKey="id"
-                        columns={routeColumns}
-                        dataSource={routeData}
-                        size="middle"
-                        scroll={{ x: 1100 }}
-                        pagination={false}
-                        locale={{ emptyText: t('common:table.empty') }}
-                      />
+                      <Flex vertical gap="middle">
+                        {selectedRoutes.length > 0 ? (
+                          <Card size="small">
+                            <Flex justify="space-between" align="center" wrap gap="small">
+                              <Typography.Text strong>
+                                {t('routing:routes.batch.selected', { count: selectedRoutes.length })}
+                              </Typography.Text>
+                              <Space wrap>
+                                <Button
+                                  loading={batchPending}
+                                  onClick={() => void runBatch(true, selectedRoutes)}
+                                >
+                                  {t('common:action.enable')}
+                                </Button>
+                                <Button danger loading={batchPending} onClick={confirmBatchDisable}>
+                                  {t('common:action.disable')}
+                                </Button>
+                                <Button
+                                  disabled={batchPending}
+                                  onClick={() => setSelectedRouteIds([])}
+                                >
+                                  {t('routing:routes.batch.clear')}
+                                </Button>
+                              </Space>
+                            </Flex>
+                          </Card>
+                        ) : null}
+
+                        {batchReport ? (
+                          <Alert
+                            type={batchReport.failed.length > 0 ? 'warning' : 'success'}
+                            showIcon
+                            closable
+                            onClose={() => setBatchReport(null)}
+                            message={t('routing:routes.batch.resultTitle')}
+                            description={
+                              <Flex vertical gap={2}>
+                                <Typography.Text>
+                                  {t('routing:routes.batch.resultSummary', {
+                                    succeeded: batchReport.succeeded,
+                                    failed: batchReport.failed.length,
+                                  })}
+                                </Typography.Text>
+                                {batchReport.failed.map((item, index) => (
+                                  <Typography.Text key={`${item.name}-${index}`}>
+                                    {t('routing:routes.batch.resultItem', {
+                                      name: item.name,
+                                      reason: item.reason,
+                                    })}
+                                  </Typography.Text>
+                                ))}
+                              </Flex>
+                            }
+                          />
+                        ) : null}
+
+                        <Table<Route>
+                          rowKey="id"
+                          columns={routeColumns}
+                          dataSource={routeData}
+                          size="middle"
+                          sticky
+                          scroll={{ x: 1200 }}
+                          pagination={false}
+                          rowSelection={{
+                            selectedRowKeys: selectedRouteIds,
+                            onChange: (keys) => setSelectedRouteIds(keys.map((key) => Number(key))),
+                            getCheckboxProps: (route) => ({
+                              title: t('routing:routes.batch.selectRow', { name: route.name }),
+                            }),
+                          }}
+                          locale={{ emptyText: t('common:table.empty') }}
+                        />
+                      </Flex>
                     )}
                   </Flex>
                 )}
