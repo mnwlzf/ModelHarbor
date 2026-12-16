@@ -22,11 +22,13 @@ import {
 interface AccountsTabProps {
   site: Site;
   active: boolean;
+  // The site page already lists every key, so it hides the per-account key drawer.
+  showTokensAction?: boolean;
 }
 
 // FR-UI-012 / FR-UP-009~011: accounts load on demand and key management lives
 // one level deeper, per account; "Sync & settings" hosts the management loop.
-export function AccountsTab({ site, active }: AccountsTabProps) {
+export function AccountsTab({ site, active, showTokensAction = true }: AccountsTabProps) {
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
   const { timeZone } = useRuntime();
@@ -156,9 +158,11 @@ export function AccountsTab({ site, active }: AccountsTabProps) {
       key: 'actions',
       render: (_, account) => (
         <Space wrap size="small">
-          <Button type="link" size="small" onClick={() => setTokensAccount(account)}>
-            {t('account.tokensAction')}
-          </Button>
+          {showTokensAction ? (
+            <Button type="link" size="small" onClick={() => setTokensAccount(account)}>
+              {t('account.tokensAction')}
+            </Button>
+          ) : null}
           <Button type="link" size="small" onClick={() => setManagementAccount(account)}>
             {t('account.managementAction')}
           </Button>

@@ -11,6 +11,7 @@ import { queryClient } from '@/lib/query-client';
 const LoginPage = lazy(() => import('@/features/auth/LoginPage'));
 const OverviewPage = lazy(() => import('@/features/overview/OverviewPage'));
 const UpstreamPage = lazy(() => import('@/features/upstream/UpstreamPage'));
+const SiteKeysPage = lazy(() => import('@/features/upstream/SiteKeysPage'));
 const RoutingPage = lazy(() => import('@/features/routing/RoutingPage'));
 const KeysPage = lazy(() => import('@/features/keys/KeysPage'));
 const RequestsPage = lazy(() => import('@/features/requests/RequestsPage'));
@@ -61,6 +62,7 @@ export default function App() {
                     <Route element={<AppShell />}>
                       <Route index element={<OverviewPage />} />
                       <Route path="/upstream" element={<UpstreamPage />} />
+                      <Route path="/upstream/sites/:siteId" element={<SiteKeysPage />} />
                       <Route path="/routing" element={<RoutingPage />} />
                       <Route path="/keys" element={<KeysPage />} />
                       <Route path="/requests" element={<RequestsPage />} />

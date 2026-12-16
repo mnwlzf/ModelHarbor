@@ -175,7 +175,13 @@ export default function AppShell() {
     [t],
   );
 
-  const currentPath = pageLabelKeys[location.pathname] ? location.pathname : '/404';
+  // Sub-pages (for example /upstream/sites/:id) keep their section's label and
+  // navigation highlight instead of falling back to "not found".
+  const currentPath = pageLabelKeys[location.pathname]
+    ? location.pathname
+    : Object.keys(pageLabelKeys).find(
+        (key) => key !== '/' && location.pathname.startsWith(`${key}/`),
+      ) ?? '/404';
   const pageLabel = t(pageLabelKeys[currentPath]);
 
   return (
@@ -217,7 +223,7 @@ export default function AppShell() {
               theme="dark"
               mode="inline"
               items={menuItems}
-              selectedKeys={[location.pathname]}
+              selectedKeys={[currentPath]}
               onClick={({ key }) => navigate(key)}
               className="min-h-0 flex-1 overflow-auto"
             />

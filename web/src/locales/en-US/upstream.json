@@ -87,6 +87,31 @@
       }
     }
   },
+  "sitePage": {
+    "back": "Back to sites",
+    "viewKeys": "View keys",
+    "tabs": {
+      "keys": "Upstream keys",
+      "accounts": "Accounts",
+      "sync": "Sync and settings"
+    },
+    "stats": {
+      "accounts": "Accounts",
+      "keys": "Upstream keys"
+    },
+    "filter": {
+      "account": "Account",
+      "allAccounts": "All accounts"
+    },
+    "keys": {
+      "account": "Account",
+      "noAccountTitle": "This site has no accounts yet",
+      "noAccountDescription": "Add an account first, then add upstream keys.",
+      "groupNeedsAccount": "Pick an account above first",
+      "pickAccountTitle": "Pick an account",
+      "pickAccountHint": "An upstream key belongs to an account; choose the account to add it to."
+    }
+  },
   "account": {
     "createAction": "Add account",
     "tokensAction": "Upstream keys",

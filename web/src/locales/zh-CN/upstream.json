@@ -87,6 +87,31 @@
       }
     }
   },
+  "sitePage": {
+    "back": "返回站点列表",
+    "viewKeys": "查看 Key",
+    "tabs": {
+      "keys": "上游 Key",
+      "accounts": "账号",
+      "sync": "同步与设置"
+    },
+    "stats": {
+      "accounts": "账号数",
+      "keys": "上游 Key 数"
+    },
+    "filter": {
+      "account": "账号",
+      "allAccounts": "全部账号"
+    },
+    "keys": {
+      "account": "账号",
+      "noAccountTitle": "这个站点还没有账号",
+      "noAccountDescription": "先添加账号，再添加上游 Key。",
+      "groupNeedsAccount": "先在上方选择一个账号",
+      "pickAccountTitle": "选择账号",
+      "pickAccountHint": "上游 Key 属于某个账号，请选择要添加到的账号。"
+    }
+  },
   "account": {
     "createAction": "新增账号",
     "tokensAction": "上游 Key",

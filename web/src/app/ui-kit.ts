@@ -21,6 +21,7 @@ export const ROUTE_KITS: UiKitEntry[] = [
   { route: '/login', file: 'features/auth/LoginPage', kit: 'antd', reason: 'Single-field authentication form.' },
   { route: '/', file: 'features/overview/OverviewPage', kit: 'heroui', reason: 'Display-led overview cards and status presentation.' },
   { route: '/upstream', file: 'features/upstream/UpstreamPage', kit: 'antd', reason: 'Data-dense site, account and upstream key management.' },
+  { route: '/upstream/sites/:siteId', file: 'features/upstream/SiteKeysPage', kit: 'antd', reason: 'Per-site upstream key table with account and sync tabs.' },
   { route: '/routing', file: 'features/routing/RoutingPage', kit: 'antd', reason: 'Model pool tables and route settings forms.' },
   { route: '/keys', file: 'features/keys/KeysPage', kit: 'antd', reason: 'Data-dense distribution key table and policy form.' },
   { route: '/requests', file: 'features/requests/RequestsPage', kit: 'antd', reason: 'Server-paginated request log with filters.' },

@@ -321,8 +321,11 @@ export default function UpstreamPage() {
       sorter: (left, right) => left.name.localeCompare(right.name, locale),
       render: (_, site) => (
         // The cell truncates long names; the tooltip keeps the full name reachable.
+        // FR-UI-012: the name opens the site's key page (one click to the keys).
         <Tooltip title={site.name}>
-          <Typography.Link onClick={() => openSite(site.id)}>{site.name}</Typography.Link>
+          <Typography.Link onClick={() => navigate(`/upstream/sites/${site.id}`)}>
+            {site.name}
+          </Typography.Link>
         </Tooltip>
       ),
     },
@@ -446,8 +449,10 @@ export default function UpstreamPage() {
         const syncing = siteSyncMutation.isPending && siteSyncMutation.variables === site.id;
         return (
           <Space size={4} align="center">
-            <Typography.Link onClick={() => openSite(site.id)}>
-              {t('common:action.details')}
+            {/* FR-UI-012: the key list is the site's main content and lives on its own
+                page, so the primary action opens that page instead of a drawer stack. */}
+            <Typography.Link onClick={() => navigate(`/upstream/sites/${site.id}`)}>
+              {t('sitePage.viewKeys')}
             </Typography.Link>
             {/* Icon-only buttons keep the column narrow; the label stays reachable
                 through the tooltip and the aria-label. */}
@@ -469,6 +474,11 @@ export default function UpstreamPage() {
               trigger={['click']}
               menu={{
                 items: [
+                  {
+                    key: 'details',
+                    label: t('common:action.details'),
+                    onClick: () => openSite(site.id),
+                  },
                   {
                     key: 'edit',
                     label: t('common:action.edit'),

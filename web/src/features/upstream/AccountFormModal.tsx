@@ -52,8 +52,11 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
   const { message } = App.useApp();
   const queryClient = useQueryClient();
-  const [connectForm] = Form.useForm<ConnectFormValues>();
-  const [localForm] = Form.useForm<LocalFormValues>();
+  // FR-UP-009: the submit buttons read these mirrors instead of a `Form.useForm()`
+  // instance. `onValuesChange` reports the values the rendered form actually holds,
+  // so a disconnected instance can never turn "verify"/"add" into a silent no-op.
+  const [connectValues, setConnectValues] = useState<ConnectFormValues>({ accessToken: '' });
+  const [localValues, setLocalValues] = useState<LocalFormValues>({ name: '', enabled: true });
   const [mode, setMode] = useState<AccessMode>('local');
   const [verified, setVerified] = useState<{ token: string; profile: SessionVerifyResult } | null>(null);
   const [verifyError, setVerifyError] = useState<unknown>(null);
@@ -61,14 +64,14 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
   const editing = account !== null;
   const connectAvailable = site.platform === 'sub2api';
 
-  const accessToken = Form.useWatch('accessToken', connectForm) ?? '';
+  const accessToken = connectValues.accessToken ?? '';
   const verifiedValid = verified !== null && verified.token === accessToken.trim();
 
   const saveMutation = useMutation({
     mutationFn: (values: LocalFormValues) => {
       const credential = values.credential?.trim();
       const input = {
-        name: values.name.trim(),
+        name: (values.name ?? '').trim(),
         enabled: values.enabled,
         credential: credential ? credential : undefined,
       };
@@ -99,7 +102,7 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
     mutationFn: (values: ConnectFormValues) =>
       api.connectAccount(site.id, {
         name: values.name?.trim() || undefined,
-        accessToken: values.accessToken.trim(),
+        accessToken: (values.accessToken ?? '').trim(),
         refreshToken: values.refreshToken?.trim() || undefined,
         tokenExpiresAt: values.tokenExpiresAt ? values.tokenExpiresAt.valueOf() : undefined,
         skipModelFetch: values.skipModelFetch === true ? true : undefined,
@@ -139,17 +142,11 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
     setConnectError(null);
     setMode(!account && site.platform === 'sub2api' ? 'connect' : 'local');
     if (account) {
-      localForm.setFieldsValue({ name: account.name, credential: '', enabled: account.enabled });
+      setLocalValues({ name: account.name, credential: '', enabled: account.enabled });
     } else {
-      localForm.setFieldsValue({ name: '', credential: '', enabled: true });
+      setLocalValues({ name: '', credential: '', enabled: true });
     }
-    connectForm.setFieldsValue({
-      name: '',
-      accessToken: '',
-      refreshToken: '',
-      tokenExpiresAt: null,
-      skipModelFetch: false,
-    });
+    setConnectValues({ name: '', accessToken: '', refreshToken: '', tokenExpiresAt: null, skipModelFetch: false });
     // Re-initialise only when the modal opens for a different record.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, accountId, site.platform, site.id]);
@@ -188,28 +185,37 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
   // FR-UP-009 keeps "verify, then connect", but the operator never has to discover a
   // second button: the primary action verifies on demand and only then connects, so a
   // filled-in form is always submittable (FR-UX-010 / FR-UX-004).
-  const handleConnect = async (values: ConnectFormValues) => {
+  const handleConnectClick = async () => {
     if (pending || verifying) return;
-    const token = values.accessToken.trim();
+    const token = (connectValues.accessToken ?? '').trim();
+    if (token === '') {
+      message.warning(t('account.form.accessTokenRequired'));
+      return;
+    }
+    const values = { ...connectValues, accessToken: token };
     const alreadyVerified = verified !== null && verified.token === token;
     const verifiedOk = alreadyVerified || (await runVerify(token));
     submitConnect(values, verifiedOk);
   };
 
-  const handleConnectClick = () => {
-    if (pending || verifying) return;
-    connectForm
-      .validateFields()
-      .then((values) => handleConnect(values))
-      .catch(() => undefined);
-  };
-
   const handleVerifyClick = () => {
     if (pending || verifying) return;
-    connectForm
-      .validateFields(['accessToken'])
-      .then((values) => runVerify(String(values.accessToken ?? '').trim()))
-      .catch(() => undefined);
+    const token = (connectValues.accessToken ?? '').trim();
+    if (token === '') {
+      message.warning(t('account.form.accessTokenRequired'));
+      return;
+    }
+    void runVerify(token);
+  };
+
+  const handleLocalSave = () => {
+    if (pending) return;
+    const name = (localValues.name ?? '').trim();
+    if (name === '') {
+      message.warning(t('common:validation.name'));
+      return;
+    }
+    saveMutation.mutate({ ...localValues, name });
   };
 
   const footer = editing ? (
@@ -217,7 +223,7 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
       <Button onClick={handleCancel} disabled={pending}>
         {t('common:action.cancel')}
       </Button>
-      <Button type="primary" loading={pending} disabled={pending} onClick={() => localForm.submit()}>
+      <Button type="primary" loading={pending} disabled={pending} onClick={handleLocalSave}>
         {t('common:action.save')}
       </Button>
     </Space>
@@ -247,7 +253,7 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
       <Button onClick={handleCancel} disabled={pending}>
         {t('common:action.cancel')}
       </Button>
-      <Button type="primary" loading={pending} disabled={pending} onClick={() => localForm.submit()}>
+      <Button type="primary" loading={pending} disabled={pending} onClick={handleLocalSave}>
         {t('common:action.create')}
       </Button>
     </Space>
@@ -270,7 +276,10 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
       title={editing ? t('account.form.editTitle') : t('account.form.createTitle')}
       onCancel={handleCancel}
       width={640}
-      forceRender
+      // Keep the footer buttons on screen when the verified profile card appears.
+      styles={{ body: { maxHeight: '62vh', overflowY: 'auto' } }}
+      // Remount the fields on every open so a closed modal never keeps stale input.
+      destroyOnHidden
       maskClosable={!pending && !verifying}
       keyboard={!pending && !verifying}
       closable={!pending && !verifying}
@@ -292,18 +301,16 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
 
       {!editing && mode === 'connect' ? (
         <Form<ConnectFormValues>
-          form={connectForm}
           layout="vertical"
           scrollToFirstError
-          onValuesChange={(changed) => {
+          onValuesChange={(changed, allValues) => {
+            // `allValues` comes from the form the user is actually typing into.
+            setConnectValues(allValues as ConnectFormValues);
             if ('accessToken' in changed) {
               setVerifyError(null);
               setConnectError(null);
               if (verified && verified.token !== String(changed.accessToken ?? '').trim()) setVerified(null);
             }
-          }}
-          onFinish={(values) => {
-            void handleConnect(values);
           }}
         >
           <Form.Item>
@@ -386,10 +393,14 @@ export function AccountFormModal({ open, site, account, onClose }: AccountFormMo
         </Form>
       ) : (
         <Form<LocalFormValues>
-          form={localForm}
           layout="vertical"
           scrollToFirstError
-          onFinish={(values) => saveMutation.mutate(values)}
+          initialValues={{
+            name: account?.name ?? '',
+            credential: '',
+            enabled: account?.enabled ?? true,
+          }}
+          onValuesChange={(_changed, allValues) => setLocalValues(allValues as LocalFormValues)}
         >
           {editing ? (
             <Form.Item>
