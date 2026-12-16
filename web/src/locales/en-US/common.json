@@ -177,7 +177,14 @@
   "table": {
     "total": "{{total}} records",
     "empty": "No data",
-    "selected": "{{count}} selected"
+    "selected": "{{count}} selected",
+    "columns": {
+      "title": "Column visibility",
+      "hint": "Hidden columns only affect this browser and never sync across devices.",
+      "action": "Columns",
+      "tooltip": "Choose which columns to show",
+      "reset": "Reset to default"
+    }
   },
   "login": {
     "heading": "Local admin console",

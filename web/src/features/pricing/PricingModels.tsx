@@ -4,6 +4,7 @@ import type { TableColumnsType } from 'antd';
 import type { PricingModel } from '@/api/types';
 import { DASH, formatNumber, formatUsd } from '@/lib/format';
 import type { PricingSeriesFocus } from './PricingSeriesDrawer';
+import { useColumnSettings } from '@/components/useColumnSettings';
 
 interface PricingModelsProps {
   models: PricingModel[];
@@ -94,6 +95,8 @@ export default function PricingModels({ models, loading, error, onOpenSeries, on
     },
   ];
 
+  const modelColumns = useColumnSettings<PricingModel>('pricing-models', columns);
+
   const emptyText = error ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
   ) : (
@@ -112,11 +115,13 @@ export default function PricingModels({ models, loading, error, onOpenSeries, on
     >
       <Flex vertical gap="small">
         <Typography.Text type="secondary">{t('models.hint')}</Typography.Text>
+        {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
+        {modelColumns.control ? <Flex justify="end">{modelColumns.control}</Flex> : null}
         <Table<PricingModel>
           rowKey={(model) => model.model}
           size="small"
           loading={loading}
-          columns={columns}
+          columns={modelColumns.columns}
           dataSource={models}
           pagination={false}
           sticky

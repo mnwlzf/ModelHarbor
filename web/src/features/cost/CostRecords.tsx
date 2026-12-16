@@ -10,6 +10,7 @@ import { DASH, formatDateTime, formatDayKey, formatNumber, formatRateString, for
 import { ReportError } from './report-parts';
 import { RECORD_STATUS_COLORS, codeLabel, labelOrRaw } from './report-labels';
 import type { ReportFilterController } from './use-report-filters';
+import { useColumnSettings } from '@/components/useColumnSettings';
 
 const RECORDS_PAGE_SIZE = 20;
 
@@ -209,6 +210,8 @@ export default function CostRecords({ controller }: CostRecordsProps) {
     },
   ];
 
+  const recordColumns = useColumnSettings<ConsumptionRecord>('cost-records', columns);
+
   const emptyText = query.isError ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
   ) : controller.page > 1 && total > 0 ? (
@@ -246,6 +249,8 @@ export default function CostRecords({ controller }: CostRecordsProps) {
     <Card size="small" title={t('records.title')}>
       <Flex vertical gap="small">
         <Typography.Text type="secondary">{t('records.hint')}</Typography.Text>
+        {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
+        {recordColumns.control ? <Flex justify="end">{recordColumns.control}</Flex> : null}
         {query.isError ? (
           <ReportError
             title={t('records.error')}
@@ -261,7 +266,7 @@ export default function CostRecords({ controller }: CostRecordsProps) {
           rowKey={(record) => `${record.requestId}:${record.sequence}`}
           size="small"
           loading={query.isFetching}
-          columns={columns}
+          columns={recordColumns.columns}
           dataSource={items}
           sticky
           scroll={{ x: 1900 }}

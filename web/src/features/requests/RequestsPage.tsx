@@ -33,6 +33,7 @@ import { DASH, addDays, formatDateTime, formatMicro, formatNumber, isoDateTimeIn
 import { businessColor, businessLabel, enumLabel, requestBusinessState } from '@/lib/status';
 import RequestDetailDrawer from './RequestDetailDrawer';
 import RequestSummaryBar from './RequestSummaryBar';
+import { useColumnSettings } from '@/components/useColumnSettings';
 
 // FR-UI-015 请求日志：服务端分页列表、流量概览、可点筛选标签与请求详情。
 // FR-UI-004 所有筛选都在 URL；换筛选自动回到第 1 页。
@@ -488,6 +489,8 @@ export default function RequestsPage() {
     },
   ];
 
+  const requestColumns = useColumnSettings<RequestRecord>('requests', columns);
+
   const emptyText: ReactNode = listQuery.isError ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
   ) : page > 1 && (listQuery.data?.total ?? 0) > 0 ? (
@@ -803,42 +806,47 @@ export default function RequestsPage() {
         )}
 
         <Card size="small" title={t('requests.table.title')}>
-          <Table<RequestRecord>
-            rowKey="id"
-            size="small"
-            loading={listQuery.isFetching}
-            columns={columns}
-            dataSource={listQuery.data?.items ?? []}
+          <Flex vertical gap="small">
+            {/* FR-UX-013: the log has more than eight columns, so its column
+                visibility is configurable and remembered in this browser. */}
+            {requestColumns.control ? <Flex justify="end">{requestColumns.control}</Flex> : null}
+            <Table<RequestRecord>
+              rowKey="id"
+              size="small"
+              loading={listQuery.isFetching}
+              columns={requestColumns.columns}
+              dataSource={listQuery.data?.items ?? []}
             sticky
-            scroll={{ x: 1500 }}
-            locale={{ emptyText }}
-            onRow={(record) => ({
-              tabIndex: 0,
-              role: 'button',
-              'aria-label': t('common:search.requestLabel', { id: record.id }),
-              onClick: () => openDetail(record.id),
-              onKeyDown: (event) => {
-                // FR-UX-020: the row shortcut is keyboard reachable without
-                // hijacking Enter/Space from an explicit control inside the row.
-                if (event.target !== event.currentTarget) return;
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  openDetail(record.id);
-                }
-              },
-            })}
-            pagination={{
-              current: page,
-              pageSize,
-              total: listQuery.data?.total ?? 0,
-              showSizeChanger: true,
-              pageSizeOptions: PAGE_SIZES.map(String),
-              showTotal: (total) =>
-                t('common:table.total', { total: formatNumber(total, locale) }),
-              onChange: (nextPage, nextPageSize) =>
-                setPaging(nextPageSize !== pageSize ? 1 : nextPage, nextPageSize),
-            }}
-          />
+              scroll={{ x: 1500 }}
+              locale={{ emptyText }}
+              onRow={(record) => ({
+                tabIndex: 0,
+                role: 'button',
+                'aria-label': t('common:search.requestLabel', { id: record.id }),
+                onClick: () => openDetail(record.id),
+                onKeyDown: (event) => {
+                  // FR-UX-020: the row shortcut is keyboard reachable without
+                  // hijacking Enter/Space from an explicit control inside the row.
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    openDetail(record.id);
+                  }
+                },
+              })}
+              pagination={{
+                current: page,
+                pageSize,
+                total: listQuery.data?.total ?? 0,
+                showSizeChanger: true,
+                pageSizeOptions: PAGE_SIZES.map(String),
+                showTotal: (total) =>
+                  t('common:table.total', { total: formatNumber(total, locale) }),
+                onChange: (nextPage, nextPageSize) =>
+                  setPaging(nextPageSize !== pageSize ? 1 : nextPage, nextPageSize),
+              }}
+            />
+          </Flex>
         </Card>
       </Flex>
 

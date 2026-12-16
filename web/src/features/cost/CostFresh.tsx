@@ -25,6 +25,7 @@ import { DASH, formatDateTime, formatDayKey, formatNumber } from '@/lib/format';
 import { ReportError } from './report-parts';
 import { codeLabel } from './report-labels';
 import type { ReportFilterController } from './use-report-filters';
+import { useColumnSettings } from '@/components/useColumnSettings';
 
 const BILLING_PAGE_SIZES = [20, 50, 100] as const;
 
@@ -229,6 +230,9 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
     },
   ];
 
+  // FR-UX-013: more than eight columns, so visibility is configurable.
+  const scopedColumns = useColumnSettings<BillingScope>('cost-fresh-scopes', scopeColumns);
+
   return (
     <Flex vertical gap="middle">
       <Card size="small" title={t('fresh.title')}>
@@ -329,6 +333,8 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
 
       <Card size="small" title={t('fresh.scopesTitle')}>
         <Flex vertical gap="small">
+          {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
+          {scopedColumns.control ? <Flex justify="end">{scopedColumns.control}</Flex> : null}
           {scopes.length === 0 && billingQuery.isSuccess ? (
             <Typography.Text type="secondary">{t('fresh.emptyDescription')}</Typography.Text>
           ) : null}
@@ -336,7 +342,7 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
             rowKey={(scope) => `${scope.accountId}:${scope.siteId}:${scope.model}:${scope.day}`}
             size="small"
             loading={billingQuery.isFetching}
-            columns={scopeColumns}
+            columns={scopedColumns.columns}
             dataSource={scopes}
             sticky
             scroll={{ x: 1550 }}

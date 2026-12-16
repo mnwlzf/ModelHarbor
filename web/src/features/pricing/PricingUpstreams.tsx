@@ -11,6 +11,7 @@ import {
 } from '@/lib/format';
 import { PRICE_DIRECTION_COLORS, PRICE_FLAG_COLORS, labelOrRaw, upstreamLabel } from '../cost/report-labels';
 import type { PricingSeriesFocus } from './PricingSeriesDrawer';
+import { useColumnSettings } from '@/components/useColumnSettings';
 
 const DIRECTION_KEYS: Record<string, string> = {
   flat: 'direction.flat',
@@ -277,6 +278,8 @@ export default function PricingUpstreams({
     },
   ];
 
+  const upstreamColumns = useColumnSettings<PricingUpstream>('pricing-upstreams', columns);
+
   const emptyText = error ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
   ) : flagActive && totalCount > 0 ? (
@@ -297,11 +300,13 @@ export default function PricingUpstreams({
     >
       <Flex vertical gap="small">
         <Typography.Text type="secondary">{t('upstreams.hint')}</Typography.Text>
+        {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
+        {upstreamColumns.control ? <Flex justify="end">{upstreamColumns.control}</Flex> : null}
         <Table<PricingUpstream>
           rowKey={(item) => `${item.model}|${item.siteId}|${item.accountId}|${item.tokenId}`}
           size="small"
           loading={loading}
-          columns={columns}
+          columns={upstreamColumns.columns}
           dataSource={upstreams}
           sticky
           scroll={{ x: 2150 }}

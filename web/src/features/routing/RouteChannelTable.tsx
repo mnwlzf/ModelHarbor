@@ -24,6 +24,7 @@ import { enumLabel, toggleBusinessState } from '@/lib/status';
 import { RequestErrorAlert } from './RequestError';
 import { BusinessStateTag, ChannelStateTag } from './StatusTags';
 import { formatLocale, nameOrId, sortProtocols } from './routing-utils';
+import { useColumnSettings } from '@/components/useColumnSettings';
 
 interface RouteChannelTableProps {
   route: Route;
@@ -257,11 +258,14 @@ export function RouteChannelTable({
     },
   ];
 
+  const channelColumns = useColumnSettings<ChannelRow>(`route-channels-${route.id}`, columns);
+
   return (
     <Flex vertical gap="small">
       <Flex justify="space-between" align="center" gap="small" wrap="wrap">
         <Typography.Text type="secondary">{t('routing:channels.healthHint')}</Typography.Text>
         <Space wrap>
+          {channelColumns.control}
           <Button
             icon={<ReloadOutlined />}
             onClick={onRefreshPreview}
@@ -314,7 +318,7 @@ export function RouteChannelTable({
 
       <Table<ChannelRow>
         rowKey="channelId"
-        columns={columns}
+        columns={channelColumns.columns}
         dataSource={rows}
         size="small"
         loading={previewLoading}

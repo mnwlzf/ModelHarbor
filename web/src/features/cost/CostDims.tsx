@@ -4,6 +4,7 @@ import type { TableColumnsType } from 'antd';
 import type { ConsumptionGroup, ConsumptionReport, ReportGroupKind } from '@/api/types';
 import { DASH, formatCoverage, formatNumber, formatUsd } from '@/lib/format';
 import type { ReportFilterController } from './use-report-filters';
+import { useColumnSettings } from '@/components/useColumnSettings';
 
 type DimKey = 'models' | 'sites' | 'accounts' | 'tokens' | 'keys';
 
@@ -52,99 +53,100 @@ export default function CostDims({ report, loading, hasFilters, controller }: Co
   const rawDim = controller.getExtra('Dim');
   const activeDim: DimKey = isDimKey(rawDim) ? rawDim : 'models';
 
+  const columns: TableColumnsType<ConsumptionGroup> = [
+    {
+      title: t('dims.name'),
+      key: 'name',
+      width: 220,
+      render: (_, group) => {
+        const kind = group.kind;
+        const filterable = groupTargetId(kind, group) > 0;
+        const label = group.name || DASH;
+        if (!filterable) return <Typography.Text>{label}</Typography.Text>;
+        return (
+          <Tooltip title={t('dims.filterHint', { name: label })}>
+            <Button type="link" size="small" onClick={() => controller.selectGroup(kind, group)}>
+              {label}
+            </Button>
+          </Tooltip>
+        );
+      },
+    },
+    {
+      title: t('dims.detail'),
+      dataIndex: 'detail',
+      width: 200,
+      ellipsis: true,
+      render: (value: string) => value || DASH,
+    },
+    {
+      title: t('dims.combined'),
+      dataIndex: 'combinedActualUsd',
+      width: 150,
+      align: 'right',
+      render: (value: string | null) => formatUsd(value, locale),
+    },
+    {
+      title: t('dims.actual'),
+      dataIndex: 'actualUsd',
+      width: 130,
+      align: 'right',
+      render: (value: string | null) => formatUsd(value, locale),
+    },
+    {
+      title: t('dims.probe'),
+      key: 'probe',
+      width: 120,
+      align: 'right',
+      render: (_, group) => formatUsd(group.probe.actualUsd, locale),
+    },
+    {
+      title: t('dims.listed'),
+      dataIndex: 'combinedListedUsd',
+      width: 130,
+      align: 'right',
+      render: (value: string | null) => formatUsd(value, locale),
+    },
+    {
+      title: t('dims.requests'),
+      dataIndex: 'requests',
+      width: 100,
+      align: 'right',
+      render: (value: number) => formatNumber(value, locale),
+    },
+    {
+      title: t('dims.matched'),
+      dataIndex: 'matched',
+      width: 90,
+      align: 'right',
+      render: (value: number) => formatNumber(value, locale),
+    },
+    {
+      title: t('dims.pending'),
+      dataIndex: 'pending',
+      width: 90,
+      align: 'right',
+      render: (value: number) => formatNumber(value, locale),
+    },
+    {
+      title: t('dims.unknown'),
+      dataIndex: 'unknown',
+      width: 90,
+      align: 'right',
+      render: (value: number) => formatNumber(value, locale),
+    },
+    {
+      title: t('dims.coverage'),
+      key: 'coverage',
+      width: 100,
+      align: 'right',
+      render: (_, group) =>
+        formatCoverage({ matched: group.matched, pending: group.pending, unknown: group.unknown }, locale),
+    },
+  ];
+  // FR-UX-013: more than eight columns, so visibility is configurable.
+  const dimColumns = useColumnSettings<ConsumptionGroup>('cost-dims', columns);
   const renderTable = (groups: ConsumptionGroup[]) => {
-    const columns: TableColumnsType<ConsumptionGroup> = [
-      {
-        title: t('dims.name'),
-        key: 'name',
-        width: 220,
-        render: (_, group) => {
-          const kind = group.kind;
-          const filterable = groupTargetId(kind, group) > 0;
-          const label = group.name || DASH;
-          if (!filterable) return <Typography.Text>{label}</Typography.Text>;
-          return (
-            <Tooltip title={t('dims.filterHint', { name: label })}>
-              <Button type="link" size="small" onClick={() => controller.selectGroup(kind, group)}>
-                {label}
-              </Button>
-            </Tooltip>
-          );
-        },
-      },
-      {
-        title: t('dims.detail'),
-        dataIndex: 'detail',
-        width: 200,
-        ellipsis: true,
-        render: (value: string) => value || DASH,
-      },
-      {
-        title: t('dims.combined'),
-        dataIndex: 'combinedActualUsd',
-        width: 150,
-        align: 'right',
-        render: (value: string | null) => formatUsd(value, locale),
-      },
-      {
-        title: t('dims.actual'),
-        dataIndex: 'actualUsd',
-        width: 130,
-        align: 'right',
-        render: (value: string | null) => formatUsd(value, locale),
-      },
-      {
-        title: t('dims.probe'),
-        key: 'probe',
-        width: 120,
-        align: 'right',
-        render: (_, group) => formatUsd(group.probe.actualUsd, locale),
-      },
-      {
-        title: t('dims.listed'),
-        dataIndex: 'combinedListedUsd',
-        width: 130,
-        align: 'right',
-        render: (value: string | null) => formatUsd(value, locale),
-      },
-      {
-        title: t('dims.requests'),
-        dataIndex: 'requests',
-        width: 100,
-        align: 'right',
-        render: (value: number) => formatNumber(value, locale),
-      },
-      {
-        title: t('dims.matched'),
-        dataIndex: 'matched',
-        width: 90,
-        align: 'right',
-        render: (value: number) => formatNumber(value, locale),
-      },
-      {
-        title: t('dims.pending'),
-        dataIndex: 'pending',
-        width: 90,
-        align: 'right',
-        render: (value: number) => formatNumber(value, locale),
-      },
-      {
-        title: t('dims.unknown'),
-        dataIndex: 'unknown',
-        width: 90,
-        align: 'right',
-        render: (value: number) => formatNumber(value, locale),
-      },
-      {
-        title: t('dims.coverage'),
-        key: 'coverage',
-        width: 100,
-        align: 'right',
-        render: (_, group) =>
-          formatCoverage({ matched: group.matched, pending: group.pending, unknown: group.unknown }, locale),
-      },
-    ];
-
     const emptyText = report ? (
       <Empty
         image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -170,7 +172,7 @@ export default function CostDims({ report, loading, hasFilters, controller }: Co
         rowKey={(group) => `${group.kind}:${group.id}:${group.name}`}
         size="small"
         loading={loading}
-        columns={columns}
+        columns={dimColumns.columns}
         dataSource={groups}
         pagination={false}
         sticky
@@ -184,6 +186,7 @@ export default function CostDims({ report, loading, hasFilters, controller }: Co
     <Card size="small" title={t('dims.title')}>
       <Flex vertical gap="small">
         <Typography.Text type="secondary">{t('dims.hint')}</Typography.Text>
+        {dimColumns.control ? <Flex justify="end">{dimColumns.control}</Flex> : null}
         <Tabs
           activeKey={activeDim}
           onChange={(key) => controller.setExtra('Dim', key === 'models' ? undefined : key, true)}

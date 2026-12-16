@@ -6,6 +6,7 @@ import { useRuntime } from '@/app/runtime';
 import { DASH, formatDateTime, formatNumber, formatPercentChange, formatUsd } from '@/lib/format';
 import { PRICE_DIRECTION_COLORS, labelOrRaw, upstreamLabel } from '../cost/report-labels';
 import type { PricingSeriesFocus } from './PricingSeriesDrawer';
+import { useColumnSettings } from '@/components/useColumnSettings';
 
 const CLASS_KEYS: Record<string, string> = {
   input: 'class.input',
@@ -173,6 +174,8 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
     },
   ];
 
+  const changeColumns = useColumnSettings<PricingChange>('pricing-changes', columns);
+
   const emptyText = error ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
   ) : flagActive && totalCount > 0 ? (
@@ -193,13 +196,15 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
     >
       <Flex vertical gap="small">
         <Typography.Text type="secondary">{t('changes.hint')}</Typography.Text>
+        {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
+        {changeColumns.control ? <Flex justify="end">{changeColumns.control}</Flex> : null}
         <Table<PricingChange>
           rowKey={(change) =>
             `${change.model}|${change.siteId}|${change.accountId}|${change.tokenId}|${change.class}|${change.direction}`
           }
           size="small"
           loading={loading}
-          columns={columns}
+          columns={changeColumns.columns}
           dataSource={changes}
           sticky
           scroll={{ x: 1450 }}

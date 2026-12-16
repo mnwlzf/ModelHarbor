@@ -6,6 +6,7 @@ import type { ConsumptionDay } from '@/api/types';
 import { DASH, decimalSharePercent, decimalSharePercentValue, formatCoverage, formatDayKey, formatNumber, formatUsd } from '@/lib/format';
 import { ReportError } from './report-parts';
 import { DAY_STATE_COLORS, labelOrRaw } from './report-labels';
+import { useColumnSettings } from '@/components/useColumnSettings';
 
 const DAY_STATE_KEYS: Record<string, string> = {
   settled: 'trend.dayState.settled',
@@ -139,6 +140,11 @@ export default function CostTrend({
   ];
 
   const allEmpty = days.length > 0 && days.every((day) => day.state === 'empty');
+  const trendColumns = useColumnSettings<ConsumptionDay>('cost-trend', columns);
+  // FR-UX-013: the fixed summary row is positional, so it only renders while
+  // every column stays visible; hiding a column drops the row instead of
+  // shifting the backend total into the wrong column.
+  const allColumnsVisible = trendColumns.columns.length === columns.length;
 
   const emptyText = error ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
@@ -172,17 +178,23 @@ export default function CostTrend({
         ) : null}
         <Typography.Text type="secondary">{t('trend.hint')}</Typography.Text>
         {allEmpty && !error ? <Alert type="info" showIcon message={t('trend.empty')} /> : null}
+        {/* FR-UX-013: more than eight columns, so visibility is configurable.
+            CostTrend qualifies for the picker by column count like every other
+            table, and its backend-total row only renders when every column is
+            visible (the summary row is positional). */}
+        {trendColumns.control ? <Flex justify="end">{trendColumns.control}</Flex> : null}
         <Table<ConsumptionDay>
           rowKey={(row) => row.day}
           size="small"
           loading={loading}
-          columns={columns}
+          columns={trendColumns.columns}
           dataSource={days}
           pagination={false}
           sticky
           scroll={{ x: 1160 }}
           locale={{ emptyText }}
-          summary={() => (
+          summary={() =>
+            allColumnsVisible ? (
             // FR-UX-013: the window total is the backend window amount, not a client-side sum
             // of the visible rows; every column the backend does not total stays "—".
             <Table.Summary fixed="bottom">
@@ -203,7 +215,8 @@ export default function CostTrend({
                 <Table.Summary.Cell index={9}>{DASH}</Table.Summary.Cell>
               </Table.Summary.Row>
             </Table.Summary>
-          )}
+            ) : null
+          }
         />
       </Flex>
     </Card>

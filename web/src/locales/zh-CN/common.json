@@ -177,7 +177,14 @@
   "table": {
     "total": "共 {{total}} 条",
     "empty": "暂无数据",
-    "selected": "已选 {{count}} 项"
+    "selected": "已选 {{count}} 项",
+    "columns": {
+      "title": "列显示配置",
+      "hint": "隐藏的列只影响本浏览器，不同步到其他设备。",
+      "action": "列显示",
+      "tooltip": "选择显示哪些列",
+      "reset": "恢复默认"
+    }
   },
   "login": {
     "heading": "本地管理控制台",
