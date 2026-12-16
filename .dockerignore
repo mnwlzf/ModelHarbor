@@ -1,0 +1,16 @@
+# Keep the build context small and reproducible.
+.git
+.github
+.tmp
+.idea
+.vscode
+bin
+data
+docs
+*.db
+*.db-wal
+*.db-shm
+web/node_modules
+web/dist
+node_modules
+*.tsbuildinfo

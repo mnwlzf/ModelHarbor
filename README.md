@@ -214,3 +214,32 @@ scripts/                go/build/e2e/smoke/verify、web-smoke 与规格守卫
 ## 部署边界
 
 当前仅适合受控本机/内网试用：没有 TLS、登录限速与公开部署加固；同一数据目录只允许单进程。
+
+## 镜像（ARM 服务器）
+
+仓库内置多架构镜像构建：`Dockerfile`（前端 Node 构建 → Go 交叉编译 → Alpine 运行时，纯 Go
+无需 QEMU 编译）与 `.github/workflows/docker.yml`（`workflow_dispatch` 手动触发 + `v*` 标签自动触发，
+默认 `linux/arm64,linux/amd64`，推送到 GHCR）。
+
+触发构建（需要 `actions:write` 的令牌，或已登录的 `gh`）：
+
+```powershell
+$env:GITHUB_TOKEN = '<token>'
+.\scripts\trigger-image-build.ps1                      # main 分支，arm64 + amd64，推送
+.\scripts\trigger-image-build.ps1 -Tag v0.1.0          # 指定镜像标签
+.\scripts\trigger-image-build.ps1 -Platforms linux/arm64 -NoPush   # 只构建验证
+```
+
+在 ARM 服务器上运行：
+
+```bash
+docker run -d --name modelharbor \
+  -p 18080:18080 \
+  -e MODELHARBOR_ADMIN_TOKEN='<至少 24 位>' \
+  -e MODELHARBOR_BUSINESS_ZONE='Asia/Shanghai' \
+  -v modelharbor-data:/data \
+  ghcr.io/<owner>/modelharbor:<tag>
+```
+
+镜像内已默认 `MODELHARBOR_ADDRESS=0.0.0.0:18080`、`MODELHARBOR_DATA_DIR=/data`（数据卷），
+健康检查走 `/healthz`；管理员令牌必须在运行时提供。
