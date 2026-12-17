@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Outlet, useLocation, useNavigate, Navigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
@@ -13,6 +13,7 @@ import {
   Menu,
   Select,
   Spin,
+  Skeleton,
   Tooltip,
   Typography,
   type MenuProps,
@@ -37,6 +38,7 @@ import {
 import { useAuth } from './auth';
 import { useRuntime } from './runtime';
 import { useTheme } from './theme';
+import { prefetchAllRoutes, prefetchRoute } from './routes';
 import GlobalSearch from './GlobalSearch';
 import PresetSelect from './PresetSelect';
 import { changeAppLanguage, LANGUAGES, type AppLanguage } from '@/i18n';
@@ -108,56 +110,73 @@ export default function AppShell() {
     });
   };
 
+  // FR-UX-021: warm every page chunk shortly after the first paint, so the first
+  // click on any menu item renders immediately instead of waiting for a download.
+  useEffect(() => {
+    const timer = window.setTimeout(() => prefetchAllRoutes(), 1200);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  // Hover and keyboard focus warm a single chunk; the click then hits the cache.
+  const menuLabel = useCallback(
+    (path: string, text: string) => (
+      <span onMouseEnter={() => prefetchRoute(path)} onFocus={() => prefetchRoute(path)}>
+        {text}
+      </span>
+    ),
+    [],
+  );
+
   const menuItems = useMemo<MenuProps['items']>(
     () => [
       {
         type: 'group',
         label: t('nav.group.overview'),
         children: [
-          { key: '/', icon: <DashboardOutlined />, label: t('nav.overview') },
+          { key: '/', icon: <DashboardOutlined />, label: menuLabel('/', t('nav.overview')) },
         ],
       },
       {
         type: 'group',
         label: t('nav.group.upstream'),
         children: [
-          { key: '/upstream', icon: <TagsOutlined />, label: t('nav.upstream') },
+          { key: '/upstream', icon: <TagsOutlined />, label: menuLabel('/upstream', t('nav.upstream')) },
         ],
       },
       {
         type: 'group',
         label: t('nav.group.distribution'),
         children: [
-          { key: '/routing', icon: <BranchesOutlined />, label: t('nav.routing') },
-          { key: '/keys', icon: <KeyOutlined />, label: t('nav.keys') },
+          { key: '/routing', icon: <BranchesOutlined />, label: menuLabel('/routing', t('nav.routing')) },
+          { key: '/keys', icon: <KeyOutlined />, label: menuLabel('/keys', t('nav.keys')) },
         ],
       },
       {
         type: 'group',
         label: t('nav.group.usage'),
         children: [
-          { key: '/requests', icon: <FileSearchOutlined />, label: t('nav.requests') },
-          { key: '/cost', icon: <DollarOutlined />, label: t('nav.cost') },
-          { key: '/pricing', icon: <TagsOutlined />, label: t('nav.pricing') },
-          { key: '/cache', icon: <ThunderboltOutlined />, label: t('nav.cache') },
+          { key: '/requests', icon: <FileSearchOutlined />, label: menuLabel('/requests', t('nav.requests')) },
+          { key: '/cost', icon: <DollarOutlined />, label: menuLabel('/cost', t('nav.cost')) },
+          { key: '/pricing', icon: <TagsOutlined />, label: menuLabel('/pricing', t('nav.pricing')) },
+          { key: '/cache', icon: <ThunderboltOutlined />, label: menuLabel('/cache', t('nav.cache')) },
         ],
       },
       {
         type: 'group',
         label: t('nav.group.operations'),
         children: [
-          { key: '/runtime', icon: <AimOutlined />, label: t('nav.runtime') },
+          { key: '/runtime', icon: <AimOutlined />, label: menuLabel('/runtime', t('nav.runtime')) },
         ],
       },
       {
         type: 'group',
         label: t('nav.group.settings'),
         children: [
-          { key: '/settings', icon: <SettingOutlined />, label: t('nav.settings') },
+          { key: '/settings', icon: <SettingOutlined />, label: menuLabel('/settings', t('nav.settings')) },
         ],
       },
     ],
-    [t],
+    [t, menuLabel],
   );
 
   const language = translator.resolvedLanguage ?? translator.language ?? 'zh-CN';
@@ -323,7 +342,8 @@ export default function AppShell() {
           <Suspense
             fallback={
               <div className="p-6">
-                <Spin />
+                {/* FR-UX-021: a skeleton answers the click immediately; a spinner reads as a freeze. */}
+                <Skeleton active paragraph={{ rows: 8 }} />
               </div>
             }
           >

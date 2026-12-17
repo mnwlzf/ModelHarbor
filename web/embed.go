@@ -5,6 +5,7 @@
 package web
 
 import (
+	"compress/gzip"
 	"embed"
 	"io/fs"
 	"net/http"
@@ -31,6 +32,13 @@ func Handler() http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		// FR-UX-021: an uncompressed 300 kB script costs seconds on a remote link.
+		// Text assets are gzipped on the fly; Range and HEAD requests keep the raw
+		// body so Content-Length and byte ranges stay correct.
+		w.Header().Add("Vary", "Accept-Encoding")
+		gz := newGzipWriter(w, r, compressiblePath(r.URL.Path))
+		defer gz.Close()
+		w = gz
 
 		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
 		if clean != "" {
@@ -62,4 +70,75 @@ func Handler() http.Handler {
 		}
 		_, _ = w.Write(index)
 	})
+}
+
+// compressiblePath reports whether a path is worth compressing. Only text
+// payloads are gzipped; images and fonts are already compressed.
+func compressiblePath(urlPath string) bool {
+	switch strings.ToLower(path.Ext(urlPath)) {
+	case ".js", ".mjs", ".css", ".html", ".json", ".map", ".svg", ".txt", ".webmanifest":
+		return true
+	case "":
+		// No extension means the SPA shell (index.html) for a client route.
+		return true
+	default:
+		return false
+	}
+}
+
+// gzipWriter compresses a text response when the client accepts gzip. It never
+// touches 304/204/206 responses, and it drops Content-Length because the encoded
+// length is unknown up front.
+type gzipWriter struct {
+	http.ResponseWriter
+	enabled     bool
+	wroteHeader bool
+	gz          *gzip.Writer
+}
+
+func newGzipWriter(w http.ResponseWriter, r *http.Request, compressible bool) *gzipWriter {
+	accepted := strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
+	headOrRange := r.Method == http.MethodHead || r.Header.Get("Range") != ""
+	return &gzipWriter{ResponseWriter: w, enabled: compressible && accepted && !headOrRange}
+}
+
+func (g *gzipWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	if g.enabled && code != http.StatusNotModified && code != http.StatusNoContent &&
+		code != http.StatusPartialContent {
+		header := g.ResponseWriter.Header()
+		header.Del("Content-Length")
+		header.Set("Content-Encoding", "gzip")
+		g.gz = gzip.NewWriter(g.ResponseWriter)
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipWriter) Write(data []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.gz != nil {
+		return g.gz.Write(data)
+	}
+	return g.ResponseWriter.Write(data)
+}
+
+// Flush keeps streaming responses working when this writer is in the chain.
+func (g *gzipWriter) Flush() {
+	if g.gz != nil {
+		_ = g.gz.Flush()
+	}
+	if flusher, ok := g.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+	}
+}
+
+func (g *gzipWriter) Close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+	}
 }
