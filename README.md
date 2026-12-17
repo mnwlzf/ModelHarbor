@@ -218,8 +218,11 @@ scripts/                go/build/e2e/smoke/verify、web-smoke 与规格守卫
 ## 镜像（ARM 服务器）
 
 仓库内置多架构镜像构建：`Dockerfile`（前端 Node 构建 → Go 交叉编译 → Alpine 运行时，纯 Go
-无需 QEMU 编译）与 `.github/workflows/docker.yml`（`workflow_dispatch` 手动触发 + `v*` 标签自动触发，
-默认 `linux/arm64,linux/amd64`，推送到 GHCR）。
+无需 QEMU 编译）与 `.github/workflows/docker.yml`（**推 `main` 自动构建并推送**，`v*` 标签同样触发，
+另有 `workflow_dispatch` 手动触发；默认 `linux/arm64,linux/amd64`，推送到 GHCR）。
+
+推 `main` 后约 3–5 分钟可在 Actions 看到「构建镜像」运行；产出的标签为 `latest`、分支名与
+`sha-<短SHA>`，部署端直接 `docker pull ghcr.io/mnwlzf/modelharbor:latest` 即可看效果。
 
 触发构建（需要 `actions:write` 的令牌，或已登录的 `gh`）：
 

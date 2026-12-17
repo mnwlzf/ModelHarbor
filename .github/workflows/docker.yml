@@ -1,8 +1,16 @@
 name: 构建镜像
 
-# Manual trigger is the normal path (scripts/trigger-image-build.ps1 calls it);
-# version tags build and push automatically.
+# 触发方式：
+#   1. 推 main 自动构建并推 GHCR（含 latest）—— 开发阶段默认路径，部署端直接拉 latest。
+#   2. 推 v* 标签自动构建，额外打 latest。
+#   3. workflow_dispatch 手动触发（scripts/trigger-image-build.ps1 调用），可指定 ref/tag/架构/是否推送。
+#   想让任意分支都出镜像，把下面 branches 改成 ['**']。
 on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       ref:
@@ -22,14 +30,16 @@ on:
         required: false
         type: boolean
         default: true
-  push:
-    tags:
-      - 'v*'
 
 # GITHUB_TOKEN 需要 packages: write 才能推 GHCR。
 permissions:
   contents: read
   packages: write
+
+# 开发阶段连推时取消同分支的旧构建，避免排队；标签构建不取消（要留证据）。
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   image:
@@ -52,7 +62,9 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       - name: 登录 GHCR
-        if: ${{ inputs.push != false }}
+        # push 事件下 inputs 为空，原来的 `inputs.push != false` 会被宽松比较判成 false
+        # （历史 run 49770313373 的「登录 GHCR」因此被跳过），所以这里按事件类型取值。
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -70,14 +82,15 @@ jobs:
           tags: |
             type=raw,value=${{ inputs.tag }},enable=${{ inputs.tag != '' && inputs.tag != null }}
             type=sha,format=short
-            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
+            type=ref,event=branch
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' || github.ref_name == 'main' }}
 
       - name: 构建并推送
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: ${{ inputs.platforms || 'linux/arm64,linux/amd64' }}
-          push: ${{ inputs.push != false }}
+          push: ${{ github.event_name != 'workflow_dispatch' || inputs.push }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
