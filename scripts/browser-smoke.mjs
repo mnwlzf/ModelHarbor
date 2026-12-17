@@ -584,6 +584,9 @@ try {
   if (!lightBrand || !darkBrand || lightBrand === darkBrand) {
     throw new Error(`theme tokens did not change on dark mode: ${lightBrand} -> ${darkBrand}`);
   }
+  // Give antd's CSS-in-JS a frame to re-inject component styles before the capture;
+  // the document tokens switch synchronously, the component styles may trail by a tick.
+  await sleep(400);
   await screenshot('zh-overview-dark.png');
   await evaluate("localStorage.setItem('mh.theme.mode', 'light')");
 

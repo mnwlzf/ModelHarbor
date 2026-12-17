@@ -61,6 +61,10 @@
     "aboveConfigured": "Above configured price",
     "aboveConfiguredHint": "Upstream pre-rate current price is above the locally configured price folded back to pre-rate (final price ÷ rate); no conclusion when the rate is missing, prices conflict or the price expired. Click to only show them, click again to clear.",
     "active": "Filtering",
+    "group": {
+      "coverage": "Ledger coverage",
+      "anomaly": "Price anomalies"
+    },
     "clickHint": "Click a stat card to only show the matching upstreams and click again to clear; the \"only show\" filter affects the price tables and changes on this page, not the detail log.",
     "rateChanges": "Rate changed for {{count}} upstreams in the window; a rate change is not a price raise.",
     "rowsNote": "{{rows}} rows · {{models}} models · {{upstreams}} upstreams"

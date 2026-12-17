@@ -440,21 +440,31 @@ function deriveDarkText(primary: string): string {
 }
 
 /**
- * FR-PAL-004 / MH-SPEC-14 6: series hues are evenly distributed around the
- * brand hue (the six-color source schema has no separate accent field; the
- * accent is the 72-degree companion of the source primary). Chart 1 is the
- * brand color itself. Lightness alternates so adjacent series stay distinct.
+ * FR-PAL-004 / MH-SPEC-14 6 / DEC-012: series colors start at the brand and stay
+ * close to its hue for the first three slots, so a two- or three-series chart reads
+ * as one family instead of jumping to a clashing companion hue. Slots 4 and 5 keep
+ * a wide offset for charts that genuinely need a second family. No series color may
+ * land in the status-error hue band (red): a category must never look like a
+ * failure, so the offset is mirrored instead.
  */
 function deriveCharts(brand: string, mode: ThemeMode): [string, string, string, string, string] {
   const [hue, saturation, lightness] = rgbToHsl(requireRgb(brand));
   const seriesSaturation = clamp(saturation, 0.35, 0.68);
-  const offsets = [0, 72, 144, 216, 288];
+  const offsets = [0, 24, 48, 180, 300];
   const seriesLightness = mode === 'dark'
-    ? [lightness, 0.72, 0.62, 0.76, 0.66]
-    : [lightness, 0.48, 0.38, 0.54, 0.44];
-  const colors = offsets.map((offset, index) => (
-    index === 0 ? brand : hslToHex(hue + offset, seriesSaturation, seriesLightness[index])
-  ));
+    ? [lightness, 0.74, 0.62, 0.7, 0.66]
+    : [lightness, 0.52, 0.42, 0.56, 0.46];
+  const inErrorHueBand = (value: number) => value >= 340 || value <= 20;
+  const colors = offsets.map((offset, index) => {
+    if (index === 0) return brand;
+    const forward = (((hue + offset) % 360) + 360) % 360;
+    const mirrored = (((hue - offset) % 360) + 360) % 360;
+    return hslToHex(
+      inErrorHueBand(forward) ? mirrored : forward,
+      seriesSaturation,
+      seriesLightness[index],
+    );
+  });
   return [colors[0], colors[1], colors[2], colors[3], colors[4]];
 }
 

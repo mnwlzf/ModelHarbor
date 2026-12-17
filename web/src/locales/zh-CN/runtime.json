@@ -22,6 +22,7 @@
     "conversionTitle": "转换探测",
     "conversionTotal": "转换探测总数",
     "evidenceTotal": "证据总数",
+    "evidenceTitle": "协议证据",
     "failureClasses": "失败归类",
     "failureClassCount": "{{label}}：{{count}}",
     "lastEventAt": "最近事件时间",

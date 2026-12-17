@@ -158,9 +158,11 @@ export default function PricingPage() {
     value: string;
     note?: string;
     flag?: PriceFlag;
+    group: 'coverage' | 'anomaly';
   }> = [
     {
       key: 'matched',
+      group: 'coverage',
       label: t('card.matched'),
       hint: t('card.matchedHint'),
       value: formatNumber(totals?.matched, locale),
@@ -174,30 +176,35 @@ export default function PricingPage() {
     },
     {
       key: 'priced',
+      group: 'coverage',
       label: t('card.priced'),
       hint: t('card.pricedHint'),
       value: formatNumber(totals?.priced, locale),
     },
     {
       key: 'unpriced',
+      group: 'coverage',
       label: t('card.unpriced'),
       hint: t('card.unpricedHint'),
       value: formatNumber(totals?.unpriced, locale),
     },
     {
       key: 'pending',
+      group: 'coverage',
       label: t('card.pending'),
       hint: t('card.pendingHint'),
       value: formatNumber(totals?.pending, locale),
     },
     {
       key: 'unknown',
+      group: 'coverage',
       label: t('card.unknown'),
       hint: t('card.unknownHint'),
       value: formatNumber(totals?.unknown, locale),
     },
     {
       key: 'raised',
+      group: 'anomaly',
       label: t('card.raises'),
       hint: t('card.raisesHint'),
       value: formatNumber(totals?.raises, locale),
@@ -205,6 +212,7 @@ export default function PricingPage() {
     },
     {
       key: 'lowered',
+      group: 'anomaly',
       label: t('card.lowers'),
       hint: t('card.lowersHint'),
       value: formatNumber(totals?.lowers, locale),
@@ -212,6 +220,7 @@ export default function PricingPage() {
     },
     {
       key: 'multiLevel',
+      group: 'anomaly',
       label: t('card.multiLevel'),
       hint: t('card.multiLevelHint'),
       value: formatNumber(totals?.multiLevel, locale),
@@ -219,6 +228,7 @@ export default function PricingPage() {
     },
     {
       key: 'abovePeers',
+      group: 'anomaly',
       label: t('card.abovePeers'),
       hint: t('card.abovePeersHint'),
       value: formatNumber(totals?.abovePeers, locale),
@@ -226,10 +236,26 @@ export default function PricingPage() {
     },
     {
       key: 'aboveConfigured',
+      group: 'anomaly',
       label: t('card.aboveConfigured'),
       hint: t('card.aboveConfiguredHint'),
       value: formatNumber(totals?.aboveConfigured, locale),
       flag: 'above_configured',
+    },
+  ];
+
+  // DEC-013: ten equal tiles read as a wall of numbers; two named groups give the
+  // operator one question per band ("is the ledger covered" / "what moved").
+  const cardGroups = [
+    {
+      key: 'coverage' as const,
+      label: t('card.group.coverage'),
+      cards: cards.filter((card) => card.group === 'coverage'),
+    },
+    {
+      key: 'anomaly' as const,
+      label: t('card.group.anomaly'),
+      cards: cards.filter((card) => card.group === 'anomaly'),
     },
   ];
 
@@ -273,31 +299,41 @@ export default function PricingPage() {
           />
         ) : null}
 
-        <Row gutter={[12, 12]}>
-          {cards.map((card) => (
-            <Col key={card.key} flex="1 1 200px">
-              <MetricCard
-                label={card.label}
-                hint={card.hint}
-                value={card.value}
-                note={card.note}
-                loading={reportQuery.isLoading}
-                onClick={card.flag ? () => toggleFlag(card.flag as PriceFlag) : undefined}
-                active={card.flag ? flag === card.flag : undefined}
-                extra={card.flag && flag === card.flag ? <Tag color="blue">{t('card.active')}</Tag> : undefined}
-              />
-            </Col>
-          ))}
-        </Row>
-
-        <Flex wrap gap="middle" align="center">
-          <Typography.Text type="secondary">{t('card.clickHint')}</Typography.Text>
-          {totals ? (
-            <Typography.Text type="secondary">
-              {t('card.rateChanges', { count: formatNumber(totals.rateChanges, locale) })}
-            </Typography.Text>
-          ) : null}
-        </Flex>
+        {cardGroups.map((group) => (
+          <Flex key={group.key} vertical gap={8}>
+            <Flex wrap gap="middle" align="baseline">
+              <Typography.Text strong>{group.label}</Typography.Text>
+              {group.key === 'anomaly' ? (
+                <Typography.Text type="secondary">{t('card.clickHint')}</Typography.Text>
+              ) : null}
+              {group.key === 'anomaly' && totals ? (
+                <Typography.Text type="secondary">
+                  {t('card.rateChanges', { count: formatNumber(totals.rateChanges, locale) })}
+                </Typography.Text>
+              ) : null}
+            </Flex>
+            <Row gutter={[12, 12]}>
+              {group.cards.map((card) => (
+                <Col key={card.key} flex="1 1 200px">
+                  <MetricCard
+                    label={card.label}
+                    hint={card.hint}
+                    value={card.value}
+                    note={card.note}
+                    loading={reportQuery.isLoading}
+                    onClick={card.flag ? () => toggleFlag(card.flag as PriceFlag) : undefined}
+                    active={card.flag ? flag === card.flag : undefined}
+                    extra={
+                      card.flag && flag === card.flag ? (
+                        <Tag color="blue">{t('card.active')}</Tag>
+                      ) : undefined
+                    }
+                  />
+                </Col>
+              ))}
+            </Row>
+          </Flex>
+        ))}
 
         {noRows ? (
           <Alert

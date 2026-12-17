@@ -22,6 +22,7 @@
     "conversionTitle": "Conversion probes",
     "conversionTotal": "Conversion probe total",
     "evidenceTotal": "Evidence total",
+    "evidenceTitle": "Protocol evidence",
     "failureClasses": "Failure classes",
     "failureClassCount": "{{label}}: {{count}}",
     "lastEventAt": "Last event time",

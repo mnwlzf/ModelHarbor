@@ -1,7 +1,8 @@
 import type { KeyboardEvent, ReactNode } from 'react';
-import { Alert, Button, Card, Flex, Statistic, Tooltip, Typography } from 'antd';
+import { Alert, Button, Card, Flex, Skeleton, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { errorText, requestIdOf } from '@/lib/errors';
+import { DASH } from '@/lib/format';
 
 // Shared presentation pieces for /cost, /pricing and /cache (antd only).
 
@@ -48,7 +49,7 @@ export function ReportError({ title, error, onRetry, retrying, triage }: ReportE
 
 export interface MetricCardProps {
   label: string;
-  hint: string;
+  hint?: string;
   value: string;
   note?: string;
   extra?: ReactNode;
@@ -57,10 +58,13 @@ export interface MetricCardProps {
   onClick?: () => void;
 }
 
-// A conclusion card. When onClick is set the whole card toggles a filter
-// (pricing "only show ..." cards); keyboard activation matches a button.
+// DEC-013: one conclusion-card look for /cost, /pricing and /cache, aligned with the
+// overview metrics. The value is the largest element; a real 0 or an unknown "—"
+// stays a number (AGENTS 3.1) but uses the secondary ink so it stops competing
+// with the values that need attention.
 export function MetricCard({ label, hint, value, note, extra, loading, active, onClick }: MetricCardProps) {
   const clickable = Boolean(onClick);
+  const quiet = value === '0' || value === DASH;
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     if (!clickable) return;
     if (event.key === 'Enter' || event.key === ' ') {
@@ -82,19 +86,27 @@ export function MetricCard({ label, hint, value, note, extra, loading, active, o
       onKeyDown={clickable ? handleKeyDown : undefined}
     >
       <Flex vertical gap={4}>
-        <Statistic
-          loading={loading}
-          title={
-            <Tooltip title={hint}>
-              <span>{label}</span>
-            </Tooltip>
-          }
-          value={value}
-        />
-        {note ? <Typography.Text type="secondary">{note}</Typography.Text> : null}
+        {hint ? (
+          <Tooltip title={hint}>
+            <span className="text-xs text-muted">{label}</span>
+          </Tooltip>
+        ) : (
+          <span className="text-xs text-muted">{label}</span>
+        )}
+        {loading ? (
+          <Skeleton active paragraph={false} title={{ width: 96 }} />
+        ) : (
+          <span
+            className={`text-3xl font-semibold tracking-tight tabular-nums ${
+              quiet ? 'text-muted' : 'text-foreground'
+            }`}
+          >
+            {value}
+          </span>
+        )}
+        {note ? <span className="text-xs text-muted">{note}</span> : null}
         {extra}
       </Flex>
     </Card>
   );
 }
-

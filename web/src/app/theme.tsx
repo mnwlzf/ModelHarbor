@@ -254,7 +254,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           separatorColor: tokens.textTertiary,
         },
         Button: {
-          fontWeight: 600,
+          // DEC-013: 500 instead of 600 so a row of actions stops shouting.
+           fontWeight: 500,
           primaryShadow: 'none',
           defaultShadow: 'none',
           dangerShadow: 'none',

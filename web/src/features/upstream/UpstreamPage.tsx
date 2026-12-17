@@ -34,6 +34,7 @@ import { SiteDeleteModal } from './SiteDeleteModal';
 import { SiteDetailDrawer } from './SiteDetailDrawer';
 import { SiteFormModal } from './SiteFormModal';
 import { SyncResultAlert } from './SyncResultAlert';
+import { MetricCard } from '../cost/report-parts';
 import {
   ErrorAlert,
   errorToastText,
@@ -628,17 +629,12 @@ export default function UpstreamPage() {
       <Row gutter={[12, 12]}>
         {summaryCards.map((card) => (
           <Col key={card.key} xs={12} md={6}>
-            <Card size="small">
-              <Statistic
-                title={
-                  <Tooltip title={card.hint}>
-                    <Typography.Text type="secondary">{card.label}</Typography.Text>
-                  </Tooltip>
-                }
-                value={card.value}
-                loading={card.loading}
-              />
-            </Card>
+            <MetricCard
+              label={card.label}
+              hint={card.hint}
+              value={card.value}
+              loading={card.loading}
+            />
           </Col>
         ))}
       </Row>

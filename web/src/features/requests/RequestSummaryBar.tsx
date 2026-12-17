@@ -1,8 +1,9 @@
-import { Button, Card, Col, Row, Space, Statistic, Tooltip, Typography } from 'antd';
+import { Button, Card, Col, Flex, Row, Space, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { RequestSummary } from '@/api/types';
 import { DASH, formatNumber, formatPercentFloor } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
+import { MetricCard } from '../cost/report-parts';
 
 // FR-UI-015 请求日志：流量概览条（总数、成功率、切换、Token、平均耗时）与可点筛选标签。
 // FR-RT-036 概览 Token 合计只累加上游实报值；未报告不按 0 计入。
@@ -196,34 +197,38 @@ export default function RequestSummaryBar({
 
   return (
     <Card size="small" title={t('requests.summary.title')}>
-      <Space direction="vertical" size="middle">
-        <Row gutter={[16, 16]}>
+      {/* FR-FE-006: vertical stacking uses Flex, not a shrinking Space. */}
+      <Flex vertical gap="middle">
+        <Row gutter={[12, 12]}>
           {stats.map((stat) => (
             <Col key={stat.key} xs={24} sm={12} md={8} xl={4}>
-              <Statistic
+              <MetricCard
                 loading={loading}
-                title={
-                  <Tooltip title={stat.hint}>
-                    <span>{stat.label}</span>
-                  </Tooltip>
-                }
+                label={stat.label}
+                hint={stat.hint}
                 value={stat.value}
+                note={stat.note}
               />
-              {stat.note && <Typography.Text type="secondary">{stat.note}</Typography.Text>}
             </Col>
           ))}
         </Row>
         {summary && summary.total > 0 && (
-          <Space direction="vertical" size="middle">
-            {renderGroup(t('requests.summary.statusGroup'), t('requests.summary.statusHint'), statusChips)}
-            {renderGroup(t('requests.summary.modelGroup'), t('requests.summary.modelHint'), modelChips)}
-            {renderGroup(t('requests.summary.reasonGroup'), t('requests.summary.reasonHint'), reasonChips)}
-          </Space>
+          <Row gutter={[16, 16]}>
+            <Col xs={24} lg={8}>
+              {renderGroup(t('requests.summary.statusGroup'), t('requests.summary.statusHint'), statusChips)}
+            </Col>
+            <Col xs={24} lg={8}>
+              {renderGroup(t('requests.summary.modelGroup'), t('requests.summary.modelHint'), modelChips)}
+            </Col>
+            <Col xs={24} lg={8}>
+              {renderGroup(t('requests.summary.reasonGroup'), t('requests.summary.reasonHint'), reasonChips)}
+            </Col>
+          </Row>
         )}
         {summary && summary.total === 0 && (
           <Typography.Text type="secondary">{t('requests.summary.empty')}</Typography.Text>
         )}
-      </Space>
+      </Flex>
     </Card>
   );
 }

@@ -33,6 +33,7 @@ import { DASH, formatNumber } from '@/lib/format';
 import { errorText } from '@/lib/errors';
 import { enumLabel, toggleBusinessState } from '@/lib/status';
 import { RequestErrorAlert, RequestErrorResult } from './RequestError';
+import { MetricCard } from '../cost/report-parts';
 import { BusinessStateTag, ChannelStateTag } from './StatusTags';
 import { ModelPoolDrawer } from './ModelPoolDrawer';
 import { PoolCards, PoolMatrix } from './PoolViews';
@@ -434,7 +435,7 @@ export default function RoutingPage() {
             children: (
               <Flex vertical gap="middle">
                 {poolData ? (
-                  <Row gutter={[16, 16]}>
+                  <Row gutter={[12, 12]}>
                     {[
                       {
                         key: 'total',
@@ -456,18 +457,11 @@ export default function RoutingPage() {
                       },
                     ].map((item) => (
                       <Col key={item.key} xs={24} sm={8}>
-                        <Card size="small">
-                          <Statistic
-                            title={
-                              <Tooltip title={item.hint}>
-                                <Typography.Text type="secondary">
-                                  {item.label}
-                                </Typography.Text>
-                              </Tooltip>
-                            }
-                            value={formatNumber(item.value, locale)}
-                          />
-                        </Card>
+                        <MetricCard
+                          label={item.label}
+                          hint={item.hint}
+                          value={formatNumber(item.value, locale)}
+                        />
                       </Col>
                     ))}
                   </Row>
@@ -666,20 +660,15 @@ export default function RoutingPage() {
                 />
                 <Alert type="warning" showIcon message={t('routing:routes.priorityGap')} />
 
-                <Row gutter={[16, 16]}>
+                <Row gutter={[12, 12]}>
                   {routeSummaryCards.map((card) => (
                     <Col key={card.key} xs={24} sm={8}>
-                      <Card size="small">
-                        <Statistic
-                          title={
-                            <Tooltip title={card.hint}>
-                              <Typography.Text type="secondary">{card.label}</Typography.Text>
-                            </Tooltip>
-                          }
-                          value={card.value}
-                          loading={routesQuery.isPending}
-                        />
-                      </Card>
+                      <MetricCard
+                        label={card.label}
+                        hint={card.hint}
+                        value={card.value}
+                        loading={routesQuery.isPending}
+                      />
                     </Col>
                   ))}
                 </Row>

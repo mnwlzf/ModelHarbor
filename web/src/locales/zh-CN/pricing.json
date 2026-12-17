@@ -61,6 +61,10 @@
     "aboveConfigured": "高于本地配置价",
     "aboveConfiguredHint": "上游倍率前现价高于本地配置价折回倍率前（最终价 ÷ 倍率）后的价格；缺倍率、配置冲突或过期时不给结论；点击只看这些上游，再点取消。",
     "active": "筛选中",
+    "group": {
+      "coverage": "对账覆盖",
+      "anomaly": "价格异常"
+    },
     "clickHint": "点击统计卡可只显示对应上游，再点取消；「只看」筛选只影响本页价格表与变动列表，不影响明细。",
     "rateChanges": "窗口内倍率变动 {{count}} 个上游；倍率变动不算涨价。",
     "rowsNote": "共 {{rows}} 行 · {{models}} 个模型 · {{upstreams}} 个上游"

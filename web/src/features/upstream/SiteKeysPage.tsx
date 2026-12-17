@@ -41,6 +41,7 @@ import { TokenFormModal } from './TokenFormModal';
 import { TokenModelsDrawer } from './TokenModelsDrawer';
 import { TokenSecretModal } from './TokenSecretModal';
 import { tokenUpstreamBound } from './management-display';
+import { MetricCard } from '../cost/report-parts';
 import {
   ErrorAlert,
   errorToastText,
@@ -446,24 +447,19 @@ export default function SiteKeysPage() {
 
       <Row gutter={[12, 12]}>
         <Col xs={12} md={6}>
-          <Card size="small">
-            <Statistic title={t('sitePage.stats.accounts')} value={formatNumber(accounts.length, locale)} />
-          </Card>
+          <MetricCard
+            label={t('sitePage.stats.accounts')}
+            value={formatNumber(accounts.length, locale)}
+          />
         </Col>
         <Col xs={12} md={6}>
-          <Card size="small">
-            <Statistic title={t('sitePage.stats.keys')} value={formatNumber(allTokens.length, locale)} />
-          </Card>
+          <MetricCard label={t('sitePage.stats.keys')} value={formatNumber(allTokens.length, locale)} />
         </Col>
         <Col xs={12} md={6}>
-          <Card size="small">
-            <Statistic title={t('site.table.balance')} value={formatUsd(site.balance, locale)} />
-          </Card>
+          <MetricCard label={t('site.table.balance')} value={formatUsd(site.balance, locale)} />
         </Col>
         <Col xs={12} md={6}>
-          <Card size="small">
-            <Statistic title={t('site.table.todayCost')} value={formatUsd(site.todayCost, locale)} />
-          </Card>
+          <MetricCard label={t('site.table.todayCost')} value={formatUsd(site.todayCost, locale)} />
         </Col>
       </Row>
 

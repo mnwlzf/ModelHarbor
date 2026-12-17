@@ -46,6 +46,7 @@ import {
   SourceScopeSummary,
 } from './parts';
 import { formatLocale, keyBusinessState } from './helpers';
+import { MetricCard } from '../cost/report-parts';
 
 type KeyRow = KeyItem & { id: number };
 
@@ -781,17 +782,12 @@ export default function KeysPage() {
       <Row gutter={[12, 12]}>
         {statCards.map((card) => (
           <Col key={card.key} xs={12} md={6}>
-            <Card size="small">
-              <Statistic
-                title={
-                  <Tooltip title={card.hint}>
-                    <Typography.Text type="secondary">{card.label}</Typography.Text>
-                  </Tooltip>
-                }
-                value={card.value}
-                loading={keysQuery.isPending}
-              />
-            </Card>
+            <MetricCard
+              label={card.label}
+              hint={card.hint}
+              value={String(card.value)}
+              loading={keysQuery.isPending}
+            />
           </Col>
         ))}
       </Row>

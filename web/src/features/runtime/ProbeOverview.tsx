@@ -10,7 +10,6 @@ import {
   Flex,
   Row,
   Space,
-  Statistic,
   Tag,
   Typography,
 } from 'antd';
@@ -18,6 +17,7 @@ import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
 import { DASH, formatDateTime, formatNumber } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
+import { MetricCard } from '../cost/report-parts';
 import { ErrorNotice, LoadingBlock } from './RuntimeStateBlocks';
 import { conversionCountCells } from './probe-display';
 import { useFormatLocale } from './runtimeFormat';
@@ -101,14 +101,20 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
         <Flex vertical gap="middle">
           <Row gutter={[16, 16]}>
             <Col xs={12} sm={8} md={4}>
-              <Statistic title={t('runtime:overview.tokens')} value={data.tokens} />
+              <MetricCard label={t('runtime:overview.tokens')} value={formatNumber(data.tokens, locale)} />
             </Col>
             <Col xs={12} sm={8} md={4}>
-              <Statistic title={t('runtime:overview.probesTotal')} value={data.probes.total} />
+              <MetricCard
+                label={t('runtime:overview.probesTotal')}
+                value={formatNumber(data.probes.total, locale)}
+              />
             </Col>
             {PROBE_STATUSES.map((status) => (
               <Col key={status} xs={12} sm={8} md={4}>
-                <Statistic title={enumLabel('probe', status)} value={data.probes[status]} />
+                <MetricCard
+                  label={enumLabel('probe', status)}
+                  value={formatNumber(data.probes[status], locale)}
+                />
               </Col>
             ))}
           </Row>
@@ -118,8 +124,8 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
               <Row gutter={[16, 16]}>
                 {conversionCells.map((cell) => (
                   <Col key={cell.field} xs={12} sm={8} md={4}>
-                    <Statistic
-                      title={
+                    <MetricCard
+                      label={
                         cell.field === 'total'
                           ? t('runtime:overview.conversionTotal')
                           : enumLabel('probe', cell.field)
@@ -131,21 +137,24 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
               </Row>
             </>
           ) : null}
-          <Divider />
+          <Divider>{t('runtime:overview.evidenceTitle')}</Divider>
           <Row gutter={[16, 16]}>
             <Col xs={12} md={8}>
-              <Statistic title={t('runtime:overview.evidenceTotal')} value={data.evidence.total} />
-            </Col>
-            <Col xs={12} md={8}>
-              <Statistic
-                title={enumLabel('support', 'supported')}
-                value={data.evidence.supported}
+              <MetricCard
+                label={t('runtime:overview.evidenceTotal')}
+                value={formatNumber(data.evidence.total, locale)}
               />
             </Col>
             <Col xs={12} md={8}>
-              <Statistic
-                title={enumLabel('support', 'unsupported')}
-                value={data.evidence.unsupported}
+              <MetricCard
+                label={enumLabel('support', 'supported')}
+                value={formatNumber(data.evidence.supported, locale)}
+              />
+            </Col>
+            <Col xs={12} md={8}>
+              <MetricCard
+                label={enumLabel('support', 'unsupported')}
+                value={formatNumber(data.evidence.unsupported, locale)}
               />
             </Col>
           </Row>
