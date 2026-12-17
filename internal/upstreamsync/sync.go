@@ -115,6 +115,13 @@ func (s *Service) DiscoverToken(ctx context.Context, tokenID int64) ([]domain.To
 	}
 
 	due := now
+	// FR-POOL-038：从未验证的组合入独立首探队列（建 pending 证据行 owner=first + 队列行），
+	// 不再由主动探测的 discovery 档处理。队列有效期取全局设置。
+	probeSettings, err := s.Store.GetProbeSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	firstTTL := time.Duration(probeSettings.FirstQueueTTLHours) * time.Hour
 	for _, model := range models {
 		// 只给"仍被上游列出"的模型排探；手动禁用的模型也保留 pending 记录，
 		// 由探测 worker 按 token_models.enabled 过滤（FR-UP-029：启用 ≠ 可用）。
@@ -129,14 +136,7 @@ func (s *Service) DiscoverToken(ctx context.Context, tokenID int64) ([]domain.To
 			if !errors.Is(err, persistence.ErrNotFound) {
 				return nil, err
 			}
-			if err := s.Store.UpsertProbe(ctx, domain.Probe{
-				TokenID:  tokenID,
-				Model:    model.Name,
-				Protocol: protocol,
-				Status:   domain.ProbePending,
-				DueAt:    &due,
-				NextAt:   &due,
-			}); err != nil {
+			if err := s.Store.EnsureFirstProbe(ctx, tokenID, model.Name, protocol, due, firstTTL); err != nil {
 				return nil, err
 			}
 		}

@@ -3,6 +3,86 @@
     "title": "Global settings",
     "description": "Gateway policy, background tasks, model name mappings, appearance and about information. Theme and language are stored only in this browser."
   },
+  "tabs": {
+    "general": "General",
+    "probe": "Probe strategy"
+  },
+  "probe": {
+    "active": {
+      "title": "Active probing",
+      "description": "Active probing evaluates the traffic delay per (key, model). The manual tier and the first-probe queue are not delayed."
+    },
+    "first": {
+      "title": "First-probe queue",
+      "description": "First probes use their own queue, budget, concurrency and leases and share no rate limit with active probing. Changes apply on the next read."
+    },
+    "fields": {
+      "trafficDelayMinutes": {
+        "label": "Delay probing of models with traffic",
+        "help": "Per (key, model): a model is delayed only when it has successful real traffic inside the window; models without traffic under the same key stay scheduled. 0 disables the delay; the manual tier and first probes are not affected. Range 0–1440."
+      },
+      "firstEnabled": {
+        "label": "Enable the first-probe queue",
+        "help": "When disabled the queue stops probing; existing queue rows and evidence rows are kept."
+      },
+      "firstIntervalSeconds": {
+        "label": "Scan interval",
+        "help": "How often the queue is scanned. Range 1–60 seconds."
+      },
+      "firstConcurrency": {
+        "label": "Concurrency",
+        "help": "Number of first probes running at the same time in the process. Range 1–8."
+      },
+      "firstTimeoutSeconds": {
+        "label": "Per-probe timeout",
+        "help": "Timeout of a single first-probe call. Range 5–120 seconds."
+      },
+      "firstSiteRatePerMinute": {
+        "label": "Site limit per minute",
+        "help": "Independent per-site budget: first probes allowed per minute. Range 1–60."
+      },
+      "firstSiteRatePerHour": {
+        "label": "Site limit per hour",
+        "help": "Independent per-site budget: first probes allowed per hour; must not be below the per-minute limit. Range 1–1000."
+      },
+      "firstKeyDailyLimit": {
+        "label": "Per-key daily limit",
+        "help": "First probes allowed per key per business day; 0 means unlimited. Range 0–100000."
+      },
+      "firstQueueTtlHours": {
+        "label": "Queue row lifetime",
+        "help": "Queue rows older than this are recorded as expired. Range 1–168 hours."
+      },
+      "firstMaxAttempts": {
+        "label": "Maximum attempts",
+        "help": "Attempts per (key, model, protocol) pair; only account and transport outcomes are retried. Range 1–10."
+      },
+      "firstRetryDelayMinutes": {
+        "label": "Retry delay",
+        "help": "Delay before the next attempt after a failure. Range 1–1440 minutes."
+      },
+      "firstMaxOutputTokens": {
+        "label": "Challenge output limit",
+        "help": "Maximum output tokens of the challenge request. Range 8–256."
+      },
+      "firstValidityHours": {
+        "label": "Evidence validity",
+        "help": "How long the health evidence stays valid after a first probe passes. Range 1–720 hours."
+      }
+    },
+    "unit": {
+      "seconds": "s",
+      "minutes": "min",
+      "hours": "h",
+      "times": "runs",
+      "tokens": "tokens",
+      "concurrency": "parallel"
+    },
+    "hourlyBelowMinute": "The hourly limit cannot be below the per-minute limit",
+    "save": "Save probe strategy",
+    "saveSuccess": "Probe strategy saved",
+    "saveFailed": "Saving the probe strategy failed"
+  },
   "gateway": {
     "title": "Gateway settings",
     "description": "Global gate policy and capability cache lifetime from GET /settings/gateway.",

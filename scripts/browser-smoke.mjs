@@ -406,6 +406,13 @@ try {
     ],
     ['/settings', 'settings', true, [], {}],
     [
+      '/settings?tab=probe',
+      'settings-probe',
+      true,
+      ['首次探测队列', '主动探测'],
+      { waitApi: ['/api/v1/admin/settings/probe'] },
+    ],
+    [
       '/cost',
       'cost',
       true,
@@ -608,6 +615,13 @@ try {
       { waitApi: ['/api/v1/admin/probe-flow/overview'] },
     ],
     ['/settings', 'settings', true, [], {}],
+    [
+      '/settings?tab=probe',
+      'settings-probe',
+      true,
+      ['First-probe queue', 'Active probing'],
+      { waitApi: ['/api/v1/admin/settings/probe'] },
+    ],
     [
       '/cost',
       'cost',

@@ -43,7 +43,8 @@ func TestProbeBillingEventCapturesAssociationAndCreatesTask(t *testing.T) {
 	})
 	h.setModels(t, "GPT-Test")
 
-	h.run(t)
+	h.run(t)      // 入队（pending 归首探队列）
+	h.runFirst(t) // 首探执行：探测事件档位是 TierFirst
 
 	ctx := context.Background()
 	events, err := h.store.ListProbeBillingEvents(ctx, h.token.ID, 10)
@@ -54,6 +55,9 @@ func TestProbeBillingEventCapturesAssociationAndCreatesTask(t *testing.T) {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
 	ev := events[0]
+	if ev.Tier != TierFirst {
+		t.Fatalf("probe event tier = %q, want %q", ev.Tier, TierFirst)
+	}
 	if ev.AccountID != h.account.ID {
 		t.Fatalf("account_id = %d, want %d", ev.AccountID, h.account.ID)
 	}
@@ -102,8 +106,13 @@ func TestProbeBillingTaskHonorsFirstReadDelay(t *testing.T) {
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
 	h.setModels(t, "gpt-test")
 	h.run(t)
+	h.runFirst(t)
 
 	now := h.clock.Now()
+	events, err := h.store.ListProbeBillingEvents(context.Background(), h.token.ID, 10)
+	if err != nil || len(events) != 1 || events[0].Tier != TierFirst {
+		t.Fatalf("probe events = %+v err=%v, want 1 first-tier event", events, err)
+	}
 	task, err := h.store.GetBillingTask(context.Background(), h.account.ID, "gpt-test", persistence.BillingDay(now))
 	if err != nil {
 		t.Fatalf("probe billing task missing: %v", err)
@@ -125,6 +134,7 @@ func TestProbeWithoutClientIDCreatesNoBillingTask(t *testing.T) {
 	h.setModels(t, "gpt-test")
 
 	h.run(t)
+	h.runFirst(t)
 
 	ctx := context.Background()
 	events, err := h.store.ListProbeBillingEvents(ctx, h.token.ID, 10)
@@ -135,6 +145,9 @@ func TestProbeWithoutClientIDCreatesNoBillingTask(t *testing.T) {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
 	ev := events[0]
+	if ev.Tier != TierFirst {
+		t.Fatalf("probe event tier = %q, want %q", ev.Tier, TierFirst)
+	}
 	if ev.ExternalID != "" {
 		t.Fatalf("external_id = %q, want empty", ev.ExternalID)
 	}
@@ -166,6 +179,7 @@ func TestProbeInvalidClientIDIsIgnored(t *testing.T) {
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
 	h.setModels(t, "gpt-test")
 	h.run(t)
+	h.runFirst(t)
 
 	events, err := h.store.ListProbeBillingEvents(context.Background(), h.token.ID, 10)
 	if err != nil || len(events) != 1 {
@@ -173,6 +187,9 @@ func TestProbeInvalidClientIDIsIgnored(t *testing.T) {
 	}
 	if events[0].ExternalID != "" {
 		t.Fatalf("multi-value header must be ignored, got external_id %q", events[0].ExternalID)
+	}
+	if events[0].Tier != TierFirst {
+		t.Fatalf("probe event tier = %q, want %q", events[0].Tier, TierFirst)
 	}
 	if _, err := h.store.GetBillingTask(context.Background(), h.account.ID, "gpt-test", persistence.BillingDay(h.clock.Now())); !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("invalid client id must not create a billing task, err=%v", err)

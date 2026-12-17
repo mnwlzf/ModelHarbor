@@ -325,6 +325,11 @@ func (d Deps) handleProbeReset(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, domain.CodeStorageError, "清空探测证据失败")
 		return
 	}
+	// FR-POOL-038：首探队列行一并清空，重建后重新入队。
+	if err := d.Store.DeleteFirstQueueByToken(ctx, tokenID); err != nil {
+		writeError(w, http.StatusInternalServerError, domain.CodeStorageError, "清空首探队列失败")
+		return
+	}
 	targets, err := d.rebuildPendingProbes(ctx, tokenID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, domain.CodeStorageError, "重建探测目标失败")
@@ -334,10 +339,13 @@ func (d Deps) handleProbeReset(w http.ResponseWriter, r *http.Request) {
 	if d.Worker != nil {
 		d.Worker.Trigger()
 	}
+	if d.First != nil {
+		d.First.Trigger()
+	}
 	writeOK(w, map[string]any{"reset": true, "tokenId": tokenID, "targets": targets})
 }
 
-// rebuildPendingProbes 为 available 模型 × 配置协议重建 pending 证据行。
+// rebuildPendingProbes 为 available 模型 × 配置协议重建 pending 证据行并入首探队列（FR-POOL-038）。
 func (d Deps) rebuildPendingProbes(ctx context.Context, tokenID int64) (int, error) {
 	state, err := d.Store.GetPoolState(ctx, tokenID)
 	if err != nil {
@@ -351,18 +359,19 @@ func (d Deps) rebuildPendingProbes(ctx context.Context, tokenID int64) (int, err
 	if err != nil {
 		return 0, err
 	}
+	settings, err := d.Store.GetProbeSettings(ctx)
+	if err != nil {
+		return 0, err
+	}
+	ttl := time.Duration(settings.FirstQueueTTLHours) * time.Hour
+	now := d.now()
 	count := 0
 	for _, model := range models {
 		if !model.Available {
 			continue
 		}
 		for _, protocol := range protocols {
-			if err := d.Store.UpsertProbe(ctx, domain.Probe{
-				TokenID:  tokenID,
-				Model:    model.Name,
-				Protocol: protocol,
-				Status:   domain.ProbePending,
-			}); err != nil {
+			if err := d.Store.EnsureFirstProbe(ctx, tokenID, model.Name, protocol, now, ttl); err != nil {
 				return count, err
 			}
 			count++

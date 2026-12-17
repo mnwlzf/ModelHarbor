@@ -38,6 +38,7 @@ import type {
   PricingSeries,
   ProbeFlowMatrix,
   ProbeFlowOverview,
+  ProbeSettings,
   ProbeTargetsResponse,
   ProbeTimeline,
   ReportPageQuery,
@@ -78,6 +79,10 @@ export const api = {
   gatewaySettings: () => get<GatewaySettings>(`${ADMIN}/settings/gateway`),
   updateGatewaySettings: (input: Partial<GatewaySettings>) =>
     put<GatewaySettings>(`${ADMIN}/settings/gateway`, input),
+  // FR-POOL-038/039: global probe strategy. PUT accepts any subset of fields.
+  probeSettings: () => get<ProbeSettings>(`${ADMIN}/settings/probe`),
+  updateProbeSettings: (input: Partial<ProbeSettings>) =>
+    put<ProbeSettings>(`${ADMIN}/settings/probe`, input),
   scheduler: () => get<SchedulerResponse>(`${ADMIN}/scheduler`),
   // FR-POOL-036/037: alias -> canonical model name mappings. Every write merges existing
   // routes on the backend and increments the catalog version.

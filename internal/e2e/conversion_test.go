@@ -65,7 +65,9 @@ func newConversionEnv(t *testing.T) *env {
 	t.Cleanup(func() { _ = application.Close() })
 	srv := httptest.NewServer(application.Handler)
 	t.Cleanup(srv.Close)
-	return &env{app: application, base: srv.URL, mock: mock}
+	e := &env{app: application, base: srv.URL, mock: mock}
+	e.relaxFirstQueueLimits(t)
+	return e
 }
 
 // TestProtocolConversionAndStrategies 覆盖 M3 Wave B 的端到端事实：
@@ -110,13 +112,17 @@ func TestProtocolConversionAndStrategies(t *testing.T) {
 		t.Fatalf("catalog models = %d, want 1", len(modelsResp.Models))
 	}
 
-	// 2) 原生探测：chat 通过；messages/responses 端点不存在（404 → unsupported 30 天）。
+	// 2) 原生首探（独立队列，FR-POOL-038）：chat 通过；messages/responses 端点不存在
+	//    （404 → unsupported 30 天）。每 Key 每轮只探 1 件，所以要跑多轮。
 	mustOK(t, e.admin(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/tokens/%d/probe-reset", tokenID), nil, nil), nil)
 	var route domain.Route
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if err := e.app.Worker.RunOnce(ctx); err != nil {
 			t.Fatalf("worker run: %v", err)
+		}
+		if err := e.app.First.RunOnce(ctx); err != nil {
+			t.Fatalf("first queue run: %v", err)
 		}
 		var routesResp struct {
 			Routes []domain.Route `json:"routes"`

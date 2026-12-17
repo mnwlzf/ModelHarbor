@@ -19,6 +19,7 @@ import (
 	"modelharbor/internal/config"
 	"modelharbor/internal/domain"
 	"modelharbor/internal/mockupstream"
+	"modelharbor/internal/modelpool"
 	"modelharbor/internal/secure"
 )
 
@@ -70,7 +71,25 @@ func newEnv(t *testing.T) *env {
 	t.Cleanup(func() { _ = application.Close() })
 	srv := httptest.NewServer(application.Handler)
 	t.Cleanup(srv.Close)
-	return &env{app: application, base: srv.URL, mock: mock}
+	e := &env{app: application, base: srv.URL, mock: mock}
+	e.relaxFirstQueueLimits(t)
+	return e
+}
+
+// relaxFirstQueueLimits 放宽首探队列的站点同源上限（FR-POOL-038 / DEC-014）。
+// e2e 在测试内手动驱动 First.RunOnce，而首探每 Key 每轮只探 1 件；默认 4 次/分会让
+// "2 模型 × 3 协议" 的 pending 在 30 秒内探不完。这里只调测试环境的调度参数，
+// 不改任何判定、预算表或断言。
+func (e *env) relaxFirstQueueLimits(t *testing.T) {
+	t.Helper()
+	var out domain.ProbeSettings
+	mustOK(t, e.admin(t, http.MethodPut, "/api/v1/admin/settings/probe", map[string]any{
+		"firstSiteRatePerMinute": 60,
+		"firstSiteRatePerHour":   600,
+	}, &out), nil)
+	if out.FirstSiteRatePerMinute != 60 || out.FirstSiteRatePerHour != 600 {
+		t.Fatalf("probe settings not applied: %+v", out)
+	}
 }
 
 func (e *env) admin(t *testing.T, method, path string, body any, out any) int {
@@ -187,7 +206,8 @@ func TestMainChain(t *testing.T) {
 		t.Fatalf("catalog models = %d, want 2 (%+v)", len(modelsResp.Models), modelsResp.Models)
 	}
 
-	// 4) 人工触发探测并跑 worker，直到自动生成路由与渠道（FR-POOL-003）。
+	// 4) 人工触发探测：主动探测只建 pending 并入首探队列（FR-POOL-038），
+	//    首探队列每 Key 每轮探 1 件，直到自动生成路由与渠道（FR-POOL-003）。
 	mustOK(t, e.admin(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/tokens/%d/probe-reset", tokenID), nil, nil), nil)
 	ctx := context.Background()
 	var routes []domain.Route
@@ -195,6 +215,9 @@ func TestMainChain(t *testing.T) {
 	for {
 		if err := e.app.Worker.RunOnce(ctx); err != nil {
 			t.Fatalf("worker run: %v", err)
+		}
+		if err := e.app.First.RunOnce(ctx); err != nil {
+			t.Fatalf("first queue run: %v", err)
 		}
 		var routesResp struct {
 			Routes []domain.Route `json:"routes"`
@@ -226,6 +249,28 @@ func TestMainChain(t *testing.T) {
 
 	evidenceRows, _ := e.app.Store.ListProtocolEvidence(ctx, tokenID)
 	probeRows, _ := e.app.Store.ListProbesByToken(ctx, tokenID)
+	// 4b) 首探归独立队列（FR-POOL-038）：chat 证据来自 tier=first 的事件，
+	//     给出结论的证据行交回主动探测（owner=active）；主动探测不再有 discovery 档。
+	events, _ := e.app.Store.ListProbeEvents(ctx, tokenID, 100)
+	firstPassed := map[string]bool{}
+	for _, ev := range events {
+		if ev.Tier == "discovery" {
+			t.Fatalf("active probe must not run discovery tier anymore: %+v", ev)
+		}
+		if ev.Tier == modelpool.TierFirst && ev.Protocol == domain.ProtocolChat && ev.Status == domain.ProbePassed {
+			firstPassed[ev.Model] = true
+		}
+	}
+	for _, r := range routes {
+		if !firstPassed[r.Name] {
+			t.Fatalf("chat evidence for %q did not come from the first queue: %+v", r.Name, events)
+		}
+	}
+	for _, p := range probeRows {
+		if p.Status == domain.ProbePassed && p.Owner != domain.ProbeOwnerActive {
+			t.Fatalf("passed probe must graduate to owner=active: %+v", p)
+		}
+	}
 	for _, r := range routes {
 		t.Logf("route=%s channels=%+v", r.Name, r.Channels)
 	}
@@ -404,9 +449,17 @@ func TestMainChain(t *testing.T) {
 		t.Fatalf("committed micro = %d (budget %d), err=%v", committed, budget, err)
 	}
 
-	// 12) 流量证据：成功真实请求应续期证据/停探窗口（FR-POOL-019）。
+	// 12) 流量证据：成功真实请求写入 (Key, 模型) 粒度的最近成功时间，
+	//     主动探测按该时间做流量延迟（FR-POOL-039）。
 	last, err := e.app.Store.LastTokenSuccess(ctx, tokenID)
 	if err != nil || last == nil {
 		t.Fatalf("traffic evidence missing: %v %v", last, err)
+	}
+	modelLast, err := e.app.Store.LastModelSuccess(ctx, tokenID, "deepseek-v4-pro")
+	if err != nil || modelLast == nil {
+		t.Fatalf("per-model traffic evidence missing: %v %v", modelLast, err)
+	}
+	if other, err := e.app.Store.LastModelSuccess(ctx, tokenID, "qwen-max"); err != nil || other != nil {
+		t.Fatalf("untouched model must have no traffic evidence: %v %v", other, err)
 	}
 }

@@ -56,6 +56,7 @@
   "invalid_page_size": "Invalid page size.",
   "invalid_pagination": "Invalid pagination.",
   "invalid_pool_config": "Invalid probe configuration.",
+  "invalid_probe_settings": "Invalid probe strategy: a value is out of range or the hourly limit is below the per-minute limit.",
   "invalid_prefix": "Invalid prefix.",
   "invalid_preview": "Invalid preview input.",
   "invalid_preview_exclusions": "Invalid preview exclusions.",

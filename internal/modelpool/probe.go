@@ -132,19 +132,15 @@ func (w *Worker) runProbe(ctx context.Context, task probeTask) error {
 	if err := w.store.AddOriginRead(ctx, siteOriginKey(task.site.ID), kindProbe, now, 1); err != nil {
 		return err
 	}
-	// 转换探测不占 discoveryDailyLimit（plan-m3 §3.2）：不写 kindDiscovery 计数。
-	if task.tier == TierDiscovery && task.clientProtocol == "" {
-		if err := w.store.AddOriginRead(ctx, tokenOriginKey(task.token.ID), kindDiscovery, now, 1); err != nil {
-			return err
-		}
-	}
+	// 主动探测不再有原生 discovery 档（pending 归首探队列，FR-POOL-038），
+	// 转换探测也不占发现额度（plan-m3 §3.2）：这里不再写 kindDiscovery 计数。
 
 	ch := newChallenge()
 	if task.clientProtocol != "" {
 		// 转换链探测：C 协议挑战请求 → 转成上游协议 P 发送 → 响应转回 C 再判定（plan-m3 §3.3）。
 		return w.runConversionProbe(ctx, task, ch, credential, now)
 	}
-	req, err := buildProbeRequest(task.probe.Protocol, task.probe.Model, ch.Prompt)
+	req, err := buildProbeRequest(task.probe.Protocol, task.probe.Model, ch.Prompt, probeMaxOutputTokens)
 	if err != nil {
 		// 请求形状不支持：保持未确认（retry），不摘路由、不写协议不支持（FR-POOL-027）。
 		return w.applyOutcome(ctx, task, probeOutcome{
@@ -211,14 +207,14 @@ func (w *Worker) runConversionProbe(ctx context.Context, task probeTask, ch chal
 	model := task.probe.Model
 
 	// 1) C 协议挑战请求体（与原生探测同一最小形态，FR-POOL-009）。
-	clientReq, err := buildProbeRequest(client, model, ch.Prompt)
+	clientReq, err := buildProbeRequest(client, model, ch.Prompt, probeMaxOutputTokens)
 	if err != nil {
 		return w.applyConversionOutcome(ctx, task, probeOutcome{
 			status: domain.ConversionProbeFailed, failureClass: failureModel, errorCode: errProbeShapeUnsupported,
 		}, now)
 	}
 	// 2) 上游 P 协议的路径/头（buildProbeRequest 已按 P 设置 Content-Type/Accept/anthropic-version）。
-	upstreamReq, err := buildProbeRequest(upstream, model, ch.Prompt)
+	upstreamReq, err := buildProbeRequest(upstream, model, ch.Prompt, probeMaxOutputTokens)
 	if err != nil {
 		return w.applyConversionOutcome(ctx, task, probeOutcome{
 			status: domain.ConversionProbeFailed, failureClass: failureModel, errorCode: errProbeShapeUnsupported,
@@ -414,7 +410,9 @@ func transportErrorCode(err error) string {
 }
 
 // buildProbeRequest 按上游协议构造最小可验证请求（FR-POOL-009 基础档）。
-func buildProbeRequest(protocol, model, prompt string) (platform.Request, error) {
+// maxTokens 是挑战请求的输出上限：主动探测用 probeMaxOutputTokens，
+// 首探队列用 probe_settings.firstMaxOutputTokens（FR-POOL-038）。
+func buildProbeRequest(protocol, model, prompt string, maxTokens int) (platform.Request, error) {
 	header := http.Header{}
 	header.Set("Content-Type", "application/json")
 	header.Set("Accept", "application/json")
@@ -427,7 +425,7 @@ func buildProbeRequest(protocol, model, prompt string) (platform.Request, error)
 		payload = map[string]any{
 			"model":       model,
 			"messages":    []map[string]any{{"role": "user", "content": prompt}},
-			"max_tokens":  probeMaxOutputTokens,
+			"max_tokens":  maxTokens,
 			"temperature": 0,
 		}
 	case domain.ProtocolMessages:
@@ -436,7 +434,7 @@ func buildProbeRequest(protocol, model, prompt string) (platform.Request, error)
 		header.Set("anthropic-version", "2023-06-01")
 		payload = map[string]any{
 			"model":      model,
-			"max_tokens": probeMaxOutputTokens,
+			"max_tokens": maxTokens,
 			"messages": []map[string]any{{
 				"role":    "user",
 				"content": []map[string]any{{"type": "text", "text": prompt}},
@@ -447,7 +445,7 @@ func buildProbeRequest(protocol, model, prompt string) (platform.Request, error)
 		payload = map[string]any{
 			"model":             model,
 			"input":             []map[string]any{{"role": "user", "content": []map[string]any{{"type": "input_text", "text": prompt}}}},
-			"max_output_tokens": probeMaxOutputTokens,
+			"max_output_tokens": maxTokens,
 			"store":             false,
 		}
 	case domain.ProtocolGemini:
@@ -458,7 +456,7 @@ func buildProbeRequest(protocol, model, prompt string) (platform.Request, error)
 				"parts": []map[string]any{{"text": prompt}},
 			}},
 			"generationConfig": map[string]any{
-				"maxOutputTokens": probeMaxOutputTokens,
+				"maxOutputTokens": maxTokens,
 				"temperature":     0,
 			},
 		}
@@ -642,14 +640,16 @@ func (w *Worker) applyOutcome(ctx context.Context, task probeTask, outcome probe
 
 	switch {
 	case probe.Status == domain.ProbePassed:
-		if err := w.recordSupportedEvidence(ctx, task, now); err != nil {
+		if err := recordSupportedEvidence(ctx, w.store, task.token.ID, task.probe.Model,
+			task.probe.Protocol, task.site.ID, now); err != nil {
 			return err
 		}
 		if err := w.OnPassed(ctx, task.token, task.probe.Model, task.probe.Protocol); err != nil {
 			return err
 		}
 	case unsupportedEndpoint:
-		if err := w.recordUnsupportedEvidence(ctx, task, outcome, now); err != nil {
+		if err := recordUnsupportedEvidence(ctx, w.store, task.token.ID, task.probe.Model,
+			task.probe.Protocol, task.site.ID, outcome, now); err != nil {
 			return err
 		}
 	}
@@ -683,36 +683,38 @@ func (w *Worker) applyOutcome(ctx context.Context, task probeTask, outcome probe
 }
 
 // recordSupportedEvidence 写"协议支持=通过"的永久证据（FR-POOL-030 / FR-POOL-024）。
-// 身份包含客户端协议与上游协议：M0 只做原生，两者相同。
-func (w *Worker) recordSupportedEvidence(ctx context.Context, task probeTask, now time.Time) error {
-	return w.store.UpsertProtocolEvidence(ctx, domain.ProtocolEvidence{
-		TokenID:          task.token.ID,
-		Model:            task.probe.Model,
-		ClientProtocol:   task.probe.Protocol,
-		UpstreamProtocol: task.probe.Protocol,
+// 身份包含客户端协议与上游协议：原生探测两者相同。主动探测与首探队列共用这一写入。
+func recordSupportedEvidence(ctx context.Context, store *persistence.Store,
+	tokenID int64, model, protocol string, siteID int64, now time.Time) error {
+	return store.UpsertProtocolEvidence(ctx, domain.ProtocolEvidence{
+		TokenID:          tokenID,
+		Model:            model,
+		ClientProtocol:   protocol,
+		UpstreamProtocol: protocol,
 		Feature:          featureBasic,
 		Status:           domain.SupportSupported,
 		TestedAt:         now,
 		ValidUntil:       permanentUntil,
 		Source:           evidenceSourceProbe,
-		SiteID:           task.site.ID,
+		SiteID:           siteID,
 	})
 }
 
 // recordUnsupportedEvidence 写"端点不存在"的证据，30 天后复审（FR-POOL-031）。
-func (w *Worker) recordUnsupportedEvidence(ctx context.Context, task probeTask, outcome probeOutcome, now time.Time) error {
-	return w.store.UpsertProtocolEvidence(ctx, domain.ProtocolEvidence{
-		TokenID:          task.token.ID,
-		Model:            task.probe.Model,
-		ClientProtocol:   task.probe.Protocol,
-		UpstreamProtocol: task.probe.Protocol,
+func recordUnsupportedEvidence(ctx context.Context, store *persistence.Store,
+	tokenID int64, model, protocol string, siteID int64, outcome probeOutcome, now time.Time) error {
+	return store.UpsertProtocolEvidence(ctx, domain.ProtocolEvidence{
+		TokenID:          tokenID,
+		Model:            model,
+		ClientProtocol:   protocol,
+		UpstreamProtocol: protocol,
 		Feature:          featureBasic,
 		Status:           domain.SupportUnsupported,
 		TestedAt:         now,
 		ValidUntil:       now.Add(unsupportedRetryAfter),
 		ErrorCode:        outcome.errorCode,
 		Source:           evidenceSourceProbe,
-		SiteID:           task.site.ID,
+		SiteID:           siteID,
 	})
 }
 

@@ -139,6 +139,13 @@ func (s *Store) migrate(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("migrate billing tasks epoch: %w", err)
 	}
+	// FR-POOL-038（DEC-014）：旧库的 model_pool_probes 补 owner 列；旧行默认 active，
+	// 其中仍为 pending 的行由 modelpool.Maintain 收养进首探队列。
+	if err := ensureColumns(ctx, tx, "model_pool_probes", []columnDef{
+		{"owner", "TEXT NOT NULL DEFAULT 'active'"},
+	}); err != nil {
+		return fmt.Errorf("migrate probe owner: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx, `CREATE INDEX IF NOT EXISTS idx_account_tokens_upstream ON account_tokens(account_id, upstream_id)`); err != nil {
 		return fmt.Errorf("create token upstream index: %w", err)
 	}

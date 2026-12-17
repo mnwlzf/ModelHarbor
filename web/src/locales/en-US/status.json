@@ -161,7 +161,8 @@
     "recovery": "Recovery",
     "revalidation": "Revalidation",
     "discovery": "Discovery",
-    "bootstrap": "Bootstrap"
+    "bootstrap": "Bootstrap",
+    "first": "First probe"
   },
   "failureClass": {
     "none": "No failure",
@@ -205,7 +206,11 @@
     "upstream_status": "Upstream status unavailable",
     "billing": "Billing unverified",
     "account_unavailable": "Account unavailable",
-    "disabled": "Disabled"
+    "disabled": "Disabled",
+    "first_rate_limited": "First-probe site rate reached",
+    "first_daily_limit": "First-probe daily limit per key reached",
+    "first_lease_held": "First-probe lease held",
+    "first_expired": "First-probe queue item expired"
   },
   "errorClass": {
     "auth": "Authentication",

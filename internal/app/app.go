@@ -46,6 +46,8 @@ type App struct {
 
 	Catalog *catalog.Catalog
 	Worker  *modelpool.Worker
+	// First 是独立首探队列（FR-POOL-038 / DEC-014），与主动探测 worker 互不共享调度资源。
+	First   *modelpool.FirstWorker
 	Billing *billing.Worker
 	Sync    *upstreamsync.Service
 	// M4：管理会话托管与管理快照同步服务（FR-UP-009/013~025）。
@@ -82,6 +84,7 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 	adapter := platform.New()
 	cat := catalog.New(store, clock)
 	worker := modelpool.New(store, vault, clock, adapter, logger, modelpool.Options{})
+	firstWorker := modelpool.NewFirst(store, vault, clock, adapter, logger)
 	planner := routing.New(store, clock, logger, routing.NewRoundRobin())
 	syncService := &upstreamsync.Service{
 		Store: store, Vault: vault, Clock: clock, Adapter: adapter, Logger: logger,
@@ -89,6 +92,7 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 		OnDiscovered: func(int64) {
 			cat.Bump()
 			worker.Trigger()
+			firstWorker.Trigger()
 		},
 	}
 	gw := gateway.New(gateway.Deps{
@@ -104,6 +108,7 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 		func(int64) {
 			cat.Bump()
 			worker.Trigger()
+			firstWorker.Trigger()
 		},
 		syncService.DiscoverToken,
 	)
@@ -118,6 +123,7 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 	})
 	routeapi.Mount(adminMux, routeapi.Deps{
 		Store: store, Clock: clock, Planner: planner, Worker: worker, Logger: logger,
+		First: firstWorker,
 		// GAP-26：*persistence.Store 满足 DecisionReader，决策进入 timeline。
 		Decisions: store,
 	})
@@ -130,7 +136,7 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 
 	return &App{
 		Config: cfg, Version: version, Vault: vault, Store: store, Clock: clock,
-		Logger: logger, AdminToken: adminToken, Catalog: cat, Worker: worker,
+		Logger: logger, AdminToken: adminToken, Catalog: cat, Worker: worker, First: firstWorker,
 		Billing: billingWorker, Sync: syncService, Auth: authManager, Management: managementService,
 		Gateway: gw, Handler: httpapi.WithMiddleware(root, logger),
 	}, nil
@@ -142,6 +148,7 @@ func (a *App) StartWorkers(ctx context.Context) {
 		return
 	}
 	a.Worker.Start(ctx)
+	a.First.Start(ctx)
 	if a.Billing != nil {
 		a.Billing.Start(ctx)
 	}

@@ -48,12 +48,16 @@ func TestBillingReconciliationAndReports(t *testing.T) {
 	mustOK(t, e.admin(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/tokens/%d/models", tokenID), nil, nil), nil)
 	mustOK(t, e.admin(t, http.MethodPost, fmt.Sprintf("/api/v1/admin/tokens/%d/probe-reset", tokenID), nil, nil), nil)
 
-	// 2) 探测到 chat 证据、自动生成路由与渠道。
+	// 2) 探测到 chat 证据、自动生成路由与渠道：主动探测只建 pending 并入首探队列，
+	//    首探队列每 Key 每轮探 1 件（FR-POOL-038）。
 	deadline := time.Now().Add(30 * time.Second)
 	var routes []domain.Route
 	for {
 		if err := e.app.Worker.RunOnce(ctx); err != nil {
 			t.Fatalf("probe worker: %v", err)
+		}
+		if err := e.app.First.RunOnce(ctx); err != nil {
+			t.Fatalf("first queue: %v", err)
 		}
 		var routesResp struct {
 			Routes []domain.Route `json:"routes"`

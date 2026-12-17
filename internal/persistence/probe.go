@@ -133,17 +133,22 @@ func (s *Store) RecordPoolRefresh(ctx context.Context, tokenID int64, at time.Ti
 // ----------------------------- 探测证据 -----------------------------
 
 func (s *Store) UpsertProbe(ctx context.Context, p domain.Probe) error {
+	owner := p.Owner
+	if owner == "" {
+		owner = domain.ProbeOwnerActive
+	}
 	_, err := s.db.ExecContext(ctx, `
 		INSERT INTO model_pool_probes(token_id, model, protocol, status, tested_at, valid_until, due_at, next_at,
-			error_code, failure_class, http_status, fail_count)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+			error_code, failure_class, http_status, fail_count, owner)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(token_id, model, protocol) DO UPDATE SET
 			status=excluded.status, tested_at=excluded.tested_at, valid_until=excluded.valid_until,
 			due_at=excluded.due_at, next_at=excluded.next_at, error_code=excluded.error_code,
-			failure_class=excluded.failure_class, http_status=excluded.http_status, fail_count=excluded.fail_count`,
+			failure_class=excluded.failure_class, http_status=excluded.http_status, fail_count=excluded.fail_count,
+			owner=excluded.owner`,
 		p.TokenID, p.Model, p.Protocol, p.Status,
 		nullTime(p.TestedAt), nullTime(p.ValidUntil), nullTime(p.DueAt), nullTime(p.NextAt),
-		nullString(p.ErrorCode), nullString(p.FailureClass), p.HTTPStatus, p.FailCount)
+		nullString(p.ErrorCode), nullString(p.FailureClass), p.HTTPStatus, p.FailCount, owner)
 	return wrap("upsert probe", err)
 }
 
@@ -162,10 +167,10 @@ func (s *Store) GetProbe(ctx context.Context, tokenID int64, model, protocol str
 	)
 	err := s.db.QueryRowContext(ctx, `
 		SELECT token_id, model, protocol, status, tested_at, valid_until, due_at, next_at,
-		       error_code, failure_class, http_status, fail_count
+		       error_code, failure_class, http_status, fail_count, owner
 		FROM model_pool_probes WHERE token_id=? AND model=? AND protocol=?`, tokenID, model, protocol).
 		Scan(&p.TokenID, &p.Model, &p.Protocol, &p.Status, &tested, &valid, &due, &next,
-			&errCode, &failClass, &p.HTTPStatus, &p.FailCount)
+			&errCode, &failClass, &p.HTTPStatus, &p.FailCount, &p.Owner)
 	if err != nil {
 		return p, wrap("get probe", err)
 	}
@@ -181,7 +186,7 @@ func (s *Store) GetProbe(ctx context.Context, tokenID int64, model, protocol str
 func (s *Store) ListProbesByToken(ctx context.Context, tokenID int64) ([]domain.Probe, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT token_id, model, protocol, status, tested_at, valid_until, due_at, next_at,
-		       error_code, failure_class, http_status, fail_count
+		       error_code, failure_class, http_status, fail_count, owner
 		FROM model_pool_probes WHERE token_id=? ORDER BY model, protocol`, tokenID)
 	if err != nil {
 		return nil, wrap("list probes", err)
@@ -202,7 +207,7 @@ func (s *Store) ListProbesByToken(ctx context.Context, tokenID int64) ([]domain.
 func (s *Store) ListAllProbes(ctx context.Context) ([]domain.Probe, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.token_id, p.model, p.protocol, p.status, p.tested_at, p.valid_until, p.due_at, p.next_at,
-		       p.error_code, p.failure_class, p.http_status, p.fail_count,
+		       p.error_code, p.failure_class, p.http_status, p.fail_count, p.owner,
 		       s.id, s.name, a.id, a.name, t.name
 		FROM model_pool_probes p
 		JOIN account_tokens t ON t.id = p.token_id
@@ -218,7 +223,7 @@ func (s *Store) ListAllProbes(ctx context.Context) ([]domain.Probe, error) {
 		var p domain.Probe
 		var tested, valid, due, next, errCode, failClass sql.NullString
 		if err := rows.Scan(&p.TokenID, &p.Model, &p.Protocol, &p.Status, &tested, &valid, &due, &next,
-			&errCode, &failClass, &p.HTTPStatus, &p.FailCount,
+			&errCode, &failClass, &p.HTTPStatus, &p.FailCount, &p.Owner,
 			&p.SiteID, &p.SiteName, &p.AccountID, &p.AccountName, &p.TokenName); err != nil {
 			return nil, wrap("scan probe", err)
 		}
@@ -237,7 +242,7 @@ func scanProbe(row rowScanner) (domain.Probe, error) {
 	var p domain.Probe
 	var tested, valid, due, next, errCode, failClass sql.NullString
 	if err := row.Scan(&p.TokenID, &p.Model, &p.Protocol, &p.Status, &tested, &valid, &due, &next,
-		&errCode, &failClass, &p.HTTPStatus, &p.FailCount); err != nil {
+		&errCode, &failClass, &p.HTTPStatus, &p.FailCount, &p.Owner); err != nil {
 		return p, wrap("scan probe", err)
 	}
 	p.TestedAt = parseTimePtr(tested)
@@ -252,6 +257,12 @@ func scanProbe(row rowScanner) (domain.Probe, error) {
 func (s *Store) DeleteProbe(ctx context.Context, tokenID int64, model, protocol string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM model_pool_probes WHERE token_id=? AND model=? AND protocol=?`,
 		tokenID, model, protocol)
+	if err == nil {
+		// FR-POOL-038：首探队列行与证据行同生共灭，避免留下指向已删证据的孤儿工作。
+		_, err = s.db.ExecContext(ctx,
+			`DELETE FROM model_pool_first_queue WHERE token_id=? AND model=? AND protocol=?`,
+			tokenID, model, protocol)
+	}
 	return wrap("delete probe", err)
 }
 
@@ -274,6 +285,10 @@ func (s *Store) DeleteProbesByToken(ctx context.Context, tokenID int64) error {
 func (s *Store) DeleteProbesByModel(ctx context.Context, tokenID int64, model string) error {
 	if _, err := s.db.ExecContext(ctx, `DELETE FROM model_pool_probes WHERE token_id=? AND model=?`, tokenID, model); err != nil {
 		return wrap("delete model probes", err)
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`DELETE FROM model_pool_first_queue WHERE token_id=? AND model=?`, tokenID, model); err != nil {
+		return wrap("delete model first queue", err)
 	}
 	if err := s.DeleteConversionProbesByModel(ctx, tokenID, model); err != nil {
 		return err
@@ -394,6 +409,18 @@ func (s *Store) LastTokenSuccess(ctx context.Context, tokenID int64) (*time.Time
 	err := s.db.QueryRowContext(ctx, `SELECT MAX(last_success_at) FROM model_pool_traffic WHERE token_id=?`, tokenID).Scan(&last)
 	if err != nil {
 		return nil, wrap("last token success", err)
+	}
+	return parseTimePtr(last), nil
+}
+
+// LastModelSuccess 返回该 (Key, 模型) 最近一次成功真实流量的时间（任一协议）；
+// 没有记录时返回 nil。主动探测按模型粒度做流量延迟（FR-POOL-039）。
+func (s *Store) LastModelSuccess(ctx context.Context, tokenID int64, model string) (*time.Time, error) {
+	var last sql.NullString
+	err := s.db.QueryRowContext(ctx,
+		`SELECT MAX(last_success_at) FROM model_pool_traffic WHERE token_id=? AND model=?`, tokenID, model).Scan(&last)
+	if err != nil {
+		return nil, wrap("last model success", err)
 	}
 	return parseTimePtr(last), nil
 }

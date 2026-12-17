@@ -827,6 +827,7 @@ func TestConversionProbeDoesNotConsumeDiscoveryDailyLimit(t *testing.T) {
 
 // TestNativeProbeTakesPriorityAndOneWorkPerKeyPerRound 覆盖 plan-m3 §3.2：
 // 每 Key 每轮最多 1 件工作；原生探测优先于转换探测（即使已有转换 pending 行）。
+// 原生行必须是归主动探测调度且已到期的行（owner=active）；pending 行归首探队列（FR-POOL-038）。
 func TestNativeProbeTakesPriorityAndOneWorkPerKeyPerRound(t *testing.T) {
 	server, calls := conversionTestServer(t, func(path string) (int, string) {
 		if path == "/v1/chat/completions" {
@@ -839,11 +840,13 @@ func TestNativeProbeTakesPriorityAndOneWorkPerKeyPerRound(t *testing.T) {
 	h.seedNativeEvidence(t, "m1", domain.ProtocolChat)
 	h.enableConversionRoute(t, "m1")
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
-	// 原生 chat 待验证（pending 探测行）。
+	// 原生 chat 待复测（owner=active、next_at 已到期的 retry 行）。
+	past := h.clock.Now().Add(-time.Minute)
 	if err := h.store.UpsertProbe(ctx, domain.Probe{
-		TokenID: h.token.ID, Model: "m1", Protocol: domain.ProtocolChat, Status: domain.ProbePending,
+		TokenID: h.token.ID, Model: "m1", Protocol: domain.ProtocolChat,
+		Status: domain.ProbeRetry, Owner: domain.ProbeOwnerActive, NextAt: &past,
 	}); err != nil {
-		t.Fatalf("seed pending native probe: %v", err)
+		t.Fatalf("seed due native probe: %v", err)
 	}
 
 	h.run(t)
@@ -1054,7 +1057,8 @@ func TestChooseConversionWorkTiers(t *testing.T) {
 
 // TestChooseManualWorkOrder 单测 manual 档（Worker.Trigger 后 1 分钟）的合并排序（plan-m3 §3.2）：
 //
-//	原生 pending/失败到期 → 转换 pending/失败到期 → 原生已通过复审 → 未到期失败行兜底。
+//	原生失败到期 → 转换 pending/失败到期 → 原生已通过复审 → 未到期失败行兜底。
+//	原生 pending 行归首探队列（FR-POOL-038），manual 档也不碰它。
 //
 // 关键回归：原生只剩"已通过复审"时，转换 pending/失败到期必须优先，否则 Trigger 后 1 分钟内
 // 转换探测会被原生已通过探测饿死（e2e 开启 allowConversion 后即踩到）。
@@ -1095,8 +1099,9 @@ func TestChooseManualWorkOrder(t *testing.T) {
 	}{
 		{name: "empty queue", skip: reasonQueueEmpty},
 		{
-			name: "native pending beats conversion pending", probes: []domain.Probe{nativePending},
-			convs: []domain.ConversionProbe{convPending}, want: want{native: true, protocol: domain.ProtocolMessages},
+			name: "native pending stays in first queue so conversion pending wins",
+			probes: []domain.Probe{nativePending},
+			convs:  []domain.ConversionProbe{convPending}, want: want{client: domain.ProtocolMessages},
 		},
 		{
 			name: "native failed due beats conversion pending", probes: []domain.Probe{nativeFailedDue},

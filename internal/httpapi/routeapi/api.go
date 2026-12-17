@@ -29,6 +29,8 @@ type Deps struct {
 	Clock   *bizclock.Clock
 	Planner *routing.Planner
 	Worker  *modelpool.Worker
+	// First 是独立首探队列（FR-POOL-038）；未注入时 probe-reset 只重建 pending 证据行。
+	First   *modelpool.FirstWorker
 	Logger  *slog.Logger
 	// Decisions 读取本地探测决策（FR-POOL-022/034），由 *persistence.Store 实现。
 	// 未注入时 timeline 只返回探测事件、overview/timeline 的 decisionsAvailable=false，

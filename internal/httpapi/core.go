@@ -72,6 +72,8 @@ func (c *Core) Mount(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/admin/status", c.handleStatus)
 	mux.HandleFunc("GET /api/v1/admin/settings/gateway", c.handleGetGatewaySettings)
 	mux.HandleFunc("PUT /api/v1/admin/settings/gateway", c.handlePutGatewaySettings)
+	mux.HandleFunc("GET /api/v1/admin/settings/probe", c.handleGetProbeSettings)
+	mux.HandleFunc("PUT /api/v1/admin/settings/probe", c.handlePutProbeSettings)
 	mux.HandleFunc("GET /api/v1/admin/scheduler", c.handleScheduler)
 	// 未匹配的管理端点按 MH-SPEC-10 §1.1 返回 JSON not_found；已知路径的错误方法返回 405。
 	mux.HandleFunc("/api/v1/admin/", c.handleAdminFallback)

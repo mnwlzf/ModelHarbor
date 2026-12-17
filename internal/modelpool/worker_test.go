@@ -72,6 +72,8 @@ type harness struct {
 	clock   *bizclock.Clock
 	adapter *testAdapter
 	worker  *Worker
+	// first 是独立的首探队列执行器（FR-POOL-038 / DEC-014）：从未验证的组合只归它探测。
+	first   *FirstWorker
 	site    domain.Site
 	account domain.Account
 	token   domain.UpstreamToken
@@ -127,8 +129,9 @@ func newHarness(t *testing.T, baseURL string, opts Options) *harness {
 	adapter := &testAdapter{client: &http.Client{}}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	worker := New(store, vault, clock, adapter, logger, opts)
+	first := NewFirst(store, vault, clock, adapter, logger)
 	return &harness{
-		store: store, vault: vault, clock: clock, adapter: adapter, worker: worker,
+		store: store, vault: vault, clock: clock, adapter: adapter, worker: worker, first: first,
 		site: site, account: account, token: token,
 	}
 }
@@ -144,6 +147,18 @@ func (h *harness) setPoolConfig(t *testing.T, mutate func(*domain.ModelPoolConfi
 	}
 }
 
+// setProbeSettings 保存全局探测策略（首探队列参数与流量延迟窗口，FR-POOL-038/039）。
+func (h *harness) setProbeSettings(t *testing.T, mutate func(*domain.ProbeSettings)) {
+	t.Helper()
+	settings := domain.DefaultProbeSettings()
+	if mutate != nil {
+		mutate(&settings)
+	}
+	if err := h.store.PutProbeSettings(context.Background(), settings); err != nil {
+		t.Fatalf("put probe settings: %v", err)
+	}
+}
+
 func (h *harness) setModels(t *testing.T, names ...string) {
 	t.Helper()
 	if _, err := h.store.ReplaceTokenModels(context.Background(), h.token.ID, names); err != nil {
@@ -151,10 +166,61 @@ func (h *harness) setModels(t *testing.T, names ...string) {
 	}
 }
 
+// seedActiveProbe 落一条归主动探测调度的证据行（owner=active）。
+// 主动探测只调度 owner=active 的行：pending 归首探队列（FR-POOL-038）。
+func (h *harness) seedActiveProbe(t *testing.T, probe domain.Probe) {
+	t.Helper()
+	probe.TokenID = h.token.ID
+	probe.Owner = domain.ProbeOwnerActive
+	if err := h.store.UpsertProbe(context.Background(), probe); err != nil {
+		t.Fatalf("seed active probe %s/%s: %v", probe.Model, probe.Protocol, err)
+	}
+}
+
+// run 跑一轮主动探测（Maintain 建 pending + 入队；只探测 owner=active 的行）。
 func (h *harness) run(t *testing.T) {
 	t.Helper()
 	if err := h.worker.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run once: %v", err)
+	}
+}
+
+// runFirst 跑一轮首探队列（每 Key 每轮最多 1 件）。
+func (h *harness) runFirst(t *testing.T) {
+	t.Helper()
+	if err := h.first.RunOnce(context.Background()); err != nil {
+		t.Fatalf("first run once: %v", err)
+	}
+}
+
+func (h *harness) firstQueueItems(t *testing.T) []persistence.FirstQueueItem {
+	t.Helper()
+	items, err := h.store.ListFirstQueueByToken(context.Background(), h.token.ID)
+	if err != nil {
+		t.Fatalf("list first queue: %v", err)
+	}
+	return items
+}
+
+func (h *harness) firstQueueItem(t *testing.T, model, protocol string) persistence.FirstQueueItem {
+	t.Helper()
+	items := h.firstQueueItems(t)
+	for _, item := range items {
+		if item.Model == model && item.Protocol == protocol {
+			return item
+		}
+	}
+	t.Fatalf("first queue item %s/%s missing: %+v", model, protocol, items)
+	return persistence.FirstQueueItem{}
+}
+
+// makeFirstItemDue 把队列行的 next_at 拨到过去（测试里代替等待重试间隔）。
+func (h *harness) makeFirstItemDue(t *testing.T, model, protocol string) {
+	t.Helper()
+	item := h.firstQueueItem(t, model, protocol)
+	item.NextAt = h.clock.Now().Add(-time.Minute)
+	if err := h.store.SaveFirstQueueItem(context.Background(), item); err != nil {
+		t.Fatalf("make first item due: %v", err)
 	}
 }
 
@@ -183,9 +249,30 @@ func TestProbePassedCreatesRouteChannelAndEvidence(t *testing.T) {
 	})
 	h.setModels(t, "gpt-test")
 
-	h.run(t)
-
 	ctx := context.Background()
+
+	// 主动探测只负责建 pending 证据行（owner=first）并入队，不再处理 pending（FR-POOL-038）。
+	h.run(t)
+	if got := h.adapter.callCount(); got != 0 {
+		t.Fatalf("主动探测不得处理 pending 行，got %d upstream calls", got)
+	}
+	queued, err := h.store.GetProbe(ctx, h.token.ID, "gpt-test", domain.ProtocolChat)
+	if err != nil {
+		t.Fatalf("probe row missing: %v", err)
+	}
+	if queued.Status != domain.ProbePending || queued.Owner != domain.ProbeOwnerFirst {
+		t.Fatalf("queued probe = %s/%s, want pending/first", queued.Status, queued.Owner)
+	}
+	if items := h.firstQueueItems(t); len(items) != 1 || items[0].Status != domain.FirstQueuePending {
+		t.Fatalf("first queue = %+v, want 1 pending item", items)
+	}
+
+	// 首次探测由独立的首探队列执行。
+	h.runFirst(t)
+	if got := h.adapter.callCount(); got != 1 {
+		t.Fatalf("首探应发起 1 次上游调用，got %d", got)
+	}
+
 	route, err := h.store.GetRouteByName(ctx, "gpt-test")
 	if err != nil {
 		t.Fatalf("route not created: %v", err)
@@ -210,12 +297,16 @@ func TestProbePassedCreatesRouteChannelAndEvidence(t *testing.T) {
 	if probe.Status != domain.ProbePassed {
 		t.Fatalf("probe status = %q, want passed", probe.Status)
 	}
+	// 首探通过后毕业：证据行交回主动探测（owner=active）。
+	if probe.Owner != domain.ProbeOwnerActive {
+		t.Fatalf("passed first probe owner = %q, want active (毕业)", probe.Owner)
+	}
 	if probe.ValidUntil == nil || probe.DueAt == nil {
 		t.Fatalf("passed probe must have valid_until and due_at: %+v", probe)
 	}
 	now := h.clock.Now()
 	if d := probe.ValidUntil.Sub(now); d < 23*time.Hour || d > 25*time.Hour {
-		t.Fatalf("valid_until in %s, want ~24h (FR-POOL-025)", d)
+		t.Fatalf("valid_until in %s, want ~24h (firstValidityHours 默认 24h)", d)
 	}
 	if d := probe.DueAt.Sub(now); d < 15*time.Hour || d > 17*time.Hour {
 		t.Fatalf("due_at in %s, want ~16h (有效期 2/3 处)", d)
@@ -243,8 +334,13 @@ func TestProbePassedCreatesRouteChannelAndEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list events: %v", err)
 	}
-	if len(events) != 1 || events[0].Status != domain.ProbePassed || events[0].Tier != TierDiscovery {
+	if len(events) != 1 || events[0].Status != domain.ProbePassed || events[0].Tier != TierFirst {
 		t.Fatalf("unexpected probe events: %+v", events)
+	}
+
+	// 队列行标记完成。
+	if item := h.firstQueueItem(t, "gpt-test", domain.ProtocolChat); item.Status != domain.FirstQueueDone {
+		t.Fatalf("first queue item = %+v, want done", item)
 	}
 }
 
@@ -254,7 +350,11 @@ func TestAccountFailureOnlyBacksOffAccount(t *testing.T) {
 	})
 	h := newHarness(t, server.URL, Options{})
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
-	h.setModels(t, "gpt-test")
+	// 主动探测只调度 owner=active 的行：摆一条已到期的 retry 行（recovery 档）。
+	past := h.clock.Now().Add(-time.Minute)
+	h.seedActiveProbe(t, domain.Probe{
+		Model: "gpt-test", Protocol: domain.ProtocolChat, Status: domain.ProbeRetry, NextAt: &past,
+	})
 
 	h.run(t)
 
@@ -265,6 +365,9 @@ func TestAccountFailureOnlyBacksOffAccount(t *testing.T) {
 	}
 	if probe.Status != domain.ProbeFailed || probe.FailureClass != failureAccount {
 		t.Fatalf("probe = %s/%s, want failed/account", probe.Status, probe.FailureClass)
+	}
+	if probe.Owner != domain.ProbeOwnerActive {
+		t.Fatalf("active probe owner = %q, want active", probe.Owner)
 	}
 	if probe.ErrorCode != errUpstreamUnauthorized {
 		t.Fatalf("error code = %q, want %q", probe.ErrorCode, errUpstreamUnauthorized)
@@ -296,6 +399,10 @@ func TestAccountFailureOnlyBacksOffAccount(t *testing.T) {
 	if _, err := h.store.GetRouteByName(ctx, "gpt-test"); !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("route should not exist, err=%v", err)
 	}
+	events, err := h.store.ListProbeEvents(ctx, h.token.ID, 10)
+	if err != nil || len(events) != 1 || events[0].Tier != TierRecovery {
+		t.Fatalf("unexpected probe events: %+v err=%v", events, err)
+	}
 }
 
 func TestMissingEndpointMarksProtocolUnsupported(t *testing.T) {
@@ -311,8 +418,12 @@ func TestMissingEndpointMarksProtocolUnsupported(t *testing.T) {
 	})
 	h.setModels(t, "gpt-test")
 
-	h.run(t) // chat 通过
-	h.run(t) // messages 命中 404
+	h.run(t)      // 入队 chat + messages
+	h.runFirst(t) // chat 通过（每 Key 每轮只探 1 件）
+	if got := h.adapter.callCount(); got != 1 {
+		t.Fatalf("首探每 Key 每轮只探 1 件，got %d upstream calls", got)
+	}
+	h.runFirst(t) // messages 命中 404
 
 	ctx := context.Background()
 	probe, err := h.store.GetProbe(ctx, h.token.ID, "gpt-test", domain.ProtocolMessages)
@@ -321,6 +432,10 @@ func TestMissingEndpointMarksProtocolUnsupported(t *testing.T) {
 	}
 	if probe.Status != domain.ProbeFailed || probe.FailureClass != failureModel {
 		t.Fatalf("probe = %s/%s, want failed/model", probe.Status, probe.FailureClass)
+	}
+	// 模型类明确失败 → 首探立即毕业。
+	if probe.Owner != domain.ProbeOwnerActive {
+		t.Fatalf("model-class first failure must graduate, owner = %q", probe.Owner)
 	}
 	if probe.NextAt == nil || probe.NextAt.Sub(h.clock.Now()) < 29*24*time.Hour {
 		t.Fatalf("unsupported endpoint should retry in ~30d, got %v (FR-POOL-031)", probe.NextAt)
@@ -363,7 +478,11 @@ func TestTransportFailureRetriesAndSetsSiteGate(t *testing.T) {
 
 	h := newHarness(t, server.URL, Options{Timeout: 60 * time.Millisecond})
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
-	h.setModels(t, "gpt-test")
+	// 主动探测只调度 owner=active 的行：摆一条已到期的 retry 行（recovery 档）。
+	past := h.clock.Now().Add(-time.Minute)
+	h.seedActiveProbe(t, domain.Probe{
+		Model: "gpt-test", Protocol: domain.ProtocolChat, Status: domain.ProbeRetry, NextAt: &past,
+	})
 
 	h.run(t)
 
@@ -403,46 +522,136 @@ func mustEvidence(t *testing.T, h *harness) []domain.ProtocolEvidence {
 	return out
 }
 
-func TestTrafficFreshSkipsSyntheticProbe(t *testing.T) {
+// 流量延迟按 (Key, 模型) 粒度（FR-POOL-039）：该模型在 trafficDelayMinutes 窗口内有成功流量
+// 时这一行被跳过，继续看下一个候选；没有流量的模型照常探测。
+func TestTrafficDelaySkipsModelWithRecentTraffic(t *testing.T) {
 	server := jsonServer(t, chatOK)
 	h := newHarness(t, server.URL, Options{})
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
-	h.setModels(t, "gpt-test")
 
-	// 真实流量新鲜（FR-POOL-019）。
-	if err := h.store.TouchTraffic(context.Background(), h.token.ID, "gpt-test", domain.ProtocolChat, h.clock.Now()); err != nil {
-		t.Fatalf("touch traffic: %v", err)
-	}
-	h.run(t)
-
-	if got := h.adapter.callCount(); got != 0 {
-		t.Fatalf("traffic-fresh key must not be probed, got %d upstream calls", got)
-	}
-	probe, err := h.store.GetProbe(context.Background(), h.token.ID, "gpt-test", domain.ProtocolChat)
-	if err != nil {
-		t.Fatalf("probe missing: %v", err)
-	}
-	if probe.Status != domain.ProbePending {
-		t.Fatalf("probe status = %q, want pending", probe.Status)
-	}
-}
-
-func TestTrafficFreshDisabledSkipsGate(t *testing.T) {
-	server := jsonServer(t, chatOK)
-	h := newHarness(t, server.URL, Options{})
-	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) {
-		cfg.Protocols = []string{domain.ProtocolChat}
-		cfg.TrafficFreshMinutes = -1 // 负数表示关闭流量闸门（MH-SPEC-04 §2.3）
+	ctx := context.Background()
+	now := h.clock.Now()
+	past := now.Add(-time.Minute)
+	h.seedActiveProbe(t, domain.Probe{
+		Model: "a-busy", Protocol: domain.ProtocolChat, Status: domain.ProbeRetry, NextAt: &past,
 	})
-	h.setModels(t, "gpt-test")
-	if err := h.store.TouchTraffic(context.Background(), h.token.ID, "gpt-test", domain.ProtocolChat, h.clock.Now()); err != nil {
+	h.seedActiveProbe(t, domain.Probe{
+		Model: "b-idle", Protocol: domain.ProtocolChat, Status: domain.ProbeRetry, NextAt: &past,
+	})
+	// 只有 a-busy 这个模型有新鲜的真实流量。
+	if err := h.store.TouchTraffic(ctx, h.token.ID, "a-busy", domain.ProtocolChat, now); err != nil {
 		t.Fatalf("touch traffic: %v", err)
 	}
 
 	h.run(t)
 
 	if got := h.adapter.callCount(); got != 1 {
-		t.Fatalf("negative trafficFreshMinutes must disable the gate, got %d calls", got)
+		t.Fatalf("只有没有流量的模型应被探测，got %d upstream calls", got)
+	}
+	busy, err := h.store.GetProbe(ctx, h.token.ID, "a-busy", domain.ProtocolChat)
+	if err != nil {
+		t.Fatalf("probe missing: %v", err)
+	}
+	if busy.Status != domain.ProbeRetry || busy.TestedAt != nil {
+		t.Fatalf("有流量的模型必须被延后: %+v", busy)
+	}
+	idle, err := h.store.GetProbe(ctx, h.token.ID, "b-idle", domain.ProtocolChat)
+	if err != nil {
+		t.Fatalf("probe missing: %v", err)
+	}
+	if idle.Status != domain.ProbePassed || idle.TestedAt == nil {
+		t.Fatalf("没有流量的模型应照常探测: %+v", idle)
+	}
+}
+
+// 全部候选都被流量延迟时：chooseWork 返回 reasonTrafficFresh，本轮不探测。
+func TestTrafficDelayReturnsTrafficFreshWhenAllCandidatesDelayed(t *testing.T) {
+	server := jsonServer(t, chatOK)
+	h := newHarness(t, server.URL, Options{})
+	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
+
+	ctx := context.Background()
+	now := h.clock.Now()
+	past := now.Add(-time.Minute)
+	for _, model := range []string{"a-busy", "b-busy"} {
+		h.seedActiveProbe(t, domain.Probe{
+			Model: model, Protocol: domain.ProtocolChat, Status: domain.ProbeRetry, NextAt: &past,
+		})
+		if err := h.store.TouchTraffic(ctx, h.token.ID, model, domain.ProtocolChat, now); err != nil {
+			t.Fatalf("touch traffic: %v", err)
+		}
+	}
+
+	h.run(t)
+
+	if got := h.adapter.callCount(); got != 0 {
+		t.Fatalf("全部候选都被延迟时不得探测，got %d upstream calls", got)
+	}
+	decisions := h.decisionsSince(t, now.Add(-time.Minute))
+	if len(decisions) == 0 || decisions[0].Decision != decisionSkipped || decisions[0].Reason != reasonTrafficFresh {
+		t.Fatalf("decisions = %+v, want newest skipped/%s", decisions, reasonTrafficFresh)
+	}
+}
+
+// trafficDelayMinutes=0 关闭延迟：有流量的模型也照常探测。
+func TestTrafficDelayZeroProbesDelayedModel(t *testing.T) {
+	server := jsonServer(t, chatOK)
+	h := newHarness(t, server.URL, Options{})
+	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
+	h.setProbeSettings(t, func(s *domain.ProbeSettings) { s.TrafficDelayMinutes = 0 })
+
+	ctx := context.Background()
+	now := h.clock.Now()
+	past := now.Add(-time.Minute)
+	h.seedActiveProbe(t, domain.Probe{
+		Model: "gpt-test", Protocol: domain.ProtocolChat, Status: domain.ProbeRetry, NextAt: &past,
+	})
+	if err := h.store.TouchTraffic(ctx, h.token.ID, "gpt-test", domain.ProtocolChat, now); err != nil {
+		t.Fatalf("touch traffic: %v", err)
+	}
+
+	h.run(t)
+
+	if got := h.adapter.callCount(); got != 1 {
+		t.Fatalf("trafficDelayMinutes=0 必须关闭延迟，got %d calls", got)
+	}
+	probe, err := h.store.GetProbe(ctx, h.token.ID, "gpt-test", domain.ProtocolChat)
+	if err != nil {
+		t.Fatalf("probe missing: %v", err)
+	}
+	if probe.Status != domain.ProbePassed {
+		t.Fatalf("probe status = %q, want passed", probe.Status)
+	}
+}
+
+// manual 档不受流量延迟影响（人工"重新探测"要立刻复测）。
+func TestTrafficDelayIgnoredByManualTier(t *testing.T) {
+	server := jsonServer(t, chatOK)
+	h := newHarness(t, server.URL, Options{})
+	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
+
+	ctx := context.Background()
+	now := h.clock.Now()
+	past := now.Add(-time.Minute)
+	h.seedActiveProbe(t, domain.Probe{
+		Model: "gpt-test", Protocol: domain.ProtocolChat, Status: domain.ProbeRetry, NextAt: &past,
+	})
+	if err := h.store.TouchTraffic(ctx, h.token.ID, "gpt-test", domain.ProtocolChat, now); err != nil {
+		t.Fatalf("touch traffic: %v", err)
+	}
+
+	h.worker.Trigger()
+	h.run(t)
+
+	if got := h.adapter.callCount(); got != 1 {
+		t.Fatalf("manual 档不受流量延迟影响，got %d calls", got)
+	}
+	probe, err := h.store.GetProbe(ctx, h.token.ID, "gpt-test", domain.ProtocolChat)
+	if err != nil {
+		t.Fatalf("probe missing: %v", err)
+	}
+	if probe.Status != domain.ProbePassed {
+		t.Fatalf("probe status = %q, want passed", probe.Status)
 	}
 }
 
@@ -453,7 +662,10 @@ func TestSiteRateGateBlocksProbing(t *testing.T) {
 		cfg.Protocols = []string{domain.ProtocolChat}
 		cfg.ProbeRatePerMinute = 1
 	})
-	h.setModels(t, "gpt-test")
+	past := h.clock.Now().Add(-time.Minute)
+	h.seedActiveProbe(t, domain.Probe{
+		Model: "gpt-test", Protocol: domain.ProtocolChat, Status: domain.ProbeRetry, NextAt: &past,
+	})
 	if err := h.store.AddOriginRead(context.Background(), siteOriginKey(h.site.ID), kindProbe, h.clock.Now(), 1); err != nil {
 		t.Fatalf("add origin read: %v", err)
 	}
@@ -467,8 +679,12 @@ func TestSiteRateGateBlocksProbing(t *testing.T) {
 	if err != nil {
 		t.Fatalf("probe missing: %v", err)
 	}
-	if probe.Status != domain.ProbePending {
-		t.Fatalf("probe status = %q, want pending", probe.Status)
+	if probe.Status != domain.ProbeRetry || probe.TestedAt != nil {
+		t.Fatalf("blocked probe must stay untouched: %+v", probe)
+	}
+	decisions := h.decisionsSince(t, h.clock.Now().Add(-time.Minute))
+	if len(decisions) == 0 || decisions[0].Decision != decisionSkipped || decisions[0].Reason != reasonBudgetRate {
+		t.Fatalf("decisions = %+v, want newest skipped/%s", decisions, reasonBudgetRate)
 	}
 }
 
@@ -476,7 +692,10 @@ func TestLeaseHeldSkipsProbing(t *testing.T) {
 	server := jsonServer(t, chatOK)
 	h := newHarness(t, server.URL, Options{})
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
-	h.setModels(t, "gpt-test")
+	past := h.clock.Now().Add(-time.Minute)
+	h.seedActiveProbe(t, domain.Probe{
+		Model: "gpt-test", Protocol: domain.ProtocolChat, Status: domain.ProbeRetry, NextAt: &past,
+	})
 
 	acquired, err := h.store.AcquirePoolLease(context.Background(), h.token.ID, h.clock.Now().Add(5*time.Minute))
 	if err != nil || !acquired {
@@ -504,7 +723,8 @@ func TestTransportFailureKeepsValidEvidence(t *testing.T) {
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
 	h.setModels(t, "gpt-test")
 
-	h.run(t) // 第一次通过
+	h.run(t)      // 入队
+	h.runFirst(t) // 首探通过（首探用自己的超时设置）
 	before, err := h.store.GetProbe(context.Background(), h.token.ID, "gpt-test", domain.ProtocolChat)
 	if err != nil || before.Status != domain.ProbePassed || before.ValidUntil == nil {
 		t.Fatalf("first probe should pass: %+v err=%v", before, err)
@@ -541,6 +761,7 @@ func TestTombstonedRouteIsNotRebuilt(t *testing.T) {
 	h.setModels(t, "gpt-test")
 
 	h.run(t)
+	h.runFirst(t)
 	route, err := h.store.GetRouteByName(context.Background(), "gpt-test")
 	if err != nil {
 		t.Fatalf("route missing: %v", err)
@@ -565,7 +786,8 @@ func TestModelFailureDoesNotRemoveOtherModels(t *testing.T) {
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
 	h.setModels(t, "a-bad", "b-ok")
 
-	h.run(t) // a-bad 失败（model 类）
+	h.run(t)      // 入队两条
+	h.runFirst(t) // a-bad 失败（model 类，排序在前）
 
 	ctx := context.Background()
 	bad, err := h.store.GetProbe(ctx, h.token.ID, "a-bad", domain.ProtocolChat)
@@ -590,31 +812,56 @@ func TestModelFailureDoesNotRemoveOtherModels(t *testing.T) {
 	if ok.Status != domain.ProbePending {
 		t.Fatalf("other model should still be pending, got %q", ok.Status)
 	}
+	// 失败的模型已毕业；没探到的模型仍归首探队列（每 Key 每轮 1 件）。
+	if bad.Owner != domain.ProbeOwnerActive {
+		t.Fatalf("model-class failure must graduate, owner = %q", bad.Owner)
+	}
+	if ok.Owner != domain.ProbeOwnerFirst {
+		t.Fatalf("unprobed model must stay in the first queue, owner = %q", ok.Owner)
+	}
 }
 
-func TestRevalidationTierRunsBeforeDiscovery(t *testing.T) {
+// 复审档照常选中 owner=active 的到期通过行；pending 行归首探队列，主动探测不再有 discovery 档。
+func TestRevalidationTierSelectedWhilePendingStaysInFirstQueue(t *testing.T) {
 	server := jsonServer(t, chatOK)
 	h := newHarness(t, server.URL, Options{})
 	h.setPoolConfig(t, func(cfg *domain.ModelPoolConfig) { cfg.Protocols = []string{domain.ProtocolChat} })
-	h.setModels(t, "gpt-test")
 
 	ctx := context.Background()
 	past := h.clock.Now().Add(-time.Minute)
-	// 复审到期（passed 且 due_at 已过）+ 另一条 pending，应优先复审。
-	if err := h.store.UpsertProbe(ctx, domain.Probe{
-		TokenID: h.token.ID, Model: "gpt-test", Protocol: domain.ProtocolChat,
+	// 复审到期（passed 且 due_at 已过，owner=active）。
+	h.seedActiveProbe(t, domain.Probe{
+		Model: "gpt-test", Protocol: domain.ProtocolChat,
 		Status: domain.ProbePassed, TestedAt: &past, ValidUntil: ptrTime(h.clock.Now().Add(time.Hour)),
 		DueAt: &past, NextAt: &past,
+	})
+	// 另一条从未验证的组合（owner=first）。
+	if err := h.store.UpsertProbe(ctx, domain.Probe{
+		TokenID: h.token.ID, Model: "gpt-other", Protocol: domain.ProtocolChat,
+		Status: domain.ProbePending, Owner: domain.ProbeOwnerFirst,
 	}); err != nil {
-		t.Fatalf("upsert probe: %v", err)
+		t.Fatalf("seed first-owned pending probe: %v", err)
 	}
 
-	work, skip := chooseWork(mustProbes(t, h), h.clock.Now(), false, 24*time.Hour)
+	work, skip := chooseWork(mustProbes(t, h), h.clock.Now(), false, 24*time.Hour, nil)
 	if work == nil {
 		t.Fatalf("expected work, got skip=%q", skip)
 	}
 	if work.tier != TierRevalidation {
 		t.Fatalf("tier = %q, want revalidation (FR-POOL-016)", work.tier)
+	}
+	if work.probe.Model != "gpt-test" {
+		t.Fatalf("work model = %q, want gpt-test", work.probe.Model)
+	}
+
+	// 只剩首探队列的行时，主动探测没有可做的工作。
+	only, err := h.store.GetProbe(ctx, h.token.ID, "gpt-other", domain.ProtocolChat)
+	if err != nil {
+		t.Fatalf("probe missing: %v", err)
+	}
+	work, skip = chooseWork([]domain.Probe{only}, h.clock.Now(), false, 24*time.Hour, nil)
+	if work != nil || skip != reasonQueueEmpty {
+		t.Fatalf("first-owned rows must not be scheduled by the active worker, got work=%v skip=%q", work, skip)
 	}
 }
 
@@ -625,21 +872,31 @@ func TestChooseWorkTiers(t *testing.T) {
 	past := now.Add(-time.Minute)
 
 	cases := []struct {
-		name   string
-		probes []domain.Probe
-		manual bool
-		tier   string
-		skip   string
+		name    string
+		probes  []domain.Probe
+		manual  bool
+		delayed func(domain.Probe) bool
+		tier    string
+		model   string
+		skip    string
 	}{
 		{
-			name:   "empty queue",
-			probes: nil,
-			skip:   reasonQueueEmpty,
+			name: "empty queue",
+			skip: reasonQueueEmpty,
 		},
 		{
-			name:   "discovery for pending",
-			probes: []domain.Probe{{Status: domain.ProbePending, Model: "m", Protocol: domain.ProtocolChat}},
-			tier:   TierDiscovery,
+			name: "first-owned rows are not scheduled by the active worker",
+			probes: []domain.Probe{
+				{Status: domain.ProbePending, Owner: domain.ProbeOwnerFirst, Model: "m", Protocol: domain.ProtocolChat},
+			},
+			skip: reasonQueueEmpty,
+		},
+		{
+			name: "pending rows are left to the first queue even when active-owned",
+			probes: []domain.Probe{
+				{Status: domain.ProbePending, Owner: domain.ProbeOwnerActive, Model: "m", Protocol: domain.ProtocolChat},
+			},
+			skip: reasonNotDue,
 		},
 		{
 			name: "not due when passed and far from due",
@@ -650,12 +907,14 @@ func TestChooseWorkTiers(t *testing.T) {
 			skip: reasonNotDue,
 		},
 		{
-			name: "recovery beats discovery",
+			name: "recovery beats revalidation",
 			probes: []domain.Probe{
-				{Status: domain.ProbePending, Model: "m", Protocol: domain.ProtocolChat},
+				{Status: domain.ProbePassed, Model: "m", Protocol: domain.ProtocolChat,
+					ValidUntil: &validUntil, DueAt: &past, NextAt: &past},
 				{Status: domain.ProbeRetry, Model: "m", Protocol: domain.ProtocolMessages, NextAt: &past},
 			},
-			tier: TierRecovery,
+			tier:  TierRecovery,
+			model: "m",
 		},
 		{
 			name: "manual overrides due windows",
@@ -665,11 +924,41 @@ func TestChooseWorkTiers(t *testing.T) {
 			}},
 			manual: true,
 			tier:   TierManual,
+			model:  "m",
+		},
+		{
+			name: "delayed candidate is skipped for the next one",
+			probes: []domain.Probe{
+				{Status: domain.ProbeRetry, Model: "a-busy", Protocol: domain.ProtocolChat, NextAt: &past},
+				{Status: domain.ProbeRetry, Model: "b-idle", Protocol: domain.ProtocolChat, NextAt: &past},
+			},
+			delayed: func(p domain.Probe) bool { return p.Model == "a-busy" },
+			tier:    TierRecovery,
+			model:   "b-idle",
+		},
+		{
+			name: "all candidates delayed reports traffic_fresh",
+			probes: []domain.Probe{
+				{Status: domain.ProbeRetry, Model: "a-busy", Protocol: domain.ProtocolChat, NextAt: &past},
+				{Status: domain.ProbeRetry, Model: "b-busy", Protocol: domain.ProtocolChat, NextAt: &past},
+			},
+			delayed: func(domain.Probe) bool { return true },
+			skip:    reasonTrafficFresh,
+		},
+		{
+			name: "manual ignores traffic delay",
+			probes: []domain.Probe{
+				{Status: domain.ProbeRetry, Model: "a-busy", Protocol: domain.ProtocolChat, NextAt: &past},
+			},
+			manual:  true,
+			delayed: func(domain.Probe) bool { return true },
+			tier:    TierManual,
+			model:   "a-busy",
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			work, skip := chooseWork(tc.probes, now, tc.manual, 24*time.Hour)
+			work, skip := chooseWork(tc.probes, now, tc.manual, 24*time.Hour, tc.delayed)
 			if tc.skip != "" {
 				if work != nil || skip != tc.skip {
 					t.Fatalf("want skip %q, got work=%v skip=%q", tc.skip, work, skip)
@@ -681,6 +970,9 @@ func TestChooseWorkTiers(t *testing.T) {
 			}
 			if work.tier != tc.tier {
 				t.Fatalf("tier = %q, want %q", work.tier, tc.tier)
+			}
+			if tc.model != "" && work.probe.Model != tc.model {
+				t.Fatalf("model = %q, want %q", work.probe.Model, tc.model)
 			}
 		})
 	}
@@ -697,19 +989,21 @@ func TestTransportBackoffLadder(t *testing.T) {
 
 func TestProbeRequestShapes(t *testing.T) {
 	cases := []struct {
-		protocol string
-		path     string
-		header   string
-		keys     []string
+		protocol   string
+		path       string
+		header     string
+		keys       []string
+		tokenKey   string
+		nestedKeys bool
 	}{
-		{domain.ProtocolChat, "/v1/chat/completions", "", []string{"model", "messages", "max_tokens"}},
-		{domain.ProtocolMessages, "/v1/messages", "anthropic-version", []string{"model", "messages", "max_tokens"}},
-		{domain.ProtocolResponses, "/v1/responses", "", []string{"model", "input", "max_output_tokens", "store"}},
-		{domain.ProtocolGemini, "/v1beta/models/gemini-test:generateContent", "", []string{"contents", "generationConfig"}},
+		{domain.ProtocolChat, "/v1/chat/completions", "", []string{"model", "messages", "max_tokens"}, "max_tokens", false},
+		{domain.ProtocolMessages, "/v1/messages", "anthropic-version", []string{"model", "messages", "max_tokens"}, "max_tokens", false},
+		{domain.ProtocolResponses, "/v1/responses", "", []string{"model", "input", "max_output_tokens", "store"}, "max_output_tokens", false},
+		{domain.ProtocolGemini, "/v1beta/models/gemini-test:generateContent", "", []string{"contents", "generationConfig"}, "maxOutputTokens", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.protocol, func(t *testing.T) {
-			req, err := buildProbeRequest(tc.protocol, "gemini-test", "Reply with only the number: 1+2")
+			req, err := buildProbeRequest(tc.protocol, "gemini-test", "Reply with only the number: 1+2", probeMaxOutputTokens)
 			if err != nil {
 				t.Fatalf("build request: %v", err)
 			}
@@ -731,9 +1025,33 @@ func TestProbeRequestShapes(t *testing.T) {
 					t.Fatalf("body missing %q: %s", key, string(req.Body))
 				}
 			}
+			// 输出上限按调用方传入的值写入（主动探测用 probeMaxOutputTokens）。
+			holder := body
+			if tc.nestedKeys {
+				nested, ok := body["generationConfig"].(map[string]any)
+				if !ok {
+					t.Fatalf("generationConfig is not an object: %s", string(req.Body))
+				}
+				holder = nested
+			}
+			if got := holder[tc.tokenKey]; got != float64(probeMaxOutputTokens) {
+				t.Fatalf("%s = %v, want %d", tc.tokenKey, got, probeMaxOutputTokens)
+			}
 		})
 	}
-	if _, err := buildProbeRequest("unknown", "m", "p"); err == nil {
+	// 首探队列用自己的输出上限（probe_settings.firstMaxOutputTokens）。
+	custom, err := buildProbeRequest(domain.ProtocolChat, "m", "p", 64)
+	if err != nil {
+		t.Fatalf("build request with custom max tokens: %v", err)
+	}
+	var customBody map[string]any
+	if err := json.Unmarshal(custom.Body, &customBody); err != nil {
+		t.Fatalf("body is not JSON: %v", err)
+	}
+	if got := customBody["max_tokens"]; got != float64(64) {
+		t.Fatalf("max_tokens = %v, want 64", got)
+	}
+	if _, err := buildProbeRequest("unknown", "m", "p", probeMaxOutputTokens); err == nil {
 		t.Fatal("unsupported protocol must return an error")
 	}
 }

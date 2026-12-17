@@ -161,7 +161,8 @@
     "recovery": "恢复探测",
     "revalidation": "复审",
     "discovery": "发现",
-    "bootstrap": "首屏预热"
+    "bootstrap": "首屏预热",
+    "first": "首次探测"
   },
   "failureClass": {
     "none": "无失败",
@@ -205,7 +206,11 @@
     "upstream_status": "上游状态不可用",
     "billing": "计费未确认",
     "account_unavailable": "账号不可用",
-    "disabled": "已停用"
+    "disabled": "已停用",
+    "first_rate_limited": "首探站点速率已满",
+    "first_daily_limit": "首探每 Key 每日上限已用尽",
+    "first_lease_held": "首探租约被占用",
+    "first_expired": "首探队列行已过期"
   },
   "errorClass": {
     "auth": "鉴权失败",

@@ -56,6 +56,7 @@
   "invalid_page_size": "每页数量非法",
   "invalid_pagination": "分页参数非法",
   "invalid_pool_config": "探测配置非法",
+  "invalid_probe_settings": "探测策略非法：数值越界，或每小时上限小于每分钟上限",
   "invalid_prefix": "前缀非法",
   "invalid_preview": "预演参数非法",
   "invalid_preview_exclusions": "预演排除参数非法",

@@ -3,6 +3,86 @@
     "title": "全局设置",
     "description": "网关策略、后台任务、模型名称映射、外观与关于信息。主题与语言只保存在本浏览器。"
   },
+  "tabs": {
+    "general": "通用",
+    "probe": "探测策略"
+  },
+  "probe": {
+    "active": {
+      "title": "主动探测",
+      "description": "主动探测按 (Key, 模型) 粒度判断流量延迟；人工触发档与首次探测队列不受延迟影响。"
+    },
+    "first": {
+      "title": "首次探测队列",
+      "description": "首次探测使用独立队列、独立预算、独立并发与独立租约，不与主动探测共享任何限流。保存后下一轮读取即生效。"
+    },
+    "fields": {
+      "trafficDelayMinutes": {
+        "label": "有流量的模型延迟探测",
+        "help": "按 (Key, 模型) 粒度：窗口内有成功真实流量才延后该模型的探测；同一 Key 下没有流量的模型照常排期。0 = 关闭延迟；manual 档与首探不受影响。范围 0–1440。"
+      },
+      "firstEnabled": {
+        "label": "启用首探队列",
+        "help": "关闭后队列不再探测；已有队列行与证据行保留。"
+      },
+      "firstIntervalSeconds": {
+        "label": "扫描节拍",
+        "help": "队列扫描间隔。范围 1–60 秒。"
+      },
+      "firstConcurrency": {
+        "label": "并发",
+        "help": "进程内同时执行的首探数量。范围 1–8。"
+      },
+      "firstTimeoutSeconds": {
+        "label": "单次超时",
+        "help": "单次首探访问的超时时间。范围 5–120 秒。"
+      },
+      "firstSiteRatePerMinute": {
+        "label": "站点每分钟上限",
+        "help": "站点同源独立预算，每分钟最多首探次数。范围 1–60。"
+      },
+      "firstSiteRatePerHour": {
+        "label": "站点每小时上限",
+        "help": "站点同源独立预算，每小时最多首探次数；必须不小于每分钟上限。范围 1–1000。"
+      },
+      "firstKeyDailyLimit": {
+        "label": "每 Key 每日上限",
+        "help": "每 Key 每业务日首探次数上限；0 = 不限。范围 0–100000。"
+      },
+      "firstQueueTtlHours": {
+        "label": "队列有效期",
+        "help": "队列行超过该时长记为过期。范围 1–168 小时。"
+      },
+      "firstMaxAttempts": {
+        "label": "最多尝试次数",
+        "help": "每对 (Key, 模型, 协议) 最多尝试次数；仅账号类与传输类结果重试。范围 1–10。"
+      },
+      "firstRetryDelayMinutes": {
+        "label": "重试间隔",
+        "help": "失败后下次尝试的间隔。范围 1–1440 分钟。"
+      },
+      "firstMaxOutputTokens": {
+        "label": "挑战输出上限",
+        "help": "挑战请求的最大输出 token 数。范围 8–256。"
+      },
+      "firstValidityHours": {
+        "label": "证据有效期",
+        "help": "首探通过后健康证据的有效时长。范围 1–720 小时。"
+      }
+    },
+    "unit": {
+      "seconds": "秒",
+      "minutes": "分钟",
+      "hours": "小时",
+      "times": "次",
+      "tokens": "token",
+      "concurrency": "并发"
+    },
+    "hourlyBelowMinute": "每小时上限不能小于每分钟上限",
+    "save": "保存探测策略",
+    "saveSuccess": "探测策略已保存",
+    "saveFailed": "探测策略保存失败"
+  },
   "gateway": {
     "title": "网关设置",
     "description": "全局闸门策略与能力缓存有效期，来自 GET /settings/gateway。",

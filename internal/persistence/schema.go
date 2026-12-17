@@ -142,6 +142,8 @@ CREATE TABLE IF NOT EXISTS model_pool_probes (
 	model         TEXT NOT NULL,
 	protocol      TEXT NOT NULL,
 	status        TEXT NOT NULL DEFAULT 'pending',
+	-- FR-POOL-038：调度归属。first = 独立首探队列，active = 主动探测。
+	owner         TEXT NOT NULL DEFAULT 'active',
 	tested_at     TEXT,
 	valid_until   TEXT,
 	due_at        TEXT,
@@ -192,6 +194,45 @@ CREATE TABLE IF NOT EXISTS model_pool_traffic (
 	protocol        TEXT NOT NULL,
 	last_success_at TEXT NOT NULL,
 	PRIMARY KEY (token_id, model, protocol)
+);
+
+-- FR-POOL-038（DEC-014）：独立首探队列。自己的队列、预算与租约，不与主动探测共享。
+CREATE TABLE IF NOT EXISTS model_pool_first_queue (
+	token_id    INTEGER NOT NULL REFERENCES account_tokens(id) ON DELETE CASCADE,
+	model       TEXT NOT NULL,
+	protocol    TEXT NOT NULL,
+	status      TEXT NOT NULL DEFAULT 'pending',
+	attempts    INTEGER NOT NULL DEFAULT 0,
+	next_at     TEXT NOT NULL,
+	enqueued_at TEXT NOT NULL,
+	expires_at  TEXT NOT NULL,
+	last_error  TEXT,
+	tested_at   TEXT,
+	PRIMARY KEY (token_id, model, protocol)
+);
+
+CREATE INDEX IF NOT EXISTS idx_first_queue_due ON model_pool_first_queue(status, next_at);
+
+CREATE TABLE IF NOT EXISTS model_pool_first_reads (
+	id            INTEGER PRIMARY KEY AUTOINCREMENT,
+	origin        TEXT NOT NULL,
+	at            TEXT NOT NULL,
+	kind          TEXT NOT NULL,
+	request_count INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_first_reads ON model_pool_first_reads(origin, at);
+
+CREATE TABLE IF NOT EXISTS model_pool_first_leases (
+	token_id INTEGER PRIMARY KEY REFERENCES account_tokens(id) ON DELETE CASCADE,
+	until    TEXT NOT NULL
+);
+
+-- FR-POOL-038/039：全局探测策略（单行 JSON）。
+CREATE TABLE IF NOT EXISTS probe_settings (
+	id         INTEGER PRIMARY KEY CHECK (id = 1),
+	settings   TEXT NOT NULL DEFAULT '{}',
+	updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS model_pool_origin_reads (

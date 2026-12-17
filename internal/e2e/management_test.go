@@ -57,7 +57,9 @@ func newManagementEnv(t *testing.T, opts mockupstream.Options) *env {
 	t.Cleanup(func() { _ = application.Close() })
 	srv := httptest.NewServer(application.Handler)
 	t.Cleanup(srv.Close)
-	return &env{app: application, base: srv.URL, mock: mock}
+	e := &env{app: application, base: srv.URL, mock: mock}
+	e.relaxFirstQueueLimits(t)
+	return e
 }
 
 // adminRaw 与 admin 相同，但返回原始响应体，便于断言错误码与"不泄漏凭证"。
@@ -255,12 +257,16 @@ func TestManagementPlane(t *testing.T) {
 		t.Fatalf("sync catalog results missing: %s", raw)
 	}
 
-	// 5) 目录刷新已在导入时自动完成；跑探测 worker 直到自动生成路由与渠道。
+	// 5) 目录刷新已在导入时自动完成（pending 已入首探队列）；主动探测负责维护，
+	//    首探队列每 Key 每轮探 1 件，直到自动生成路由与渠道（FR-POOL-038）。
 	var routes []domain.Route
 	deadline := time.Now().Add(30 * time.Second)
 	for {
 		if err := e.app.Worker.RunOnce(ctx); err != nil {
 			t.Fatalf("worker run: %v", err)
+		}
+		if err := e.app.First.RunOnce(ctx); err != nil {
+			t.Fatalf("first queue run: %v", err)
 		}
 		var routesResp struct {
 			Routes []domain.Route `json:"routes"`

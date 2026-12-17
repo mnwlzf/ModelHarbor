@@ -46,11 +46,11 @@ const (
 	unsupportedRetryAfter = 30 * 24 * time.Hour
 	// transportGateBackoff 是传输类失败后的站点级短退避，FR-POOL-011。
 	transportGateBackoff = time.Minute
-	// DefaultDiscoveryDailyLimit 是每 Key 每业务日的发现额度，FR-POOL-018。
-	DefaultDiscoveryDailyLimit = 12
 )
 
-// 四档优先级（FR-POOL-016；M0 未单独实现 bootstrap 档，见 docs/plan-mainline GAP-M0-06）。
+// 主动探测的档位（FR-POOL-016）。原生探测只有 manual / recovery / revalidation 三档：
+// "从未验证"的组合归首探队列（FR-POOL-038），不再有原生 discovery / bootstrap 档；
+// TierDiscovery 只用于按需的转换链探测。
 const (
 	TierManual       = "manual"
 	TierRecovery     = "recovery"
@@ -66,18 +66,18 @@ const (
 
 // 决策原因码（FR-POOL-022 权威清单；未列出的档位用 tier 表示）。
 const (
-	reasonNotDue          = "not_due"
-	reasonQueueEmpty      = "queue_empty"
-	reasonBudgetDiscovery = "budget_discovery"
-	reasonBudgetRate      = "budget_rate"
-	reasonGateCooldown    = "gate_cooldown"
-	reasonBackoff         = "backoff"
-	reasonTrafficFresh    = "traffic_fresh"
-	reasonLeaseHeld       = "lease_held"
-	reasonCredential      = "credential"
+	reasonNotDue       = "not_due"
+	reasonQueueEmpty   = "queue_empty"
+	reasonBudgetRate   = "budget_rate"
+	reasonGateCooldown = "gate_cooldown"
+	reasonBackoff      = "backoff"
+	reasonTrafficFresh = "traffic_fresh"
+	reasonLeaseHeld    = "lease_held"
+	reasonCredential   = "credential"
 )
 
 // 同源预算的 kind（model_pool_origin_reads.kind）。
+// kindDiscovery 主动探测已不再写入（pending 归首探队列，FR-POOL-038）；保留给历史行与回归断言。
 const (
 	kindProbe     = "probe"
 	kindDiscovery = "discovery"
@@ -148,10 +148,8 @@ func New(store *persistence.Store, vault *secure.Vault, clock *bizclock.Clock,
 	}
 }
 
-// Start 启动调度循环：
-//   - 维护/复审循环：15 秒 tick、启动先跑一次，并响应 Trigger（FR-POOL-015）；
-//   - 首探队列：1 秒 tick，只处理"仍有 pending 记录"的 Key，快速完成新 Key 的首批探测
-//     （FR-POOL-020）。它仍然先扣预算/租约再联网，不是无限制并发。
+// Start 启动主动探测的维护/复审循环：15 秒 tick、启动先跑一次，并响应 Trigger（FR-POOL-015）。
+// 首次探测由完全独立的首探队列执行（FirstWorker，FR-POOL-038），不经过这里。
 func (w *Worker) Start(ctx context.Context) {
 	go func() {
 		w.runOnceLogged(ctx)
@@ -168,94 +166,15 @@ func (w *Worker) Start(ctx context.Context) {
 			}
 		}
 	}()
-	go func() {
-		w.runFirstLogged(ctx)
-		ticker := time.NewTicker(FirstQueueInterval)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				w.runFirstLogged(ctx)
-			}
-		}
-	}()
 }
 
-// FirstQueueInterval 是首探队列节拍（FR-POOL-020）。
-const FirstQueueInterval = time.Second
-
-func (w *Worker) runFirstLogged(ctx context.Context) {
-	if err := w.RunFirstOnce(ctx); err != nil && !errors.Is(err, context.Canceled) {
-		w.logger.Warn("model pool first queue failed", "error", err.Error())
-	}
-}
-
-// RunFirstOnce 跑一轮首探队列：只挑仍有 pending 证据的 Key，每 Key 一律最多 1 件。
-func (w *Worker) RunFirstOnce(ctx context.Context) error {
-	if !w.runMu.TryLock() {
-		return nil
-	}
-	defer w.runMu.Unlock()
-
-	now := w.clock.Now()
-	tokens, siteByID, accounts, err := w.loadTopology(ctx)
-	if err != nil {
-		return err
-	}
-	tasks := make([]probeTask, 0, len(tokens))
-	var errs []error
-	for _, token := range tokens {
-		probes, err := w.store.ListProbesByToken(ctx, token.ID)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		hasPending := false
-		for _, p := range probes {
-			if p.Status == domain.ProbePending {
-				hasPending = true
-				break
-			}
-		}
-		if !hasPending {
-			// 转换链探测同为按需队列：原生没有 pending 时，仍有转换 pending 的 Key 也走首探队列
-			// （plan-m3 §3.2：RunOnce/RunFirstOnce 每 Key 每轮最多 1 件、原生优先）。
-			conversion, err := w.store.ListConversionProbesByToken(ctx, token.ID)
-			if err != nil {
-				errs = append(errs, err)
-				continue
-			}
-			for _, p := range conversion {
-				if p.Status == domain.ConversionProbePending {
-					hasPending = true
-					break
-				}
-			}
-		}
-		if !hasPending {
-			continue
-		}
-		task, err := w.planToken(ctx, token, siteByID, accounts, now, false, true)
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		if task != nil {
-			tasks = append(tasks, *task)
-		}
-	}
-	return errors.Join(append(errs, w.runTasks(ctx, tasks)...)...)
-}
-
-// loadTopology 读取站点/账号映射，供调度使用。
-func (w *Worker) loadTopology(ctx context.Context) ([]domain.UpstreamToken, map[int64]domain.Site, map[int64]domain.Account, error) {
-	tokens, err := w.store.ListAllTokens(ctx)
+// loadTopology 读取站点/账号映射，供调度使用（主动探测与首探队列共用只读事实）。
+func loadTopology(ctx context.Context, store *persistence.Store) ([]domain.UpstreamToken, map[int64]domain.Site, map[int64]domain.Account, error) {
+	tokens, err := store.ListAllTokens(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	sites, err := w.store.ListSites(ctx)
+	sites, err := store.ListSites(ctx)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -265,7 +184,7 @@ func (w *Worker) loadTopology(ctx context.Context) ([]domain.UpstreamToken, map[
 	}
 	accounts := make(map[int64]domain.Account)
 	for _, s := range sites {
-		list, err := w.store.ListAccounts(ctx, s.ID)
+		list, err := store.ListAccounts(ctx, s.ID)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -345,7 +264,7 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 
-	tokens, siteByID, accounts, err := w.loadTopology(ctx)
+	tokens, siteByID, accounts, err := loadTopology(ctx, w.store)
 	if err != nil {
 		return errors.Join(append(errs, err)...)
 	}
@@ -353,10 +272,16 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 		return errors.Join(errs...)
 	}
 
+	// 全局探测策略每轮读一次：保存后下一轮即生效（FR-POOL-038/039）。
+	settings, err := w.store.GetProbeSettings(ctx)
+	if err != nil {
+		return errors.Join(append(errs, err)...)
+	}
+
 	manual := w.manualActive(now)
 	tasks := make([]probeTask, 0, len(tokens))
 	for _, token := range tokens {
-		task, err := w.planToken(ctx, token, siteByID, accounts, now, manual, false)
+		task, err := w.planToken(ctx, token, siteByID, accounts, now, manual, settings)
 		if err != nil {
 			w.logger.Warn("model pool schedule failed", "tokenId", token.ID, "error", err.Error())
 			errs = append(errs, err)
@@ -373,7 +298,7 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 // planToken 为单个上游 Key 选出一件本轮工作（每 Key 每轮最多 1 件，FR-POOL-015）。
 func (w *Worker) planToken(ctx context.Context, token domain.UpstreamToken,
 	siteByID map[int64]domain.Site, accounts map[int64]domain.Account,
-	now time.Time, manual, bootstrap bool) (*probeTask, error) {
+	now time.Time, manual bool, probeSettings domain.ProbeSettings) (*probeTask, error) {
 
 	site, ok := siteByID[token.SiteID]
 	if !ok || !site.Enabled || !token.Enabled {
@@ -403,18 +328,6 @@ func (w *Worker) planToken(ctx context.Context, token domain.UpstreamToken,
 		return nil, nil
 	}
 
-	// 流量新鲜期停探（FR-POOL-019）：该 Key 近期有成功真实请求则跳过合成探测。
-	// trafficFreshMinutes 为负表示关闭闸门（MH-SPEC-04 §2.3）。
-	if cfg.TrafficFreshMinutes >= 0 {
-		last, err := w.store.LastTokenSuccess(ctx, token.ID)
-		if err != nil {
-			return nil, err
-		}
-		if last != nil && last.After(now.Add(-time.Duration(cfg.TrafficFreshMinutes)*time.Minute)) {
-			return nil, w.recordDecision(ctx, token.ID, decisionSkipped, reasonTrafficFresh, "", now)
-		}
-	}
-
 	// 账号级退避未到期 → 整账号暂停（FR-POOL-011）。
 	backoff, _, err := w.store.GetAccountBackoff(ctx, token.AccountID)
 	if err != nil {
@@ -429,11 +342,26 @@ func (w *Worker) planToken(ctx context.Context, token domain.UpstreamToken,
 		return nil, err
 	}
 	// FR-POOL-015/016 + plan-m3 §3.2：每 Key 每轮最多 1 件工作。
-	//  - 普通档：原生探测优先（recovery > revalidation > discovery）；原生没有到期工作时才走转换探测
-	//    （recovery > discovery）；
-	//  - manual 档：原生 pending/失败到期 → 转换 pending/失败到期 → 原生已通过复审 → 其它未到期行。
+	//  - 只调度 owner=active 的证据行；pending 行归首探队列（FR-POOL-038）。
+	//  - 普通档：原生探测优先（recovery > revalidation）；原生没有到期工作时才走转换探测
+	//    （recovery > discovery）。
+	//  - manual 档：原生失败到期 → 转换 pending/失败到期 → 原生已通过复审 → 其它未到期行。
 	//    若 manual 仍无条件挑"最久未测的原生 probe"，已通过的原生复审会在 manual 窗口内饿死转换探测
 	//    （Worker.Trigger 后 1 分钟内转换链证据永远排不上，e2e 开启 allowConversion 后即踩到）。
+	//
+	// 流量延迟（FR-POOL-039）：按 (Key, 模型) 粒度——该模型在 probeSettings.TrafficDelayMinutes
+	// 窗口内有成功真实流量时跳过这一行，继续看下一个候选；manual 档不受延迟影响。
+	delayed := func(p domain.Probe) bool {
+		if manual || probeSettings.TrafficDelayMinutes <= 0 {
+			return false
+		}
+		last, err := w.store.LastModelSuccess(ctx, p.TokenID, p.Model)
+		if err != nil {
+			// 读不到流量证据时按"没有延迟"处理，不静默停探。
+			return false
+		}
+		return last != nil && last.After(now.Add(-time.Duration(probeSettings.TrafficDelayMinutes)*time.Minute))
+	}
 	var work *probeWork
 	var skip string
 	if manual {
@@ -443,7 +371,7 @@ func (w *Worker) planToken(ctx context.Context, token domain.UpstreamToken,
 		}
 		work, skip = chooseManualWork(probes, conversions, now)
 	} else {
-		work, skip = chooseWork(probes, now, false, validityOf(cfg))
+		work, skip = chooseWork(probes, now, false, validityOf(cfg), delayed)
 		if work == nil {
 			conversions, err := w.store.ListConversionProbesByToken(ctx, token.ID)
 			if err != nil {
@@ -490,24 +418,6 @@ func (w *Worker) planToken(ctx context.Context, token domain.UpstreamToken,
 		}
 	}
 
-	// 发现日额度：只有原生 discovery 档计数；复审/恢复/人工不计（FR-POOL-018）。
-	// 首探队列的付费探测仍受同源速率约束，但不占"从未验证模型"的每日发现额度（FR-POOL-020）。
-	// 转换探测不占 discoveryDailyLimit（plan-m3 §3.2）：它走同一 probe 预算（kindProbe），
-	// 只为"已开 allowConversion 的链"补证据，不属于"从未验证模型"的发现额度。
-	if work.tier == TierDiscovery && !bootstrap && work.clientProtocol == "" {
-		limit := cfg.DiscoveryDailyLimit
-		if limit <= 0 {
-			limit = DefaultDiscoveryDailyLimit
-		}
-		used, err := w.store.CountOriginReads(ctx, tokenOriginKey(token.ID), kindDiscovery, w.clock.StartOfToday())
-		if err != nil {
-			return nil, err
-		}
-		if used >= limit {
-			return nil, w.recordDecision(ctx, token.ID, decisionSkipped, reasonBudgetDiscovery, work.tier, now)
-		}
-	}
-
 	// 工作租约：同一 Key 在任一时刻只有一个 worker 在探测（FR-POOL-010）。
 	acquired, err := w.store.AcquirePoolLease(ctx, token.ID, now.Add(leaseTTL))
 	if err != nil {
@@ -532,47 +442,81 @@ type probeWork struct {
 	clientProtocol string
 }
 
-// chooseWork 按四档优先级选出一件工作（FR-POOL-016）：
-// manual > recovery（退避结束的失败/重试）> revalidation（通过但临期）> discovery（从未验证）。
+// chooseWork 按优先级选出一件工作（FR-POOL-016）：
+// manual > recovery（退避结束的失败/重试）> revalidation（通过但临期）。
+// pending 行归首探队列（FR-POOL-038），主动探测不再有 discovery 档。
+//
+// 只看 owner=active 的行；delayed 返回 true 的行（该模型在流量延迟窗口内，FR-POOL-039）
+// 被跳过并继续看下一个候选，全部候选都被延迟时返回 reasonTrafficFresh。
 //
 // 注意：planToken 的 manual 档改用 chooseManualWork（把转换探测与原生探测合并排序，
 // 避免已通过的原生复审饿死转换探测）；这里的 manual 分支保留给直接调用与原生单测。
 //
 // M0 差距：recovery 档用"失败/重试且 next_at 已到"近似"Key 冷却到期后的一次复测"，
 // 因为持久层不提供已过期冷却的读取接口；语义与 FR-RT-025 一致（退避结束后先复测）。
-func chooseWork(probes []domain.Probe, now time.Time, manual bool, validity time.Duration) (*probeWork, string) {
-	if len(probes) == 0 {
+func chooseWork(probes []domain.Probe, now time.Time, manual bool, validity time.Duration,
+	delayed func(domain.Probe) bool) (*probeWork, string) {
+	owned := activeProbes(probes)
+	if len(owned) == 0 {
 		return nil, reasonQueueEmpty
 	}
 	if manual {
-		// manual 档不受 next_at/due_at 约束；优先取最久未测的一条。
+		// manual 档不受 next_at/due_at 与流量延迟约束；优先取最久未测的一条（pending 归首探队列）。
 		var pick *domain.Probe
-		for i := range probes {
-			if pick == nil || testedBefore(probes[i], *pick) {
-				pick = &probes[i]
+		for i := range owned {
+			if owned[i].Status == domain.ProbePending {
+				continue
 			}
+			if pick == nil || testedBefore(owned[i], *pick) {
+				pick = &owned[i]
+			}
+		}
+		if pick == nil {
+			return nil, reasonNotDue
 		}
 		return &probeWork{probe: *pick, tier: TierManual}, ""
 	}
-	for i := range probes {
-		p := probes[i]
+	delayedAny := false
+	skip := func(p domain.Probe) bool {
+		if delayed != nil && delayed(p) {
+			delayedAny = true
+			return true
+		}
+		return false
+	}
+	for i := range owned {
+		p := owned[i]
 		if (p.Status == domain.ProbeFailed || p.Status == domain.ProbeRetry) && due(p.NextAt, now) {
+			if skip(p) {
+				continue
+			}
 			return &probeWork{probe: p, tier: TierRecovery}, ""
 		}
 	}
-	for i := range probes {
-		p := probes[i]
+	for i := range owned {
+		p := owned[i]
 		if p.Status == domain.ProbePassed && revalidateDue(p, now, validity) {
+			if skip(p) {
+				continue
+			}
 			return &probeWork{probe: p, tier: TierRevalidation}, ""
 		}
 	}
-	for i := range probes {
-		p := probes[i]
-		if p.Status == domain.ProbePending && due(p.NextAt, now) {
-			return &probeWork{probe: p, tier: TierDiscovery}, ""
-		}
+	if delayedAny {
+		return nil, reasonTrafficFresh
 	}
 	return nil, reasonNotDue
+}
+
+// activeProbes 只保留归主动探测调度的证据行（owner=active；空值视为 active，兼容旧行）。
+func activeProbes(probes []domain.Probe) []domain.Probe {
+	out := make([]domain.Probe, 0, len(probes))
+	for _, p := range probes {
+		if p.Owner == "" || p.Owner == domain.ProbeOwnerActive {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func due(at *time.Time, now time.Time) bool { return at == nil || !at.After(now) }
@@ -603,7 +547,7 @@ func chooseConversionWork(rows []domain.ConversionProbe, now time.Time) (*probeW
 
 // chooseManualWork 是 manual 档（Worker.Trigger 后 1 分钟内）的选择顺序（plan-m3 §3.2）：
 //
-//  1. 原生 pending 或失败/重试已到期；
+//  1. 原生失败/重试已到期（pending 归首探队列，FR-POOL-038）；
 //  2. 转换 pending 或失败/重试已到期；
 //  3. 原生已通过行（复审/复测）；
 //  4. 兜底：原生未到期的失败/重试行，再转换未到期的失败/重试行（manual 仍跨过 next_at，不空转）。
@@ -612,11 +556,12 @@ func chooseConversionWork(rows []domain.ConversionProbe, now time.Time) (*probeW
 // 这样已通过的原生复审不会在 manual 窗口内把"待验证/失败到期"的转换探测饿死（e2e 开启
 // allowConversion 后调 Trigger 并连续 RunOnce 期望转换探测执行）。
 func chooseManualWork(probes []domain.Probe, conversions []domain.ConversionProbe, now time.Time) (*probeWork, string) {
-	if len(probes) == 0 && len(conversions) == 0 {
+	native := activeProbes(probes)
+	if len(native) == 0 && len(conversions) == 0 {
 		return nil, reasonQueueEmpty
 	}
-	// 1) 原生 pending / 失败到期。
-	if pick := pickManualNative(probes, now, true); pick != nil {
+	// 1) 原生失败/重试到期（pending 归首探队列，FR-POOL-038）。
+	if pick := pickManualNative(native, now, true); pick != nil {
 		return &probeWork{probe: *pick, tier: TierManual}, ""
 	}
 	// 2) 转换 pending / 失败到期。
@@ -624,11 +569,11 @@ func chooseManualWork(probes []domain.Probe, conversions []domain.ConversionProb
 		return conversionWork(*pick, TierManual), ""
 	}
 	// 3) 原生已通过行（复审/复测）。
-	if pick := pickManualNativePassed(probes); pick != nil {
+	if pick := pickManualNativePassed(native); pick != nil {
 		return &probeWork{probe: *pick, tier: TierManual}, ""
 	}
 	// 4) 兜底：未到期的失败行（原生优先），manual 忽略 next_at。
-	if pick := pickManualNative(probes, now, false); pick != nil {
+	if pick := pickManualNative(native, now, false); pick != nil {
 		return &probeWork{probe: *pick, tier: TierManual}, ""
 	}
 	if pick := pickManualConversion(conversions, now, false); pick != nil {
@@ -643,7 +588,7 @@ func pickManualNative(probes []domain.Probe, now time.Time, requireDue bool) *do
 	var pick *domain.Probe
 	for i := range probes {
 		p := probes[i]
-		if p.Status == domain.ProbePassed {
+		if p.Status == domain.ProbePassed || p.Status == domain.ProbePending {
 			continue
 		}
 		if requireDue && !due(p.NextAt, now) {

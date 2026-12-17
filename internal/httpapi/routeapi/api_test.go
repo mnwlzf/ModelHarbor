@@ -619,6 +619,18 @@ func TestProbeResetRebuildsPendingProbes(t *testing.T) {
 	if probe.Status != domain.ProbePending {
 		t.Fatalf("probe status = %q, want pending", probe.Status)
 	}
+	// FR-POOL-038：重建的 pending 归首探队列（owner=first）并已入队。
+	if probe.Owner != domain.ProbeOwnerFirst {
+		t.Fatalf("probe owner = %q, want %q", probe.Owner, domain.ProbeOwnerFirst)
+	}
+	items, err := f.store.ListFirstQueueByToken(ctx, f.token.ID)
+	if err != nil {
+		t.Fatalf("list first queue: %v", err)
+	}
+	if len(items) != 1 || items[0].Model != f.model || items[0].Protocol != domain.ProtocolChat ||
+		items[0].Status != domain.FirstQueuePending || items[0].Attempts != 0 {
+		t.Fatalf("first queue = %+v, want one pending row for %s/%s", items, f.model, domain.ProtocolChat)
+	}
 	// 协议证据同时清空（FR-POOL-033），不保留旧的"支持"结论。
 	evidence, err := f.store.ListProtocolEvidence(ctx, f.token.ID)
 	if err != nil {

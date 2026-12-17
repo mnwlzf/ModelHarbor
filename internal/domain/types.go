@@ -450,6 +450,8 @@ type Probe struct {
 	Model        string     `json:"model"`
 	Protocol     string     `json:"protocol"`
 	Status       string     `json:"status"`
+	// Owner 是调度归属（FR-POOL-038）：first = 独立首探队列，active = 主动探测。
+	Owner        string     `json:"owner,omitempty"`
 	TestedAt     *time.Time `json:"testedAt,omitempty"`
 	ValidUntil   *time.Time `json:"validUntil,omitempty"`
 	DueAt        *time.Time `json:"dueAt,omitempty"`

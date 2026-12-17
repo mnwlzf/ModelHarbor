@@ -857,6 +857,25 @@ export interface GatewaySettings {
   capabilitySoftTtl: number;
 }
 
+// FR-POOL-038/039: global probe strategy (GET/PUT /admin/settings/probe).
+// PUT accepts any subset and returns the full object; invalid values are rejected
+// with 400 invalid_probe_settings.
+export interface ProbeSettings {
+  trafficDelayMinutes: number;
+  firstEnabled: boolean;
+  firstIntervalSeconds: number;
+  firstConcurrency: number;
+  firstTimeoutSeconds: number;
+  firstSiteRatePerMinute: number;
+  firstSiteRatePerHour: number;
+  firstKeyDailyLimit: number;
+  firstQueueTtlHours: number;
+  firstMaxAttempts: number;
+  firstRetryDelayMinutes: number;
+  firstMaxOutputTokens: number;
+  firstValidityHours: number;
+}
+
 export interface SchedulerTask {
   name: string;
   state: string;

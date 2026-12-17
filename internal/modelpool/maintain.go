@@ -3,6 +3,7 @@ package modelpool
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"sort"
 	"strconv"
 	"time"
@@ -17,26 +18,35 @@ import (
 //   - 渠道不存在 → 补建；渠道的 Protocols 只写"探测证据支持的原生协议集合"，
 //     不覆盖人工调整的价格/权重/优先级（FR-RT-002/004）。
 func (w *Worker) OnPassed(ctx context.Context, token domain.UpstreamToken, model, protocol string) error {
+	return maintainOnPassed(ctx, w.store, w.logger, w.clock.Now(), token, model, protocol)
+}
+
+// maintainOnPassed 是主动探测与首探队列共用的路由/渠道维护（两条队列共享同一份证据与路由，
+// 但各自的调度、预算与租约完全独立，FR-POOL-038）。
+func maintainOnPassed(ctx context.Context, store *persistence.Store, logger *slog.Logger,
+	now time.Time, token domain.UpstreamToken, model, protocol string) error {
 	// FR-POOL-036：路由使用规范模型名，渠道保留该 Key 的原始上游模型名。
-	canonical, err := w.store.ResolveModelName(ctx, model)
+	canonical, err := store.ResolveModelName(ctx, model)
 	if err != nil {
 		return err
 	}
-	tombstoned, err := w.store.IsRouteTombstoned(ctx, canonical)
+	tombstoned, err := store.IsRouteTombstoned(ctx, canonical)
 	if err != nil {
 		return err
 	}
 	if tombstoned {
-		w.logger.Info("model pool skip route rebuild: tombstoned", "model", canonical)
+		if logger != nil {
+			logger.Info("model pool skip route rebuild: tombstoned", "model", canonical)
+		}
 		return nil
 	}
 
-	route, err := w.store.GetRouteByName(ctx, canonical)
+	route, err := store.GetRouteByName(ctx, canonical)
 	if errors.Is(err, persistence.ErrNotFound) {
-		route, err = w.store.CreateRoute(ctx, canonical, domain.StrategyPriority)
+		route, err = store.CreateRoute(ctx, canonical, domain.StrategyPriority)
 		if errors.Is(err, persistence.ErrDuplicate) {
 			// 并发探测同一模型：另一路已经建好路由，直接复用。
-			route, err = w.store.GetRouteByName(ctx, canonical)
+			route, err = store.GetRouteByName(ctx, canonical)
 		}
 	}
 	if err != nil {
@@ -44,12 +54,12 @@ func (w *Worker) OnPassed(ctx context.Context, token domain.UpstreamToken, model
 	}
 
 	// UpsertChannel 的 upstream_model 是原始模型名：发往上游时大小写/符号必须原样保留。
-	channelID, err := w.store.UpsertChannel(ctx, route.ID, token.ID, model, 0)
+	channelID, err := store.UpsertChannel(ctx, route.ID, token.ID, model, 0)
 	if err != nil {
 		return err
 	}
 
-	supported, err := w.supportedNativeProtocols(ctx, token.ID, model)
+	supported, err := supportedNativeProtocols(ctx, store, token.ID, model, now)
 	if err != nil {
 		return err
 	}
@@ -57,7 +67,7 @@ func (w *Worker) OnPassed(ctx context.Context, token domain.UpstreamToken, model
 		return nil
 	}
 
-	channel, err := w.store.GetChannel(ctx, channelID)
+	channel, err := store.GetChannel(ctx, channelID)
 	if err != nil {
 		return err
 	}
@@ -73,17 +83,21 @@ func (w *Worker) OnPassed(ctx context.Context, token domain.UpstreamToken, model
 		// 已经一致：不写库，避免每个 tick 递增目录版本（NFR-PERF-003）。
 		return nil
 	}
-	if err := w.store.UpdateChannelSettings(ctx, channelID, next); err != nil {
+	if err := store.UpdateChannelSettings(ctx, channelID, next); err != nil {
 		return err
 	}
-	w.logger.Info("model pool channel updated",
-		"routeId", route.ID, "channelId", channelID, "model", canonical, "upstreamModel", model, "protocols", supported)
+	if logger != nil {
+		logger.Info("model pool channel updated",
+			"routeId", route.ID, "channelId", channelID, "model", canonical, "upstreamModel", model, "protocols", supported)
+	}
 	return nil
 }
 
 // Maintain 做三件幂等的事（不删除人工停用、不重建墓碑路由）：
-//  1. 补建证据行：目录里 available 的模型 × 配置协议各有一条 pending（FR-POOL-001），
-//     并对已通过且仍在有效期的证据补建路由/渠道（FR-POOL-003，进程重启后自愈）；
+//  1. 补建证据行并入首探队列：目录里 available 的模型 × 配置协议各有一条 pending（FR-POOL-001），
+//     归属首探队列（owner=first，FR-POOL-038）；旧的 pending 行（owner=active）被收养，
+//     队列行缺失或已过期的 pending+first 行重新入队；并对已通过且仍在有效期的证据补建路由/渠道
+//     （FR-POOL-003，进程重启后自愈）；
 //  2. 转换链按需排期：路由开启 allowConversion 且原生支持集合非空时，为"客户端协议无原生支持、
 //     上游协议有原生支持"的链各补一条 pending（FR-POOL-024/033，plan-m3 §3.2）；
 //  3. 目录对账：模型在目录里 available=0 → 停用对应渠道（FR-RT-005），不复活人工停用。
@@ -94,6 +108,11 @@ func (w *Worker) Maintain(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	settings, err := w.store.GetProbeSettings(ctx)
+	if err != nil {
+		return err
+	}
+	firstTTL := time.Duration(settings.FirstQueueTTLHours) * time.Hour
 	var errs []error
 	modelsByToken := make(map[int64]map[string]domain.TokenModel, len(tokens))
 	tokensByID := make(map[int64]domain.UpstreamToken, len(tokens))
@@ -129,8 +148,19 @@ func (w *Worker) Maintain(ctx context.Context, now time.Time) error {
 			continue
 		}
 		existing := make(map[string]bool, len(probes))
+		probeByKey := make(map[string]domain.Probe, len(probes))
 		for _, p := range probes {
 			existing[probeKey(p.Model, p.Protocol)] = true
+			probeByKey[probeKey(p.Model, p.Protocol)] = p
+		}
+		queueItems, err := w.store.ListFirstQueueByToken(ctx, token.ID)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		queueByKey := make(map[string]persistence.FirstQueueItem, len(queueItems))
+		for _, item := range queueItems {
+			queueByKey[probeKey(item.Model, item.Protocol)] = item
 		}
 		protocols := cfg.Protocols
 		if len(protocols) == 0 {
@@ -141,17 +171,39 @@ func (w *Worker) Maintain(ctx context.Context, now time.Time) error {
 				continue
 			}
 			for _, protocol := range protocols {
-				if existing[probeKey(m.Name, protocol)] {
+				key := probeKey(m.Name, protocol)
+				if !existing[key] {
+					// M0 未实现媒体模型黑名单（FR-POOL-007 差距，见交付报告）。
+					if err := w.store.EnsureFirstProbe(ctx, token.ID, m.Name, protocol, now, firstTTL); err != nil {
+						errs = append(errs, err)
+					}
 					continue
 				}
-				// M0 未实现媒体模型黑名单（FR-POOL-007 差距，见交付报告）。
-				if err := w.store.UpsertProbe(ctx, domain.Probe{
-					TokenID:  token.ID,
-					Model:    m.Name,
-					Protocol: protocol,
-					Status:   domain.ProbePending,
-				}); err != nil {
-					errs = append(errs, err)
+				probe := probeByKey[key]
+				if probe.Status != domain.ProbePending {
+					continue
+				}
+				if probe.Owner != domain.ProbeOwnerFirst {
+					// 旧库/旧版本留下的 pending 行：收养进首探队列（FR-POOL-038）。
+					if err := w.store.AdoptPendingProbe(ctx, token.ID, m.Name, protocol); err != nil {
+						errs = append(errs, err)
+						continue
+					}
+					if err := w.store.EnsureFirstQueueRow(ctx, token.ID, m.Name, protocol, now, firstTTL); err != nil {
+						errs = append(errs, err)
+					}
+					continue
+				}
+				item, queued := queueByKey[key]
+				switch {
+				case !queued:
+					if err := w.store.EnsureFirstQueueRow(ctx, token.ID, m.Name, protocol, now, firstTTL); err != nil {
+						errs = append(errs, err)
+					}
+				case item.Status == domain.FirstQueueExpired:
+					if err := w.store.RequeueExpiredFirstProbe(ctx, token.ID, m.Name, protocol, now, firstTTL); err != nil {
+						errs = append(errs, err)
+					}
 				}
 			}
 		}
@@ -372,9 +424,8 @@ func supportedNativeFrom(evidence []domain.ProtocolEvidence, model string, now t
 
 // supportedNativeProtocols 返回该 (Key, 模型) 已被探测证据确认的原生协议集合。
 // 身份是 (token, model, clientProtocol, upstreamProtocol, feature)，转换链不能借用原生结论（FR-POOL-024）。
-func (w *Worker) supportedNativeProtocols(ctx context.Context, tokenID int64, model string) ([]string, error) {
-	now := w.clock.Now()
-	evidence, err := w.store.ListProtocolEvidence(ctx, tokenID)
+func supportedNativeProtocols(ctx context.Context, store *persistence.Store, tokenID int64, model string, now time.Time) ([]string, error) {
+	evidence, err := store.ListProtocolEvidence(ctx, tokenID)
 	if err != nil {
 		return nil, err
 	}
