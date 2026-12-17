@@ -799,6 +799,7 @@ export interface RequestData {
   keyName?: string;
   keySnapshot?: KeyPolicy;
   model?: string;
+  platform?: string;
   protocol?: string;
   stream?: boolean;
   decision: Decision;
@@ -905,6 +906,7 @@ export interface RequestFilters {
   keyId?: number;
   status?: string;
   model?: string;
+  platform?: string;
   switched?: boolean;
   from?: string;
   to?: string;

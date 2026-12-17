@@ -195,6 +195,12 @@ func (h *handlers) parseFilter(r *http.Request) (domain.RequestFilter, error) {
 	if raw := strings.TrimSpace(query.Get("model")); raw != "" {
 		f.Model = raw
 	}
+	if raw := strings.ToLower(strings.TrimSpace(query.Get("platform"))); raw != "" {
+		if !domain.IsModelPlatform(raw) {
+			return f, domain.Invalid(domain.CodeInvalidFilter, "platform 非法：%s", raw)
+		}
+		f.Platform = raw
+	}
 	switched, err := httpx.QueryBool(r, "switched")
 	if err != nil {
 		return f, domain.Invalid(domain.CodeInvalidFilter, "switched 只能是 true/false/1/0")

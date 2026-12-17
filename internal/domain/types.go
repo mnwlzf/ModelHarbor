@@ -544,16 +544,18 @@ type RequestData struct {
 	KeyName     string     `json:"keyName,omitempty"`
 	KeySnapshot *KeyPolicy `json:"keySnapshot,omitempty"`
 	Model       string     `json:"model,omitempty"`
-	Protocol    string     `json:"protocol,omitempty"`
-	Stream      bool       `json:"stream,omitempty"`
-	Decision    Decision   `json:"decision"`
-	Usage       *Usage     `json:"usage,omitempty"`
-	CostSource  string     `json:"costSource,omitempty"`
-	ErrorCode   string     `json:"errorCode,omitempty"`
-	HTTPStatus  int        `json:"httpStatus,omitempty"`
-	DurationMS  int64      `json:"durationMs,omitempty"`
-	ClientAddr  string     `json:"-"` // 永不落库/输出（NFR-SEC-010）
-	Attempts    []Attempt  `json:"attempts,omitempty"`
+	// Platform 是读取时按规范公开模型名派生的模型平台（FR-UI-015），不落库。
+	Platform   string    `json:"platform,omitempty"`
+	Protocol   string    `json:"protocol,omitempty"`
+	Stream     bool      `json:"stream,omitempty"`
+	Decision   Decision  `json:"decision"`
+	Usage      *Usage    `json:"usage,omitempty"`
+	CostSource string    `json:"costSource,omitempty"`
+	ErrorCode  string    `json:"errorCode,omitempty"`
+	HTTPStatus int       `json:"httpStatus,omitempty"`
+	DurationMS int64     `json:"durationMs,omitempty"`
+	ClientAddr string    `json:"-"` // 永不落库/输出（NFR-SEC-010）
+	Attempts   []Attempt `json:"attempts,omitempty"`
 }
 
 type Attempt struct {
@@ -630,6 +632,8 @@ type RequestFilter struct {
 	KeyID    int64
 	Status   string
 	Model    string
+	// Platform 是请求公开模型名归类的模型平台（FR-UI-015）；空串表示不筛选。
+	Platform string
 	Switched bool
 	From     *time.Time
 	To       *time.Time
@@ -645,6 +649,7 @@ func (f RequestFilter) Normalize() RequestFilter {
 	if f.PageSize > 100 {
 		f.PageSize = 100
 	}
+	f.Platform = strings.ToLower(strings.TrimSpace(f.Platform))
 	return f
 }
 

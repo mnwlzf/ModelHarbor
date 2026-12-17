@@ -11,6 +11,9 @@ import {
   Empty,
   Flex,
   Input,
+  InputNumber,
+  Popover,
+  Segmented,
   Select,
   Space,
   Table,
@@ -19,7 +22,7 @@ import {
   Typography,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
-import { ReloadOutlined } from '@ant-design/icons';
+import { FilterOutlined, ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import { api } from '@/api/endpoints';
@@ -40,6 +43,11 @@ import {
   todayInZone,
 } from '@/lib/format';
 import { businessColor, businessLabel, enumLabel, requestBusinessState } from '@/lib/status';
+import {
+  REQUEST_PLATFORM_DEFS,
+  isRequestPlatform,
+  type RequestPlatform,
+} from './platform-options';
 import RequestDetailDrawer from './RequestDetailDrawer';
 import RequestSummaryBar from './RequestSummaryBar';
 import { useColumnSettings } from '@/components/useColumnSettings';
@@ -52,7 +60,7 @@ import { useColumnSettings } from '@/components/useColumnSettings';
 
 const REQUEST_STATUSES = ['running', 'succeeded', 'failed', 'outcome_unknown', 'cancelled'] as const;
 const PAGE_SIZES = [10, 20, 50, 100] as const;
-const TIME_PRESETS = ['today', '7d', 'custom'] as const;
+const TIME_PRESETS = ['today', 'yesterday', '7d', '30d', 'month', 'all', 'custom'] as const;
 
 type TimePreset = (typeof TIME_PRESETS)[number];
 
@@ -87,6 +95,49 @@ function attemptCountOf(record: RequestRecord): number | undefined {
   return undefined;
 }
 
+function requestPlatformLabel(value: RequestPlatform, t: (key: string) => string): string {
+  switch (value) {
+    case 'deepseek':
+      return t('requests.platforms.deepseek');
+    case 'kimi':
+      return t('requests.platforms.kimi');
+    case 'gemini':
+      return t('requests.platforms.gemini');
+    case 'openai':
+      return t('requests.platforms.openai');
+    case 'claude':
+      return t('requests.platforms.claude');
+    case 'qwen':
+      return t('requests.platforms.qwen');
+    case 'glm':
+      return t('requests.platforms.glm');
+    case 'grok':
+      return t('requests.platforms.grok');
+    case 'mistral':
+      return t('requests.platforms.mistral');
+    case 'llama':
+      return t('requests.platforms.llama');
+    case 'doubao':
+      return t('requests.platforms.doubao');
+    case 'minimax':
+      return t('requests.platforms.minimax');
+    case 'ernie':
+      return t('requests.platforms.ernie');
+    case 'hunyuan':
+      return t('requests.platforms.hunyuan');
+    case 'step':
+      return t('requests.platforms.step');
+    case 'yi':
+      return t('requests.platforms.yi');
+    case 'baichuan':
+      return t('requests.platforms.baichuan');
+    case 'spark':
+      return t('requests.platforms.spark');
+    case 'other':
+      return t('requests.platforms.other');
+  }
+}
+
 export default function RequestsPage() {
   const { t, i18n } = useTranslation(['traffic', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
@@ -97,6 +148,7 @@ export default function RequestsPage() {
 
   const [now, setNow] = useState(() => Date.now());
   const [modelDraft, setModelDraft] = useState('');
+  const [jumpDraft, setJumpDraft] = useState('');
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
@@ -108,6 +160,9 @@ export default function RequestsPage() {
   const page = positiveInt(searchParams.get('page')) ?? 1;
   const pageSizeValue = Number(searchParams.get('pageSize'));
   const pageSize = (PAGE_SIZES as readonly number[]).includes(pageSizeValue) ? pageSizeValue : 20;
+  useEffect(() => {
+    setJumpDraft('');
+  }, [page, pageSize]);
   const keyId = positiveInt(searchParams.get('keyId'));
   const statusValue = searchParams.get('status')?.trim() ?? '';
   const statusValues = statusValue
@@ -119,6 +174,10 @@ export default function RequestsPage() {
   const statusInvalid = invalidStatusValues.length > 0;
   const status = statusInvalid || statusValues.length === 0 ? undefined : statusValues.join(',');
   const model = searchParams.get('model')?.trim() || undefined;
+  const platformRaw = searchParams.get('platform')?.trim().toLowerCase() || undefined;
+  const platform = platformRaw && isRequestPlatform(platformRaw) ? platformRaw : undefined;
+  const platformInvalid = Boolean(platformRaw && !platform);
+  const queryEnabled = !statusInvalid && !platformInvalid;
   const switchedValue = searchParams.get('switched');
   const switched =
     switchedValue === 'true' || switchedValue === '1'
@@ -129,11 +188,14 @@ export default function RequestsPage() {
   const timeValue = searchParams.get('time');
   const fromDay = dateKey(searchParams.get('from'));
   const toDay = dateKey(searchParams.get('to'));
-  const timePreset: TimePreset | undefined = isTimePreset(timeValue)
-    ? timeValue
-    : fromDay || toDay
-      ? 'custom'
-      : undefined;
+  const timePreset: TimePreset | undefined =
+    timeValue === 'all'
+      ? undefined
+      : isTimePreset(timeValue)
+        ? timeValue
+        : fromDay || toDay
+          ? 'custom'
+          : undefined;
   const reason = searchParams.get('reason')?.trim() || undefined;
   // 金额/价格明细的请求 ID 深链使用 ?q=<id>（MH-SPEC-07 §5.1）；保留 ?request=<id> 兼容旧入口。
   const requestId = positiveInt(searchParams.get('request')) ?? positiveInt(searchParams.get('q'));
@@ -143,8 +205,26 @@ export default function RequestsPage() {
   }, [model]);
 
   const dateRangeInvalid = timePreset === 'custom' && !!fromDay && !!toDay && fromDay > toDay;
-  const presetFrom = timePreset === 'today' ? today : timePreset === '7d' ? addDays(today, -6) : undefined;
-  const presetTo = timePreset === 'today' || timePreset === '7d' ? today : undefined;
+  const presetFrom =
+    timePreset === 'today'
+      ? today
+      : timePreset === 'yesterday'
+        ? addDays(today, -1)
+        : timePreset === '7d'
+          ? addDays(today, -6)
+          : timePreset === '30d'
+            ? addDays(today, -29)
+            : timePreset === 'month'
+              ? `${today.slice(0, 8)}01`
+              : undefined;
+  const presetTo =
+    timePreset === 'today' ||
+    timePreset === 'yesterday' ||
+    timePreset === '7d' ||
+    timePreset === '30d' ||
+    timePreset === 'month'
+      ? today
+      : undefined;
   const effectiveFrom = timePreset === 'custom' ? (dateRangeInvalid ? undefined : fromDay) : presetFrom;
   const effectiveTo = timePreset === 'custom' ? (dateRangeInvalid ? undefined : toDay) : presetTo;
 
@@ -153,22 +233,23 @@ export default function RequestsPage() {
       keyId,
       status,
       model,
+      platform,
       switched,
       from: effectiveFrom ? isoDateTimeInZone(effectiveFrom, '00:00:00', timeZone) : undefined,
       to: effectiveTo ? isoDateTimeInZone(addDays(effectiveTo, 1), '00:00:00', timeZone) : undefined,
     }),
-    [keyId, status, model, switched, effectiveFrom, effectiveTo, timeZone],
+    [keyId, status, model, platform, switched, effectiveFrom, effectiveTo, timeZone],
   );
 
   const listQuery = useQuery({
     queryKey: ['requests', 'list', { ...filters, page, pageSize }],
     queryFn: () => api.listRequests({ ...filters, page, pageSize }),
-    enabled: !statusInvalid,
+    enabled: queryEnabled,
   });
   const summaryQuery = useQuery({
     queryKey: ['requests', 'summary', filters],
     queryFn: () => api.requestSummary(filters),
-    enabled: !statusInvalid,
+    enabled: queryEnabled,
   });
   const keysQuery = useQuery({
     queryKey: ['downstream-keys'],
@@ -204,7 +285,7 @@ export default function RequestsPage() {
   }, [keysQuery.data]);
 
   const hasActiveFilters = Boolean(
-    keyId !== undefined || statusValue || model || switched !== undefined || timePreset || reason,
+    keyId !== undefined || statusValue || model || platformRaw || switched !== undefined || timePreset || reason,
   );
 
   const updateParams = (mutate: (next: URLSearchParams) => void, options?: { replace?: boolean }) => {
@@ -237,7 +318,7 @@ export default function RequestsPage() {
 
   const clearFilters = () => {
     updateParams((next) => {
-      for (const key of ['keyId', 'status', 'model', 'switched', 'time', 'from', 'to', 'reason', 'page']) {
+      for (const key of ['keyId', 'status', 'model', 'platform', 'switched', 'time', 'from', 'to', 'reason', 'page']) {
         next.delete(key);
       }
     }, { replace: true });
@@ -280,13 +361,13 @@ export default function RequestsPage() {
   };
 
   const changeTimePreset = (value?: TimePreset) => {
-    if (!value) {
+    if (!value || value === 'all') {
       applyFilters({ time: undefined, from: undefined, to: undefined });
       return;
     }
     if (value === 'custom') {
-      if (timePreset === 'today' || timePreset === '7d') {
-        applyFilters({ time: 'custom', from: effectiveFrom, to: effectiveTo });
+      if (timePreset && timePreset !== 'custom') {
+        applyFilters({ time: 'custom', from: effectiveFrom ?? today, to: effectiveTo ?? today });
       } else {
         applyFilters({ time: 'custom' });
       }
@@ -408,7 +489,7 @@ export default function RequestsPage() {
     {
       title: t('requests.table.startedAt'),
       key: 'startedAt',
-      width: 92,
+      width: 90,
       render: (_, record) => {
         const full = formatDateTime(record.startedAt, locale, timeZone);
         const clock = formatShortTime(record.startedAt, locale, timeZone);
@@ -435,7 +516,7 @@ export default function RequestsPage() {
     {
       title: hintLabel(t('common:field.status'), t('requests.table.statusHint')),
       key: 'status',
-      width: 116,
+      width: 112,
       render: (_, record) => {
         const state = requestBusinessState(record.status);
         const technical = enumLabel('request', record.status);
@@ -464,9 +545,29 @@ export default function RequestsPage() {
       },
     },
     {
+      title: t('requests.table.platform'),
+      key: 'platform',
+      width: 132,
+      render: (_, record) => {
+        const platformId = record.data.platform;
+        if (!platformId) return <span className="mh-log-secondary">{DASH}</span>;
+        const label = isRequestPlatform(platformId)
+          ? requestPlatformLabel(platformId, t)
+          : platformId;
+        return (
+          <span className="mh-log-platform" title={label}>
+            <span className="mh-log-platform-mark" aria-hidden="true">
+              {label.trim().slice(0, 1).toUpperCase()}
+            </span>
+            <span className="mh-log-platform-name">{label}</span>
+          </span>
+        );
+      },
+    },
+    {
       title: t('requests.table.keyName'),
       key: 'keyName',
-      width: 150,
+      width: 140,
       render: (_, record) => {
         const name =
           record.data.keyName ||
@@ -484,7 +585,7 @@ export default function RequestsPage() {
     {
       title: t('common:field.model'),
       key: 'model',
-      width: 168,
+      width: 162,
       render: (_, record) => {
         const modelName = record.data.model;
         const attempts = attemptsOf(record);
@@ -504,7 +605,7 @@ export default function RequestsPage() {
     {
       title: t('common:field.protocol'),
       key: 'protocol',
-      width: 140,
+      width: 130,
       render: (_, record) => {
         const attempts = attemptsOf(record);
         const upstream = attempts[attempts.length - 1]?.data.upstreamProtocol;
@@ -521,7 +622,7 @@ export default function RequestsPage() {
     {
       title: t('common:field.duration'),
       key: 'duration',
-      width: 96,
+      width: 90,
       align: 'right',
       render: (_, record) => {
         const attempts = attemptsOf(record);
@@ -541,14 +642,14 @@ export default function RequestsPage() {
     {
       title: hintLabel(t('requests.table.usage'), t('requests.table.usageHint')),
       key: 'usage',
-      width: 156,
+      width: 144,
       align: 'right',
       render: (_, record) => usageCell(record.data.usage),
     },
     {
       title: hintLabel(t('requests.table.localQuota'), t('requests.table.localQuotaHint')),
       key: 'quota',
-      width: 132,
+      width: 124,
       align: 'right',
       render: (_, record) => (
         <span className="mh-log-numeric">
@@ -561,24 +662,6 @@ export default function RequestsPage() {
             </span>
           ) : null}
         </span>
-      ),
-    },
-    {
-      title: t('common:field.actions'),
-      key: 'actions',
-      width: 80,
-      fixed: 'right',
-      render: (_, record) => (
-        <Button
-          type="link"
-          size="small"
-          onClick={(event) => {
-            event.stopPropagation();
-            openDetail(record.id);
-          }}
-        >
-          {t('requests.table.viewDetail')}
-        </Button>
       ),
     },
   ];
@@ -629,13 +712,24 @@ export default function RequestsPage() {
 
   const timeOptions: Array<{ value: TimePreset; label: string }> = [
     { value: 'today', label: t('requests.filters.timeToday') },
+    { value: 'yesterday', label: t('requests.filters.timeYesterday') },
     { value: '7d', label: t('requests.filters.time7d') },
+    { value: '30d', label: t('requests.filters.time30d') },
+    { value: 'month', label: t('requests.filters.timeMonth') },
+    { value: 'all', label: t('requests.filters.timePresetAll') },
     { value: 'custom', label: t('requests.filters.timeCustom') },
   ];
 
   const timeLabel = timePreset
     ? timeOptions.find((option) => option.value === timePreset)?.label
     : undefined;
+  const platformOptions: Array<{ value: string; label: string }> = [
+    { value: 'all', label: t('requests.filters.allPlatforms') },
+    ...REQUEST_PLATFORM_DEFS.map((option) => ({
+      value: option.value,
+      label: requestPlatformLabel(option.value, t),
+    })),
+  ];
 
   const filterTags: Array<{ key: string; label: string; onClose: () => void }> = [];
   if (timePreset) {
@@ -654,6 +748,13 @@ export default function RequestsPage() {
         const next = statusValues.filter((item) => item !== value);
         applyFilters({ status: next.length > 0 ? next.join(',') : undefined, reason: undefined });
       },
+    });
+  }
+  if (platform) {
+    filterTags.push({
+      key: 'platform',
+      label: `${t('requests.filters.platform')}: ${requestPlatformLabel(platform, t)}`,
+      onClose: () => applyFilters({ platform: undefined }),
     });
   }
   if (model) {
@@ -715,6 +816,84 @@ export default function RequestsPage() {
     [tokens],
   );
 
+  const advancedFilterCount =
+    (model ? 1 : 0) + (keyId !== undefined ? 1 : 0) + (switched !== undefined ? 1 : 0);
+
+  const advancedFilters = (
+    <Flex vertical gap="middle" className="mh-log-filter-popover">
+      <label className="mh-log-pop-field">
+        <span>{t('common:field.model')}</span>
+        <Input.Search
+          allowClear
+          className="w-full"
+          value={modelDraft}
+          placeholder={t('requests.filters.modelPlaceholder')}
+          aria-label={t('common:field.model')}
+          enterButton={t('common:action.search')}
+          onChange={(event) => {
+            setModelDraft(event.target.value);
+            if (event.target.value === '') applyFilters({ model: undefined });
+          }}
+          onSearch={(value) => applyFilters({ model: value.trim() || undefined })}
+          onBlur={applyModelDraft}
+        />
+      </label>
+      <label className="mh-log-pop-field">
+        <span>{t('requests.filters.key')}</span>
+        <Select<number>
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          className="w-full"
+          value={keyId}
+          loading={keysQuery.isLoading}
+          placeholder={t('requests.filters.all')}
+          aria-label={t('requests.filters.key')}
+          options={keyOptions}
+          onChange={(value?: number) =>
+            applyFilters({ keyId: value === undefined ? undefined : String(value) })
+          }
+        />
+      </label>
+      <label className="mh-log-pop-field">
+        <span>{t('requests.filters.switched')}</span>
+        <Select<string>
+          className="w-full"
+          value={switchedValueForSelect}
+          aria-label={t('requests.filters.switched')}
+          options={[
+            { value: 'all', label: t('requests.filters.switchedAll') },
+            { value: 'true', label: t('requests.filters.switchedTrue') },
+            { value: 'false', label: t('requests.filters.switchedFalse') },
+          ]}
+          onChange={(value) =>
+            applyFilters({ switched: value === 'all' ? undefined : value })
+          }
+        />
+      </label>
+    </Flex>
+  );
+
+  const total = listQuery.data?.total ?? 0;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const rangeStart = total > 0 ? (safePage - 1) * pageSize + 1 : 0;
+  const rangeEnd = total > 0 ? Math.min(safePage * pageSize, total) : 0;
+  const goToPage = (target: number) => {
+    const parsed = Number.isFinite(target) ? Math.trunc(target) : 1;
+    setPaging(Math.min(Math.max(1, parsed), pageCount), pageSize);
+  };
+  const submitJump = () => {
+    const parsed = Number.parseInt(jumpDraft, 10);
+    if (Number.isFinite(parsed)) goToPage(parsed);
+    else setJumpDraft('');
+  };
+  const resultCount = summaryQuery.data?.total ?? listQuery.data?.total;
+  const resultCountLabel =
+    resultCount === undefined
+      ? DASH
+      : t('requests.toolbar.count', { count: formatNumber(resultCount, locale) });
+
   return (
     <Flex vertical gap="middle" className="mh-log-page">
       {/* FR-UX-001: the shell breadcrumb already names the page, so the content area starts
@@ -745,100 +924,75 @@ export default function RequestsPage() {
         />
       )}
 
-      <section className="mh-log-filters">
-        <div className="mh-log-filter-row">
-          <label className="mh-log-filter">
-            <span>{t('requests.filters.time')}</span>
-            <Select<TimePreset>
-              size="small"
-              allowClear
-              className="w-full"
-              value={timePreset}
-              placeholder={t('requests.filters.timeAll')}
-              aria-label={t('requests.filters.time')}
-              options={timeOptions}
-              onChange={changeTimePreset}
+      <section className="mh-log-filters mh-log-toolbar-card">
+        <div className="mh-log-toolbar">
+          <Segmented<TimePreset | 'all'>
+            className="mh-log-time-seg"
+            value={timePreset ?? 'all'}
+            aria-label={t('requests.filters.time')}
+            options={timeOptions}
+            onChange={(value) => changeTimePreset(value === 'all' ? undefined : value)}
+          />
+          <Select<string[]>
+            mode="multiple"
+            maxTagCount="responsive"
+            className="mh-log-tool-select mh-log-tool-status"
+            value={statusValues.filter((value) => !invalidStatusValues.includes(value))}
+            placeholder={t('requests.filters.allStatuses')}
+            aria-label={t('common:field.status')}
+            options={REQUEST_STATUSES.map((value) => ({
+              value,
+              label: enumLabel('request', value),
+            }))}
+            onChange={(values) =>
+              applyFilters({
+                status: values.length > 0 ? values.join(',') : undefined,
+                reason: undefined,
+              })
+            }
+          />
+          <Select<string>
+            showSearch
+            optionFilterProp="label"
+            className="mh-log-tool-select mh-log-tool-platform"
+            value={platform ?? 'all'}
+            aria-label={t('requests.filters.platform')}
+            options={platformOptions}
+            onChange={(value) =>
+              applyFilters({ platform: value === 'all' ? undefined : value })
+            }
+          />
+          <Popover
+            trigger="click"
+            placement="bottomLeft"
+            arrow={false}
+            content={advancedFilters}
+          >
+            <Button
+              className={`mh-log-filter-trigger${advancedFilterCount > 0 ? ' is-active' : ''}`}
+              icon={<FilterOutlined />}
+            >
+              {advancedFilterCount > 0
+                ? t('requests.filters.filterActive', { count: advancedFilterCount })
+                : t('requests.filters.filter')}
+            </Button>
+          </Popover>
+          {timePreset === 'custom' && (
+            <DatePicker.RangePicker
+              allowEmpty={[true, true]}
+              className="mh-log-tool-date"
+              value={rangeValue}
+              format="YYYY-MM-DD"
+              placeholder={[t('requests.filters.fromDate'), t('requests.filters.toDate')]}
+              onChange={changeCustomRange}
             />
-          </label>
-          <label className="mh-log-filter">
-            <span>{t('common:field.status')}</span>
-            <Select<string[]>
-              size="small"
-              mode="multiple"
-              maxTagCount="responsive"
-              className="w-full"
-              value={statusValues.filter((value) => !invalidStatusValues.includes(value))}
-              placeholder={t('requests.filters.all')}
-              aria-label={t('common:field.status')}
-              options={REQUEST_STATUSES.map((value) => ({
-                value,
-                label: enumLabel('request', value),
-              }))}
-              onChange={(values) =>
-                applyFilters({
-                  status: values.length > 0 ? values.join(',') : undefined,
-                  reason: undefined,
-                })
-              }
-            />
-          </label>
-          <label className="mh-log-filter mh-log-filter-wide">
-            <span>{t('common:field.model')}</span>
-            <Input.Search
-              size="small"
-              allowClear
-              value={modelDraft}
-              placeholder={t('requests.filters.modelPlaceholder')}
-              aria-label={t('common:field.model')}
-              enterButton={t('common:action.search')}
-              onChange={(event) => {
-                setModelDraft(event.target.value);
-                if (event.target.value === '') applyFilters({ model: undefined });
-              }}
-              onSearch={(value) => applyFilters({ model: value.trim() || undefined })}
-              onBlur={applyModelDraft}
-            />
-          </label>
-          <label className="mh-log-filter">
-            <span>{t('requests.filters.key')}</span>
-            <Select<number>
-              size="small"
-              allowClear
-              showSearch
-              optionFilterProp="label"
-              className="w-full"
-              value={keyId}
-              loading={keysQuery.isLoading}
-              placeholder={t('requests.filters.all')}
-              aria-label={t('requests.filters.key')}
-              options={keyOptions}
-              onChange={(value?: number) =>
-                applyFilters({ keyId: value === undefined ? undefined : String(value) })
-              }
-            />
-          </label>
-          <label className="mh-log-filter">
-            <span>{t('requests.filters.switched')}</span>
-            <Select<string>
-              size="small"
-              className="w-full"
-              value={switchedValueForSelect}
-              aria-label={t('requests.filters.switched')}
-              options={[
-                { value: 'all', label: t('requests.filters.switchedAll') },
-                { value: 'true', label: t('requests.filters.switchedTrue') },
-                { value: 'false', label: t('requests.filters.switchedFalse') },
-              ]}
-              onChange={(value) =>
-                applyFilters({ switched: value === 'all' ? undefined : value })
-              }
-            />
-          </label>
-          <div className="mh-log-filter-actions">
+          )}
+          <div className="mh-log-toolbar-right">
+            <Tooltip title={updated ?? t('requests.toolbar.countHint')}>
+              <span className="mh-log-count-pill">{resultCountLabel}</span>
+            </Tooltip>
             {requestColumns.control}
             <Button
-              type="primary"
-              size="small"
               icon={<ReloadOutlined />}
               loading={busy}
               disabled={busy}
@@ -849,27 +1003,28 @@ export default function RequestsPage() {
           </div>
         </div>
 
-        {timePreset === 'custom' && (
-          <div className="mh-log-filter-row">
-            <label className="mh-log-filter mh-log-filter-range">
-              <span>
-                {t('requests.filters.time')} · {timeZone}
-              </span>
-              <DatePicker.RangePicker
-                size="small"
-                allowEmpty={[true, true]}
-                className="w-full"
-                value={rangeValue}
-                format="YYYY-MM-DD"
-                placeholder={[t('requests.filters.fromDate'), t('requests.filters.toDate')]}
-                onChange={changeCustomRange}
-              />
-            </label>
+        {filterTags.length > 0 && (
+          <div className="mh-log-toolbar-chips">
+            <div className="mh-log-filter-tags">
+              {filterTags.map((tag) => (
+                <Tag key={tag.key} closable className="mh-log-filter-tag" onClose={tag.onClose}>
+                  {tag.label}
+                </Tag>
+              ))}
+            </div>
+            <Button
+              type="link"
+              size="small"
+              disabled={!hasActiveFilters || busy}
+              onClick={clearFilters}
+            >
+              {t('common:action.clearFilters')}
+            </Button>
           </div>
         )}
 
-        {(dateRangeInvalid || keysQuery.isError || statusInvalid) && (
-          <Flex vertical gap="small" className="mt-3">
+        {(dateRangeInvalid || keysQuery.isError || statusInvalid || platformInvalid) && (
+          <Flex vertical gap="small" className="mh-log-toolbar-errors">
             {dateRangeInvalid && (
               <Alert
                 type="warning"
@@ -917,30 +1072,26 @@ export default function RequestsPage() {
                 }
               />
             ) : null}
+            {platformInvalid ? (
+              <Alert
+                type="error"
+                showIcon
+                message={t('requests.filters.platformInvalidTitle')}
+                description={t('requests.filters.platformInvalidDescription', {
+                  value: platformRaw ?? '',
+                })}
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => applyFilters({ platform: undefined })}
+                  >
+                    {t('common:action.clearFilters')}
+                  </Button>
+                }
+              />
+            ) : null}
           </Flex>
         )}
-
-        <div className="mh-log-filter-foot">
-          <div className="mh-log-filter-tags">
-            {filterTags.length > 0 ? (
-              filterTags.map((tag) => (
-                <Tag key={tag.key} closable className="mh-log-filter-tag" onClose={tag.onClose}>
-                  {tag.label}
-                </Tag>
-              ))
-            ) : (
-              <span className="mh-log-filter-empty">{t('requests.filters.noFilters')}</span>
-            )}
-          </div>
-          <Button
-            type="link"
-            size="small"
-            disabled={!hasActiveFilters || busy}
-            onClick={clearFilters}
-          >
-            {t('common:action.clearFilters')}
-          </Button>
-        </div>
       </section>
 
       {reason && (
@@ -1000,7 +1151,7 @@ export default function RequestsPage() {
             columns={requestColumns.columns}
             dataSource={listQuery.data?.items ?? []}
             sticky
-            scroll={{ x: 1140 }}
+            scroll={{ x: 1124 }}
             rowClassName={(record) =>
               `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
             }
@@ -1020,19 +1171,69 @@ export default function RequestsPage() {
                 }
               },
             })}
-            pagination={{
-              current: page,
-              pageSize,
-              total: listQuery.data?.total ?? 0,
-              showSizeChanger: true,
-              pageSizeOptions: PAGE_SIZES.map(String),
-              showTotal: (total) =>
-                t('common:table.total', { total: formatNumber(total, locale) }),
-              onChange: (nextPage, nextPageSize) =>
-                setPaging(nextPageSize !== pageSize ? 1 : nextPage, nextPageSize),
-            }}
+            pagination={false}
           />
         </ConfigProvider>
+        <div className="mh-log-table-footer">
+          <span className="mh-log-table-footer-summary">
+            {total > 0
+              ? t('requests.footer.summary', {
+                  total: formatNumber(total, locale),
+                  start: formatNumber(rangeStart, locale),
+                  end: formatNumber(rangeEnd, locale),
+                })
+              : t('requests.footer.empty', { total: formatNumber(0, locale) })}
+          </span>
+          <div className="mh-log-table-footer-controls">
+            <span className="mh-log-page-size">
+              <span>{t('requests.footer.pageSizePrefix')}</span>
+              <Select<number>
+                size="small"
+                className="mh-log-page-size-select"
+                value={pageSize}
+                aria-label={t('requests.footer.pageSizeAria')}
+                options={PAGE_SIZES.map((size) => ({ value: size, label: String(size) }))}
+                onChange={(nextSize) => setPaging(1, nextSize)}
+              />
+              <span>{t('requests.footer.pageSizeSuffix')}</span>
+            </span>
+            <span className="mh-log-page-jump-wrap">
+              <span>{t('requests.footer.jumpPrefix')}</span>
+              <InputNumber
+                size="small"
+                controls={false}
+                className="mh-log-page-jump"
+                min={1}
+                max={pageCount}
+                value={jumpDraft === '' ? null : Number(jumpDraft)}
+                aria-label={t('requests.footer.jumpAria')}
+                onChange={(value) => setJumpDraft(value === null || value === undefined ? '' : String(value))}
+                onPressEnter={submitJump}
+              />
+              <span>{t('requests.footer.jumpSuffix')}</span>
+            </span>
+            <Button
+              size="small"
+              disabled={safePage <= 1 || busy || total === 0}
+              onClick={() => goToPage(safePage - 1)}
+            >
+              {t('requests.footer.prev')}
+            </Button>
+            <Button
+              size="small"
+              disabled={safePage >= pageCount || busy || total === 0}
+              onClick={() => goToPage(safePage + 1)}
+            >
+              {t('requests.footer.next')}
+            </Button>
+            <span className="mh-log-page-indicator">
+              {t('requests.footer.pageIndicator', {
+                page: formatNumber(safePage, locale),
+                pages: formatNumber(pageCount, locale),
+              })}
+            </span>
+          </div>
+        </div>
       </section>
 
       <details className="mh-log-notes">
@@ -1040,6 +1241,7 @@ export default function RequestsPage() {
         <ul>
           <li>{t('requests.notes.click')}</li>
           <li>{t('requests.notes.status')}</li>
+          <li>{t('requests.notes.platform')}</li>
           <li>{t('requests.notes.usage')}</li>
           <li>{t('requests.notes.quota')}</li>
           <li>{t('requests.notes.filters')}</li>

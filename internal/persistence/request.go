@@ -136,6 +136,10 @@ func (s *Store) listAllRequests(ctx context.Context, f domain.RequestFilter) ([]
 		if filterModel != "" && rec.Data.Model != filterModel {
 			continue
 		}
+		// FR-UI-015：平台由请求公开模型名归类（FR-POOL-036 归一后），不落库、不改写历史。
+		if f.Platform != "" && domain.ModelPlatformFor(rec.Data.Model) != f.Platform {
+			continue
+		}
 		if f.Switched && len(rec.Data.Attempts) <= 1 {
 			continue
 		}
@@ -183,6 +187,10 @@ func (s *Store) GetRequest(ctx context.Context, id int64) (domain.RequestRecord,
 // normalizeRequestModels 统一请求公开维度模型名；attempts.upstreamModel 保留原始上游名不在此处改写。
 func normalizeRequestModels(data *domain.RequestData, resolver domain.ModelNameResolver) {
 	data.Model = resolver.Canonical(data.Model)
+	data.Platform = ""
+	if data.Model != "" {
+		data.Platform = domain.ModelPlatformFor(data.Model)
+	}
 	for i := range data.Decision.Candidates {
 		data.Decision.Candidates[i].PublicModel = resolver.Canonical(data.Decision.Candidates[i].PublicModel)
 	}

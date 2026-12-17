@@ -73,7 +73,8 @@ type listEnvelope struct {
 		KeyID  int64  `json:"keyId"`
 		Status string `json:"status"`
 		Data   struct {
-			Model string `json:"model"`
+			Model    string `json:"model"`
+			Platform string `json:"platform"`
 		} `json:"data"`
 	} `json:"items"`
 }
@@ -361,6 +362,100 @@ func TestSummaryRequests(t *testing.T) {
 	var env errorEnvelope
 	if status := getJSON(t, srv, "/api/v1/admin/requests/summary?pageSize=101", &env); status != http.StatusBadRequest {
 		t.Errorf("summary 非法分页 status = %d，想要 400", status)
+	}
+}
+
+// TestListRequestsPlatformFilter 覆盖 FR-UI-015 的模型平台筛选：
+// 平台按归一后的公开模型名归类，列表与概览使用同一筛选，未知 platform 明确 400。
+func TestListRequestsPlatformFilter(t *testing.T) {
+	store := newTestStore(t)
+	ctx := context.Background()
+	models := []string{
+		"DeepSeek-V4.1-Flash", "Kimi-K2", "moonshotai/Kimi-K2", "gemini-2.5-pro",
+		"gpt-5", "o3-mini", "claude-sonnet-4", "Qwen3-Max", "unknown-model",
+	}
+	base := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+	for i, model := range models {
+		if _, err := store.CreateRequest(ctx, domain.RequestRecord{
+			KeyID: 1, StartedAt: base.Add(time.Duration(i) * time.Minute),
+			Status: domain.RequestSucceeded,
+			Data:   domain.RequestData{Model: model, Protocol: domain.ProtocolChat},
+		}); err != nil {
+			t.Fatalf("create request %q: %v", model, err)
+		}
+	}
+	srv := newTestServer(t, store)
+
+	cases := []struct {
+		name      string
+		query     string
+		wantTotal int
+		wantModel []string
+	}{
+		{"DeepSeek 大小写归一", "?platform=DeepSeek&pageSize=50", 1, []string{"deepseek-v4.1-flash"}},
+		{"Kimi 含命名空间与别名写法", "?platform=kimi&pageSize=50", 2, []string{"kimi-k2", "moonshotai/kimi-k2"}},
+		{"Gemini", "?platform=gemini&pageSize=50", 1, []string{"gemini-2.5-pro"}},
+		{"OpenAI 覆盖 gpt 与 o 系列", "?platform=openai&pageSize=50", 2, []string{"gpt-5", "o3-mini"}},
+		{"Claude", "?platform=claude&pageSize=50", 1, []string{"claude-sonnet-4"}},
+		{"Qwen 大小写不敏感", "?platform=qwen&pageSize=50", 1, []string{"qwen3-max"}},
+		{"其他", "?platform=other&pageSize=50", 1, []string{"unknown-model"}},
+		{"模型与平台组合", "?platform=kimi&model=Kimi-K2&pageSize=50", 1, []string{"kimi-k2"}},
+		{"无匹配", "?platform=deepseek&model=gpt-5&pageSize=50", 0, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var list listEnvelope
+			status := getJSON(t, srv, "/api/v1/admin/requests"+tc.query, &list)
+			if status != http.StatusOK {
+				t.Fatalf("status = %d, want 200", status)
+			}
+			if list.Total != tc.wantTotal || len(list.Items) != tc.wantTotal {
+				t.Fatalf("total/items = %d/%d, want %d/%d", list.Total, len(list.Items), tc.wantTotal, tc.wantTotal)
+			}
+			got := make(map[string]bool, len(list.Items))
+			for _, item := range list.Items {
+				got[item.Data.Model] = true
+				if item.Data.Platform == "" {
+					t.Errorf("request %d missing derived platform for model %q", item.ID, item.Data.Model)
+				}
+			}
+			for _, model := range tc.wantModel {
+				if !got[model] {
+					t.Errorf("missing model %q in %v", model, got)
+				}
+			}
+		})
+	}
+
+	// 概览与列表共享同一套 platform 筛选。
+	var summary summaryEnvelope
+	if status := getJSON(t, srv, "/api/v1/admin/requests/summary?platform=openai", &summary); status != http.StatusOK {
+		t.Fatalf("summary platform status = %d, want 200", status)
+	}
+	if summary.Total != 2 || summary.Models["gpt-5"] != 1 || summary.Models["o3-mini"] != 1 || len(summary.Models) != 2 {
+		t.Fatalf("openai summary = total:%d models:%v, want gpt-5/o3-mini each 1", summary.Total, summary.Models)
+	}
+	var other summaryEnvelope
+	if status := getJSON(t, srv, "/api/v1/admin/requests/summary?platform=other", &other); status != http.StatusOK {
+		t.Fatalf("other summary status = %d, want 200", status)
+	}
+	if other.Total != 1 || other.Models["unknown-model"] != 1 || len(other.Models) != 1 {
+		t.Fatalf("other summary = total:%d models:%v", other.Total, other.Models)
+	}
+
+	for _, query := range []string{
+		"?platform=unknown", "?platform=deepseek-v4", "?platform=sub2api",
+		"summary?platform=unknown",
+	} {
+		var env errorEnvelope
+		path := "/api/v1/admin/requests" + query
+		if query[0] != '?' {
+			path = "/api/v1/admin/requests/" + query
+		}
+		status := getJSON(t, srv, path, &env)
+		if status != http.StatusBadRequest || env.Error.Code != domain.CodeInvalidFilter {
+			t.Errorf("%s = status %d code %q, want 400 invalid_filter", query, status, env.Error.Code)
+		}
 	}
 }
 
