@@ -200,11 +200,18 @@ export default function SiteKeysPage() {
       title: t('common:field.name'),
       dataIndex: 'name',
       key: 'name',
-      width: '13%',
+      // FR-UX-013: columns whose content has a fixed size (status, amount, timestamp,
+      // action group) declare a pixel width; the name and the account stay width-less
+      // and share what is left, eliding with the full value on hover.
+      // FR-UX-019: `scroll.x` on the table keeps that leftover above zero on narrow
+      // windows — without it a fixed layout collapses these two columns to 0px.
       ellipsis: true,
       render: (_value: string, token) => (
         <Space size={4}>
-          <Typography.Text strong>{token.name}</Typography.Text>
+          {/* FR-UX-013: the cell elides long names, so the full name stays reachable. */}
+          <Tooltip title={token.name}>
+            <Typography.Text strong>{token.name}</Typography.Text>
+          </Tooltip>
           {token.isDefault ? <Tag>{t('token.list.default')}</Tag> : null}
         </Space>
       ),
@@ -212,10 +219,11 @@ export default function SiteKeysPage() {
     {
       title: t('sitePage.keys.account'),
       key: 'account',
-      width: '10%',
       ellipsis: true,
       render: (_value, token) => (
-        <Typography.Text type="secondary">{token.accountName || DASH}</Typography.Text>
+        <Tooltip title={token.accountName ?? undefined}>
+          <Typography.Text type="secondary">{token.accountName || DASH}</Typography.Text>
+        </Tooltip>
       ),
     },
     {
@@ -223,7 +231,9 @@ export default function SiteKeysPage() {
       // column instead of pushing the actions off screen.
       title: t('token.table.upstreamStatus'),
       key: 'upstreamStatus',
-      width: '12%',
+      // FR-UX-013: the id is fixed-format text and the tag is a fixed string, so the
+      // column takes a pixel width that fits both instead of a percentage.
+      width: 90,
       render: (_, token) => (
         <Space size={4}>
           {tokenUpstreamBound(token) ? (
@@ -242,39 +252,50 @@ export default function SiteKeysPage() {
     {
       title: t('token.table.quota'),
       key: 'quota',
-      width: '13%',
+      // FR-UX-013: the header "配额 / 已用（USD）" is the widest thing in the column,
+      // so the pixel width is sized to it.
+      width: 162,
       render: (_, token) => quotaText(token),
     },
     {
       title: t('token.table.expiresAt'),
       key: 'expiresAt',
-      width: '11%',
+      // FR-UX-013: a timestamp is fixed-format text, so it gets a pixel width that
+      // fits "YYYY/MM/DD HH:mm:ss".
+      width: 148,
       render: (_, token) => formatDateTime(token.upstreamExpiresAt, locale, timeZone),
     },
     {
       title: t('token.table.group'),
       key: 'group',
-      width: '9%',
+      // FR-UX-013: a group name is free text, so the column elides it and keeps the
+      // full value on hover instead of reserving a width for the longest possible name.
+      width: 150,
+      ellipsis: true,
       render: (_, token) => {
         if (!token.groupName && (token.groupId === null || token.groupId === undefined)) {
           return <Typography.Text type="secondary">{DASH}</Typography.Text>;
         }
         return (
-          <Space size={4}>
-            <Typography.Text>
-              {token.groupName || `#${formatNumber(token.groupId ?? null, locale)}`}
-            </Typography.Text>
-            {token.groupRate !== null && token.groupRate !== undefined ? (
-              <Tag>{t('token.table.groupRate', { rate: formatRate(token.groupRate, locale) })}</Tag>
-            ) : null}
-          </Space>
+          <Tooltip title={token.groupName ?? undefined}>
+            <Space size={4}>
+              <Typography.Text>
+                {token.groupName || `#${formatNumber(token.groupId ?? null, locale)}`}
+              </Typography.Text>
+              {token.groupRate !== null && token.groupRate !== undefined ? (
+                <Tag>{t('token.table.groupRate', { rate: formatRate(token.groupRate, locale) })}</Tag>
+              ) : null}
+            </Space>
+          </Tooltip>
         );
       },
     },
     {
       title: t('common:field.status'),
       key: 'status',
-      width: '10%',
+      // FR-UX-013: the status tag plus its switch is fixed-width content, so the
+      // column takes a pixel width that fits both.
+      width: 116,
       render: (_, token) => {
         const state = toggleBusinessState(token.enabled);
         const pending = toggleMutation.isPending && toggleMutation.variables?.id === token.id;
@@ -295,16 +316,20 @@ export default function SiteKeysPage() {
     {
       title: t('common:field.actions'),
       key: 'actions',
-      width: '17%',
+      // FR-UX-013: the action group needs "模型目录 / 计费与并发" plus the overflow
+      // button; a percentage width shrinks below the labels and clips them.
+      width: 226,
       ellipsis: true,
       render: (_, token) => (
         <Space size={4} align="center">
-          <Typography.Link onClick={() => setModelsToken(token)}>
+          {/* FR-UX-020: Button links keep a real focus target and a stable hit area,
+              unlike a bare Typography.Link inside a dense action cell. */}
+          <Button type="link" size="small" onClick={() => setModelsToken(token)}>
             {t('token.actions.models')}
-          </Typography.Link>
-          <Typography.Link onClick={() => setBillingToken(token)}>
+          </Button>
+          <Button type="link" size="small" onClick={() => setBillingToken(token)}>
             {t('token.actions.billing')}
-          </Typography.Link>
+          </Button>
           <Dropdown
             trigger={['click']}
             menu={{
@@ -482,7 +507,13 @@ export default function SiteKeysPage() {
                   <Table<UpstreamToken>
                     rowKey="id"
                     size="middle"
+                    // FR-UX-019: scroll.x is the floor under the fixed layout — the
+                    // declared widths sum to 892px, and below that the width-less name
+                    // and account columns collapse to 0px instead of the table scrolling.
+                    // It stays just under the 1110px the card has at 1440, so a wide
+                    // window keeps the full table without a scrollbar.
                     tableLayout="fixed"
+                    scroll={{ x: 1090 }}
                     columns={columns}
                     dataSource={visibleTokens}
                     loading={tokensLoading}

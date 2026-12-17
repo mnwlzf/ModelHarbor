@@ -232,9 +232,16 @@ export default function AppShell() {
       </Layout.Sider>
       <Layout className="min-w-0">
         <Layout.Header className="flex items-center justify-between gap-3 px-4">
+          {/* FR-UX-020: Layout.Header carries `line-height: 76px`, which its icon-only
+              buttons inherit, so the icon span grows to the full header height and the
+              click target extends ~19px above and below the visible 38px button. The
+              utility goes on each button, not on the header: antd's header rule is
+              unlayered and beats a Tailwind `@layer utilities` class on the same element,
+              while a button has no unlayered line-height of its own to lose to. */}
           <div className="flex min-w-0 items-center gap-3">
             <Button
               type="text"
+              className="leading-none"
               icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
               onClick={toggleCollapsed}
               aria-label={t(collapsed ? 'action.open' : 'action.close')}
@@ -268,6 +275,7 @@ export default function AppShell() {
             <Tooltip title={mode === 'dark' ? t('theme.light') : t('theme.dark')}>
               <Button
                 type="text"
+                className="leading-none"
                 icon={mode === 'dark' ? <BulbOutlined /> : <MoonOutlined />}
                 onClick={toggleMode}
                 aria-label={mode === 'dark' ? t('theme.light') : t('theme.dark')}
@@ -276,6 +284,7 @@ export default function AppShell() {
             <Tooltip title={t('action.logout')}>
               <Button
                 type="text"
+                className="leading-none"
                 icon={<LogoutOutlined />}
                 onClick={() => {
                   signOut();
@@ -287,7 +296,9 @@ export default function AppShell() {
           </div>
         </Layout.Header>
         <Divider className="m-0" />
-        <Layout.Content className="overflow-auto p-4 md:p-6">
+        {/* FR-UX-019: the content area is the single scroll container; it starts at the
+            page origin so there is no gap between the header and the first conclusion card. */}
+        <Layout.Content className="min-h-0 flex-1 overflow-auto p-4 md:p-6">
           {statusError ? (
             <Alert
               className="mb-4"

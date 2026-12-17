@@ -125,7 +125,9 @@ export function AppearanceCard() {
           <Input.TextArea
             readOnly
             value={exportPreset()}
-            autoSize={{ minRows: 6, maxRows: 12 }}
+            // FR-UX-019: a read-only export of a fixed-size preset grows to its full
+            // height; capping it lower would add a second scrollbar inside the page scroller.
+            autoSize={{ minRows: 6, maxRows: 40 }}
             aria-label={t('appearance.exportLabel')}
           />
           <Flex>
@@ -187,3 +189,4 @@ export function AppearanceCard() {
     </Card>
   );
 }
+

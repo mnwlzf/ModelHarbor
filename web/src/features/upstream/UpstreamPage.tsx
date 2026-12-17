@@ -314,9 +314,11 @@ export default function UpstreamPage() {
     {
       title: t('common:field.name'),
       key: 'name',
-      width: '13%',
-      // FR-UX-013: every cell stays on one line, so rows keep one height and the
-      // header stays aligned with the body.
+      // FR-UX-013: columns whose content has a fixed size (tag, counter, amount,
+      // timestamp, action group) declare a pixel width; the name and the base URL stay
+      // width-less and share what is left, eliding with the full value on hover.
+      // FR-UX-019: `scroll.x` on the table keeps that leftover above zero on narrow
+      // windows — without it a fixed layout collapses these two columns to 0px.
       ellipsis: true,
       sorter: (left, right) => left.name.localeCompare(right.name, locale),
       render: (_, site) => (
@@ -333,7 +335,9 @@ export default function UpstreamPage() {
       title: t('site.table.platform'),
       dataIndex: 'platform',
       key: 'platform',
-      width: '7%',
+      // FR-UX-013: fixed-format content gets a pixel width that fits it; a percentage
+      // shrinks below the tag on a narrow window and clips it.
+      width: 94,
       ellipsis: true,
       sorter: (left, right) => left.platform.localeCompare(right.platform, locale),
       render: (value: string) => <Tag color={platformTagColor(value)}>{value}</Tag>,
@@ -342,9 +346,10 @@ export default function UpstreamPage() {
       title: t('site.table.baseUrl'),
       dataIndex: 'baseUrl',
       key: 'baseUrl',
-      // FR-FE-009: percentage widths under a fixed layout keep every column on one
-      // line, fill the card at any window size and never overflow it.
-      width: '15%',
+      // FR-FE-009: no declared width, so the fixed layout splits the remaining space
+      // between the name and the base URL and the table still fills the card.
+      // FR-UX-013: the text itself elides with the full value on hover and one-click
+      // copy, so the cell must not clip the copy button the way a cell-level ellipsis would.
       render: (value: string) => (
         // FR-UX-013: long text is elided with the full value on hover and one-click copy.
         <Typography.Text
@@ -362,7 +367,7 @@ export default function UpstreamPage() {
       title: t('site.table.accounts'),
       dataIndex: 'accounts',
       key: 'accounts',
-      width: '7%',
+      width: 84,
       align: 'right',
       // FR-UX-013 / AGENTS §3.1: an absent account count is unknown, never zero,
       // so unknown rows sort last instead of pretending to be the smallest value.
@@ -383,7 +388,7 @@ export default function UpstreamPage() {
       ),
       dataIndex: 'balance',
       key: 'balance',
-      width: '8%',
+      width: 96,
       align: 'right',
       ellipsis: true,
       sorter: (left, right) => compareAmounts(left.balance, right.balance),
@@ -397,7 +402,7 @@ export default function UpstreamPage() {
       ),
       dataIndex: 'todayCost',
       key: 'todayCost',
-      width: '9%',
+      width: 96,
       align: 'right',
       ellipsis: true,
       sorter: (left, right) => compareAmounts(left.todayCost, right.todayCost),
@@ -406,7 +411,7 @@ export default function UpstreamPage() {
     {
       title: t('common:field.status'),
       key: 'status',
-      width: '10%',
+      width: 116,
       render: (_, site) => {
         const state = toggleBusinessState(site.enabled);
         const pending = toggleSiteMutation.isPending && toggleSiteMutation.variables?.id === site.id;
@@ -428,7 +433,9 @@ export default function UpstreamPage() {
       title: t('common:field.createdAt'),
       dataIndex: 'createdAt',
       key: 'createdAt',
-      width: '14%',
+      // FR-UX-013: a timestamp is fixed-format text, so it gets a pixel width that
+      // fits "YYYY/MM/DD HH:mm:ss" instead of a percentage that clips it.
+      width: 144,
       sorter: (left, right) =>
         new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime(),
       // FR-UX-013: one row per record, so a timestamp never wraps into two lines.
@@ -440,7 +447,9 @@ export default function UpstreamPage() {
     {
       title: t('common:field.actions'),
       key: 'actions',
-      width: '12%',
+      // FR-UX-013: the action group needs the full label plus both icon buttons; a
+      // percentage width shrinks below "查看 Key" and clips it.
+      width: 172,
       // The action labels must never break mid-word into two lines.
       ellipsis: true,
       // FR-UX-011: the two frequent actions stay visible; edit and the destructive
@@ -450,10 +459,15 @@ export default function UpstreamPage() {
         return (
           <Space size={4} align="center">
             {/* FR-UI-012: the key list is the site's main content and lives on its own
-                page, so the primary action opens that page instead of a drawer stack. */}
-            <Typography.Link onClick={() => navigate(`/upstream/sites/${site.id}`)}>
+                page, so the primary action opens that page instead of a drawer stack.
+                FR-UX-020: a link button keeps a real focus target and a stable hit area. */}
+            <Button
+              type="link"
+              size="small"
+              onClick={() => navigate(`/upstream/sites/${site.id}`)}
+            >
               {t('sitePage.viewKeys')}
-            </Typography.Link>
+            </Button>
             {/* Icon-only buttons keep the column narrow; the label stays reachable
                 through the tooltip and the aria-label. */}
             <Tooltip title={t('common:action.sync')}>
@@ -724,7 +738,13 @@ export default function UpstreamPage() {
               // FR-FE-009: a fixed layout makes the declared widths authoritative and
               // lets the table stretch to the full card width instead of stopping at
               // the sum of its columns.
+              // FR-UX-019: scroll.x is the floor under the fixed layout — the declared
+              // widths plus the selection column sum to 826px, and below that the
+              // width-less name and base URL columns collapse to 0px instead of the
+              // table scrolling. It stays under the 1110px the card has at 1440, so a
+              // wide window keeps the full table without a scrollbar.
               tableLayout="fixed"
+              scroll={{ x: 1040 }}
               columns={columns}
               dataSource={filteredSites}
               loading={sitesQuery.isFetching && sitesQuery.data !== undefined}

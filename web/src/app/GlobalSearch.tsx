@@ -139,6 +139,7 @@ export default function GlobalSearch() {
       <Tooltip title={`${t('search.trigger')} (/)`}>
         <Button
           type="text"
+          className="leading-none"
           icon={<SearchOutlined />}
           onClick={() => setOpen(true)}
           aria-label={t('search.trigger')}
@@ -292,3 +293,4 @@ export default function GlobalSearch() {
     </>
   );
 }
+

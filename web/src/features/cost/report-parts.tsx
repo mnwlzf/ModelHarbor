@@ -69,8 +69,11 @@ export function MetricCard({ label, hint, value, note, extra, loading, active, o
     }
   };
   return (
+    // FR-UX-019: a row of conclusion cards must read as one band, so the card fills
+    // the (stretched) column height instead of ending at its own content height.
     <Card
       size="small"
+      className="h-full"
       hoverable={clickable}
       onClick={onClick}
       tabIndex={clickable ? 0 : undefined}
@@ -94,3 +97,4 @@ export function MetricCard({ label, hint, value, note, extra, loading, active, o
     </Card>
   );
 }
+
