@@ -1,7 +1,7 @@
 {
   "page": {
     "title": "全局设置",
-    "description": "网关策略、后台任务、外观与关于信息。主题与语言只保存在本浏览器。"
+    "description": "网关策略、后台任务、模型名称映射、外观与关于信息。主题与语言只保存在本浏览器。"
   },
   "gateway": {
     "title": "网关设置",
@@ -45,6 +45,40 @@
       "nextRunAt": "下次执行",
       "note": "说明"
     }
+  },
+  "mappings": {
+    "title": "模型名称映射",
+    "description": "大小写与首尾空白自动归一，无需配置映射；映射用于把其他别名指向规范模型名。",
+    "rulesTitle": "归一与映射规则",
+    "ruleNormalize": "大小写与首尾空白自动归一：DeepSeek-v4.1-flash 与 deepseek-v4.1-flash 自动归为 deepseek-v4.1-flash，无需配置映射。",
+    "ruleChaining": "映射按 alias → target 把其他别名指向规范名，支持链式（a → b、b → c 会把 a 归为 c）；禁止成环，别名不能重复。保存时两端都会裁剪首尾空白并转为小写。",
+    "ruleUpstream": "发往上游的请求仍使用渠道记录的原始模型名（仅裁剪首尾空白，大小写与符号保持原样）；映射不改写上游请求。",
+    "ruleMerge": "新增、编辑或删除映射后会自动合并已有路由：同一规范名只保留一条路由，其他路由的渠道迁入；目录立即生效。",
+    "ruleLedger": "映射只影响模型展示与路由归组，不改写历史请求与账本；历史数据在读取时按当前映射归组。",
+    "createAction": "新增映射",
+    "empty": "还没有配置名称映射。大小写与首尾空白会自动归一；只有需要把其他别名指向规范名时才需要新增映射。",
+    "columns": {
+      "alias": "别名（alias）",
+      "target": "规范名（target）"
+    },
+    "form": {
+      "createTitle": "新增模型名称映射",
+      "editTitle": "编辑模型名称映射",
+      "aliasLabel": "别名（alias）",
+      "aliasHelp": "需要被替换的名称；保存时自动裁剪首尾空白并转为小写。",
+      "aliasPlaceholder": "请输入别名",
+      "aliasRequired": "别名不能为空，仅输入空白无效",
+      "targetLabel": "规范名（target）",
+      "targetHelp": "别名最终指向的规范模型名；保存时自动裁剪首尾空白并转为小写。",
+      "targetPlaceholder": "请输入规范模型名",
+      "targetRequired": "规范名不能为空，仅输入空白无效"
+    },
+    "createSuccess": "映射已新增，路由已同步",
+    "updateSuccess": "映射已更新，路由已同步",
+    "deleteSuccess": "映射已删除，路由已同步",
+    "saveFailed": "映射保存失败",
+    "deleteConfirmTitle": "删除这条映射？",
+    "deleteConfirmDescription": "删除后，{{alias}} → {{target}} 立即失效，并自动同步已有路由；映射改动不改写历史账本。"
   },
   "appearance": {
     "title": "外观",

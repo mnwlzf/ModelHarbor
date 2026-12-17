@@ -191,6 +191,9 @@ func (s *Store) CacheReport(ctx context.Context, f ReportFilter, now time.Time, 
 	if err != nil {
 		return domain.CacheReport{}, err
 	}
+	if err := s.canonicalReportFilter(ctx, &f); err != nil {
+		return domain.CacheReport{}, err
+	}
 	rows, err := s.reportLoadRows(ctx, f)
 	if err != nil {
 		return domain.CacheReport{}, err

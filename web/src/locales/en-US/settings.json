@@ -1,7 +1,7 @@
 {
   "page": {
     "title": "Global settings",
-    "description": "Gateway policy, background tasks, appearance and about information. Theme and language are stored only in this browser."
+    "description": "Gateway policy, background tasks, model name mappings, appearance and about information. Theme and language are stored only in this browser."
   },
   "gateway": {
     "title": "Gateway settings",
@@ -45,6 +45,40 @@
       "nextRunAt": "Next run",
       "note": "Note"
     }
+  },
+  "mappings": {
+    "title": "Model name mappings",
+    "description": "Case and leading/trailing whitespace are normalized automatically; mappings are for pointing other aliases at a canonical model name.",
+    "rulesTitle": "Normalization and mapping rules",
+    "ruleNormalize": "Case and leading/trailing whitespace are normalized automatically: DeepSeek-v4.1-flash and deepseek-v4.1-flash both resolve to deepseek-v4.1-flash with no mapping required.",
+    "ruleChaining": "A mapping points an alias → target at a canonical name and chains are supported (a → b and b → c resolve a to c). Cycles and duplicate aliases are rejected. Both sides are trimmed and lowercased on save.",
+    "ruleUpstream": "Requests to upstreams still use the original model name recorded on the channel (only leading/trailing whitespace is trimmed; case and symbols are preserved). Mappings never rewrite upstream requests.",
+    "ruleMerge": "After a mapping is created, edited or deleted, existing routes are merged automatically: one route is kept per canonical name and channels from other routes move into it. The catalog takes effect immediately.",
+    "ruleLedger": "Mappings affect only model display and route grouping. Historical requests and ledgers are not rewritten; history is grouped by the current mappings when read.",
+    "createAction": "Add mapping",
+    "empty": "No name mappings are configured. Case and surrounding whitespace are normalized automatically; add a mapping only when another alias should resolve to a canonical name.",
+    "columns": {
+      "alias": "Alias",
+      "target": "Canonical target"
+    },
+    "form": {
+      "createTitle": "Add model name mapping",
+      "editTitle": "Edit model name mapping",
+      "aliasLabel": "Alias",
+      "aliasHelp": "The name to replace; trimmed and lowercased on save.",
+      "aliasPlaceholder": "Enter an alias",
+      "aliasRequired": "Alias is required and cannot be only whitespace",
+      "targetLabel": "Canonical target",
+      "targetHelp": "The canonical model name the alias resolves to; trimmed and lowercased on save.",
+      "targetPlaceholder": "Enter a canonical model name",
+      "targetRequired": "Canonical target is required and cannot be only whitespace"
+    },
+    "createSuccess": "Mapping created; routes synced",
+    "updateSuccess": "Mapping updated; routes synced",
+    "deleteSuccess": "Mapping deleted; routes synced",
+    "saveFailed": "Saving the mapping failed",
+    "deleteConfirmTitle": "Delete this mapping?",
+    "deleteConfirmDescription": "After deletion, {{alias}} → {{target}} stops applying immediately and existing routes are synced. Mapping changes do not rewrite historical ledgers."
   },
   "appearance": {
     "title": "Appearance",

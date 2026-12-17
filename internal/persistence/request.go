@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"strconv"
+	"strings"
 	"time"
 
 	"modelharbor/internal/domain"
@@ -93,6 +94,14 @@ func (s *Store) ListRequests(ctx context.Context, f domain.RequestFilter) ([]dom
 
 func (s *Store) listAllRequests(ctx context.Context, f domain.RequestFilter) ([]domain.RequestRecord, error) {
 	where, args := s.requestWhere(f)
+	resolver, err := s.ModelNameResolver(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filterModel := ""
+	if strings.TrimSpace(f.Model) != "" {
+		filterModel = resolver.Canonical(f.Model)
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, COALESCE(key_id,0), COALESCE(route_id,0), started_at, status, reserved_micro, settled_micro, data
 		FROM proxy_requests`+where+` ORDER BY id DESC`, args...)
@@ -114,6 +123,8 @@ func (s *Store) listAllRequests(ctx context.Context, f domain.RequestFilter) ([]
 		if err := decodeJSON(raw, &rec.Data); err != nil {
 			return nil, wrap("decode request", err)
 		}
+		// FR-POOL-036：历史请求记录可能保存大小写不同的原始模型名，读取时归一后再筛选/聚合。
+		normalizeRequestModels(&rec.Data, resolver)
 		all = append(all, rec)
 	}
 	if err := rows.Err(); err != nil {
@@ -122,7 +133,7 @@ func (s *Store) listAllRequests(ctx context.Context, f domain.RequestFilter) ([]
 	// 模型与切换标记存在 data JSON 中，M0 在内存里过滤（数据量小；后续迁移为列）。
 	filtered := all[:0]
 	for _, rec := range all {
-		if f.Model != "" && rec.Data.Model != f.Model {
+		if filterModel != "" && rec.Data.Model != filterModel {
 			continue
 		}
 		if f.Switched && len(rec.Data.Attempts) <= 1 {
@@ -155,6 +166,11 @@ func (s *Store) GetRequest(ctx context.Context, id int64) (domain.RequestRecord,
 	if err := decodeJSON(raw, &rec.Data); err != nil {
 		return rec, wrap("decode request", err)
 	}
+	if resolver, err := s.ModelNameResolver(ctx); err != nil {
+		return rec, err
+	} else {
+		normalizeRequestModels(&rec.Data, resolver)
+	}
 	attempts, err := s.ListAttempts(ctx, id)
 	if err != nil {
 		return rec, err
@@ -162,6 +178,14 @@ func (s *Store) GetRequest(ctx context.Context, id int64) (domain.RequestRecord,
 	rec.Attempts = attempts
 	rec.Data.Attempts = attempts
 	return rec, nil
+}
+
+// normalizeRequestModels 统一请求公开维度模型名；attempts.upstreamModel 保留原始上游名不在此处改写。
+func normalizeRequestModels(data *domain.RequestData, resolver domain.ModelNameResolver) {
+	data.Model = resolver.Canonical(data.Model)
+	for i := range data.Decision.Candidates {
+		data.Decision.Candidates[i].PublicModel = resolver.Canonical(data.Decision.Candidates[i].PublicModel)
+	}
 }
 
 func (s *Store) ListAttempts(ctx context.Context, requestID int64) ([]domain.Attempt, error) {

@@ -127,6 +127,10 @@ func (s *Store) reportProbeConsumption(ctx context.Context, f ReportFilter, loc 
 	if f.KeyID != 0 {
 		return out, nil
 	}
+	resolver, err := s.ModelNameResolver(ctx)
+	if err != nil {
+		return out, err
+	}
 	lower := startUTC.UTC().Format("2006-01-02")
 	upper := endExclusiveUTC.UTC().AddDate(0, 0, 1).Format("2006-01-02")
 	rows, err := s.db.QueryContext(ctx, reportProbeSelect, lower, upper)
@@ -155,7 +159,8 @@ func (s *Store) reportProbeConsumption(ctx context.Context, f ReportFilter, loc 
 		if effAccount <= 0 {
 			effAccount = accountID
 		}
-		modelKey := strings.ToLower(strings.TrimSpace(model))
+		// FR-POOL-036：探测事件保留原始模型名，报表维度与筛选走规范名。
+		modelKey := resolver.Canonical(model)
 		if f.SiteID > 0 && siteID != f.SiteID {
 			continue
 		}
@@ -611,6 +616,9 @@ func (s *Store) ConsumptionReport(ctx context.Context, f ReportFilter, now time.
 	if err != nil {
 		return domain.ConsumptionReport{}, err
 	}
+	if err := s.canonicalReportFilter(ctx, &f); err != nil {
+		return domain.ConsumptionReport{}, err
+	}
 	rows, err := s.reportLoadRows(ctx, f)
 	if err != nil {
 		return domain.ConsumptionReport{}, err
@@ -751,6 +759,9 @@ func (s *Store) ConsumptionRecords(ctx context.Context, f ReportFilter, now time
 	loc = reportLocation(loc)
 	f, err := f.Normalize(now, loc)
 	if err != nil {
+		return out, err
+	}
+	if err := s.canonicalReportFilter(ctx, &f); err != nil {
 		return out, err
 	}
 	rows, err := s.reportLoadRows(ctx, f)

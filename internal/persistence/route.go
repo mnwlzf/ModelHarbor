@@ -57,8 +57,12 @@ func (s *Store) GetRoute(ctx context.Context, id int64) (domain.Route, error) {
 }
 
 func (s *Store) GetRouteByName(ctx context.Context, name string) (domain.Route, error) {
+	canonical, err := s.ResolveModelName(ctx, name)
+	if err != nil {
+		return domain.Route{}, wrap("resolve route model name", err)
+	}
 	var id int64
-	if err := s.db.QueryRowContext(ctx, `SELECT id FROM routes WHERE name=?`, name).Scan(&id); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT id FROM routes WHERE name=?`, canonical).Scan(&id); err != nil {
 		return domain.Route{}, wrap("get route by name", err)
 	}
 	return s.GetRoute(ctx, id)
@@ -95,6 +99,11 @@ func (s *Store) loadRouteDetails(ctx context.Context, r domain.Route) (domain.Ro
 }
 
 func (s *Store) CreateRoute(ctx context.Context, name, strategy string) (domain.Route, error) {
+	canonical, err := s.ResolveModelName(ctx, name)
+	if err != nil {
+		return domain.Route{}, wrap("resolve created route model name", err)
+	}
+	name = canonical
 	if strategy == "" {
 		strategy = domain.StrategyPriority
 	}
@@ -238,8 +247,12 @@ func (s *Store) DeleteRoute(ctx context.Context, id int64) error {
 }
 
 func (s *Store) IsRouteTombstoned(ctx context.Context, name string) (bool, error) {
+	canonical, err := s.ResolveModelName(ctx, name)
+	if err != nil {
+		return false, wrap("resolve tombstone model name", err)
+	}
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM route_tombstones WHERE name=?`, name).Scan(&n)
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM route_tombstones WHERE name=?`, canonical).Scan(&n)
 	return n > 0, wrap("route tombstone", err)
 }
 

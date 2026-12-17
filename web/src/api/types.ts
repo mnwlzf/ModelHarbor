@@ -874,6 +874,21 @@ export interface SchedulerResponse {
   note: string;
 }
 
+// FR-POOL-036/037: admin-maintained alias -> canonical model name mappings. The backend
+// stores both sides trimmed and lowercased and returns the list sorted by alias.
+export interface ModelNameMapping {
+  id: number;
+  alias: string;
+  target: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ModelNameMappingList {
+  items: ModelNameMapping[];
+  total: number;
+}
+
 export interface PlatformDetect {
   platform: string;
   reasons?: string[];

@@ -17,27 +17,33 @@ import (
 //   - 渠道不存在 → 补建；渠道的 Protocols 只写"探测证据支持的原生协议集合"，
 //     不覆盖人工调整的价格/权重/优先级（FR-RT-002/004）。
 func (w *Worker) OnPassed(ctx context.Context, token domain.UpstreamToken, model, protocol string) error {
-	tombstoned, err := w.store.IsRouteTombstoned(ctx, model)
+	// FR-POOL-036：路由使用规范模型名，渠道保留该 Key 的原始上游模型名。
+	canonical, err := w.store.ResolveModelName(ctx, model)
+	if err != nil {
+		return err
+	}
+	tombstoned, err := w.store.IsRouteTombstoned(ctx, canonical)
 	if err != nil {
 		return err
 	}
 	if tombstoned {
-		w.logger.Info("model pool skip route rebuild: tombstoned", "model", model)
+		w.logger.Info("model pool skip route rebuild: tombstoned", "model", canonical)
 		return nil
 	}
 
-	route, err := w.store.GetRouteByName(ctx, model)
+	route, err := w.store.GetRouteByName(ctx, canonical)
 	if errors.Is(err, persistence.ErrNotFound) {
-		route, err = w.store.CreateRoute(ctx, model, domain.StrategyPriority)
+		route, err = w.store.CreateRoute(ctx, canonical, domain.StrategyPriority)
 		if errors.Is(err, persistence.ErrDuplicate) {
 			// 并发探测同一模型：另一路已经建好路由，直接复用。
-			route, err = w.store.GetRouteByName(ctx, model)
+			route, err = w.store.GetRouteByName(ctx, canonical)
 		}
 	}
 	if err != nil {
 		return err
 	}
 
+	// UpsertChannel 的 upstream_model 是原始模型名：发往上游时大小写/符号必须原样保留。
 	channelID, err := w.store.UpsertChannel(ctx, route.ID, token.ID, model, 0)
 	if err != nil {
 		return err
@@ -71,7 +77,7 @@ func (w *Worker) OnPassed(ctx context.Context, token domain.UpstreamToken, model
 		return err
 	}
 	w.logger.Info("model pool channel updated",
-		"routeId", route.ID, "channelId", channelID, "model", model, "protocols", supported)
+		"routeId", route.ID, "channelId", channelID, "model", canonical, "upstreamModel", model, "protocols", supported)
 	return nil
 }
 

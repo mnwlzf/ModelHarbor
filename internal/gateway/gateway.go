@@ -157,6 +157,18 @@ func (g *Gateway) serve(w http.ResponseWriter, r *http.Request, kind protocol.Ki
 	if !ok {
 		return
 	}
+	// FR-POOL-036：下游输入的模型名先归一/映射为规范名，再查路由、授权与记账；
+	// 渠道仍按自己的原始上游模型名发请求，响应公共模型名写回规范名。
+	canonical, err := g.store.ResolveModelName(ctx, meta.model)
+	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		g.log.Error("gateway.model_mapping_unavailable", "requestId", requestID, "protocol", string(kind), "error", err)
+		g.writeProtocolError(w, kind, http.StatusServiceUnavailable, domain.ReasonRoutingUnavailable, messageFor(domain.ReasonRoutingUnavailable))
+		return
+	}
+	meta.model = canonical
 
 	// 3 分发 Key 级 RPM 与并发（FR-DK-024）；超限 429，不建请求记录（FR-RT-034）。
 	if !g.capacity.AcquireKey(key.ID, key.MaxInflight) {

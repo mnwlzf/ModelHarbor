@@ -464,6 +464,10 @@ type pricingConfiguredKey struct {
 // 价单位为微单位/百万 token（最终价，含倍率）。
 func (s *Store) reportConfiguredPrices(ctx context.Context) (map[pricingConfiguredKey][]domain.ChannelGatewaySettings, error) {
 	out := map[pricingConfiguredKey][]domain.ChannelGatewaySettings{}
+	resolver, err := s.ModelNameResolver(ctx)
+	if err != nil {
+		return out, err
+	}
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT rc.token_id, rc.upstream_model, rc.settings
 		FROM route_channels rc JOIN routes r ON r.id = rc.route_id`)
@@ -485,7 +489,8 @@ func (s *Store) reportConfiguredPrices(ctx context.Context) (map[pricingConfigur
 		if settings.InputPriceMicro == nil && settings.OutputPriceMicro == nil {
 			continue
 		}
-		key := pricingConfiguredKey{tokenID: tokenID, model: strings.ToLower(strings.TrimSpace(model))}
+		// 渠道保存的是原始 upstream_model；与报表行一致归一到规范名后比较配置价。
+		key := pricingConfiguredKey{tokenID: tokenID, model: resolver.Canonical(model)}
 		out[key] = append(out[key], settings)
 	}
 	return out, wrap("iterate configured prices", rows.Err())
@@ -685,6 +690,9 @@ func (s *Store) PricingReport(ctx context.Context, f ReportFilter, now time.Time
 	loc = reportLocation(loc)
 	f, err := f.Normalize(now, loc)
 	if err != nil {
+		return domain.PricingReport{}, err
+	}
+	if err := s.canonicalReportFilter(ctx, &f); err != nil {
 		return domain.PricingReport{}, err
 	}
 	configured, err := s.reportConfiguredPrices(ctx)
@@ -977,6 +985,9 @@ func (s *Store) PricingRecords(ctx context.Context, f ReportFilter, now time.Tim
 	if err != nil {
 		return out, err
 	}
+	if err := s.canonicalReportFilter(ctx, &f); err != nil {
+		return out, err
+	}
 	rows, err := s.reportLoadRows(ctx, f)
 	if err != nil {
 		return out, err
@@ -1036,6 +1047,9 @@ func (s *Store) PricingSeries(ctx context.Context, f ReportFilter, now time.Time
 	}
 	f, err := f.Normalize(now, loc)
 	if err != nil {
+		return domain.PricingSeries{}, err
+	}
+	if err := s.canonicalReportFilter(ctx, &f); err != nil {
 		return domain.PricingSeries{}, err
 	}
 	rows, err := s.reportLoadRows(ctx, f)

@@ -28,6 +28,8 @@ import type {
   ManagementSettings,
   ManagementState,
   ModelCatalog,
+  ModelNameMapping,
+  ModelNameMappingList,
   ModelPoolConfig,
   ModelPoolsResponse,
   PlatformDetect,
@@ -77,6 +79,15 @@ export const api = {
   updateGatewaySettings: (input: Partial<GatewaySettings>) =>
     put<GatewaySettings>(`${ADMIN}/settings/gateway`, input),
   scheduler: () => get<SchedulerResponse>(`${ADMIN}/scheduler`),
+  // FR-POOL-036/037: alias -> canonical model name mappings. Every write merges existing
+  // routes on the backend and increments the catalog version.
+  modelMappings: () => get<ModelNameMappingList>(`${ADMIN}/model-mappings`),
+  createModelMapping: (input: { alias: string; target: string }) =>
+    post<ModelNameMapping>(`${ADMIN}/model-mappings`, input),
+  updateModelMapping: (id: number, input: { alias: string; target: string }) =>
+    put<ModelNameMapping>(`${ADMIN}/model-mappings/${id}`, input),
+  deleteModelMapping: (id: number) =>
+    del<{ deleted: true; id: number }>(`${ADMIN}/model-mappings/${id}`),
 
   listSites: () => get<{ sites: Site[]; total: number }>(`${ADMIN}/sites`),
   createSite: (input: { name: string; platform: string; baseUrl: string; enabled?: boolean; options?: SiteOptions }) =>

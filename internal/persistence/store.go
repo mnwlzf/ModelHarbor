@@ -74,6 +74,11 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// FR-POOL-037：启动时按当前映射/大小写归一合并存量路由与渠道（幂等，不重写历史账本）。
+	if err := s.ReconcileModelNames(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
 	return s, nil
 }
 

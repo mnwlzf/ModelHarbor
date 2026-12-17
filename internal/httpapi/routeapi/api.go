@@ -89,6 +89,11 @@ func Mount(mux *http.ServeMux, d Deps) {
 	// 注意：GET /tokens/{id}/probe-targets 由 upstreamapi 注册（同一 ServeMux 上重复注册会 panic），
 	// 本包只负责 model-pool 配置与 probe-reset。
 	mux.HandleFunc("GET /api/v1/admin/model-pools", d.handleModelPools)
+	// 模型名称映射（FR-POOL-036/037）：写入同步归并存量路由并递增目录版本。
+	mux.HandleFunc("GET /api/v1/admin/model-mappings", d.handleListModelMappings)
+	mux.HandleFunc("POST /api/v1/admin/model-mappings", d.handleCreateModelMapping)
+	mux.HandleFunc("PUT /api/v1/admin/model-mappings/{id}", d.handleUpdateModelMapping)
+	mux.HandleFunc("DELETE /api/v1/admin/model-mappings/{id}", d.handleDeleteModelMapping)
 	mux.HandleFunc("GET /api/v1/admin/tokens/{id}/model-pool", d.handleGetTokenModelPool)
 	mux.HandleFunc("PUT /api/v1/admin/tokens/{id}/model-pool", d.handlePutTokenModelPool)
 	mux.HandleFunc("POST /api/v1/admin/tokens/{id}/probe-reset", d.handleProbeReset)

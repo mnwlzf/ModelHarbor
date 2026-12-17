@@ -68,6 +68,12 @@ func (d Deps) handleModelPools(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	now := d.now()
+	resolver, err := d.Store.ModelNameResolver(ctx)
+	if err != nil {
+		d.logger().Error("load model mappings failed", "error", err.Error())
+		writeError(w, http.StatusInternalServerError, domain.CodeStorageError, "读取模型名称映射失败")
+		return
+	}
 	probes, err := d.Store.ListAllProbes(ctx)
 	if err != nil {
 		d.logger().Error("list probes failed", "error", err.Error())
@@ -80,17 +86,19 @@ func (d Deps) handleModelPools(w http.ResponseWriter, r *http.Request) {
 		if siteID > 0 && probe.SiteID != int64(siteID) {
 			continue
 		}
-		if search != "" && !strings.Contains(strings.ToLower(probe.Model), strings.ToLower(search)) {
+		// FR-POOL-036：模型池按规范名聚合，探测证据行仍保留原始上游模型名。
+		canonical := resolver.Canonical(probe.Model)
+		if search != "" && !strings.Contains(strings.ToLower(canonical), strings.ToLower(search)) {
 			continue
 		}
-		view, ok := grouped[probe.Model]
+		view, ok := grouped[canonical]
 		if !ok {
 			view = &poolModelView{
-				Model:     probe.Model,
+				Model:     canonical,
 				States:    map[string]int{},
 				Protocols: map[string]int{},
 			}
-			grouped[probe.Model] = view
+			grouped[canonical] = view
 		}
 		view.Total++
 		view.States[probe.Status]++

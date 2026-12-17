@@ -146,6 +146,9 @@ func (s *Store) BillingSync(ctx context.Context, now time.Time, loc *time.Locati
 	if err != nil {
 		return out, err
 	}
+	if err := s.canonicalizeBillingTasks(ctx, tasks); err != nil {
+		return out, err
+	}
 	out.Scopes = buildBillingScopes(tasks, byID, gates, loc)
 	return out, nil
 }
@@ -198,8 +201,23 @@ func (s *Store) BillingAccountScopes(ctx context.Context, accountID int64, now t
 	if err != nil {
 		return out, err
 	}
+	if err := s.canonicalizeBillingTasks(ctx, tasks); err != nil {
+		return out, err
+	}
 	out.Scopes = buildBillingScopes(tasks, byID, gates, loc)
 	return out, nil
+}
+
+// canonicalizeBillingTasks 只归一采集范围的展示模型名；采集任务本身仍按原始上游名查询。
+func (s *Store) canonicalizeBillingTasks(ctx context.Context, tasks []reportBillingTaskRow) error {
+	resolver, err := s.ModelNameResolver(ctx)
+	if err != nil {
+		return err
+	}
+	for i := range tasks {
+		tasks[i].model = resolver.Canonical(tasks[i].model)
+	}
+	return nil
 }
 
 // BillingAccountExists 是写端点的前置校验：账号不存在 → ErrNotFound。

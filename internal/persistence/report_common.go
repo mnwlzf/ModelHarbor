@@ -120,6 +120,20 @@ func (f ReportFilter) Normalize(now time.Time, loc *time.Location) (ReportFilter
 	return f, nil
 }
 
+// canonicalReportFilter 把筛选模型名解析为规范模型名（FR-POOL-036）。
+// 报表读取时同时把历史行/探测事件的原始模型名归一到同一规范名，不要求重写历史数据。
+func (s *Store) canonicalReportFilter(ctx context.Context, f *ReportFilter) error {
+	if f.Model == "" {
+		return nil
+	}
+	resolver, err := s.ModelNameResolver(ctx)
+	if err != nil {
+		return err
+	}
+	f.Model = resolver.Canonical(f.Model)
+	return nil
+}
+
 // reportLocation 在未注入业务时区时退回 UTC（展示口径可退化，服务不可挂）。
 func reportLocation(loc *time.Location) *time.Location {
 	if loc == nil {
@@ -438,9 +452,6 @@ func (f ReportFilter) reportRowWhere() (string, []any) {
 	if f.KeyID > 0 {
 		appendCond("r.key_id = ?", f.KeyID)
 	}
-	if f.Model != "" {
-		appendCond("p.model = ?", f.Model)
-	}
 	return clause, args
 }
 
@@ -449,6 +460,14 @@ func (f ReportFilter) reportRowWhere() (string, []any) {
 func (s *Store) reportLoadRows(ctx context.Context, f ReportFilter) ([]*reportRow, error) {
 	clause, extra := f.reportRowWhere()
 	args := append([]any{f.Start, f.End}, extra...)
+	resolver, err := s.ModelNameResolver(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filterModel := ""
+	if strings.TrimSpace(f.Model) != "" {
+		filterModel = resolver.Canonical(f.Model)
+	}
 	rows, err := s.db.QueryContext(ctx, reportRowSelect+clause+` ORDER BY p.request_id, p.sequence`, args...)
 	if err != nil {
 		return nil, wrap("load report rows", err)
@@ -459,6 +478,11 @@ func (s *Store) reportLoadRows(ctx context.Context, f ReportFilter) ([]*reportRo
 		row, err := scanReportRow(rows.Scan)
 		if err != nil {
 			return nil, wrap("scan report row", err)
+		}
+		// FR-POOL-036：历史账本保留原始模型名，报表归一到规范名后再过滤/聚合。
+		row.Model = resolver.Canonical(row.Model)
+		if filterModel != "" && row.Model != filterModel {
+			continue
 		}
 		out = append(out, row)
 	}

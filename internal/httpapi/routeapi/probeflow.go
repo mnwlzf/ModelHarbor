@@ -117,6 +117,11 @@ func (d Deps) handleProbeFlowOverview(w http.ResponseWriter, r *http.Request) {
 func (d Deps) handleProbeFlowMatrix(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := d.now()
+	resolver, err := d.Store.ModelNameResolver(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, domain.CodeStorageError, "读取模型名称映射失败")
+		return
+	}
 	probes, err := d.Store.ListAllProbes(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, domain.CodeStorageError, "读取探测证据失败")
@@ -129,10 +134,12 @@ func (d Deps) handleProbeFlowMatrix(w http.ResponseWriter, r *http.Request) {
 	}
 	rows := map[key]*matrixRow{}
 	for _, probe := range probes {
-		k := key{probe.Model, probe.Protocol}
+		// FR-POOL-036：矩阵按规范模型名聚合，原始名不同的同模型只占一行。
+		model := resolver.Canonical(probe.Model)
+		k := key{model, probe.Protocol}
 		row, ok := rows[k]
 		if !ok {
-			row = &matrixRow{Model: probe.Model, Protocol: probe.Protocol}
+			row = &matrixRow{Model: model, Protocol: probe.Protocol}
 			rows[k] = row
 		}
 		row.Total++
@@ -181,6 +188,11 @@ func (d Deps) handleProbeFlowTimeline(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, domain.CodeInvalidFilter, "tokenId 非法")
 		return
 	}
+	resolver, err := d.Store.ModelNameResolver(ctx)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, domain.CodeStorageError, "读取模型名称映射失败")
+		return
+	}
 
 	events, err := d.recentEvents(ctx, limit)
 	if err != nil {
@@ -194,7 +206,7 @@ func (d Deps) handleProbeFlowTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, timelineItem{
 			Type: "event", At: event.At, TokenID: event.TokenID,
-			Model: event.Model, Protocol: event.Protocol, ClientProtocol: event.ClientProtocol, Tier: event.Tier,
+			Model: resolver.Canonical(event.Model), Protocol: event.Protocol, ClientProtocol: event.ClientProtocol, Tier: event.Tier,
 			Status: event.Status, HTTPStatus: event.HTTPStatus,
 			ErrorCode: event.ErrorCode, FailureClass: event.FailureClass, DurationMS: event.DurationMS,
 		})

@@ -4,6 +4,7 @@ import { AboutCard } from './AboutCard';
 import { AppearanceCard } from './AppearanceCard';
 import { DangerZoneCard } from './DangerZoneCard';
 import { GatewaySettingsCard } from './GatewaySettingsCard';
+import { ModelMappingsCard } from './ModelMappingsCard';
 import { SchedulerCard } from './SchedulerCard';
 
 // FR-UI-020: global settings page composed of independently loading cards.
@@ -18,6 +19,7 @@ export default function SettingsPage() {
       </Flex>
       <GatewaySettingsCard />
       <SchedulerCard />
+      <ModelMappingsCard />
       <AppearanceCard />
       <AboutCard />
       <DangerZoneCard />

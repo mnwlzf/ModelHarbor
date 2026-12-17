@@ -72,6 +72,16 @@ CREATE TABLE IF NOT EXISTS token_models (
 	PRIMARY KEY (token_id, name)
 );
 
+-- FR-POOL-036/037：模型名称映射（alias → target）。两侧均为裁剪并转小写后的名称；
+-- 支持链式映射，环由写入校验拒绝。原始上游模型名保留在 token_models/route_channels。
+CREATE TABLE IF NOT EXISTS model_name_mappings (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	alias      TEXT NOT NULL UNIQUE,
+	target     TEXT NOT NULL,
+	created_at TEXT NOT NULL,
+	updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS token_gateway_settings (
 	token_id INTEGER PRIMARY KEY REFERENCES account_tokens(id) ON DELETE CASCADE,
 	settings TEXT NOT NULL DEFAULT '{}'
