@@ -6,14 +6,11 @@ import {
   Alert,
   App,
   Button,
-  Card,
-  Col,
+  ConfigProvider,
   DatePicker,
   Empty,
   Flex,
-  Form,
   Input,
-  Row,
   Select,
   Space,
   Table,
@@ -28,8 +25,19 @@ import type { Dayjs } from 'dayjs';
 import { api } from '@/api/endpoints';
 import type { RequestFilters, RequestRecord, Usage } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
+import { useTheme } from '@/app/theme';
 import { errorText, requestIdOf } from '@/lib/errors';
-import { DASH, addDays, formatDateTime, formatMicro, formatNumber, isoDateTimeInZone, todayInZone } from '@/lib/format';
+import {
+  DASH,
+  addDays,
+  formatDate,
+  formatDateTime,
+  formatMicro,
+  formatNumber,
+  formatShortTime,
+  isoDateTimeInZone,
+  todayInZone,
+} from '@/lib/format';
 import { businessColor, businessLabel, enumLabel, requestBusinessState } from '@/lib/status';
 import RequestDetailDrawer from './RequestDetailDrawer';
 import RequestSummaryBar from './RequestSummaryBar';
@@ -68,6 +76,10 @@ function isTimePreset(value: string | null): value is TimePreset {
   return value !== null && (TIME_PRESETS as readonly string[]).includes(value);
 }
 
+function attemptsOf(record: RequestRecord) {
+  return record.attempts ?? record.data.attempts ?? [];
+}
+
 function attemptCountOf(record: RequestRecord): number | undefined {
   if (Array.isArray(record.attempts)) return record.attempts.length;
   if (Array.isArray(record.data.attempts)) return record.data.attempts.length;
@@ -78,6 +90,7 @@ export default function RequestsPage() {
   const { t, i18n } = useTranslation(['traffic', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
   const { timeZone } = useRuntime();
+  const { tokens } = useTheme();
   const [searchParams, setSearchParams] = useSearchParams();
   const { message } = App.useApp();
 
@@ -340,21 +353,36 @@ export default function RequestsPage() {
       ? t('requests.value.http', { status: formatNumber(value, locale) })
       : DASH;
 
-  const usageText = (usage?: Usage): string => {
-    if (!usage) return DASH;
+  const usageCell = (usage?: Usage): ReactNode => {
+    if (!usage) return <span className="mh-log-secondary">{DASH}</span>;
     const promptKnown = usage.promptTokens !== undefined && usage.promptTokens !== null;
     const completionKnown = usage.completionTokens !== undefined && usage.completionTokens !== null;
     const totalKnown = usage.totalTokens !== undefined && usage.totalTokens !== null;
-    if (!promptKnown && !completionKnown && !totalKnown) return DASH;
     if (!promptKnown && !completionKnown) {
-      return t('requests.value.usageTotalOnly', {
-        total: formatNumber(usage.totalTokens ?? null, locale),
-      });
+      return totalKnown ? (
+        <span className="mh-log-numeric">
+          {t('requests.value.usageTotalOnly', { total: formatNumber(usage.totalTokens ?? null, locale) })}
+        </span>
+      ) : (
+        <span className="mh-log-secondary">{DASH}</span>
+      );
     }
-    return t('requests.value.usagePair', {
-      prompt: promptKnown ? formatNumber(usage.promptTokens ?? null, locale) : DASH,
-      completion: completionKnown ? formatNumber(usage.completionTokens ?? null, locale) : DASH,
-    });
+    return (
+      <span className="mh-log-usage">
+        <span className="mh-log-usage-main">
+          <b className="mh-log-usage-arrow">↑</b>{' '}
+          {promptKnown ? formatNumber(usage.promptTokens ?? null, locale) : DASH}
+          <span className="mh-log-usage-sep"> · </span>
+          <b className="mh-log-usage-arrow">↓</b>{' '}
+          {completionKnown ? formatNumber(usage.completionTokens ?? null, locale) : DASH}
+        </span>
+        {totalKnown ? (
+          <span className="mh-log-secondary">
+            {t('requests.value.usageTotalOnly', { total: formatNumber(usage.totalTokens ?? null, locale) })}
+          </span>
+        ) : null}
+      </span>
+    );
   };
 
   const hintLabel = (label: string, hint: string) => (
@@ -377,115 +405,180 @@ export default function RequestsPage() {
 
   const columns: TableColumnsType<RequestRecord> = [
     {
-      title: t('common:field.id'),
-      key: 'id',
-      width: 120,
-      render: (_, record) => (
-        <Space size={0}>
-          <Button
-            type="link"
-            size="small"
-            aria-label={t('requests.table.openDetail', { id: record.id })}
-            onClick={(event) => {
-              event.stopPropagation();
-              openDetail(record.id);
-            }}
-          >
-            {String(record.id)}
-          </Button>
-          <span onClick={(event) => event.stopPropagation()}>
-            <Typography.Text copyable={{ text: String(record.id) }} />
-          </span>
-        </Space>
-      ),
-    },
-    {
       title: t('requests.table.startedAt'),
-      dataIndex: 'startedAt',
-      width: 210,
-      render: (value: string) => formatDateTime(value, locale, timeZone),
-    },
-    {
-      title: t('requests.table.keyName'),
-      key: 'keyName',
-      width: 150,
-      ellipsis: true,
-      render: (_, record) =>
-        record.data.keyName ||
-        (record.keyId !== undefined ? keyNames.get(record.keyId) : undefined) ||
-        record.data.keySnapshot?.name ||
-        DASH,
-    },
-    {
-      title: t('common:field.model'),
-      key: 'model',
-      width: 170,
-      ellipsis: true,
-      render: (_, record) => record.data.model || DASH,
-    },
-    {
-      title: t('common:field.protocol'),
-      key: 'protocol',
-      width: 110,
-      render: (_, record) => enumLabel('protocol', record.data.protocol),
-    },
-    {
-      title: hintLabel(t('common:field.status'), t('requests.table.statusHint')),
-      key: 'status',
-      width: 100,
+      key: 'startedAt',
+      width: 92,
       render: (_, record) => {
-        const state = requestBusinessState(record.status);
+        const full = formatDateTime(record.startedAt, locale, timeZone);
+        const clock = formatShortTime(record.startedAt, locale, timeZone);
+        const day = formatDate(record.startedAt, locale, timeZone).slice(5);
         return (
-          <Tooltip title={enumLabel('request', record.status)}>
-            <Tag color={businessColor(state)}>{businessLabel(state)}</Tag>
+          <Tooltip
+            title={
+              <>
+                <div>{full}</div>
+                <div>
+                  {t('requests.detail.requestId')} {record.id}
+                </div>
+              </>
+            }
+          >
+            <time className="mh-log-time" dateTime={record.startedAt}>
+              {clock}
+              <span className="mh-log-time-date">{day}</span>
+            </time>
           </Tooltip>
         );
       },
     },
     {
-      title: hintLabel(t('requests.table.http'), t('requests.table.httpHint')),
-      key: 'http',
-      width: 130,
-      align: 'right',
-      render: (_, record) => httpText(record.data.httpStatus),
+      title: hintLabel(t('common:field.status'), t('requests.table.statusHint')),
+      key: 'status',
+      width: 116,
+      render: (_, record) => {
+        const state = requestBusinessState(record.status);
+        const technical = enumLabel('request', record.status);
+        const reasonText = record.data.errorCode ? enumLabel('reason', record.data.errorCode) : null;
+        const attempts = attemptCountOf(record);
+        const http = record.data.httpStatus;
+        const secondary = [
+          http !== undefined && http > 0 ? httpText(http) : null,
+          attempts !== undefined
+            ? t('requests.table.attemptCount', { count: formatNumber(attempts, locale) })
+            : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        return (
+          <Tooltip title={<>{technical}{reasonText ? ` · ${reasonText}` : ''}</>}>
+            <span>
+              <span className="mh-log-status">
+                <i className={`mh-log-dot is-${businessColor(state)}`} />
+                {businessLabel(state)}
+              </span>
+              {secondary ? <span className="mh-log-secondary">{secondary}</span> : null}
+            </span>
+          </Tooltip>
+        );
+      },
     },
     {
-      title: t('requests.table.duration'),
+      title: t('requests.table.keyName'),
+      key: 'keyName',
+      width: 150,
+      render: (_, record) => {
+        const name =
+          record.data.keyName ||
+          (record.keyId !== undefined ? keyNames.get(record.keyId) : undefined) ||
+          record.data.keySnapshot?.name;
+        return name ? (
+          <span className="mh-log-wrap" title={name}>
+            {name}
+          </span>
+        ) : (
+          <span className="mh-log-secondary">{DASH}</span>
+        );
+      },
+    },
+    {
+      title: t('common:field.model'),
+      key: 'model',
+      width: 168,
+      render: (_, record) => {
+        const modelName = record.data.model;
+        const attempts = attemptsOf(record);
+        const upstream = attempts[attempts.length - 1]?.data.upstreamModel;
+        return modelName ? (
+          <span className="mh-log-wrap" title={modelName}>
+            {modelName}
+            {upstream && upstream !== modelName ? (
+              <span className="mh-log-secondary">→ {upstream}</span>
+            ) : null}
+          </span>
+        ) : (
+          <span className="mh-log-secondary">{DASH}</span>
+        );
+      },
+    },
+    {
+      title: t('common:field.protocol'),
+      key: 'protocol',
+      width: 140,
+      render: (_, record) => {
+        const attempts = attemptsOf(record);
+        const upstream = attempts[attempts.length - 1]?.data.upstreamProtocol;
+        return (
+          <span className="mh-log-wrap">
+            {enumLabel('protocol', record.data.protocol)}
+            {upstream && upstream !== record.data.protocol ? (
+              <span className="mh-log-secondary">→ {enumLabel('protocol', upstream)}</span>
+            ) : null}
+          </span>
+        );
+      },
+    },
+    {
+      title: t('common:field.duration'),
       key: 'duration',
-      width: 120,
+      width: 96,
       align: 'right',
-      render: (_, record) => durationText(record.data.durationMs),
+      render: (_, record) => {
+        const attempts = attemptsOf(record);
+        const ttft = attempts[attempts.length - 1]?.data.ttftMs;
+        return (
+          <span className="mh-log-numeric">
+            {durationText(record.data.durationMs)}
+            {ttft !== undefined && ttft !== null ? (
+              <span className="mh-log-secondary">
+                {t('requests.table.ttft', { value: formatNumber(ttft, locale) })}
+              </span>
+            ) : null}
+          </span>
+        );
+      },
     },
     {
       title: hintLabel(t('requests.table.usage'), t('requests.table.usageHint')),
       key: 'usage',
-      width: 160,
+      width: 156,
       align: 'right',
-      render: (_, record) => usageText(record.data.usage),
+      render: (_, record) => usageCell(record.data.usage),
     },
     {
-      title: hintLabel(t('requests.table.reserved'), t('requests.table.reservedHint')),
-      dataIndex: 'reservedMicro',
-      width: 120,
+      title: hintLabel(t('requests.table.localQuota'), t('requests.table.localQuotaHint')),
+      key: 'quota',
+      width: 132,
       align: 'right',
-      render: (value: number | null) => formatMicro(value, locale),
+      render: (_, record) => (
+        <span className="mh-log-numeric">
+          {formatMicro(record.settledMicro, locale)}
+          {record.reservedMicro !== null && record.reservedMicro !== undefined ? (
+            <span className="mh-log-secondary">
+              {t('requests.table.reservedShort', {
+                value: formatMicro(record.reservedMicro, locale),
+              })}
+            </span>
+          ) : null}
+        </span>
+      ),
     },
     {
-      title: hintLabel(t('requests.table.settled'), t('requests.table.settledHint')),
-      dataIndex: 'settledMicro',
-      width: 120,
-      align: 'right',
-      render: (value: number | null) => formatMicro(value, locale),
-    },
-    {
-      title: hintLabel(t('requests.table.attempts'), t('requests.table.attemptsHint')),
-      key: 'attempts',
-      width: 100,
-      align: 'right',
-      render: (_, record) => {
-        const count = attemptCountOf(record);
-        return count === undefined ? DASH : formatNumber(count, locale);
-      },
+      title: t('common:field.actions'),
+      key: 'actions',
+      width: 80,
+      fixed: 'right',
+      render: (_, record) => (
+        <Button
+          type="link"
+          size="small"
+          onClick={(event) => {
+            event.stopPropagation();
+            openDetail(record.id);
+          }}
+        >
+          {t('requests.table.viewDetail')}
+        </Button>
+      ),
     },
   ];
 
@@ -539,91 +632,247 @@ export default function RequestsPage() {
     { value: 'custom', label: t('requests.filters.timeCustom') },
   ];
 
+  const timeLabel = timePreset
+    ? timeOptions.find((option) => option.value === timePreset)?.label
+    : undefined;
+
+  const filterTags: Array<{ key: string; label: string; onClose: () => void }> = [];
+  if (timePreset) {
+    const range = timePreset === 'custom' ? ` (${fromDay ?? DASH} ~ ${toDay ?? DASH})` : '';
+    filterTags.push({
+      key: 'time',
+      label: `${t('requests.filters.time')}: ${timeLabel ?? timePreset}${range}`,
+      onClose: clearTimeFilter,
+    });
+  }
+  for (const value of statusValues.filter((item) => !invalidStatusValues.includes(item))) {
+    filterTags.push({
+      key: `status:${value}`,
+      label: `${t('common:field.status')}: ${enumLabel('request', value)}`,
+      onClose: () => {
+        const next = statusValues.filter((item) => item !== value);
+        applyFilters({ status: next.length > 0 ? next.join(',') : undefined, reason: undefined });
+      },
+    });
+  }
+  if (model) {
+    filterTags.push({
+      key: 'model',
+      label: `${t('common:field.model')}: ${model}`,
+      onClose: () => applyFilters({ model: undefined }),
+    });
+  }
+  if (keyId !== undefined) {
+    filterTags.push({
+      key: 'keyId',
+      label: `${t('requests.filters.key')}: ${
+        keyNames.get(keyId) ?? t('requests.filters.keyFallback', { id: keyId })
+      }`,
+      onClose: () => applyFilters({ keyId: undefined }),
+    });
+  }
+  if (switched !== undefined) {
+    filterTags.push({
+      key: 'switched',
+      label: `${t('requests.filters.switched')}: ${
+        switched ? t('requests.filters.switchedTrue') : t('requests.filters.switchedFalse')
+      }`,
+      onClose: () => applyFilters({ switched: undefined }),
+    });
+  }
+  if (reason) {
+    filterTags.push({
+      key: 'reason',
+      label: `${t('requests.filters.reason')}: ${enumLabel('reason', reason)}`,
+      onClose: () => applyFilters({ reason: undefined }),
+    });
+  }
+
+  const updated =
+    listQuery.dataUpdatedAt > 0
+      ? t('requests.summary.updated', {
+          time: formatShortTime(new Date(listQuery.dataUpdatedAt).toISOString(), locale, timeZone),
+        })
+      : undefined;
+
+  const tableTheme = useMemo(
+    () => ({
+      components: {
+        Table: {
+          headerBg: tokens.bgSunken,
+          headerColor: tokens.textTertiary,
+          borderColor: tokens.borderSubtle,
+          rowHoverBg: tokens.bgSunken,
+          cellPaddingBlockSM: 9,
+          cellPaddingInlineSM: 7,
+          cellFontSizeSM: 12,
+          headerSplitColor: tokens.borderSubtle,
+          headerBorderRadius: 0,
+        },
+      },
+    }),
+    [tokens],
+  );
+
   return (
-    <>
-      <Flex vertical gap="middle">
-        <Flex justify="space-between" align="flex-start" wrap gap="small">
-          <Space direction="vertical" size={4}>
-            <Typography.Title level={2}>{t('common:nav.requests')}</Typography.Title>
-            <Typography.Text type="secondary">{t('requests.subtitle')}</Typography.Text>
-          </Space>
-          <Space wrap>
-            <Tag icon={<ClockCircleOutlined />}>
-              {t('common:timezone.current', { timeZone })}
-            </Tag>
-            {headerState ? <Tag color={headerState.color}>{t(headerState.key)}</Tag> : null}
-            <Button
-              type="primary"
-              icon={<ReloadOutlined />}
-              loading={busy}
-              disabled={busy}
-              onClick={() => void refresh()}
-            >
-              {t('common:action.refresh')}
-            </Button>
-          </Space>
-        </Flex>
+    <Flex vertical gap="middle" className="mh-log-page">
+      <div className="mh-log-heading">
+        <div className="mh-log-heading-copy">
+          <span className="mh-log-eyebrow">{t('requests.eyebrow')}</span>
+          <h1>{t('common:nav.requests')}</h1>
+          <p>{t('requests.subtitle')}</p>
+        </div>
+        <div className="mh-log-heading-actions">
+          <Tag icon={<ClockCircleOutlined />}>
+            {t('common:timezone.current', { timeZone })}
+          </Tag>
+          {headerState ? <Tag color={headerState.color}>{t(headerState.key)}</Tag> : null}
+          {requestColumns.control}
+          <Button
+            type="primary"
+            icon={<ReloadOutlined />}
+            loading={busy}
+            disabled={busy}
+            onClick={() => void refresh()}
+          >
+            {t('common:action.refresh')}
+          </Button>
+        </div>
+      </div>
 
-        {summaryQuery.isError && (
-          <Alert
-            type="error"
-            showIcon
-            message={t('requests.error.summary')}
-            description={describeError(summaryQuery.error)}
-            action={
-              <Flex vertical gap={4} align="flex-end">
-                <Button
-                  size="small"
-                  loading={summaryQuery.isFetching}
-                  onClick={() => void summaryQuery.refetch()}
-                >
-                  {t('common:action.retry')}
-                </Button>
-                <Link to="/upstream">{t('requests.error.triage')}</Link>
-              </Flex>
-            }
-          />
-        )}
-
-        <RequestSummaryBar
-          summary={summaryQuery.data}
-          loading={summaryQuery.isLoading}
-          disabled={busy}
-          activeStatus={statusValues}
-          activeModel={model}
-          activeReason={reason}
-          onStatusClick={toggleStatus}
-          onModelClick={toggleModel}
-          onReasonClick={toggleReason}
-        />
-
-        {reason && (
-          <Alert
-            type="info"
-            showIcon
-            message={t('requests.summary.reasonGap')}
-            action={
-              <Button size="small" onClick={() => applyFilters({ reason: undefined })}>
-                {t('requests.summary.reasonGapAction')}
+      {summaryQuery.isError && (
+        <Alert
+          type="error"
+          showIcon
+          message={t('requests.error.summary')}
+          description={describeError(summaryQuery.error)}
+          action={
+            <Flex vertical gap={4} align="flex-end">
+              <Button
+                size="small"
+                loading={summaryQuery.isFetching}
+                onClick={() => void summaryQuery.refetch()}
+              >
+                {t('common:action.retry')}
               </Button>
-            }
-          />
+              <Link to="/upstream">{t('requests.error.triage')}</Link>
+            </Flex>
+          }
+        />
+      )}
+
+      <section className="mh-log-filters">
+        <div className="mh-log-filter-row">
+          <label className="mh-log-filter">
+            <span>{t('requests.filters.time')}</span>
+            <Select<TimePreset>
+              size="small"
+              allowClear
+              className="w-full"
+              value={timePreset}
+              placeholder={t('requests.filters.timeAll')}
+              aria-label={t('requests.filters.time')}
+              options={timeOptions}
+              onChange={changeTimePreset}
+            />
+          </label>
+          <label className="mh-log-filter">
+            <span>{t('common:field.status')}</span>
+            <Select<string[]>
+              size="small"
+              mode="multiple"
+              maxTagCount="responsive"
+              className="w-full"
+              value={statusValues.filter((value) => !invalidStatusValues.includes(value))}
+              placeholder={t('requests.filters.all')}
+              aria-label={t('common:field.status')}
+              options={REQUEST_STATUSES.map((value) => ({
+                value,
+                label: enumLabel('request', value),
+              }))}
+              onChange={(values) =>
+                applyFilters({
+                  status: values.length > 0 ? values.join(',') : undefined,
+                  reason: undefined,
+                })
+              }
+            />
+          </label>
+          <label className="mh-log-filter mh-log-filter-wide">
+            <span>{t('common:field.model')}</span>
+            <Input.Search
+              size="small"
+              allowClear
+              value={modelDraft}
+              placeholder={t('requests.filters.modelPlaceholder')}
+              aria-label={t('common:field.model')}
+              enterButton={t('common:action.search')}
+              onChange={(event) => {
+                setModelDraft(event.target.value);
+                if (event.target.value === '') applyFilters({ model: undefined });
+              }}
+              onSearch={(value) => applyFilters({ model: value.trim() || undefined })}
+              onBlur={applyModelDraft}
+            />
+          </label>
+          <label className="mh-log-filter">
+            <span>{t('requests.filters.key')}</span>
+            <Select<number>
+              size="small"
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              className="w-full"
+              value={keyId}
+              loading={keysQuery.isLoading}
+              placeholder={t('requests.filters.all')}
+              aria-label={t('requests.filters.key')}
+              options={keyOptions}
+              onChange={(value?: number) =>
+                applyFilters({ keyId: value === undefined ? undefined : String(value) })
+              }
+            />
+          </label>
+          <label className="mh-log-filter">
+            <span>{t('requests.filters.switched')}</span>
+            <Select<string>
+              size="small"
+              className="w-full"
+              value={switchedValueForSelect}
+              aria-label={t('requests.filters.switched')}
+              options={[
+                { value: 'all', label: t('requests.filters.switchedAll') },
+                { value: 'true', label: t('requests.filters.switchedTrue') },
+                { value: 'false', label: t('requests.filters.switchedFalse') },
+              ]}
+              onChange={(value) =>
+                applyFilters({ switched: value === 'all' ? undefined : value })
+              }
+            />
+          </label>
+        </div>
+
+        {timePreset === 'custom' && (
+          <div className="mh-log-filter-row">
+            <label className="mh-log-filter mh-log-filter-range">
+              <span>
+                {t('requests.filters.time')} · {timeZone}
+              </span>
+              <DatePicker.RangePicker
+                size="small"
+                allowEmpty={[true, true]}
+                className="w-full"
+                value={rangeValue}
+                format="YYYY-MM-DD"
+                placeholder={[t('requests.filters.fromDate'), t('requests.filters.toDate')]}
+                onChange={changeCustomRange}
+              />
+            </label>
+          </div>
         )}
 
-        <Card
-          size="small"
-          title={t('requests.filters.title')}
-          extra={
-            <Button
-              size="small"
-              disabled={!hasActiveFilters || busy}
-              onClick={clearFilters}
-            >
-              {t('common:action.clearFilters')}
-            </Button>
-          }
-        >
-          <Flex vertical gap="small">
+        {(dateRangeInvalid || keysQuery.isError || statusInvalid) && (
+          <Flex vertical gap="small" className="mt-3">
             {dateRangeInvalid && (
               <Alert
                 type="warning"
@@ -662,195 +911,145 @@ export default function RequestsPage() {
                   values: invalidStatusValues.join(', '),
                 })}
                 action={
-                  <Button size="small" onClick={() => applyFilters({ status: undefined, reason: undefined })}>
+                  <Button
+                    size="small"
+                    onClick={() => applyFilters({ status: undefined, reason: undefined })}
+                  >
                     {t('common:action.clearFilters')}
                   </Button>
                 }
               />
             ) : null}
-            <Form layout="vertical">
-              <Row gutter={[12, 0]}>
-                <Col xs={24} md={12} xl={6}>
-                  <Form.Item label={t('common:field.status')}>
-                    <Select<string[]>
-                      size="small"
-                      mode="multiple"
-                      value={statusValues.filter((value) => !invalidStatusValues.includes(value))}
-                      placeholder={t('requests.filters.all')}
-                      aria-label={t('common:field.status')}
-                      options={REQUEST_STATUSES.map((value) => ({
-                        value,
-                        label: enumLabel('request', value),
-                      }))}
-                      onChange={(values) =>
-                        applyFilters({
-                          status: values.length > 0 ? values.join(',') : undefined,
-                          reason: undefined,
-                        })
-                      }
-                    />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={12} xl={6}>
-                  <Form.Item label={t('common:field.model')}>
-                    <Input.Search
-                      size="small"
-                      allowClear
-                      value={modelDraft}
-                      placeholder={t('requests.filters.modelPlaceholder')}
-                      aria-label={t('common:field.model')}
-                      enterButton={t('common:action.search')}
-                      onChange={(event) => {
-                        setModelDraft(event.target.value);
-                        if (event.target.value === '') applyFilters({ model: undefined });
-                      }}
-                      onSearch={(value) => applyFilters({ model: value.trim() || undefined })}
-                      onBlur={applyModelDraft}
-                    />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={12} xl={6}>
-                  <Form.Item label={t('requests.filters.key')}>
-                    <Select<number>
-                      size="small"
-                      allowClear
-                      showSearch
-                      optionFilterProp="label"
-                      value={keyId}
-                      loading={keysQuery.isLoading}
-                      placeholder={t('requests.filters.all')}
-                      aria-label={t('requests.filters.key')}
-                      options={keyOptions}
-                      onChange={(value?: number) =>
-                        applyFilters({ keyId: value === undefined ? undefined : String(value) })
-                      }
-                    />
-                  </Form.Item>
-                </Col>
-                <Col xs={24} md={12} xl={6}>
-                  <Form.Item label={t('requests.filters.switched')}>
-                    <Select<string>
-                      size="small"
-                      value={switchedValueForSelect}
-                      aria-label={t('requests.filters.switched')}
-                      options={[
-                        { value: 'all', label: t('requests.filters.switchedAll') },
-                        { value: 'true', label: t('requests.filters.switchedTrue') },
-                        { value: 'false', label: t('requests.filters.switchedFalse') },
-                      ]}
-                      onChange={(value) =>
-                        applyFilters({ switched: value === 'all' ? undefined : value })
-                      }
-                    />
-                  </Form.Item>
-                </Col>
-                <Col xs={24}>
-                  <Form.Item
-                    label={t('requests.filters.time')}
-                    extra={
-                      timePreset === 'custom'
-                        ? t('requests.filters.timeHint', { timeZone })
-                        : undefined
-                    }
-                  >
-                    <Space wrap size="small">
-                      <Select<TimePreset>
-                        size="small"
-                        allowClear
-                        value={timePreset}
-                        placeholder={t('requests.filters.timeAll')}
-                        aria-label={t('requests.filters.time')}
-                        options={timeOptions}
-                        onChange={changeTimePreset}
-                      />
-                      {timePreset === 'custom' && (
-                        <DatePicker.RangePicker
-                          size="small"
-                          allowEmpty={[true, true]}
-                          value={rangeValue}
-                          format="YYYY-MM-DD"
-                          placeholder={[
-                            t('requests.filters.fromDate'),
-                            t('requests.filters.toDate'),
-                          ]}
-                          onChange={changeCustomRange}
-                        />
-                      )}
-                    </Space>
-                  </Form.Item>
-                </Col>
-              </Row>
-            </Form>
           </Flex>
-        </Card>
-
-        {listQuery.isError && (
-          <Alert
-            type="error"
-            showIcon
-            message={t('requests.error.list')}
-            description={describeError(listQuery.error)}
-            action={
-              <Flex vertical gap={4} align="flex-end">
-                <Button
-                  size="small"
-                  loading={listQuery.isFetching}
-                  onClick={() => void listQuery.refetch()}
-                >
-                  {t('common:action.retry')}
-                </Button>
-                <Link to="/upstream">{t('requests.error.triage')}</Link>
-              </Flex>
-            }
-          />
         )}
 
-        <Card size="small" title={t('requests.table.title')}>
-          <Flex vertical gap="small">
-            {/* FR-UX-013: the log has more than eight columns, so its column
-                visibility is configurable and remembered in this browser. */}
-            {requestColumns.control ? <Flex justify="end">{requestColumns.control}</Flex> : null}
-            <Table<RequestRecord>
-              rowKey="id"
-              size="small"
-              loading={listQuery.isFetching}
-              columns={requestColumns.columns}
-              dataSource={listQuery.data?.items ?? []}
+        <div className="mh-log-filter-foot">
+          <div className="mh-log-filter-tags">
+            {filterTags.length > 0 ? (
+              filterTags.map((tag) => (
+                <Tag key={tag.key} closable className="mh-log-filter-tag" onClose={tag.onClose}>
+                  {tag.label}
+                </Tag>
+              ))
+            ) : (
+              <span className="mh-log-filter-empty">{t('requests.filters.noFilters')}</span>
+            )}
+          </div>
+          <Button
+            type="link"
+            size="small"
+            disabled={!hasActiveFilters || busy}
+            onClick={clearFilters}
+          >
+            {t('common:action.clearFilters')}
+          </Button>
+        </div>
+      </section>
+
+      {reason && (
+        <Alert
+          type="info"
+          showIcon
+          message={t('requests.summary.reasonGap')}
+          action={
+            <Button size="small" onClick={() => applyFilters({ reason: undefined })}>
+              {t('requests.summary.reasonGapAction')}
+            </Button>
+          }
+        />
+      )}
+
+      {listQuery.isError && (
+        <Alert
+          type="error"
+          showIcon
+          message={t('requests.error.list')}
+          description={describeError(listQuery.error)}
+          action={
+            <Flex vertical gap={4} align="flex-end">
+              <Button
+                size="small"
+                loading={listQuery.isFetching}
+                onClick={() => void listQuery.refetch()}
+              >
+                {t('common:action.retry')}
+              </Button>
+              <Link to="/upstream">{t('requests.error.triage')}</Link>
+            </Flex>
+          }
+        />
+      )}
+
+      <section className="mh-log-table-panel">
+        <RequestSummaryBar
+          summary={summaryQuery.data}
+          loading={summaryQuery.isLoading}
+          disabled={busy}
+          activeStatus={statusValues}
+          activeModel={model}
+          activeReason={reason}
+          updated={updated}
+          onStatusClick={toggleStatus}
+          onModelClick={toggleModel}
+          onReasonClick={toggleReason}
+        />
+        <ConfigProvider theme={tableTheme}>
+          <Table<RequestRecord>
+            className="mh-log-table"
+            rowKey="id"
+            size="small"
+            tableLayout="fixed"
+            loading={listQuery.isFetching}
+            columns={requestColumns.columns}
+            dataSource={listQuery.data?.items ?? []}
             sticky
-              scroll={{ x: 1500 }}
-              locale={{ emptyText }}
-              onRow={(record) => ({
-                tabIndex: 0,
-                role: 'button',
-                'aria-label': t('common:search.requestLabel', { id: record.id }),
-                onClick: () => openDetail(record.id),
-                onKeyDown: (event) => {
-                  // FR-UX-020: the row shortcut is keyboard reachable without
-                  // hijacking Enter/Space from an explicit control inside the row.
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    openDetail(record.id);
-                  }
-                },
-              })}
-              pagination={{
-                current: page,
-                pageSize,
-                total: listQuery.data?.total ?? 0,
-                showSizeChanger: true,
-                pageSizeOptions: PAGE_SIZES.map(String),
-                showTotal: (total) =>
-                  t('common:table.total', { total: formatNumber(total, locale) }),
-                onChange: (nextPage, nextPageSize) =>
-                  setPaging(nextPageSize !== pageSize ? 1 : nextPage, nextPageSize),
-              }}
-            />
-          </Flex>
-        </Card>
-      </Flex>
+            scroll={{ x: 1140 }}
+            rowClassName={(record) =>
+              `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
+            }
+            locale={{ emptyText }}
+            onRow={(record) => ({
+              tabIndex: 0,
+              role: 'button',
+              'aria-label': t('common:search.requestLabel', { id: record.id }),
+              onClick: () => openDetail(record.id),
+              onKeyDown: (event) => {
+                // FR-UX-020: the row shortcut is keyboard reachable without
+                // hijacking Enter/Space from an explicit control inside the row.
+                if (event.target !== event.currentTarget) return;
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  openDetail(record.id);
+                }
+              },
+            })}
+            pagination={{
+              current: page,
+              pageSize,
+              total: listQuery.data?.total ?? 0,
+              showSizeChanger: true,
+              pageSizeOptions: PAGE_SIZES.map(String),
+              showTotal: (total) =>
+                t('common:table.total', { total: formatNumber(total, locale) }),
+              onChange: (nextPage, nextPageSize) =>
+                setPaging(nextPageSize !== pageSize ? 1 : nextPage, nextPageSize),
+            }}
+          />
+        </ConfigProvider>
+      </section>
+
+      <details className="mh-log-notes">
+        <summary>{t('requests.notes.title')}</summary>
+        <ul>
+          <li>{t('requests.notes.click')}</li>
+          <li>{t('requests.notes.status')}</li>
+          <li>{t('requests.notes.usage')}</li>
+          <li>{t('requests.notes.quota')}</li>
+          <li>{t('requests.notes.filters')}</li>
+        </ul>
+      </details>
 
       {requestId !== undefined && <RequestDetailDrawer requestId={requestId} onClose={closeDetail} />}
-    </>
+    </Flex>
   );
 }

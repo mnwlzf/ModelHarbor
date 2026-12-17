@@ -1,2 +1,471 @@
 @import "tailwindcss";
 @import "@heroui/styles";
+
+/* FR-UI-015 request log: compact filters, one-line summary strip, dense table,
+   and a trace drawer. All colors come from the semantic theme tokens. */
+.mh-log-page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mh-log-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.mh-log-heading-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mh-log-eyebrow {
+  font-size: 10px;
+  font-weight: 650;
+  letter-spacing: 1.6px;
+  color: var(--mh-brand);
+}
+
+.mh-log-heading h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -0.3px;
+  color: var(--mh-text);
+}
+
+.mh-log-heading p {
+  max-width: 720px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--mh-text-secondary);
+}
+
+.mh-log-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mh-log-filters {
+  padding: 14px;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+}
+
+.mh-log-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+}
+
+.mh-log-filter-row + .mh-log-filter-row {
+  margin-top: 10px;
+}
+
+.mh-log-filter {
+  display: flex;
+  flex: 0 1 160px;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 136px;
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-filter > span:first-child {
+  line-height: 1.4;
+}
+
+.mh-log-filter-wide {
+  flex: 0 1 300px;
+  min-width: 220px;
+}
+
+.mh-log-filter-range {
+  flex: 0 1 440px;
+  min-width: 340px;
+}
+
+.mh-log-filter-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--mh-border-subtle);
+}
+
+.mh-log-filter-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.mh-log-filter-tag {
+  margin: 0;
+}
+
+.mh-log-filter-empty {
+  font-size: 12px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-statbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 22px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--mh-border-subtle);
+  background: var(--mh-bg-sunken);
+}
+
+.mh-log-statbar.is-loading {
+  opacity: 0.6;
+}
+
+.mh-log-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-stat-value {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mh-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-log-stat-note {
+  font-size: 11.5px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-statbar-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+  white-space: nowrap;
+}
+
+.mh-log-quickfilters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 8px 18px;
+  padding: 9px 14px;
+  border-bottom: 1px solid var(--mh-border-subtle);
+  background: var(--mh-bg-container);
+}
+
+.mh-log-quickgroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mh-log-quicklabel {
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+  white-space: nowrap;
+}
+
+.mh-log-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border: 1px solid var(--mh-border);
+  border-radius: 999px;
+  background: var(--mh-bg-container);
+  color: var(--mh-text-secondary);
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.mh-log-chip:hover {
+  border-color: var(--mh-brand);
+  color: var(--mh-brand);
+}
+
+.mh-log-chip.is-active {
+  border-color: var(--mh-brand);
+  background: color-mix(in srgb, var(--mh-brand) 14%, var(--mh-bg-container));
+  color: var(--mh-brand);
+}
+
+.mh-log-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mh-log-chip-count {
+  color: var(--mh-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-log-table-panel {
+  overflow: hidden;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+}
+
+.mh-log-table table {
+  font-size: 12px;
+}
+
+.mh-log-table thead > tr > th {
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-table tbody > tr > td {
+  line-height: 1.5;
+  vertical-align: middle;
+}
+
+.mh-log-row {
+  cursor: pointer;
+}
+
+.mh-log-row.is-selected > td {
+  background: color-mix(in srgb, var(--mh-brand) 10%, var(--mh-bg-container));
+}
+
+.mh-log-secondary {
+  display: block;
+  margin-top: 3px;
+  font-size: 10.5px;
+  line-height: 1.4;
+  color: var(--mh-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.mh-log-wrap {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mh-log-time {
+  display: block;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--mh-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-log-time-date {
+  display: block;
+  margin-top: 3px;
+  font-size: 10px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--mh-text);
+}
+
+.mh-log-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.mh-log-dot.is-success {
+  background: var(--mh-status-success);
+}
+
+.mh-log-dot.is-warning {
+  background: var(--mh-status-warning);
+}
+
+.mh-log-dot.is-error {
+  background: var(--mh-status-error);
+}
+
+.mh-log-dot.is-default {
+  background: var(--mh-text-tertiary);
+}
+
+.mh-log-numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-log-usage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-log-usage-main {
+  white-space: nowrap;
+}
+
+.mh-log-usage-arrow {
+  color: var(--mh-text-tertiary);
+  font-weight: 500;
+}
+
+.mh-log-usage-sep {
+  color: var(--mh-text-disabled);
+}
+
+.mh-log-notes {
+  padding: 12px 16px;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+  font-size: 12px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-notes > summary {
+  cursor: pointer;
+  font-weight: 550;
+  color: var(--mh-text-secondary);
+}
+
+.mh-log-notes ul {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  line-height: 1.8;
+}
+
+.mh-log-notes li + li {
+  margin-top: 2px;
+}
+
+.mh-log-detail-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.mh-log-detail-metric {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+}
+
+.mh-log-detail-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-detail-value {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mh-text);
+  overflow-wrap: anywhere;
+}
+
+.mh-log-detail-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.mh-log-section-title {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mh-text);
+}
+
+.mh-log-attempt-card {
+  border-color: var(--mh-border);
+}
+
+.mh-log-attempt-index {
+  font-weight: 600;
+  color: var(--mh-brand);
+}
+
+.mh-log-attempt-title {
+  display: block;
+  overflow: visible;
+  white-space: normal;
+}
+
+.mh-log-attempt-extra {
+  display: block;
+  text-align: right;
+  white-space: normal;
+}
+
+.mh-log-attempt-card .mh-log-notes {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: var(--mh-bg-sunken);
+}
+
+@media (max-width: 700px) {
+  .mh-log-heading h1 {
+    font-size: 18px;
+  }
+
+  .mh-log-filters {
+    padding: 12px;
+  }
+
+  .mh-log-filter,
+  .mh-log-filter-wide,
+  .mh-log-filter-range {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .mh-log-statbar {
+    gap: 4px 14px;
+  }
+
+  .mh-log-statbar-meta {
+    margin-left: 0;
+  }
+
+  .mh-log-detail-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

@@ -1,6 +1,7 @@
 {
   "requests": {
     "subtitle": "Trace each call from routing decision through upstream attempts.",
+    "eyebrow": "REQUEST LOG",
     "error": {
       "requestId": "Request ID: {{requestId}}",
       "summary": "Failed to load traffic summary",
@@ -25,6 +26,8 @@
     },
     "filters": {
       "title": "Filters",
+      "noFilters": "No filters applied",
+      "reason": "Reason",
       "all": "All",
       "key": "Distribution key",
       "keyFallback": "Distribution key #{{id}}",
@@ -73,7 +76,8 @@
       "reasonGapAction": "Clear reason",
       "chip": "{{label}} {{count}}",
       "noItems": "Nothing to show",
-      "empty": "No requests match the current filters."
+      "empty": "No requests match the current filters.",
+      "updated": "Updated at {{time}}"
     },
     "table": {
       "title": "Request list",
@@ -94,7 +98,21 @@
       "openDetail": "Open details for request {{id}}",
       "emptyDescription": "Configure an upstream, model route and distribution key, then make a call; requests will appear here.",
       "pageEmpty": "There are no records on this page.",
-      "firstPage": "Back to first page"
+      "firstPage": "Back to first page",
+      "attemptCount": "{{count}} attempts",
+      "ttft": "TTFT {{value}} ms",
+      "localQuota": "Local quota",
+      "localQuotaHint": "Settled is the primary value and reserved the secondary line; local quota uses integer micro-units and unknown is shown as —.",
+      "reservedShort": "Reserved {{value}}",
+      "viewDetail": "View trace"
+    },
+    "notes": {
+      "title": "Reading the table",
+      "click": "Click any row or “View trace” to see the full switching timeline, candidates and exclusion reasons.",
+      "status": "The status column shows business state; technical status, HTTP result and attempt count are in the details.",
+      "usage": "Token usage only counts values reported by the upstream; unreported values show — and are never filled with zero.",
+      "quota": "Local quota uses integer micro-units; reserved and settled values are never converted into each other.",
+      "filters": "Every filter is stored in the URL, so refreshing or sharing the link keeps the current view."
     },
     "costSource": {
       "rate_derived": "Derived from final unit price × usage",
@@ -113,6 +131,7 @@
       "keySnapshotTitle": "Key snapshot",
       "noKeySnapshot": "No key snapshot was recorded for this request.",
       "decision": "Decision snapshot",
+      "decisionSummary": "Decision snapshot ({{count}} candidates)",
       "attemptsTitle": "Attempt chain ({{count}})",
       "noCandidates": "No candidates recorded",
       "noAttempts": "This request made no upstream attempts.",
@@ -180,12 +199,15 @@
       },
       "attempt": {
         "sequence": "Sequence",
+        "ordinal": "Attempt {{sequence}}",
         "switched": "Switched",
         "siteId": "Site ID",
         "accountId": "Account ID",
         "tokenId": "Upstream key ID",
         "managementEpoch": "Management epoch",
         "upstreamModel": "Upstream model",
+        "ttft": "TTFT",
+        "bytes": "Bytes forwarded",
         "http": "HTTP",
         "errorCode": "Error code",
         "diagnosticCode": "Diagnostic code",

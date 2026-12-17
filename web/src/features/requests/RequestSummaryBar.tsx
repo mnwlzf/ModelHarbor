@@ -1,9 +1,8 @@
-import { Button, Card, Col, Flex, Row, Space, Tooltip, Typography } from 'antd';
+import { Tooltip } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { RequestSummary } from '@/api/types';
 import { DASH, formatNumber, formatPercentFloor } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
-import { MetricCard } from '../cost/report-parts';
 
 // FR-UI-015 请求日志：流量概览条（总数、成功率、切换、Token、平均耗时）与可点筛选标签。
 // FR-RT-036 概览 Token 合计只累加上游实报值；未报告不按 0 计入。
@@ -18,6 +17,7 @@ interface RequestSummaryBarProps {
   activeStatus?: string[];
   activeModel?: string;
   activeReason?: string;
+  updated?: string;
   onStatusClick: (status: string) => void;
   onModelClick: (model: string) => void;
   onReasonClick: (reason: string) => void;
@@ -46,6 +46,7 @@ export default function RequestSummaryBar({
   activeStatus,
   activeModel,
   activeReason,
+  updated,
   onStatusClick,
   onModelClick,
   onReasonClick,
@@ -131,7 +132,9 @@ export default function RequestSummaryBar({
         count: byStatus[status] ?? 0,
         active: activeStatus?.includes(status) ?? false,
         onClick: () => onStatusClick(status),
-      })).sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
+      }))
+        .filter((item) => item.count > 0)
+        .sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
     : [];
 
   const modelChips: ChipItem[] = summary
@@ -162,73 +165,63 @@ export default function RequestSummaryBar({
         }))
     : [];
 
-  const renderChips = (items: ChipItem[]) =>
-    items.length === 0 ? (
-      <Typography.Text type="secondary">{t('requests.summary.noItems')}</Typography.Text>
-    ) : (
-      <Space wrap size="small">
-        {items.map((item) => (
-          <Button
-            key={item.key}
-            size="small"
-            shape="round"
-            type={item.active ? 'primary' : 'default'}
-            aria-pressed={item.active}
-            disabled={disabled || loading}
-            onClick={item.onClick}
-          >
-            {t('requests.summary.chip', {
-              label: item.label,
-              count: formatNumber(item.count, locale),
-            })}
-          </Button>
-        ))}
-      </Space>
-    );
+  const groups = [
+    {
+      key: 'status',
+      label: t('requests.summary.statusGroup'),
+      hint: t('requests.summary.statusHint'),
+      items: statusChips,
+    },
+    {
+      key: 'model',
+      label: t('requests.summary.modelGroup'),
+      hint: t('requests.summary.modelHint'),
+      items: modelChips,
+    },
+    {
+      key: 'reason',
+      label: t('requests.summary.reasonGroup'),
+      hint: t('requests.summary.reasonHint'),
+      items: reasonChips,
+    },
+  ].filter((group) => group.items.length > 0);
 
-  const renderGroup = (label: string, hint: string, items: ChipItem[]) => (
-    <Space direction="vertical" size={4}>
-      <Typography.Text strong>
-        <Tooltip title={hint}>{label}</Tooltip>
-      </Typography.Text>
-      {renderChips(items)}
-    </Space>
+  const renderGroup = (group: (typeof groups)[number]) => (
+    <div key={group.key} className="mh-log-quickgroup">
+      <Tooltip title={group.hint}>
+        <span className="mh-log-quicklabel">{group.label}</span>
+      </Tooltip>
+      {group.items.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          className={`mh-log-chip${item.active ? ' is-active' : ''}`}
+          aria-pressed={item.active}
+          disabled={disabled || loading}
+          onClick={item.onClick}
+        >
+          <span>{item.label}</span>
+          <span className="mh-log-chip-count">{formatNumber(item.count, locale)}</span>
+        </button>
+      ))}
+    </div>
   );
 
   return (
-    <Card size="small" title={t('requests.summary.title')}>
-      {/* FR-FE-006: vertical stacking uses Flex, not a shrinking Space. */}
-      <Flex vertical gap="middle">
-        <Row gutter={[12, 12]}>
-          {stats.map((stat) => (
-            <Col key={stat.key} xs={24} sm={12} md={8} xl={4}>
-              <MetricCard
-                loading={loading}
-                label={stat.label}
-                hint={stat.hint}
-                value={stat.value}
-                note={stat.note}
-              />
-            </Col>
-          ))}
-        </Row>
-        {summary && summary.total > 0 && (
-          <Row gutter={[16, 16]}>
-            <Col xs={24} lg={8}>
-              {renderGroup(t('requests.summary.statusGroup'), t('requests.summary.statusHint'), statusChips)}
-            </Col>
-            <Col xs={24} lg={8}>
-              {renderGroup(t('requests.summary.modelGroup'), t('requests.summary.modelHint'), modelChips)}
-            </Col>
-            <Col xs={24} lg={8}>
-              {renderGroup(t('requests.summary.reasonGroup'), t('requests.summary.reasonHint'), reasonChips)}
-            </Col>
-          </Row>
-        )}
-        {summary && summary.total === 0 && (
-          <Typography.Text type="secondary">{t('requests.summary.empty')}</Typography.Text>
-        )}
-      </Flex>
-    </Card>
+    <>
+      <div className={`mh-log-statbar${loading && !summary ? ' is-loading' : ''}`}>
+        {stats.map((stat) => (
+          <Tooltip key={stat.key} title={stat.hint}>
+            <span className="mh-log-stat">
+              <span>{stat.label}</span>
+              <b className="mh-log-stat-value">{stat.value}</b>
+              {stat.note ? <span className="mh-log-stat-note">{stat.note}</span> : null}
+            </span>
+          </Tooltip>
+        ))}
+        {updated ? <span className="mh-log-statbar-meta">{updated}</span> : null}
+      </div>
+      {groups.length > 0 ? <div className="mh-log-quickfilters">{groups.map(renderGroup)}</div> : null}
+    </>
   );
 }

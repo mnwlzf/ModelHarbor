@@ -1,6 +1,7 @@
 {
   "requests": {
     "subtitle": "查看每次调用从选路决策到上游尝试的完整链路。",
+    "eyebrow": "REQUEST LOG",
     "error": {
       "requestId": "请求 ID：{{requestId}}",
       "summary": "读取流量概览失败",
@@ -25,6 +26,8 @@
     },
     "filters": {
       "title": "筛选条件",
+      "noFilters": "未设置筛选条件",
+      "reason": "原因",
       "all": "全部",
       "key": "分发 Key",
       "keyFallback": "分发 Key #{{id}}",
@@ -73,7 +76,8 @@
       "reasonGapAction": "清除原因条件",
       "chip": "{{label}} {{count}}",
       "noItems": "暂无可展示项",
-      "empty": "当前筛选下没有请求。"
+      "empty": "当前筛选下没有请求。",
+      "updated": "更新于 {{time}}"
     },
     "table": {
       "title": "请求列表",
@@ -94,7 +98,21 @@
       "openDetail": "打开请求 {{id}} 的详情",
       "emptyDescription": "先配置上游、模型路由与分发 Key 再发起调用；请求会出现在这里。",
       "pageEmpty": "这一页没有记录。",
-      "firstPage": "返回第一页"
+      "firstPage": "返回第一页",
+      "attemptCount": "{{count}} 次尝试",
+      "ttft": "首字 {{value}} 毫秒",
+      "localQuota": "本地额度",
+      "localQuotaHint": "结算为主值、预占为次行；本地额度使用整数微单位，未知显示 —。",
+      "reservedShort": "预占 {{value}}",
+      "viewDetail": "查看链路"
+    },
+    "notes": {
+      "title": "读表说明",
+      "click": "点击任意一行或「查看链路」，查看完整切换时间线、候选与排除原因。",
+      "status": "状态列显示业务状态；技术状态、HTTP 结果与尝试次数在详情中。",
+      "usage": "Token 用量只统计上游实报值；未报告显示 —，不按 0 补齐。",
+      "quota": "本地额度为整数微单位，预占与结算互不换算。",
+      "filters": "筛选条件全部写入 URL，刷新或分享链接会保留当前现场。"
     },
     "costSource": {
       "rate_derived": "按最终单价 × 用量派生",
@@ -113,6 +131,7 @@
       "keySnapshotTitle": "Key 快照",
       "noKeySnapshot": "这条请求没有记录 Key 快照。",
       "decision": "决策快照",
+      "decisionSummary": "决策快照（{{count}} 个候选）",
       "attemptsTitle": "尝试链路（{{count}} 次）",
       "noCandidates": "没有候选记录",
       "noAttempts": "这条请求没有发起上游尝试。",
@@ -180,12 +199,15 @@
       },
       "attempt": {
         "sequence": "顺序",
+        "ordinal": "第 {{sequence}} 次",
         "switched": "切换",
         "siteId": "站点 ID",
         "accountId": "账号 ID",
         "tokenId": "上游 Key ID",
         "managementEpoch": "管理代次",
         "upstreamModel": "上游模型",
+        "ttft": "首字",
+        "bytes": "已转发（字节）",
         "http": "HTTP",
         "errorCode": "错误码",
         "diagnosticCode": "诊断码",

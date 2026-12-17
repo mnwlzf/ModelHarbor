@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Alert, Button, Card, Descriptions, Drawer, Empty, Flex, Skeleton, Space, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Card, Descriptions, Drawer, Empty, Flex, Skeleton, Space, Table, Tag, Timeline, Tooltip, Typography } from 'antd';
 import type { DescriptionsProps, TableColumnsType } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
@@ -15,7 +15,6 @@ import {
   attemptDiagnosticCode,
   attemptManagementEpoch,
   attemptProtocolInputs,
-  attemptsHaveManagementEpoch,
   diagnosticCodeLabelKey,
 } from './attempt-display';
 
@@ -33,10 +32,6 @@ function joinList(values?: Array<string | number>): string {
   return values && values.length > 0 ? values.join(', ') : DASH;
 }
 
-function attemptRowKey(attempt: Attempt): string {
-  return attempt.id !== undefined ? String(attempt.id) : `${attempt.sequence}-${attempt.tokenId}`;
-}
-
 export default function RequestDetailDrawer({ requestId, onClose }: RequestDetailDrawerProps) {
   const { t } = useTranslation(['traffic', 'common']);
   const detail = useQuery({
@@ -49,7 +44,7 @@ export default function RequestDetailDrawer({ requestId, onClose }: RequestDetai
   return (
     <Drawer
       open
-      width={960}
+      width="min(1120px, 100vw)"
       title={t('requests.detail.title', { id: requestId })}
       onClose={onClose}
       destroyOnHidden
@@ -402,123 +397,113 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
     return i18n.exists(key) ? i18n.t(key) : null;
   };
 
-  // FR-UP-012: the management epoch column only appears when an attempt recorded one.
-  const showManagementEpoch = attemptsHaveManagementEpoch(attempts);
-  const epochColumns: TableColumnsType<Attempt> = showManagementEpoch
-    ? [
-        {
-          title: t('requests.detail.attempt.managementEpoch'),
-          key: 'managementEpoch',
-          width: 110,
-          render: (_, attempt) => {
-            const epoch = attemptManagementEpoch(attempt.data);
-            return epoch === null ? DASH : `#${formatNumber(epoch, locale)}`;
-          },
-        },
-      ]
-    : [];
-
-  const attemptColumns: TableColumnsType<Attempt> = [
-    {
-      title: t('requests.detail.attempt.sequence'),
-      dataIndex: 'sequence',
-      width: 110,
-      render: (value: number, attempt) => (
-        <Space size={4} wrap>
-          <Typography.Text>{formatNumber(value, locale)}</Typography.Text>
-          {attempt.data.switched && <Tag color="orange">{t('requests.detail.attempt.switched')}</Tag>}
-        </Space>
-      ),
-    },
-    {
-      title: t('common:field.status'),
-      dataIndex: 'status',
-      width: 120,
-      render: (value: string) => {
-        const state = requestBusinessState(value);
-        return <Tag color={businessColor(state)}>{enumLabel('request', value)}</Tag>;
+  const attemptItems = (attempt: Attempt): DescriptionsProps['items'] => {
+    const items: DescriptionsProps['items'] = [
+      {
+        key: 'siteId',
+        label: t('requests.detail.attempt.siteId'),
+        children: idText(attempt.data.siteId),
       },
-    },
-    {
-      title: t('requests.detail.attempt.siteId'),
-      key: 'siteId',
-      render: (_, attempt) => idText(attempt.data.siteId),
-    },
-    {
-      title: t('requests.detail.attempt.accountId'),
-      key: 'accountId',
-      render: (_, attempt) => idText(attempt.data.accountId),
-    },
-    {
-      title: t('requests.detail.attempt.tokenId'),
-      key: 'tokenId',
-      render: (_, attempt) => idText(attempt.tokenId),
-    },
-    ...epochColumns,
-    {
-      title: t('requests.detail.attempt.upstreamModel'),
-      dataIndex: ['data', 'upstreamModel'],
-      render: (value: string | undefined) => value || DASH,
-    },
-    {
-      title: t('common:field.protocol'),
-      key: 'protocol',
-      render: (_, attempt) => (
-        <Space size={4} wrap>
-          <Typography.Text>{attemptProtocolText(attempt)}</Typography.Text>
-          {attemptConverted(attempt.data) ? (
-            <Tag color="processing">{t('routing:preview.converted')}</Tag>
-          ) : null}
-        </Space>
-      ),
-    },
-    {
-      title: t('requests.detail.attempt.http'),
-      key: 'http',
-      align: 'right',
-      render: (_, attempt) => httpText(attempt.data.httpStatus),
-    },
-    {
-      title: t('common:field.duration'),
-      key: 'duration',
-      align: 'right',
-      render: (_, attempt) => durationText(attempt.data.durationMs),
-    },
-    {
-      title: t('requests.detail.attempt.errorCode'),
-      key: 'errorCode',
-      render: (_, attempt) => codeLabel(attempt.data.errorCode),
-    },
-    {
-      title: t('requests.detail.attempt.diagnosticCode'),
-      key: 'diagnosticCode',
-      render: (_, attempt) => {
-        const code = attemptDiagnosticCode(attempt.data);
-        if (!code) return DASH;
-        const label = diagnosticLabel(code);
-        return (
+      {
+        key: 'accountId',
+        label: t('requests.detail.attempt.accountId'),
+        children: idText(attempt.data.accountId),
+      },
+      {
+        key: 'tokenId',
+        label: t('requests.detail.attempt.tokenId'),
+        children: idText(attempt.tokenId),
+      },
+      {
+        key: 'upstreamModel',
+        label: t('requests.detail.attempt.upstreamModel'),
+        children: attempt.data.upstreamModel || DASH,
+      },
+      {
+        key: 'protocol',
+        label: t('common:field.protocol'),
+        children: (
+          <Space size={4} wrap>
+            <Typography.Text>{attemptProtocolText(attempt)}</Typography.Text>
+            {attemptConverted(attempt.data) ? (
+              <Tag color="processing">{t('routing:preview.converted')}</Tag>
+            ) : null}
+          </Space>
+        ),
+      },
+      {
+        key: 'http',
+        label: t('requests.detail.attempt.http'),
+        children: httpText(attempt.data.httpStatus),
+      },
+      {
+        key: 'duration',
+        label: t('common:field.duration'),
+        children: (
+          <span className="mh-log-numeric">{durationText(attempt.data.durationMs)}</span>
+        ),
+      },
+      {
+        key: 'ttft',
+        label: t('requests.detail.attempt.ttft'),
+        children:
+          attempt.data.ttftMs !== undefined && attempt.data.ttftMs !== null ? (
+            <span className="mh-log-numeric">{durationText(attempt.data.ttftMs)}</span>
+          ) : (
+            DASH
+          ),
+      },
+      {
+        key: 'bytes',
+        label: t('requests.detail.attempt.bytes'),
+        children:
+          attempt.data.bytes !== undefined && attempt.data.bytes !== null
+            ? formatNumber(attempt.data.bytes, locale)
+            : DASH,
+      },
+      {
+        key: 'usage',
+        label: t('requests.table.usage'),
+        children: usageText(attempt.data.usage, true),
+        span: 'filled',
+      },
+      {
+        key: 'costMicro',
+        label: t('requests.detail.attempt.costMicro'),
+        children: formatMicro(attempt.data.costMicro, locale),
+      },
+      {
+        key: 'errorCode',
+        label: t('requests.detail.attempt.errorCode'),
+        children: codeLabel(attempt.data.errorCode),
+      },
+    ];
+    const diagnostic = attemptDiagnosticCode(attempt.data);
+    if (diagnostic) {
+      const label = diagnosticLabel(diagnostic);
+      items.push({
+        key: 'diagnosticCode',
+        label: t('requests.detail.attempt.diagnosticCode'),
+        children: (
           <Tooltip title={t('requests.detail.attempt.diagnosticHint')}>
             <Space size={4} wrap>
               {label ? <Typography.Text>{label}</Typography.Text> : null}
-              <Typography.Text code>{code}</Typography.Text>
+              <Typography.Text code>{diagnostic}</Typography.Text>
             </Space>
           </Tooltip>
-        );
-      },
-    },
-    {
-      title: t('requests.table.usage'),
-      key: 'usage',
-      align: 'right',
-      render: (_, attempt) => usageText(attempt.data.usage),
-    },
-    {
-      title: t('requests.detail.attempt.costMicro'),
-      key: 'costMicro',
-      align: 'right',
-      render: (_, attempt) => formatMicro(attempt.data.costMicro, locale),
-    },
-  ];
+        ),
+      });
+    }
+    const epoch = attemptManagementEpoch(attempt.data);
+    if (epoch !== null) {
+      items.push({
+        key: 'managementEpoch',
+        label: t('requests.detail.attempt.managementEpoch'),
+        children: `#${formatNumber(epoch, locale)}`,
+      });
+    }
+    return items;
+  };
 
   const overviewItems: DescriptionsProps['items'] = [
     {
@@ -593,22 +578,78 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
   const streamHttpWarning =
     data.stream === true && data.httpStatus === 200 && record.status !== 'succeeded';
 
+  const timelineColor = (status: string): string => {
+    const state = requestBusinessState(status);
+    if (state === 'available') return 'green';
+    if (state === 'pending') return 'blue';
+    return 'red';
+  };
+
   return (
     <Flex vertical gap="middle">
-      <Card size="small" title={t('requests.detail.overview')}>
-        <Space direction="vertical" size="middle">
-          {streamHttpWarning && (
-            <Alert
-              type="warning"
-              showIcon
-              message={t('requests.detail.streamHttpWarning', {
-                status: data.httpStatus,
-                statusLabel: technicalStatus,
+      {streamHttpWarning && (
+        <Alert
+          type="warning"
+          showIcon
+          message={t('requests.detail.streamHttpWarning', {
+            status: data.httpStatus,
+            statusLabel: technicalStatus,
+          })}
+        />
+      )}
+
+      <div className="mh-log-detail-summary">
+        <div className="mh-log-detail-metric">
+          <span className="mh-log-detail-label">{t('requests.detail.businessState')}</span>
+          <span className="mh-log-detail-value">
+            <Tag color={businessColor(businessState)}>{businessLabel(businessState)}</Tag>
+          </span>
+          <span className="mh-log-detail-note">{technicalStatus}</span>
+        </div>
+        <div className="mh-log-detail-metric">
+          <span className="mh-log-detail-label">{t('common:field.duration')}</span>
+          <span className="mh-log-detail-value mh-log-numeric">
+            {durationText(data.durationMs)}
+          </span>
+          {data.errorCode ? (
+            <span className="mh-log-detail-note">{codeLabel(data.errorCode)}</span>
+          ) : null}
+        </div>
+        <div className="mh-log-detail-metric">
+          <span className="mh-log-detail-label">{t('requests.table.attempts')}</span>
+          <span className="mh-log-detail-value mh-log-numeric">
+            {formatNumber(attempts.length, locale)}
+          </span>
+        </div>
+        <div className="mh-log-detail-metric">
+          <span className="mh-log-detail-label">{t('requests.detail.settled')}</span>
+          <span className="mh-log-detail-value mh-log-numeric">
+            {formatMicro(record.settledMicro, locale)}
+          </span>
+          {record.reservedMicro !== null && record.reservedMicro !== undefined ? (
+            <span className="mh-log-detail-note">
+              {t('requests.table.reservedShort', {
+                value: formatMicro(record.reservedMicro, locale),
               })}
-            />
-          )}
-          <Descriptions size="small" column={{ xs: 1, sm: 2, md: 3 }} items={overviewItems} />
-        </Space>
+            </span>
+          ) : null}
+        </div>
+        <div className="mh-log-detail-metric">
+          <span className="mh-log-detail-label">{t('requests.detail.decisionVersion')}</span>
+          <span className="mh-log-detail-value mh-log-numeric">
+            {decision?.routeVersion !== undefined && decision.routeVersion > 0
+              ? `v${formatNumber(decision.routeVersion, locale)}`
+              : DASH}
+          </span>
+          <span className="mh-log-detail-note">
+            {t('requests.detail.decisionRoute')}{' '}
+            {idText(decision?.routeId ?? record.routeId)}
+          </span>
+        </div>
+      </div>
+
+      <Card size="small" title={t('requests.detail.overview')}>
+        <Descriptions size="small" column={{ xs: 1, sm: 2, md: 3 }} items={overviewItems} />
       </Card>
 
       <Card size="small" title={t('requests.detail.usageCost')}>
@@ -627,8 +668,72 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
         )}
       </Card>
 
-      <Card size="small" title={t('requests.detail.decision')}>
-        <Space direction="vertical" size="middle">
+      <section>
+        <h3 className="mh-log-section-title">
+          {t('requests.detail.attemptsTitle', {
+            count: formatNumber(attempts.length, locale),
+          })}
+        </h3>
+        {attempts.length === 0 ? (
+          <Alert
+            type="warning"
+            showIcon
+            message={t('requests.detail.noAttempts')}
+            description={data.errorCode ? codeLabel(data.errorCode) : undefined}
+          />
+        ) : (
+          <Timeline
+            items={attempts.map((attempt) => ({
+              color: timelineColor(attempt.status),
+              content: (
+                <Card
+                  size="small"
+                  className="mh-log-attempt-card"
+                  title={
+                    <span className="mh-log-attempt-title">
+                      <Space wrap size={8}>
+                        <span className="mh-log-attempt-index">
+                          {t('requests.detail.attempt.ordinal', {
+                            sequence: formatNumber(attempt.sequence, locale),
+                          })}
+                        </span>
+                        <Tag color={businessColor(requestBusinessState(attempt.status))}>
+                          {enumLabel('request', attempt.status)}
+                        </Tag>
+                        {attempt.data.switched ? (
+                          <Tag color="orange">{t('requests.detail.attempt.switched')}</Tag>
+                        ) : null}
+                      </Space>
+                    </span>
+                  }
+                  extra={
+                    <span className="mh-log-attempt-extra">
+                      <Typography.Text type="secondary" className="mh-log-numeric">
+                        {durationText(attempt.data.durationMs)} ·{' '}
+                        {httpText(attempt.data.httpStatus)}
+                      </Typography.Text>
+                    </span>
+                  }
+                >
+                  <Descriptions
+                    size="small"
+                    column={{ xs: 1, sm: 2, md: 3 }}
+                    items={attemptItems(attempt)}
+                  />
+                </Card>
+              ),
+            }))}
+          />
+        )}
+      </section>
+
+      <details className="mh-log-notes">
+        <summary>
+          {t('requests.detail.decisionSummary', {
+            count: formatNumber(candidates.length, locale),
+          })}
+        </summary>
+        <Space direction="vertical" size="middle" className="mt-3">
           <Descriptions size="small" column={{ xs: 1, sm: 2, md: 4 }} items={decisionItems} />
           {candidates.length === 0 ? (
             <Empty
@@ -649,31 +754,7 @@ function RequestDetailContent({ record }: { record: RequestRecord }) {
             />
           )}
         </Space>
-      </Card>
-
-      <Card
-        size="small"
-        title={t('requests.detail.attemptsTitle', {
-          count: formatNumber(attempts.length, locale),
-        })}
-      >
-        {attempts.length === 0 ? (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={t('requests.detail.noAttempts')}
-          />
-        ) : (
-          <Table<Attempt>
-            rowKey={attemptRowKey}
-            size="small"
-            pagination={false}
-            sticky
-            scroll={{ x: 1820 }}
-            dataSource={attempts}
-            columns={attemptColumns}
-          />
-        )}
-      </Card>
+      </details>
     </Flex>
   );
 }
