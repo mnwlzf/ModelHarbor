@@ -1,6 +1,5 @@
 {
   "page": {
-    "subtitle": "Issue independent entry points for tools and projects, limiting models, sources, rate windows and quota.",
     "create": "Issue key",
     "auxWarning": "The source tree or model catalog is unavailable",
     "auxWarningDescription": "The key list is still usable, but the source tree, model catalog and visibility percentage may be incomplete. Retry to edit the policy.",
@@ -8,34 +7,31 @@
       "troubleshoot": "Open request logs"
     }
   },
-  "stats": {
-    "total": "Downstream keys",
-    "totalHint": "Definition: every key returned by the list endpoint (numerator), from the same query as the table below; shown as — while not loaded.",
-    "active": "Available",
-    "activeHint": "Definition: keys that are enabled, not revoked and not expired; the denominator is the total key count.",
-    "disabled": "Disabled",
-    "disabledHint": "Definition: keys that are not revoked but currently unavailable (disabled or expired); the denominator is the total key count.",
-    "revoked": "Revoked",
-    "revokedHint": "Definition: revoked keys within the total; revocation cannot be undone and they count as neither available nor disabled."
+  "header": {
+    "counts": "{{total}} keys · {{active}} enabled"
   },
   "filter": {
-    "searchPlaceholder": "Search by name or prefix",
+    "searchPlaceholder": "Search name, prefix, source or model…",
     "searchLabel": "Search downstream keys",
     "statusLabel": "Filter by status",
     "status": {
-      "all": "All statuses",
-      "active": "Available",
+      "all": "All",
+      "active": "Enabled",
       "disabled": "Disabled",
+      "limited": "With limits",
       "revoked": "Revoked"
-    },
-    "resultCount": "Showing {{filtered}} of {{total}} keys"
+    }
   },
   "table": {
-    "name": "Key info",
-    "scope": "Authorization scope",
-    "quota": "Quota",
+    "nameScope": "Name and scope",
+    "secret": "Key",
+    "concurrency": "Concurrency limit",
+    "quota": "Usage limit",
+    "createdAt": "Created",
+    "enabled": "Enabled",
     "openDetail": "Open details for downstream key \"{{name}}\"",
-    "limits": "Rate limits",
+    "toggleEnabled": "Toggle the enabled state of downstream key \"{{name}}\"",
+    "deleteKey": "Delete downstream key \"{{name}}\"",
     "more": "More",
     "moreActions": "More actions for \"{{name}}\""
   },
@@ -50,22 +46,12 @@
       "title": "No matching downstream keys",
       "description": "Adjust the search text or status filter, or clear the filters to see every key."
     },
-    "batch": {
-      "selected": "{{count}} downstream keys selected",
-      "otherPages": "{{count}} of them are on other pages",
-      "selectRow": "Select downstream key \"{{name}}\"",
-      "clear": "Clear selection",
-      "disableTitle": "Disable the selected {{count}} downstream keys?",
-      "disableContent": "Once disabled, these keys stop accepting requests immediately; in-flight requests are unaffected and you can re-enable them at any time.",
-      "resultTitle": "Batch result",
-      "resultSummary": "Succeeded {{succeeded}} / failed {{failed}}",
-      "resultItem": "{{name}}: {{reason}}"
-    },
     "models": {
       "all": "All models",
       "allWithExclude": "All models except {{count}} rule(s)",
       "allow": "{{count}} allow rule(s)",
       "allowWithExclude": "{{allow}} allow rule(s), {{exclude}} exclude rule(s)",
+      "visible": "{{count}} visible",
       "catalogPercent": "{{percent}} of catalog models"
     },
     "sources": {
@@ -76,21 +62,44 @@
       "rateAny": "Any rate",
       "rateWindow": "Rate {{min}} ~ {{max}}",
       "rpmInflight": "RPM {{rpm}} · concurrency {{inflight}}",
-      "unlimited": "Unlimited"
+      "unlimited": "Unlimited",
+      "concurrency": "Concurrency {{value}}",
+      "rpm": "RPM {{value}}"
     },
     "budget": {
       "budget": "Lifetime budget {{value}}",
       "maxRequest": "Per-request limit {{value}}",
+      "unlimited": "Unlimited",
+      "used": "Used",
+      "usedHint": "The list API does not return budget usage or request counts; unknown values show —.",
       "columnHint": "Amounts are integer micro units; unknown values show —. The M0 list API does not return budget usage or request counts, so only configured limits are shown."
     },
     "times": {
-      "lastUsed": "Last used",
-      "created": "Created",
-      "neverUsed": "No requests recorded yet"
+      "lastUsed": "Last used"
     }
   },
   "actions": {
-    "revealSecret": "View secret"
+    "revealSecret": "View secret",
+    "copySecret": "Copy secret"
+  },
+  "footer": {
+    "authHint": "Request headers accept Authorization: Bearer <key> or x-api-key",
+    "rules": "Rules",
+    "rulesTitle": "Downstream key rules",
+    "ruleStatus": "The status tag shows the business state only (available / disabled); revoked and expired are explained in the tooltip, and a revoked key can never be enabled again.",
+    "ruleSecret": "Viewing and copying the secret requests the plaintext once from the server; it is never written to a cache or local storage.",
+    "ruleExpiry": "Expiry and dispatch strategy are maintained in the detail and edit drawers.",
+    "summary": "{{total}} rows · showing {{start}}–{{end}}",
+    "empty": "{{total}} rows",
+    "pageSizePrefix": "Per page",
+    "pageSizeSuffix": "rows",
+    "pageSizeAria": "Rows per page",
+    "jumpPrefix": "Go to",
+    "jumpSuffix": "page",
+    "jumpAria": "Jump to page",
+    "prev": "Previous",
+    "next": "Next",
+    "pageIndicator": "Page {{page}} / {{pages}}"
   },
   "status": {
     "detail": {

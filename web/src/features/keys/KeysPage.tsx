@@ -4,24 +4,33 @@ import {
   Alert,
   App,
   Button,
-  Card,
-  Col,
   Drawer,
   Dropdown,
   Empty,
   Flex,
   Input,
-  Row,
+  InputNumber,
+  Popover,
+  Segmented,
   Select,
   Skeleton,
   Space,
+  Switch,
   Table,
-  Tag,
   Tooltip,
   Typography,
 } from 'antd';
 import type { MenuProps, TableColumnsType } from 'antd';
-import { MoreOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  CopyOutlined,
+  DeleteOutlined,
+  EyeOutlined,
+  InfoCircleOutlined,
+  MoreOutlined,
+  PlusOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { ApiError } from '@/api/client';
@@ -29,47 +38,48 @@ import { api } from '@/api/endpoints';
 import type { KeyItem, KeyPolicy } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { errorText } from '@/lib/errors';
-import { DASH, formatDateTime, formatPercentFloor } from '@/lib/format';
-import { businessColor, businessLabel, enumLabel } from '@/lib/status';
+import {
+  DASH,
+  formatDateTime,
+  formatMicro,
+  formatNumber,
+  formatPercentFloor,
+  formatRate,
+} from '@/lib/format';
 import KeyDetail from './KeyDetail';
 import KeyEditor from './KeyEditor';
 import { SecretModal, TypedConfirmModal } from './KeysModals';
 import type { SecretKind } from './KeysModals';
+import { ErrorDetail, KeyStatusTag } from './parts';
+import { formatLocale, keyBusinessState, keyStatusDetail, scopeOf } from './helpers';
 import {
-  BudgetSummary,
-  ErrorDetail,
-  KeyStatusTag,
-  ModelScopeSummary,
-  RateLimitsText,
-  RateWindowText,
-  SourceScopeSummary,
-} from './parts';
-import { formatLocale, keyBusinessState } from './helpers';
-import { MetricCard } from '../cost/report-parts';
+  buildSourceNameIndex,
+  clampPage,
+  hasKeyLimits,
+  isSourceLimited,
+  keySearchText,
+  pageRange,
+  sourceNamesOf,
+} from './key-row';
 
 type KeyRow = KeyItem & { id: number };
 
-// FR-UX-011: batch report is the single feedback level for a batch write.
-type BatchReport = {
-  enabled: boolean;
-  succeeded: number;
-  failed: { name: string; reason: string }[];
-};
-
-type StatusFilter = 'all' | 'active' | 'disabled' | 'revoked';
+type StatusFilter = 'all' | 'active' | 'disabled' | 'limited' | 'revoked';
 type EditorState = { mode: 'create' } | { mode: 'edit'; id: number };
 type SecretState = { kind: SecretKind; name: string; secret: string };
 type TypedConfirmKind = 'delete' | 'rotate';
 type TypedConfirmState = { kind: TypedConfirmKind; key: KeyRow };
 
-const STATUS_FILTERS: StatusFilter[] = ['all', 'active', 'disabled', 'revoked'];
+const STATUS_FILTERS: StatusFilter[] = ['all', 'active', 'disabled', 'limited', 'revoked'];
 const STATUS_PARAM = 'keysStatus';
 const QUERY_PARAM = 'keysQ';
 const PAGE_PARAM = 'keysPage';
+const PAGE_SIZE_PARAM = 'keysPageSize';
 const LEGACY_STATUS_PARAM = 'status';
 const LEGACY_QUERY_PARAM = 'q';
 const LEGACY_PAGE_PARAM = 'page';
-const PAGE_SIZE = 10;
+const PAGE_SIZES = [10, 20, 50] as const;
+const DEFAULT_PAGE_SIZE = 20;
 
 export default function KeysPage() {
   const { t, i18n } = useTranslation(['keys', 'common']);
@@ -90,9 +100,7 @@ export default function KeysPage() {
   const [secretState, setSecretState] = useState<SecretState | null>(null);
   const [confirmState, setConfirmState] = useState<TypedConfirmState | null>(null);
   const [confirmError, setConfirmError] = useState<unknown>(null);
-  const [selectedIds, setSelectedIds] = useState<number[]>([]);
-  const [batchPending, setBatchPending] = useState(false);
-  const [batchReport, setBatchReport] = useState<BatchReport | null>(null);
+  const [jumpDraft, setJumpDraft] = useState('');
 
   // FR-UI-004: every filter lives in the URL with the page prefix; legacy
   // unprefixed names are still read so old shared links keep working.
@@ -106,6 +114,13 @@ export default function KeysPage() {
     10,
   );
   const page = Number.isFinite(pageRaw) && pageRaw > 0 ? pageRaw : 1;
+  const pageSizeRaw = Number.parseInt(
+    searchParams.get(PAGE_SIZE_PARAM) ?? String(DEFAULT_PAGE_SIZE),
+    10,
+  );
+  const pageSize = (PAGE_SIZES as readonly number[]).includes(pageSizeRaw)
+    ? pageSizeRaw
+    : DEFAULT_PAGE_SIZE;
 
   const setParams = useCallback(
     (changes: Record<string, string | null>, resetPage = false) => {
@@ -137,6 +152,9 @@ export default function KeysPage() {
   const changePage = (value: number) => {
     setParams({ [PAGE_PARAM]: value <= 1 ? null : String(value) });
   };
+  const changePageSize = (value: number) => {
+    setParams({ [PAGE_SIZE_PARAM]: value === DEFAULT_PAGE_SIZE ? null : String(value) }, true);
+  };
   const clearFilters = () => {
     setParams({ [STATUS_PARAM]: null, [QUERY_PARAM]: null, [PAGE_PARAM]: null }, true);
   };
@@ -158,29 +176,35 @@ export default function KeysPage() {
     [keysQuery.data],
   );
 
+  const sourceNameIndex = useMemo(() => buildSourceNameIndex(sourcesQuery.data), [sourcesQuery.data]);
+  const sourceNamesById = useMemo(() => {
+    const names = new Map<number, string[]>();
+    for (const key of allKeys) names.set(key.id, sourceNamesOf(key, sourceNameIndex));
+    return names;
+  }, [allKeys, sourceNameIndex]);
+
   const filteredKeys = useMemo(() => {
     const keyword = q.trim().toLowerCase();
     return allKeys.filter((key) => {
-      if (
-        keyword &&
-        !key.name.toLowerCase().includes(keyword) &&
-        !(key.prefix ?? '').toLowerCase().includes(keyword)
-      ) {
+      if (keyword && !keySearchText(key, sourceNamesById.get(key.id) ?? []).includes(keyword)) {
         return false;
       }
       const state = keyBusinessState(key);
       if (status === 'active') return state === 'available';
       if (status === 'disabled') return state === 'disabled' && !key.revoked;
+      if (status === 'limited') return hasKeyLimits(key);
       if (status === 'revoked') return key.revoked === true;
       return true;
     });
-  }, [allKeys, q, status]);
+  }, [allKeys, q, status, sourceNamesById]);
 
   const counts = useMemo(() => {
     let active = 0;
     let disabled = 0;
     let revoked = 0;
+    let limited = 0;
     for (const key of allKeys) {
+      if (hasKeyLimits(key)) limited += 1;
       if (key.revoked) {
         revoked += 1;
         continue;
@@ -188,12 +212,11 @@ export default function KeysPage() {
       if (keyBusinessState(key) === 'available') active += 1;
       else disabled += 1;
     }
-    return { total: allKeys.length, active, disabled, revoked };
+    return { total: allKeys.length, active, disabled, revoked, limited };
   }, [allKeys]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredKeys.length / PAGE_SIZE));
-  const safePage = Math.min(page, totalPages);
-  const hasActiveFilters = status !== 'all' || q.trim() !== '';
+  const totalPages = Math.max(1, Math.ceil(filteredKeys.length / pageSize));
+  const safePage = clampPage(page, totalPages);
   const statsReady = keysQuery.data !== undefined;
   const detailRow = detailId === null ? null : allKeys.find((key) => key.id === detailId) ?? null;
 
@@ -202,51 +225,13 @@ export default function KeysPage() {
     if (page !== safePage) changePage(safePage);
   }, [page, safePage]);
 
-  // Selection survives paging and refetches, but never points at a deleted key.
-  useEffect(() => {
-    setSelectedIds((previous) => {
-      const live = previous.filter((id) => allKeys.some((key) => key.id === id));
-      return live.length === previous.length ? previous : live;
-    });
-  }, [allKeys]);
-
-  const selectedKeys = allKeys.filter((key) => selectedIds.includes(key.id));
-  const pagedKeys = filteredKeys.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
-  const selectedOffPage = selectedKeys.filter((key) => !pagedKeys.some((row) => row.id === key.id))
-    .length;
-
-  // FR-UX-011: batch writes replay the single-key PATCH one by one, so each key
-  // reports its own outcome; nothing is aggregated on the server.
-  const runBatch = async (enabled: boolean, targets: KeyRow[]) => {
-    if (targets.length === 0 || batchPending) return;
-    setBatchPending(true);
-    setBatchReport(null);
-    const failed: { name: string; reason: string }[] = [];
-    let succeeded = 0;
-    for (const key of targets) {
-      try {
-        await api.patchKey(key.id, { enabled });
-        succeeded += 1;
-      } catch (error) {
-        failed.push({ name: key.name, reason: errorText(error) });
-      }
-    }
-    await queryClient.invalidateQueries({ queryKey: ['keys', 'list'] });
-    setBatchReport({ enabled, succeeded, failed });
-    setSelectedIds([]);
-    setBatchPending(false);
-  };
-
-  const confirmBatchDisable = () => {
-    if (selectedKeys.length === 0) return;
-    modal.confirm({
-      title: t('list.batch.disableTitle', { count: selectedKeys.length }),
-      content: t('list.batch.disableContent', { count: selectedKeys.length }),
-      okText: t('common:action.disable'),
-      cancelText: t('common:action.cancel'),
-      okButtonProps: { danger: true },
-      onOk: () => runBatch(false, selectedKeys),
-    });
+  const pagedKeys = filteredKeys.slice((safePage - 1) * pageSize, safePage * pageSize);
+  const { start: rangeStart, end: rangeEnd } = pageRange(filteredKeys.length, safePage, pageSize);
+  const goToPage = (target: number) => changePage(clampPage(target, totalPages));
+  const submitJump = () => {
+    const parsed = Number.parseInt(jumpDraft, 10);
+    if (Number.isFinite(parsed)) goToPage(parsed);
+    else setJumpDraft('');
   };
 
   const editingId = editor?.mode === 'edit' ? editor.id : null;
@@ -405,6 +390,25 @@ export default function KeysPage() {
     }
   };
 
+  // FR-DK-005: the plaintext is fetched for this one action only and never cached.
+  const copySecret = async (key: KeyRow) => {
+    if (pendingAction) return;
+    setPendingAction(`copy:${key.id}`);
+    try {
+      const result = await api.revealKeySecret(key.id);
+      try {
+        await navigator.clipboard.writeText(result.secret);
+        message.success(t('common:action.copied'));
+      } catch {
+        message.error(t('secret.copyFailed'));
+      }
+    } catch (error) {
+      message.error(errorText(error));
+    } finally {
+      setPendingAction(null);
+    }
+  };
+
   const openTypedConfirm = (kind: TypedConfirmKind, key: KeyRow) => {
     setConfirmError(null);
     setConfirmState({ kind, key });
@@ -470,98 +474,179 @@ export default function KeysPage() {
     (catalogQuery.isError && !catalogQuery.data) || (sourcesQuery.isError && !sourcesQuery.data);
   const showTable = keysQuery.data !== undefined || !keysQuery.isError;
 
+  const listFormatter = useMemo(() => {
+    try {
+      return new Intl.ListFormat(locale, { style: 'short', type: 'unit' });
+    } catch {
+      return null;
+    }
+  }, [locale]);
+
+  const modelScopeText = (key: KeyRow): string => {
+    const scope = scopeOf(key);
+    if (scope.mode === 'all') {
+      return scope.exclude.length > 0
+        ? t('list.models.allWithExclude', { count: scope.exclude.length })
+        : t('list.models.all');
+    }
+    return scope.exclude.length > 0
+      ? t('list.models.allowWithExclude', {
+          allow: scope.allow.length,
+          exclude: scope.exclude.length,
+        })
+      : t('list.models.allow', { count: scope.allow.length });
+  };
+
+  const sourceScopeText = (key: KeyRow): string => {
+    if (!isSourceLimited(key)) return t('list.sources.unrestricted');
+    const names = sourceNamesById.get(key.id) ?? [];
+    if (names.length === 0) {
+      return t('list.sources.summary', {
+        sites: key.sourcesSummary?.sites ?? DASH,
+        accounts: key.sourcesSummary?.accounts ?? DASH,
+        tokens: key.sourcesSummary?.tokens ?? DASH,
+      });
+    }
+    return listFormatter ? listFormatter.format(names) : names.join(', ');
+  };
+
+  // FR-UI-014: one line that answers "which sources, which models, how many visible".
+  const scopeLine = (key: KeyRow): string =>
+    [
+      sourceScopeText(key),
+      modelScopeText(key),
+      t('list.models.visible', { count: key.visibleModelCount }),
+    ].join(' · ');
+
+  const catalogPercentText = (key: KeyRow): string | undefined =>
+    catalogQuery.data && catalogQuery.data.models.length > 0
+      ? t('list.models.catalogPercent', {
+          percent: formatPercentFloor(
+            key.visibleModelCount,
+            catalogQuery.data.models.length,
+            locale,
+          ),
+        })
+      : undefined;
+
+  const rateWindowText = (key: KeyRow): string => {
+    const hasMin = key.minRate !== null && key.minRate !== undefined;
+    const hasMax = key.maxRate !== null && key.maxRate !== undefined;
+    if (!hasMin && !hasMax) return t('list.limits.rateAny');
+    return t('list.limits.rateWindow', {
+      min: formatRate(key.minRate, locale),
+      max: formatRate(key.maxRate, locale),
+    });
+  };
+
+  const statusDetailText = (detail: ReturnType<typeof keyStatusDetail>): string => {
+    switch (detail) {
+      case 'revoked':
+        return t('status.detail.revoked');
+      case 'expired':
+        return t('status.detail.expired');
+      case 'disabled':
+        return t('status.detail.disabled');
+      default:
+        return t('status.detail.available');
+    }
+  };
+
   const columns: TableColumnsType<KeyRow> = [
     {
-      title: t('table.name'),
+      title: t('table.nameScope'),
       key: 'name',
-      width: 220,
-      render: (_, key) => (
-        <Flex vertical gap={4} className="mh-key-info">
-          <Flex align="center" gap={6} wrap="nowrap" className="mh-key-info-head">
-            <Typography.Text strong ellipsis={{ tooltip: key.name }} className="mh-key-info-name">
-              {key.name}
-            </Typography.Text>
-            <KeyStatusTag policy={key} />
-          </Flex>
-          <Flex align="center" gap={8} wrap="wrap">
-            {key.prefix ? (
-              <Typography.Text code className="mh-key-prefix">{key.prefix}</Typography.Text>
-            ) : (
-              <Typography.Text type="secondary">{DASH}</Typography.Text>
-            )}
-            {/* FR-UX-013: ids are copyable so they can be pasted into logs or filters. */}
-            <Typography.Text
-              type="secondary"
-              copyable={{
-                text: String(key.id),
-                tooltips: [t('common:action.copy'), t('common:action.copied')],
-              }}
+      width: 234,
+      render: (_, key) => {
+        const scope = scopeLine(key);
+        const percent = catalogPercentText(key);
+        return (
+          <Flex vertical gap={2} className="mh-key-info">
+            <Flex align="center" gap={6} wrap="nowrap" className="mh-key-info-head">
+              <Tooltip title={`${key.name} · ${t('common:field.id')} ${key.id}`}>
+                <Typography.Text strong className="mh-key-info-name">
+                  {key.name}
+                </Typography.Text>
+              </Tooltip>
+              <KeyStatusTag policy={key} />
+            </Flex>
+            <Tooltip
+              title={
+                <>
+                  <div>{scope}</div>
+                  {percent ? <div>{percent}</div> : null}
+                </>
+              }
             >
-              {t('common:field.id')} {key.id}
-            </Typography.Text>
+              <span className="mh-key-scope-line">
+                <i className="mh-key-dot" aria-hidden="true" />
+                <span className="mh-key-scope-text">{scope}</span>
+              </span>
+            </Tooltip>
           </Flex>
+        );
+      },
+    },
+    {
+      title: t('table.secret'),
+      key: 'secret',
+      width: 160,
+      render: (_, key) => (
+        <Flex align="center" gap={2} className="mh-key-secret">
+          {key.prefix ? (
+            <Typography.Text code className="mh-key-prefix" title={key.prefix}>
+              {`${key.prefix}…`}
+            </Typography.Text>
+          ) : (
+            <Typography.Text type="secondary">{DASH}</Typography.Text>
+          )}
+          <Tooltip title={t('actions.revealSecret')}>
+            <Button
+              type="text"
+              size="small"
+              icon={<EyeOutlined />}
+              loading={pendingAction === `reveal:${key.id}`}
+              disabled={pendingAction !== null}
+              aria-label={t('actions.revealSecret')}
+              onClick={() => void handleReveal(key)}
+            />
+          </Tooltip>
+          <Tooltip title={t('actions.copySecret')}>
+            <Button
+              type="text"
+              size="small"
+              icon={<CopyOutlined />}
+              loading={pendingAction === `copy:${key.id}`}
+              disabled={pendingAction !== null}
+              aria-label={t('actions.copySecret')}
+              onClick={() => void copySecret(key)}
+            />
+          </Tooltip>
         </Flex>
       ),
     },
     {
-      title: t('table.scope'),
-      key: 'scope',
-      width: 350,
+      title: t('table.concurrency'),
+      key: 'concurrency',
+      width: 100,
       render: (_, key) => (
-        <div className="mh-key-scope-grid">
-          <div className="mh-key-scope-item">
-            <span className="mh-key-scope-label">{t('detail.modelScope')}:</span>
-            <span className="mh-key-scope-value">
-              <ModelScopeSummary policy={key} />
-            </span>
-          </div>
-          <div className="mh-key-scope-item">
-            <span className="mh-key-scope-label">{t('detail.sourceScope')}:</span>
-            <span className="mh-key-scope-value">
-              <SourceScopeSummary policy={key} summary={key.sourcesSummary} />
-            </span>
-          </div>
-          <div className="mh-key-scope-item">
-            <span className="mh-key-scope-label">{t('detail.visibleModels')}:</span>
-            <span className="mh-key-scope-value">
-              <Tooltip
-                title={
-                  catalogQuery.data && catalogQuery.data.models.length > 0
-                    ? t('list.models.catalogPercent', {
-                        percent: formatPercentFloor(
-                          key.visibleModelCount,
-                          catalogQuery.data.models.length,
-                          locale,
-                        ),
-                      })
-                    : undefined
-                }
-              >
-                <span>
-                  {t('detail.visibleModelsValue', { count: key.visibleModelCount })}
-                </span>
-              </Tooltip>
-            </span>
-          </div>
-          <div className="mh-key-scope-item">
-            <span className="mh-key-scope-label">{t('detail.rateWindow')}:</span>
-            <span className="mh-key-scope-value">
-              <RateWindowText minRate={key.minRate} maxRate={key.maxRate} locale={locale} />
-            </span>
-          </div>
-          <div className="mh-key-scope-item">
-            <span className="mh-key-scope-label">{t('table.limits')}:</span>
-            <span className="mh-key-scope-value">
-              <RateLimitsText maxRpm={key.maxRpm} maxInflight={key.maxInflight} locale={locale} />
-            </span>
-          </div>
-          <div className="mh-key-scope-item">
-            <span className="mh-key-scope-label">{t('detail.strategy')}:</span>
-            <span className="mh-key-scope-value">
-              {key.strategy ? enumLabel('strategy', key.strategy) : t('detail.followRoute')}
-            </span>
-          </div>
-        </div>
+        <Tooltip title={`${t('detail.rateWindow')}: ${rateWindowText(key)}`}>
+          <Flex vertical gap={2} className="mh-key-numeric">
+            <Typography.Text>
+              {key.maxInflight === 0
+                ? t('list.limits.unlimited')
+                : t('list.limits.concurrency', { value: formatNumber(key.maxInflight, locale) })}
+            </Typography.Text>
+            <Typography.Text type="secondary" className="mh-key-sub">
+              {t('list.limits.rpm', {
+                value:
+                  key.maxRpm === 0
+                    ? t('list.limits.unlimited')
+                    : formatNumber(key.maxRpm, locale),
+              })}
+            </Typography.Text>
+          </Flex>
+        </Tooltip>
       ),
     },
     {
@@ -573,60 +658,69 @@ export default function KeysPage() {
       key: 'quota',
       width: 170,
       render: (_, key) => (
-        <Flex vertical gap={4} className="mh-key-quota">
-          <BudgetSummary
-            budgetMicro={key.budgetMicro}
-            maxRequestMicro={key.maxRequestMicro}
-            locale={locale}
-          />
-          <Typography.Text type="secondary" className="mh-key-expiry">
-            {key.expiresAt
-              ? `${t('detail.expiresAt')}: ${formatDateTime(key.expiresAt, locale, timeZone)}`
-              : t('detail.neverExpires')}
+        <Flex vertical gap={2} className="mh-key-numeric">
+          <Typography.Text>
+            {key.budgetMicro === null || key.budgetMicro === undefined
+              ? t('list.budget.unlimited')
+              : t('list.budget.budget', { value: formatMicro(key.budgetMicro, locale) })}
           </Typography.Text>
-        </Flex>
-      ),
-    },
-    {
-      title: t('list.times.lastUsed'),
-      key: 'times',
-      width: 160,
-      render: (_, key) => (
-        <Flex vertical gap={4}>
-          <Tooltip title={key.lastUsedAt ? undefined : t('list.times.neverUsed')}>
-            <Typography.Text>{formatDateTime(key.lastUsedAt, locale, timeZone)}</Typography.Text>
-          </Tooltip>
-          <Tooltip title={t('list.times.created')}>
-            <Typography.Text type="secondary">
-              {formatDateTime(key.createdAt, locale, timeZone)}
+          <Tooltip title={t('list.budget.usedHint')}>
+            <Typography.Text type="secondary" className="mh-key-sub">
+              {t('list.budget.maxRequest', { value: formatMicro(key.maxRequestMicro, locale) })}
+              {' · '}
+              {t('list.budget.used')} {DASH}
             </Typography.Text>
           </Tooltip>
         </Flex>
       ),
     },
     {
-      title: t('common:field.actions'),
-      key: 'actions',
-      width: 180,
+      title: t('table.createdAt'),
+      key: 'createdAt',
+      width: 160,
+      render: (_, key) => (
+        <Flex vertical gap={2} className="mh-key-numeric">
+          <Typography.Text>{formatDateTime(key.createdAt, locale, timeZone)}</Typography.Text>
+          <Tooltip title={t('list.times.lastUsed')}>
+            <Typography.Text type="secondary" className="mh-key-sub">
+              {key.lastUsedAt
+                ? formatDateTime(key.lastUsedAt, locale, timeZone)
+                : t('detail.neverUsed')}
+            </Typography.Text>
+          </Tooltip>
+        </Flex>
+      ),
+    },
+    {
+      title: t('table.enabled'),
+      key: 'enabled',
+      width: 64,
       render: (_, key) => {
         const busy = pendingAction !== null;
-        // FR-UX-001: keep two direct actions and demote the rest into one menu.
-        const menuItems: MenuProps['items'] = [
-          {
-            key: 'reveal',
-            label: t('actions.revealSecret'),
-            disabled: busy,
-            onClick: () => void handleReveal(key),
-          },
-        ];
+        return (
+          <Tooltip title={statusDetailText(keyStatusDetail(key))}>
+            <Switch
+              size="small"
+              checked={key.enabled && !key.revoked}
+              disabled={busy || key.revoked}
+              loading={pendingAction === `patch:${key.id}`}
+              aria-label={t('table.toggleEnabled', { name: key.name })}
+              onChange={() => toggleEnabled(key)}
+            />
+          </Tooltip>
+        );
+      },
+    },
+    {
+      title: t('common:field.actions'),
+      key: 'actions',
+      width: 230,
+      render: (_, key) => {
+        const busy = pendingAction !== null;
+        // FR-UX-001: keep direct actions visible and demote the rest into one menu.
+        const menuItems: MenuProps['items'] = [];
         if (!key.revoked) {
           menuItems.push(
-            {
-              key: 'toggle',
-              label: key.enabled ? t('common:action.disable') : t('common:action.enable'),
-              disabled: busy,
-              onClick: () => toggleEnabled(key),
-            },
             {
               key: 'rotate',
               label: t('common:action.rotate'),
@@ -643,15 +737,8 @@ export default function KeysPage() {
             },
           );
         }
-        menuItems.push({
-          key: 'delete',
-          label: t('common:action.delete'),
-          danger: true,
-          disabled: busy,
-          onClick: () => openTypedConfirm('delete', key),
-        });
         return (
-          <Space size="small">
+          <Space size={4}>
             <Button
               type="link"
               size="small"
@@ -663,16 +750,29 @@ export default function KeysPage() {
             <Button type="link" size="small" disabled={busy} onClick={() => openEdit(key)}>
               {t('common:action.edit')}
             </Button>
-            <Dropdown menu={{ items: menuItems }} trigger={['click']} disabled={busy}>
+            {menuItems.length > 0 ? (
+              <Dropdown menu={{ items: menuItems }} trigger={['click']} disabled={busy}>
+                <Button
+                  type="link"
+                  size="small"
+                  icon={<MoreOutlined />}
+                  aria-label={t('table.moreActions', { name: key.name })}
+                >
+                  {t('table.more')}
+                </Button>
+              </Dropdown>
+            ) : null}
+            <Tooltip title={t('common:action.delete')}>
               <Button
-                type="link"
+                type="text"
                 size="small"
-                icon={<MoreOutlined />}
-                aria-label={t('table.moreActions', { name: key.name })}
-              >
-                {t('table.more')}
-              </Button>
-            </Dropdown>
+                danger
+                icon={<DeleteOutlined />}
+                disabled={busy}
+                aria-label={t('table.deleteKey', { name: key.name })}
+                onClick={() => openTypedConfirm('delete', key)}
+              />
+            </Tooltip>
           </Space>
         );
       },
@@ -737,48 +837,37 @@ export default function KeysPage() {
     onSave: handleSave,
   };
 
-  const pageState =
-    !statsReady || allKeys.length === 0 ? null : counts.active > 0 ? 'available' : 'disabled';
-  const statCards = [
-    {
-      key: 'total',
-      label: t('stats.total'),
-      hint: t('stats.totalHint'),
-      value: statsReady ? counts.total : DASH,
-    },
-    {
-      key: 'active',
-      label: t('stats.active'),
-      hint: t('stats.activeHint'),
-      value: statsReady ? counts.active : DASH,
-    },
-    {
-      key: 'disabled',
-      label: t('stats.disabled'),
-      hint: t('stats.disabledHint'),
-      value: statsReady ? counts.disabled : DASH,
-    },
-    {
-      key: 'revoked',
-      label: t('stats.revoked'),
-      hint: t('stats.revokedHint'),
-      value: statsReady ? counts.revoked : DASH,
-    },
+  const statusOptions: Array<{ value: StatusFilter; label: string; count: number }> = [
+    { value: 'all', label: t('filter.status.all'), count: counts.total },
+    { value: 'active', label: t('filter.status.active'), count: counts.active },
+    { value: 'disabled', label: t('filter.status.disabled'), count: counts.disabled },
+    { value: 'limited', label: t('filter.status.limited'), count: counts.limited },
+    { value: 'revoked', label: t('filter.status.revoked'), count: counts.revoked },
   ];
 
+  const rulesContent = (
+    <ul className="mh-keys-rules">
+      <li>{t('list.clientPageHint')}</li>
+      <li>{t('list.budget.columnHint')}</li>
+      <li>{t('footer.ruleStatus')}</li>
+      <li>{t('footer.ruleSecret')}</li>
+      <li>{t('footer.ruleExpiry')}</li>
+    </ul>
+  );
+
   return (
-    <Flex vertical gap="large">
-      <Flex justify="space-between" align="start" gap="middle" wrap>
-        <Flex vertical gap="small">
-          <Space size="small" align="center">
-            <Typography.Title level={2}>{t('common:nav.keys')}</Typography.Title>
-            {/* FR-UX-001: the header carries the page-level state next to the title. */}
-            {pageState ? (
-              <Tag color={businessColor(pageState)}>{businessLabel(pageState)}</Tag>
-            ) : null}
-          </Space>
-          <Typography.Text type="secondary">{t('page.subtitle')}</Typography.Text>
-        </Flex>
+    <Flex vertical gap="middle" className="mh-keys-page">
+      <Flex justify="space-between" align="center" gap="middle" wrap>
+        <Space size="small" align="baseline">
+          <Typography.Title level={2} className="mh-keys-title">
+            {t('common:nav.keys')}
+          </Typography.Title>
+          {statsReady ? (
+            <Typography.Text type="secondary">
+              {t('header.counts', { total: counts.total, active: counts.active })}
+            </Typography.Text>
+          ) : null}
+        </Space>
         <Flex gap="small" wrap>
           <Button
             icon={<ReloadOutlined />}
@@ -795,64 +884,26 @@ export default function KeysPage() {
         </Flex>
       </Flex>
 
-      <Row gutter={[12, 12]}>
-        {statCards.map((card) => (
-          <Col key={card.key} xs={12} md={6}>
-            <MetricCard
-              label={card.label}
-              hint={card.hint}
-              value={String(card.value)}
-              loading={keysQuery.isPending}
-            />
-          </Col>
-        ))}
-      </Row>
-
-      <Row gutter={[12, 12]} align="middle">
-        <Col xs={24} md={10}>
-          <Input
-            allowClear
-            prefix={<SearchOutlined />}
-            value={q}
-            onChange={(event) => changeQuery(event.target.value)}
-            placeholder={t('filter.searchPlaceholder')}
-            aria-label={t('filter.searchLabel')}
-          />
-        </Col>
-        <Col xs={24} md={6}>
-          <Select<StatusFilter>
-            value={status}
-            onChange={changeStatus}
-            aria-label={t('filter.statusLabel')}
-            options={STATUS_FILTERS.map((value) => ({
-              value,
-              label:
-                value === 'all'
-                  ? t('filter.status.all')
-                  : value === 'active'
-                    ? t('filter.status.active')
-                    : value === 'disabled'
-                      ? t('filter.status.disabled')
-                      : t('filter.status.revoked'),
-            }))}
-          />
-        </Col>
-        <Col xs={24} md={8}>
-          <Flex justify="flex-end" align="center" gap="small" wrap>
-            {keysQuery.data !== undefined ? (
-              <Typography.Text type="secondary">
-                {t('filter.resultCount', {
-                  filtered: filteredKeys.length,
-                  total: allKeys.length,
-                })}
-              </Typography.Text>
-            ) : null}
-            {hasActiveFilters ? (
-              <Button onClick={clearFilters}>{t('common:action.clearFilters')}</Button>
-            ) : null}
-          </Flex>
-        </Col>
-      </Row>
+      <Flex justify="space-between" align="center" gap="small" wrap className="mh-keys-toolbar">
+        <Segmented<StatusFilter>
+          value={status}
+          aria-label={t('filter.statusLabel')}
+          options={statusOptions.map((option) => ({
+            value: option.value,
+            label: `${option.label} ${statsReady ? formatNumber(option.count, locale) : DASH}`,
+          }))}
+          onChange={(value) => changeStatus(value)}
+        />
+        <Input
+          allowClear
+          prefix={<SearchOutlined />}
+          className="mh-keys-search"
+          value={q}
+          onChange={(event) => changeQuery(event.target.value)}
+          placeholder={t('filter.searchPlaceholder')}
+          aria-label={t('filter.searchLabel')}
+        />
+      </Flex>
 
       {keysQuery.isError ? (
         <Alert
@@ -895,129 +946,114 @@ export default function KeysPage() {
       ) : null}
 
       {showTable ? (
-        <>
-          {selectedKeys.length > 0 ? (
-            <Card size="small">
-              <Flex justify="space-between" align="center" wrap gap="small">
-                <Flex vertical gap={2}>
-                  <Typography.Text strong>
-                    {t('list.batch.selected', { count: selectedKeys.length })}
-                  </Typography.Text>
-                  {selectedOffPage > 0 ? (
-                    <Typography.Text type="secondary">
-                      {t('list.batch.otherPages', { count: selectedOffPage })}
-                    </Typography.Text>
-                  ) : null}
-                </Flex>
-                <Space wrap>
-                  <Button
-                    loading={batchPending}
-                    onClick={() => void runBatch(true, selectedKeys)}
-                  >
-                    {t('common:action.enable')}
-                  </Button>
-                  <Button danger loading={batchPending} onClick={confirmBatchDisable}>
-                    {t('common:action.disable')}
-                  </Button>
-                  <Button disabled={batchPending} onClick={() => setSelectedIds([])}>
-                    {t('list.batch.clear')}
-                  </Button>
-                </Space>
-              </Flex>
-            </Card>
-          ) : null}
-
-          {batchReport ? (
-            <Alert
-              type={batchReport.failed.length > 0 ? 'warning' : 'success'}
-              showIcon
-              closable
-              onClose={() => setBatchReport(null)}
-              message={t('list.batch.resultTitle')}
-              description={
-                <Flex vertical gap={2}>
-                  <Typography.Text>
-                    {t('list.batch.resultSummary', {
-                      succeeded: batchReport.succeeded,
-                      failed: batchReport.failed.length,
-                    })}
-                  </Typography.Text>
-                  {batchReport.failed.map((item, index) => (
-                    <Typography.Text key={`${item.name}-${index}`}>
-                      {t('list.batch.resultItem', { name: item.name, reason: item.reason })}
-                    </Typography.Text>
-                  ))}
-                </Flex>
-              }
-            />
-          ) : null}
-
-          <div className="mh-keys-table-panel">
-            <Table<KeyRow>
-              className="mh-keys-table"
-              rowKey="id"
-              size="small"
-              tableLayout="fixed"
-              columns={columns}
-              dataSource={filteredKeys}
-              loading={keysQuery.isFetching && keysQuery.data !== undefined}
-              sticky
-              scroll={{ x: 1124 }}
-              locale={{ emptyText }}
-              rowClassName={(key) =>
-                `mh-keys-row${selectedIds.includes(key.id) ? ' is-checked' : ''}${
-                  detailId === key.id ? ' is-detail' : ''
-                }`
-              }
-              onRow={(key) => ({
-                tabIndex: 0,
-                role: 'button',
-                'aria-label': t('table.openDetail', { name: key.name }),
-                onClick: (event) => {
-                  const target = event.target as HTMLElement | null;
-                  if (target?.closest('button, a, input, label, [role="menuitem"]')) return;
+        <div className="mh-keys-table-panel">
+          <Table<KeyRow>
+            className="mh-keys-table"
+            rowKey="id"
+            size="small"
+            tableLayout="fixed"
+            columns={columns}
+            dataSource={pagedKeys}
+            loading={keysQuery.isFetching && keysQuery.data !== undefined}
+            sticky
+            scroll={{ x: 1118 }}
+            locale={{ emptyText }}
+            rowClassName={(key) => `mh-keys-row${detailId === key.id ? ' is-detail' : ''}`}
+            onRow={(key) => ({
+              tabIndex: 0,
+              role: 'button',
+              'aria-label': t('table.openDetail', { name: key.name }),
+              onClick: (event) => {
+                const target = event.target as HTMLElement | null;
+                if (target?.closest('button, a, input, label, [role="menuitem"]')) return;
+                setDetailId(key.id);
+              },
+              onKeyDown: (event) => {
+                if (event.target !== event.currentTarget) return;
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
                   setDetailId(key.id);
-                },
-                onKeyDown: (event) => {
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    setDetailId(key.id);
+                }
+              },
+            })}
+            pagination={false}
+          />
+          <div className="mh-keys-table-footer">
+            <Flex align="center" gap={4} className="mh-keys-footer-hint">
+              <Typography.Text type="secondary">{t('footer.authHint')}</Typography.Text>
+              <Popover
+                trigger="click"
+                placement="topLeft"
+                title={t('footer.rulesTitle')}
+                content={rulesContent}
+              >
+                <Button type="link" size="small" icon={<InfoCircleOutlined />}>
+                  {t('footer.rules')}
+                </Button>
+              </Popover>
+            </Flex>
+            <div className="mh-keys-table-footer-controls">
+              <span className="mh-keys-footer-summary">
+                {filteredKeys.length > 0
+                  ? t('footer.summary', {
+                      total: formatNumber(filteredKeys.length, locale),
+                      start: formatNumber(rangeStart, locale),
+                      end: formatNumber(rangeEnd, locale),
+                    })
+                  : t('footer.empty', { total: formatNumber(0, locale) })}
+              </span>
+              <span className="mh-keys-page-size">
+                <span>{t('footer.pageSizePrefix')}</span>
+                <Select<number>
+                  size="small"
+                  className="mh-keys-page-size-select"
+                  value={pageSize}
+                  aria-label={t('footer.pageSizeAria')}
+                  options={PAGE_SIZES.map((size) => ({ value: size, label: String(size) }))}
+                  onChange={(next) => changePageSize(next)}
+                />
+                <span>{t('footer.pageSizeSuffix')}</span>
+              </span>
+              <span className="mh-keys-page-jump-wrap">
+                <span>{t('footer.jumpPrefix')}</span>
+                <InputNumber
+                  size="small"
+                  controls={false}
+                  className="mh-keys-page-jump"
+                  min={1}
+                  max={totalPages}
+                  value={jumpDraft === '' ? null : Number(jumpDraft)}
+                  aria-label={t('footer.jumpAria')}
+                  onChange={(value) =>
+                    setJumpDraft(value === null || value === undefined ? '' : String(value))
                   }
-                },
-              })}
-              rowSelection={{
-                selectedRowKeys: selectedIds,
-                columnWidth: 44,
-                onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),
-                getCheckboxProps: (key) => ({
-                  title: t('list.batch.selectRow', { name: key.name }),
-                }),
-                renderCell: (_value, _record, _index, node) => (
-                  <span
-                    className="mh-keys-select-cell"
-                    onClick={(event) => event.stopPropagation()}
-                  >
-                    {node}
-                  </span>
-                ),
-              }}
-              pagination={
-                filteredKeys.length > 0
-                  ? {
-                      current: safePage,
-                      pageSize: PAGE_SIZE,
-                      total: filteredKeys.length,
-                      showSizeChanger: false,
-                      showTotal: (total) => t('common:table.total', { total }),
-                      onChange: (next) => changePage(next),
-                    }
-                  : false
-              }
-            />
+                  onPressEnter={submitJump}
+                />
+                <span>{t('footer.jumpSuffix')}</span>
+              </span>
+              <Button
+                size="small"
+                disabled={safePage <= 1 || filteredKeys.length === 0}
+                onClick={() => goToPage(safePage - 1)}
+              >
+                {t('footer.prev')}
+              </Button>
+              <Button
+                size="small"
+                disabled={safePage >= totalPages || filteredKeys.length === 0}
+                onClick={() => goToPage(safePage + 1)}
+              >
+                {t('footer.next')}
+              </Button>
+              <span className="mh-keys-page-indicator">
+                {t('footer.pageIndicator', {
+                  page: formatNumber(safePage, locale),
+                  pages: formatNumber(totalPages, locale),
+                })}
+              </span>
+            </div>
           </div>
-          <Typography.Text type="secondary">{t('list.clientPageHint')}</Typography.Text>
-        </>
+        </div>
       ) : null}
 
       <Drawer

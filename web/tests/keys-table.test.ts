@@ -3,9 +3,20 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  allowedModelRules,
+  buildSourceNameIndex,
+  clampPage,
+  hasKeyLimits,
+  isSourceLimited,
+  keySearchText,
+  pageRange,
+  sourceNamesOf,
+  type KeyRowLike,
+} from '../src/features/keys/key-row.ts';
 
-// FR-UI-014: distribution key table follows the compact Metapi-style layout —
-// key info, authorization scope grid, quota, last-used, and inline actions.
+// FR-UI-014: distribution key table follows the reference API key list —
+// name and scope, key, concurrency, usage limit, created, enabled switch and actions.
 const here = dirname(fileURLToPath(import.meta.url));
 const srcRoot = join(resolve(here, '..'), 'src');
 
@@ -13,34 +24,135 @@ function locale(language: string): Record<string, any> {
   return JSON.parse(readFileSync(join(srcRoot, 'locales', language, 'keys.json'), 'utf8'));
 }
 
-test('distribution key table consolidates scope and quota into compact columns', () => {
+function key(overrides: Partial<KeyRowLike> = {}): KeyRowLike {
+  return {
+    id: 1,
+    name: 'demo-key',
+    prefix: 'sk-demo',
+    enabled: true,
+    maxRpm: 0,
+    maxInflight: 0,
+    budgetMicro: null,
+    maxRequestMicro: null,
+    ...overrides,
+  };
+}
+
+const sources = {
+  sites: [
+    {
+      id: 10,
+      name: 'WorkBuddy 国内版',
+      accounts: [{ id: 20, name: '主账号', tokens: [{ id: 30, name: '上游 Key A' }] }],
+    },
+    { id: 11, name: 'Qoder 国际版', accounts: [] },
+  ],
+};
+
+test('source names resolve in site, account and upstream key order and keep unknown ids', () => {
+  const index = buildSourceNameIndex(sources);
+  assert.deepEqual(sourceNamesOf(key({ siteIds: [10, 11], accountIds: [20], tokenIds: [30, 99] }), index), [
+    'WorkBuddy 国内版',
+    'Qoder 国际版',
+    '主账号',
+    '上游 Key A',
+    '#99',
+  ]);
+  assert.deepEqual(
+    sourceNamesOf(key({ sourceRules: { site: ['vip'], account: [], token: [' '] } }), index),
+    ['vip'],
+  );
+  assert.equal(isSourceLimited(key()), false);
+  assert.equal(isSourceLimited(key({ tokenIds: [30] })), true);
+  assert.deepEqual(buildSourceNameIndex(undefined), { site: new Map(), account: new Map(), token: new Map() });
+});
+
+test('the limited filter counts quota, rate window, RPM and concurrency limits only', () => {
+  assert.equal(hasKeyLimits(key()), false);
+  assert.equal(hasKeyLimits(key({ budgetMicro: 0 })), true);
+  assert.equal(hasKeyLimits(key({ maxRequestMicro: 100 })), true);
+  assert.equal(hasKeyLimits(key({ maxRpm: 60 })), true);
+  assert.equal(hasKeyLimits(key({ maxInflight: 3 })), true);
+  assert.equal(hasKeyLimits(key({ minRate: 0.5 })), true);
+  assert.equal(hasKeyLimits(key({ maxRate: 2 })), true);
+  // Scope and source restrictions are not usage limits.
+  assert.equal(hasKeyLimits(key({ siteIds: [10], scope: { mode: 'allow', allow: ['gpt-5'] } })), false);
+});
+
+test('search text covers name, prefix, source names and model rules', () => {
+  const index = buildSourceNameIndex(sources);
+  const row = key({
+    siteIds: [11],
+    scope: { mode: 'allow', allow: ['DeepSeek-V4'], exclude: ['gpt-4o'] },
+  });
+  const text = keySearchText(row, sourceNamesOf(row, index));
+  for (const needle of ['demo-key', 'sk-demo', 'qoder', 'deepseek-v4', 'gpt-4o']) {
+    assert.ok(text.includes(needle), `search text missing ${needle}: ${text}`);
+  }
+  assert.deepEqual(allowedModelRules(row), ['DeepSeek-V4']);
+  assert.deepEqual(allowedModelRules(key({ models: ['legacy-model'] })), ['legacy-model']);
+  assert.deepEqual(allowedModelRules(key({ scope: { mode: 'all', allow: ['ignored'] } })), []);
+});
+
+test('paging helpers clamp pages and report the visible range', () => {
+  assert.equal(clampPage(0, 5), 1);
+  assert.equal(clampPage(9, 5), 5);
+  assert.equal(clampPage(3, 5), 3);
+  assert.equal(clampPage(Number.NaN, 0), 1);
+  assert.deepEqual(pageRange(0, 1, 20), { start: 0, end: 0 });
+  assert.deepEqual(pageRange(7, 1, 20), { start: 1, end: 7 });
+  assert.deepEqual(pageRange(45, 2, 20), { start: 21, end: 40 });
+  assert.deepEqual(pageRange(45, 3, 20), { start: 41, end: 45 });
+});
+
+test('key table renders the reference columns, per-row switch and custom footer', () => {
   const source = readFileSync(join(srcRoot, 'features/keys/KeysPage.tsx'), 'utf8');
   for (const token of [
     "key: 'name'",
-    "key: 'scope'",
+    "key: 'secret'",
+    "key: 'concurrency'",
     "key: 'quota'",
-    "key: 'times'",
+    "key: 'createdAt'",
+    "key: 'enabled'",
     "key: 'actions'",
-    'className="mh-key-scope-grid"',
+    'className="mh-key-scope-line"',
     'className="mh-keys-table-panel"',
-    "t('detail.modelScope')",
-    "t('detail.sourceScope')",
-    "t('detail.visibleModels')",
-    "t('detail.rateWindow')",
-    "t('table.limits')",
-    "t('detail.strategy')",
-    "t('detail.neverExpires')",
+    'className="mh-keys-table-footer"',
+    '<Segmented<StatusFilter>',
+    '<Switch',
+    '<Popover',
+    '<InputNumber',
+    'dataSource={pagedKeys}',
+    'pagination={false}',
+    'scroll={{ x: 1118 }}',
+    "t('table.nameScope')",
+    "t('table.secret')",
+    "t('table.concurrency')",
     "t('table.quota')",
-    'scroll={{ x: 1124 }}',
+    "t('table.createdAt')",
+    "t('table.enabled')",
+    "t('actions.copySecret')",
+    "t('footer.authHint')",
+    "t('footer.rules')",
+    "t('footer.pageIndicator'",
+    "t('header.counts'",
   ]) {
     assert.ok(source.includes(token), `key table missing ${token}`);
   }
-  for (const removed of ["key: 'sources'", "key: 'models'", "key: 'limits'", "key: 'budget'", 'scroll={{ x: 1700 }}']) {
+  for (const removed of [
+    'rowSelection',
+    'is-checked',
+    'list.batch',
+    'stats.',
+    "t('table.scope')",
+    'scroll={{ x: 1124 }}',
+    'MetricCard',
+  ]) {
     assert.equal(source.includes(removed), false, `key table still has old layout marker ${removed}`);
   }
 });
 
-test('distribution key rows open details and keep selection/actions from bubbling', () => {
+test('key rows open details while switches, menus and icon buttons keep their own click', () => {
   const source = readFileSync(join(srcRoot, 'features/keys/KeysPage.tsx'), 'utf8');
   for (const token of [
     'onRow={(key) => ({',
@@ -48,29 +160,65 @@ test('distribution key rows open details and keep selection/actions from bubblin
     "t('table.openDetail'",
     "event.key === 'Enter' || event.key === ' '",
     "target?.closest('button, a, input, label, [role=\"menuitem\"]')",
-    'renderCell:',
-    'onClick={(event) => event.stopPropagation()}',
-    'columnWidth: 44',
+    "t('table.toggleEnabled'",
+    "t('table.deleteKey'",
+    'onClick={() => void copySecret(key)}',
   ]) {
     assert.ok(source.includes(token), `key table interaction missing ${token}`);
   }
   const css = readFileSync(join(srcRoot, 'styles.css'), 'utf8');
-  for (const token of ['.mh-keys-table-panel', '.mh-keys-row', '.mh-keys-row.is-checked > td', '.mh-key-scope-grid', '.mh-key-scope-label', '.mh-key-prefix']) {
+  for (const token of [
+    '.mh-keys-table-panel',
+    '.mh-keys-row',
+    '.mh-keys-row.is-detail > td',
+    '.mh-key-scope-line',
+    '.mh-key-scope-text',
+    '.mh-key-prefix',
+    '.mh-keys-table-footer',
+    '.mh-keys-page-jump',
+  ]) {
     assert.ok(css.includes(token), `key table style missing ${token}`);
   }
+  assert.equal(css.includes('.mh-keys-row.is-checked'), false, 'selection highlight should be gone');
 });
 
-test('compact key table labels exist in both languages', () => {
+test('reference key table labels exist in both languages and superseded keys are removed', () => {
   for (const language of ['zh-CN', 'en-US']) {
-    const table = locale(language).table;
-    for (const key of ['name', 'scope', 'quota', 'limits', 'more', 'openDetail', 'moreActions']) {
-      assert.equal(typeof table[key], 'string', `${language}: missing table.${key}`);
-      assert.ok(table[key].trim().length > 0, `${language}: empty table.${key}`);
+    const dictionary = locale(language);
+    for (const key of [
+      'nameScope',
+      'secret',
+      'concurrency',
+      'quota',
+      'createdAt',
+      'enabled',
+      'more',
+      'openDetail',
+      'toggleEnabled',
+      'deleteKey',
+      'moreActions',
+    ]) {
+      assert.equal(typeof dictionary.table[key], 'string', `${language}: missing table.${key}`);
+      assert.ok(dictionary.table[key].trim().length > 0, `${language}: empty table.${key}`);
     }
-    assert.equal('sources' in table, false, `${language}: obsolete table.sources remains`);
-    assert.equal('budget' in table, false, `${language}: obsolete table.budget remains`);
-    assert.equal('times' in table, false, `${language}: obsolete table.times remains`);
+    assert.equal('scope' in dictionary.table, false, `${language}: obsolete table.scope remains`);
+    assert.equal('stats' in dictionary, false, `${language}: obsolete stats block remains`);
+    assert.equal('batch' in dictionary.list, false, `${language}: obsolete list.batch block remains`);
+    assert.equal('resultCount' in dictionary.filter, false, `${language}: obsolete filter.resultCount remains`);
+    assert.equal('subtitle' in dictionary.page, false, `${language}: obsolete page.subtitle remains`);
+    for (const key of ['all', 'active', 'disabled', 'limited', 'revoked']) {
+      assert.equal(typeof dictionary.filter.status[key], 'string', `${language}: filter.status.${key}`);
+    }
+    for (const key of ['counts']) {
+      assert.equal(typeof dictionary.header[key], 'string', `${language}: header.${key}`);
+    }
+    for (const key of ['authHint', 'rules', 'rulesTitle', 'summary', 'prev', 'next', 'pageIndicator']) {
+      assert.equal(typeof dictionary.footer[key], 'string', `${language}: footer.${key}`);
+    }
+    assert.equal(typeof dictionary.actions.copySecret, 'string', `${language}: actions.copySecret`);
+    assert.equal(typeof dictionary.list.budget.used, 'string', `${language}: list.budget.used`);
+    assert.equal(typeof dictionary.list.budget.unlimited, 'string', `${language}: list.budget.unlimited`);
   }
-  assert.equal(locale('zh-CN').table.name, '密钥信息');
-  assert.equal(locale('en-US').table.name, 'Key info');
+  assert.equal(locale('zh-CN').table.nameScope, '名称与范围');
+  assert.equal(locale('en-US').table.nameScope, 'Name and scope');
 });
