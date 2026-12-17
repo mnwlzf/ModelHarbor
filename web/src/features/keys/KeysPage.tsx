@@ -15,7 +15,6 @@ import {
   Select,
   Skeleton,
   Space,
-  Statistic,
   Table,
   Tag,
   Tooltip,
@@ -31,7 +30,7 @@ import type { KeyItem, KeyPolicy } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { errorText } from '@/lib/errors';
 import { DASH, formatDateTime, formatPercentFloor } from '@/lib/format';
-import { businessColor, businessLabel } from '@/lib/status';
+import { businessColor, businessLabel, enumLabel } from '@/lib/status';
 import KeyDetail from './KeyDetail';
 import KeyEditor from './KeyEditor';
 import { SecretModal, TypedConfirmModal } from './KeysModals';
@@ -475,123 +474,140 @@ export default function KeysPage() {
     {
       title: t('table.name'),
       key: 'name',
-      fixed: 'left',
-      width: 240,
-      render: (_, key) => (
-        <Flex vertical gap="small">
-          <Typography.Text strong ellipsis={{ tooltip: key.name }}>
-            {key.name}
-          </Typography.Text>
-          {key.prefix ? (
-            <Typography.Text code>{key.prefix}</Typography.Text>
-          ) : (
-            <Typography.Text type="secondary">{DASH}</Typography.Text>
-          )}
-          {/* FR-UX-013: ids are copyable so they can be pasted into logs or filters. */}
-          <Typography.Text
-            type="secondary"
-            copyable={{
-              text: String(key.id),
-              tooltips: [t('common:action.copy'), t('common:action.copied')],
-            }}
-          >
-            {t('common:field.id')} {key.id}
-          </Typography.Text>
-        </Flex>
-      ),
-    },
-    {
-      title: t('common:field.status'),
-      key: 'status',
-      width: 110,
-      render: (_, key) => <KeyStatusTag policy={key} />,
-    },
-    {
-      title: t('table.sources'),
-      key: 'sources',
       width: 220,
-      render: (_, key) => <SourceScopeSummary policy={key} summary={key.sourcesSummary} />,
-    },
-    {
-      title: t('table.models'),
-      key: 'models',
-      width: 240,
       render: (_, key) => (
-        <Flex vertical gap="small">
-          <ModelScopeSummary policy={key} />
-          <Typography.Text type="secondary">
-            {t('list.models.visibleCount', { count: key.visibleModelCount })}
-          </Typography.Text>
-          {catalogQuery.data && catalogQuery.data.models.length > 0 ? (
-            <Typography.Text type="secondary">
-              {t('list.models.catalogPercent', {
-                percent: formatPercentFloor(
-                  key.visibleModelCount,
-                  catalogQuery.data.models.length,
-                  locale,
-                ),
-              })}
+        <Flex vertical gap={4} className="mh-key-info">
+          <Flex align="center" gap={6} wrap="nowrap" className="mh-key-info-head">
+            <Typography.Text strong ellipsis={{ tooltip: key.name }} className="mh-key-info-name">
+              {key.name}
             </Typography.Text>
-          ) : null}
+            <KeyStatusTag policy={key} />
+          </Flex>
+          <Flex align="center" gap={8} wrap="wrap">
+            {key.prefix ? (
+              <Typography.Text code className="mh-key-prefix">{key.prefix}</Typography.Text>
+            ) : (
+              <Typography.Text type="secondary">{DASH}</Typography.Text>
+            )}
+            {/* FR-UX-013: ids are copyable so they can be pasted into logs or filters. */}
+            <Typography.Text
+              type="secondary"
+              copyable={{
+                text: String(key.id),
+                tooltips: [t('common:action.copy'), t('common:action.copied')],
+              }}
+            >
+              {t('common:field.id')} {key.id}
+            </Typography.Text>
+          </Flex>
         </Flex>
       ),
     },
     {
-      title: (
-        <Tooltip title={t('list.limits.columnHint')}>
-          <span>{t('table.limits')}</span>
-        </Tooltip>
-      ),
-      key: 'limits',
-      width: 220,
+      title: t('table.scope'),
+      key: 'scope',
+      width: 350,
       render: (_, key) => (
-        <Flex vertical gap="small">
-          <RateWindowText minRate={key.minRate} maxRate={key.maxRate} locale={locale} />
-          <RateLimitsText maxRpm={key.maxRpm} maxInflight={key.maxInflight} locale={locale} />
-        </Flex>
+        <div className="mh-key-scope-grid">
+          <div className="mh-key-scope-item">
+            <span className="mh-key-scope-label">{t('detail.modelScope')}:</span>
+            <span className="mh-key-scope-value">
+              <ModelScopeSummary policy={key} />
+            </span>
+          </div>
+          <div className="mh-key-scope-item">
+            <span className="mh-key-scope-label">{t('detail.sourceScope')}:</span>
+            <span className="mh-key-scope-value">
+              <SourceScopeSummary policy={key} summary={key.sourcesSummary} />
+            </span>
+          </div>
+          <div className="mh-key-scope-item">
+            <span className="mh-key-scope-label">{t('detail.visibleModels')}:</span>
+            <span className="mh-key-scope-value">
+              <Tooltip
+                title={
+                  catalogQuery.data && catalogQuery.data.models.length > 0
+                    ? t('list.models.catalogPercent', {
+                        percent: formatPercentFloor(
+                          key.visibleModelCount,
+                          catalogQuery.data.models.length,
+                          locale,
+                        ),
+                      })
+                    : undefined
+                }
+              >
+                <span>
+                  {t('detail.visibleModelsValue', { count: key.visibleModelCount })}
+                </span>
+              </Tooltip>
+            </span>
+          </div>
+          <div className="mh-key-scope-item">
+            <span className="mh-key-scope-label">{t('detail.rateWindow')}:</span>
+            <span className="mh-key-scope-value">
+              <RateWindowText minRate={key.minRate} maxRate={key.maxRate} locale={locale} />
+            </span>
+          </div>
+          <div className="mh-key-scope-item">
+            <span className="mh-key-scope-label">{t('table.limits')}:</span>
+            <span className="mh-key-scope-value">
+              <RateLimitsText maxRpm={key.maxRpm} maxInflight={key.maxInflight} locale={locale} />
+            </span>
+          </div>
+          <div className="mh-key-scope-item">
+            <span className="mh-key-scope-label">{t('detail.strategy')}:</span>
+            <span className="mh-key-scope-value">
+              {key.strategy ? enumLabel('strategy', key.strategy) : t('detail.followRoute')}
+            </span>
+          </div>
+        </div>
       ),
     },
     {
       title: (
         <Tooltip title={t('list.budget.columnHint')}>
-          <span>{t('table.budget')}</span>
+          <span>{t('table.quota')}</span>
         </Tooltip>
       ),
-      key: 'budget',
-      width: 220,
-      align: 'right',
+      key: 'quota',
+      width: 170,
       render: (_, key) => (
-        <Flex justify="end">
+        <Flex vertical gap={4} className="mh-key-quota">
           <BudgetSummary
             budgetMicro={key.budgetMicro}
             maxRequestMicro={key.maxRequestMicro}
             locale={locale}
           />
+          <Typography.Text type="secondary" className="mh-key-expiry">
+            {key.expiresAt
+              ? `${t('detail.expiresAt')}: ${formatDateTime(key.expiresAt, locale, timeZone)}`
+              : t('detail.neverExpires')}
+          </Typography.Text>
         </Flex>
       ),
     },
     {
-      title: t('table.times'),
+      title: t('list.times.lastUsed'),
       key: 'times',
-      width: 230,
+      width: 160,
       render: (_, key) => (
-        <Flex vertical gap="small">
+        <Flex vertical gap={4}>
           <Tooltip title={key.lastUsedAt ? undefined : t('list.times.neverUsed')}>
+            <Typography.Text>{formatDateTime(key.lastUsedAt, locale, timeZone)}</Typography.Text>
+          </Tooltip>
+          <Tooltip title={t('list.times.created')}>
             <Typography.Text type="secondary">
-              {t('list.times.lastUsed')}: {formatDateTime(key.lastUsedAt, locale, timeZone)}
+              {formatDateTime(key.createdAt, locale, timeZone)}
             </Typography.Text>
           </Tooltip>
-          <Typography.Text type="secondary">
-            {t('list.times.created')}: {formatDateTime(key.createdAt, locale, timeZone)}
-          </Typography.Text>
         </Flex>
       ),
     },
     {
       title: t('common:field.actions'),
       key: 'actions',
-      fixed: 'right',
-      width: 240,
+      width: 180,
       render: (_, key) => {
         const busy = pendingAction !== null;
         // FR-UX-001: keep two direct actions and demote the rest into one menu.
@@ -635,7 +651,7 @@ export default function KeysPage() {
           onClick: () => openTypedConfirm('delete', key),
         });
         return (
-          <Space size="small" wrap>
+          <Space size="small">
             <Button
               type="link"
               size="small"
@@ -936,35 +952,70 @@ export default function KeysPage() {
             />
           ) : null}
 
-          <Table<KeyRow>
-            rowKey="id"
-            size="middle"
-            columns={columns}
-            dataSource={filteredKeys}
-            loading={keysQuery.isFetching && keysQuery.data !== undefined}
-            sticky
-            scroll={{ x: 1700 }}
-            locale={{ emptyText }}
-            rowSelection={{
-              selectedRowKeys: selectedIds,
-              onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),
-              getCheckboxProps: (key) => ({
-                title: t('list.batch.selectRow', { name: key.name }),
-              }),
-            }}
-            pagination={
-              filteredKeys.length > 0
-                ? {
-                    current: safePage,
-                    pageSize: PAGE_SIZE,
-                    total: filteredKeys.length,
-                    showSizeChanger: false,
-                    showTotal: (total) => t('common:table.total', { total }),
-                    onChange: (next) => changePage(next),
+          <div className="mh-keys-table-panel">
+            <Table<KeyRow>
+              className="mh-keys-table"
+              rowKey="id"
+              size="small"
+              tableLayout="fixed"
+              columns={columns}
+              dataSource={filteredKeys}
+              loading={keysQuery.isFetching && keysQuery.data !== undefined}
+              sticky
+              scroll={{ x: 1124 }}
+              locale={{ emptyText }}
+              rowClassName={(key) =>
+                `mh-keys-row${selectedIds.includes(key.id) ? ' is-checked' : ''}${
+                  detailId === key.id ? ' is-detail' : ''
+                }`
+              }
+              onRow={(key) => ({
+                tabIndex: 0,
+                role: 'button',
+                'aria-label': t('table.openDetail', { name: key.name }),
+                onClick: (event) => {
+                  const target = event.target as HTMLElement | null;
+                  if (target?.closest('button, a, input, label, [role="menuitem"]')) return;
+                  setDetailId(key.id);
+                },
+                onKeyDown: (event) => {
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    setDetailId(key.id);
                   }
-                : false
-            }
-          />
+                },
+              })}
+              rowSelection={{
+                selectedRowKeys: selectedIds,
+                columnWidth: 44,
+                onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),
+                getCheckboxProps: (key) => ({
+                  title: t('list.batch.selectRow', { name: key.name }),
+                }),
+                renderCell: (_value, _record, _index, node) => (
+                  <span
+                    className="mh-keys-select-cell"
+                    onClick={(event) => event.stopPropagation()}
+                  >
+                    {node}
+                  </span>
+                ),
+              }}
+              pagination={
+                filteredKeys.length > 0
+                  ? {
+                      current: safePage,
+                      pageSize: PAGE_SIZE,
+                      total: filteredKeys.length,
+                      showSizeChanger: false,
+                      showTotal: (total) => t('common:table.total', { total }),
+                      onChange: (next) => changePage(next),
+                    }
+                  : false
+              }
+            />
+          </div>
           <Typography.Text type="secondary">{t('list.clientPageHint')}</Typography.Text>
         </>
       ) : null}

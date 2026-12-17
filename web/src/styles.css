@@ -518,6 +518,113 @@
   background: var(--mh-bg-sunken);
 }
 
+.mh-keys-table-panel {
+  overflow: hidden;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+}
+
+.mh-keys-table table {
+  font-size: 12px;
+}
+
+.mh-keys-table thead > tr > th {
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-keys-table tbody > tr > td {
+  line-height: 1.45;
+  vertical-align: middle;
+}
+
+.mh-keys-row {
+  cursor: pointer;
+}
+
+.mh-keys-row > td {
+  transition: background-color 0.15s ease;
+}
+
+.mh-keys-row:hover > td {
+  background: color-mix(in srgb, var(--mh-brand) 4%, var(--mh-bg-container));
+}
+
+.mh-keys-row.is-checked > td {
+  background: color-mix(in srgb, var(--mh-brand) 7%, var(--mh-bg-container));
+}
+
+.mh-keys-row.is-detail > td {
+  background: color-mix(in srgb, var(--mh-brand) 10%, var(--mh-bg-container));
+}
+
+.mh-keys-row.is-detail > td:first-child {
+  box-shadow: inset 3px 0 0 var(--mh-brand);
+}
+
+.mh-keys-select-cell {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mh-key-info,
+.mh-key-info-head {
+  min-width: 0;
+}
+
+.mh-key-info-name {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mh-key-prefix {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+
+.mh-key-scope-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px 12px;
+  align-items: start;
+}
+
+.mh-key-scope-item {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+}
+
+.mh-key-scope-label {
+  flex: none;
+  color: var(--mh-text-tertiary);
+  white-space: nowrap;
+}
+
+.mh-key-scope-value {
+  min-width: 0;
+  color: var(--mh-text);
+  overflow-wrap: anywhere;
+}
+
+.mh-key-quota {
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-key-expiry {
+  font-size: 11px;
+}
+
 @media (max-width: 700px) {
   .mh-log-filters {
     padding: 12px;

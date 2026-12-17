@@ -31,12 +31,11 @@
     "resultCount": "Showing {{filtered}} of {{total}} keys"
   },
   "table": {
-    "name": "Name / prefix",
-    "sources": "Source scope",
-    "models": "Model scope",
+    "name": "Key info",
+    "scope": "Authorization scope",
+    "quota": "Quota",
+    "openDetail": "Open details for downstream key \"{{name}}\"",
     "limits": "Rate limits",
-    "budget": "Budget and limits",
-    "times": "Last used / created",
     "more": "More",
     "moreActions": "More actions for \"{{name}}\""
   },
@@ -67,7 +66,6 @@
       "allWithExclude": "All models except {{count}} rule(s)",
       "allow": "{{count}} allow rule(s)",
       "allowWithExclude": "{{allow}} allow rule(s), {{exclude}} exclude rule(s)",
-      "visibleCount": "{{count}} visible model(s)",
       "catalogPercent": "{{percent}} of catalog models"
     },
     "sources": {
@@ -78,8 +76,7 @@
       "rateAny": "Any rate",
       "rateWindow": "Rate {{min}} ~ {{max}}",
       "rpmInflight": "RPM {{rpm}} · concurrency {{inflight}}",
-      "unlimited": "Unlimited",
-      "columnHint": "The rate window compares against the effective rate; an unknown rate is treated as out of range. RPM and concurrency of 0 mean unlimited."
+      "unlimited": "Unlimited"
     },
     "budget": {
       "budget": "Lifetime budget {{value}}",

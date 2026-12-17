@@ -31,12 +31,11 @@
     "resultCount": "当前筛选 {{filtered}} / 共 {{total}} 个"
   },
   "table": {
-    "name": "名称 / 前缀",
-    "sources": "来源范围",
-    "models": "模型范围",
+    "name": "密钥信息",
+    "scope": "授权范围",
+    "quota": "额度",
+    "openDetail": "查看分发 Key「{{name}}」的详情",
     "limits": "限流",
-    "budget": "预算与限额",
-    "times": "最近使用 / 创建时间",
     "more": "更多",
     "moreActions": "「{{name}}」的更多操作"
   },
@@ -67,7 +66,6 @@
       "allWithExclude": "全部模型，排除 {{count}} 条",
       "allow": "允许 {{count}} 条规则",
       "allowWithExclude": "允许 {{allow}} 条规则，排除 {{exclude}} 条",
-      "visibleCount": "可见 {{count}} 个模型",
       "catalogPercent": "占目录模型 {{percent}}"
     },
     "sources": {
@@ -78,8 +76,7 @@
       "rateAny": "倍率不限",
       "rateWindow": "倍率 {{min}} ~ {{max}}",
       "rpmInflight": "RPM {{rpm}} · 并发 {{inflight}}",
-      "unlimited": "不限",
-      "columnHint": "倍率窗口按有效倍率比较；未知倍率按超范围处理。RPM 与并发为 0 表示不限。"
+      "unlimited": "不限"
     },
     "budget": {
       "budget": "终身预算 {{value}}",
