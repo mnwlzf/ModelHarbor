@@ -4,7 +4,7 @@
   "name": "theme.venti",
   "source": {
     "primary": "#3B9A8A",
-    "sidebar": "#0F2A29",
+    "sidebar": "#F6FBF9",
     "page": "#EEF7F4",
     "surface": "#FFFFFF",
     "text": "#122926",
@@ -12,6 +12,7 @@
   },
   "radius": 10,
   "dark": {
-    "primary": "#76CFBB"
+    "primary": "#76CFBB",
+    "sidebar": "#0F2A29"
   }
 }

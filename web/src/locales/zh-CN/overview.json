@@ -67,6 +67,27 @@
   "card": {
     "unavailable": "数据暂时不可用"
   },
+  "strip": {
+    "ready": "可用渠道",
+    "readyValue": "{{ready}} / {{total}}",
+    "cooling": "冷却中",
+    "spend": "今日实付",
+    "anomalies": "待处理异常"
+  },
+  "metrics": {
+    "channels": "可用渠道",
+    "channelsHint": "共 {{total}} 个 · 冷却 {{cooling}} · 停用 {{disabled}}",
+    "anomalies": "待处理异常",
+    "anomaliesHint": "不可达模型 {{unreachable}} · 失败请求 {{failed}}",
+    "spendHint": "业务 {{business}} + 探测 {{probe}}"
+  },
+  "lanes": {
+    "title": "渠道健康",
+    "description": "按站点分行的渠道状态；颜色之外同时给出数量。",
+    "legend": "图例",
+    "count": "{{ready}} {{readyLabel}} · {{cooling}} {{coolingLabel}} · {{disabled}} {{disabledLabel}}",
+    "empty": "还没有渠道。完成探测后，路由会自动生成渠道。"
+  },
   "checklist": {
     "title": "开始使用",
     "description": "按顺序完成首次配置；每一步都会带你到对应页面。",

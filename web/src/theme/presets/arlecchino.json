@@ -4,7 +4,7 @@
   "name": "theme.arlecchino",
   "source": {
     "primary": "#A6273C",
-    "sidebar": "#151013",
+    "sidebar": "#FCF8F9",
     "page": "#F8F3F4",
     "surface": "#FFFFFF",
     "text": "#231418",
@@ -12,6 +12,7 @@
   },
   "radius": 4,
   "dark": {
-    "primary": "#E26C7F"
+    "primary": "#E26C7F",
+    "sidebar": "#151013"
   }
 }

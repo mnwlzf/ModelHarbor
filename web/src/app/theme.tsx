@@ -285,6 +285,14 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           itemMarginInline: 10,
           itemBorderRadius: Number.parseFloat(tokens.radius),
           groupTitleFontSize: 12,
+          // DEC-011: the light sidebar uses the semantic text scale and a soft brand
+          // tint for the active item, so the nav reads as part of the content area.
+          itemColor: tokens.textSecondary,
+          itemHoverColor: tokens.text,
+          itemHoverBg: tokens.sidebarActiveBg,
+          itemSelectedBg: tokens.sidebarActiveBg,
+          itemSelectedColor: tokens.brand,
+          groupTitleColor: tokens.textTertiary,
           darkItemBg: tokens.sidebarBg,
           darkSubMenuItemBg: tokens.sidebarBg,
           darkItemColor: tokens.sidebarText,

@@ -187,12 +187,15 @@ export default function AppShell() {
   return (
     <Layout className="h-screen overflow-hidden">
       <Layout.Sider
-        theme="dark"
+        // DEC-011: the sidebar is light by default and only turns dark in dark mode,
+        // so navigation and content share one ink instead of a black column.
+        theme={mode === 'dark' ? 'dark' : 'light'}
         width={232}
         collapsedWidth={64}
         collapsed={collapsed}
         trigger={null}
         collapsible
+        className="border-r border-separator"
       >
         <ConfigProvider
           theme={{
@@ -220,7 +223,7 @@ export default function AppShell() {
               )}
             </Flex>
             <Menu
-              theme="dark"
+              theme={mode === 'dark' ? 'dark' : 'light'}
               mode="inline"
               items={menuItems}
               selectedKeys={[currentPath]}

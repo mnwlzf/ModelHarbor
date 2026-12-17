@@ -564,7 +564,9 @@ export function deriveThemeWithDiagnostics(
   const borderStrong = mixColors(border, text, 0.35);
 
   // Sidebar: active background borrows brand, but must keep menu text readable.
-  let sidebarText = readableOn(sidebarBg);
+  // DEC-011: a light sidebar takes the body text color instead of the pure black
+  // pole, so navigation reads as the same ink as the content area.
+  let sidebarText = lightnessOf(sidebarBg) > 0.5 ? text : readableOn(sidebarBg);
   const initialSidebarActive = mixColors(sidebarBg, brand, 0.3);
   let sidebarActiveBg = initialSidebarActive;
   for (let index = 0; index < 24 && contrastRatio(sidebarText, sidebarActiveBg) < 4.5; index += 1) {

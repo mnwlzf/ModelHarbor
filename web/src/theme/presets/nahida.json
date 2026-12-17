@@ -4,7 +4,7 @@
   "name": "theme.nahida",
   "source": {
     "primary": "#4A9A50",
-    "sidebar": "#13261A",
+    "sidebar": "#F8FCF5",
     "page": "#F2F8EE",
     "surface": "#FFFFFF",
     "text": "#192C1C",
@@ -12,6 +12,7 @@
   },
   "radius": 12,
   "dark": {
-    "primary": "#88CB8C"
+    "primary": "#88CB8C",
+    "sidebar": "#13261A"
   }
 }

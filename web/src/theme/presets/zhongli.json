@@ -4,7 +4,7 @@
   "name": "theme.zhongli",
   "source": {
     "primary": "#A8761F",
-    "sidebar": "#231A11",
+    "sidebar": "#FDFAF3",
     "page": "#FAF4E9",
     "surface": "#FFFDF8",
     "text": "#2A1F12",
@@ -12,6 +12,7 @@
   },
   "radius": 6,
   "dark": {
-    "primary": "#DDAE5C"
+    "primary": "#DDAE5C",
+    "sidebar": "#231A11"
   }
 }

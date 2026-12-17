@@ -4,7 +4,7 @@
   "name": "theme.raiden",
   "source": {
     "primary": "#6A4BB3",
-    "sidebar": "#1A1430",
+    "sidebar": "#FAF8FE",
     "page": "#F5F2FB",
     "surface": "#FFFFFF",
     "text": "#211A38",
@@ -12,6 +12,7 @@
   },
   "radius": 8,
   "dark": {
-    "primary": "#AC8FEA"
+    "primary": "#AC8FEA",
+    "sidebar": "#1A1430"
   }
 }

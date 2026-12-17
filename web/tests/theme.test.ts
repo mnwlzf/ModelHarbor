@@ -168,7 +168,9 @@ test('dark derivation produces a dark page, lifted containers and light text', (
     assert.ok(relativeLuminance(dark.text) > relativeLuminance(light.text));
     assert.notEqual(dark.bgPage, light.bgPage);
     assert.notEqual(dark.text, light.text);
-    assert.equal(dark.sidebarBg, preset.source.sidebar.toLowerCase());
+    // DEC-011: built-in presets pin the dark sidebar explicitly; presets without
+    // an override fall back to the algorithmic dark base.
+    assert.equal(dark.sidebarBg, (preset.dark?.sidebar ?? preset.source.sidebar).toLowerCase());
     assert.ok(contrastRatio(dark.brand, dark.bgPage) >= 3);
     assert.ok(
       relativeLuminance(dark.statusError) > relativeLuminance(light.statusError),

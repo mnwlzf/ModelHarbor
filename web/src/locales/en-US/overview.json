@@ -67,6 +67,27 @@
   "card": {
     "unavailable": "Data temporarily unavailable"
   },
+  "strip": {
+    "ready": "Ready channels",
+    "readyValue": "{{ready}} / {{total}}",
+    "cooling": "Cooling",
+    "spend": "Today's spend",
+    "anomalies": "Open anomalies"
+  },
+  "metrics": {
+    "channels": "Ready channels",
+    "channelsHint": "{{total}} total · {{cooling}} cooling · {{disabled}} disabled",
+    "anomalies": "Open anomalies",
+    "anomaliesHint": "{{unreachable}} unreachable models · {{failed}} failed requests",
+    "spendHint": "Business {{business}} + probe {{probe}}"
+  },
+  "lanes": {
+    "title": "Channel health",
+    "description": "Channel state per upstream site; counts repeat the state in words.",
+    "legend": "Legend",
+    "count": "{{ready}} {{readyLabel}} · {{cooling}} {{coolingLabel}} · {{disabled}} {{disabledLabel}}",
+    "empty": "No channels yet. Routes create channels automatically once probing succeeds."
+  },
   "checklist": {
     "title": "Get started",
     "description": "Complete first-time setup in order; each step takes you to the right page.",

@@ -4,7 +4,7 @@
   "name": "theme.ayaka",
   "source": {
     "primary": "#C2648A",
-    "sidebar": "#1E1B2A",
+    "sidebar": "#FEF9FB",
     "page": "#FBF4F7",
     "surface": "#FFFFFF",
     "text": "#291A23",
@@ -12,6 +12,7 @@
   },
   "radius": 12,
   "dark": {
-    "primary": "#F09EBB"
+    "primary": "#F09EBB",
+    "sidebar": "#1E1B2A"
   }
 }

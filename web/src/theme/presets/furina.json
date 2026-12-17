@@ -4,7 +4,7 @@
   "name": "theme.furina",
   "source": {
     "primary": "#2E6FBF",
-    "sidebar": "#0D1D33",
+    "sidebar": "#F7FAFE",
     "page": "#EDF3FB",
     "surface": "#FFFFFF",
     "text": "#11223A",
@@ -12,6 +12,7 @@
   },
   "radius": 10,
   "dark": {
-    "primary": "#74ACE8"
+    "primary": "#74ACE8",
+    "sidebar": "#0D1D33"
   }
 }
