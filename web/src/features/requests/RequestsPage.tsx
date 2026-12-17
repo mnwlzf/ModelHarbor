@@ -19,13 +19,14 @@ import {
   Typography,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
-import { ClockCircleOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ReloadOutlined } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import type { Dayjs } from 'dayjs';
 import { api } from '@/api/endpoints';
 import type { RequestFilters, RequestRecord, Usage } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { useTheme } from '@/app/theme';
+import { PageToolbar } from '@/app/page-toolbar';
 import { errorText, requestIdOf } from '@/lib/errors';
 import {
   DASH,
@@ -716,29 +717,12 @@ export default function RequestsPage() {
 
   return (
     <Flex vertical gap="middle" className="mh-log-page">
-      <div className="mh-log-heading">
-        <div className="mh-log-heading-copy">
-          <span className="mh-log-eyebrow">{t('requests.eyebrow')}</span>
-          <h1>{t('common:nav.requests')}</h1>
-          <p>{t('requests.subtitle')}</p>
-        </div>
-        <div className="mh-log-heading-actions">
-          <Tag icon={<ClockCircleOutlined />}>
-            {t('common:timezone.current', { timeZone })}
-          </Tag>
-          {headerState ? <Tag color={headerState.color}>{t(headerState.key)}</Tag> : null}
-          {requestColumns.control}
-          <Button
-            type="primary"
-            icon={<ReloadOutlined />}
-            loading={busy}
-            disabled={busy}
-            onClick={() => void refresh()}
-          >
-            {t('common:action.refresh')}
-          </Button>
-        </div>
-      </div>
+      {/* FR-UX-001: the shell breadcrumb already names the page, so the content area starts
+          with the filters; the state tag sits in the shell utility bar and the column picker
+          and refresh stay with the filters they act on (right end of the filter row). */}
+      <PageToolbar>
+        {headerState ? <Tag color={headerState.color}>{t(headerState.key)}</Tag> : null}
+      </PageToolbar>
 
       {summaryQuery.isError && (
         <Alert
@@ -850,6 +834,19 @@ export default function RequestsPage() {
               }
             />
           </label>
+          <div className="mh-log-filter-actions">
+            {requestColumns.control}
+            <Button
+              type="primary"
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={busy}
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
+              {t('common:action.refresh')}
+            </Button>
+          </div>
         </div>
 
         {timePreset === 'custom' && (

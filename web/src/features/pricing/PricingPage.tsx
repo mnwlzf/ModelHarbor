@@ -15,7 +15,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import { ClockCircleOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
 import { formatNumber, formatShortTime } from '@/lib/format';
@@ -271,7 +271,6 @@ export default function PricingPage() {
             </Typography.Text>
           </Space>
           <Space wrap>
-            <Tag icon={<ClockCircleOutlined />}>{t('common:timezone.current', { timeZone })}</Tag>
             {updatedLabel ? <Typography.Text type="secondary">{updatedLabel}</Typography.Text> : null}
             <Button
               type="primary"

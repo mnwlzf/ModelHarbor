@@ -14,6 +14,7 @@ import {
   Select,
   Spin,
   Skeleton,
+  Tag,
   Tooltip,
   Typography,
   type MenuProps,
@@ -22,6 +23,7 @@ import {
   AimOutlined,
   BranchesOutlined,
   BulbOutlined,
+  ClockCircleOutlined,
   DashboardOutlined,
   DollarOutlined,
   DeploymentUnitOutlined,
@@ -41,6 +43,7 @@ import { useTheme } from './theme';
 import { prefetchAllRoutes, prefetchRoute } from './routes';
 import GlobalSearch from './GlobalSearch';
 import PresetSelect from './PresetSelect';
+import { PageToolbarProvider } from './page-toolbar';
 import { changeAppLanguage, LANGUAGES, type AppLanguage } from '@/i18n';
 import { errorText } from '@/lib/errors';
 
@@ -89,6 +92,9 @@ export default function AppShell() {
     if (stored === '0') return false;
     return window.innerWidth < 1280;
   });
+  // FR-UX-001: pages portal their utility actions into this slot, so the actions sit in
+  // the shell bar instead of taking a row of the content area.
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
     // FR-SU-006: an explicit local preference wins over responsive auto-collapse.
@@ -278,6 +284,19 @@ export default function AppShell() {
           </div>
           <div className="flex items-center gap-2">
             {statusLoading ? <Spin size="small" /> : null}
+            <Tooltip title={t('tooltip.timezone')}>
+              {/* The responsive toggle lives on a wrapper: antd's unlayered `.ant-tag`
+                  display rule beats a Tailwind `hidden` utility on the tag itself. */}
+              <span className="hidden xl:inline-flex">
+                <Tag icon={<ClockCircleOutlined />} className="m-0">
+                  {t('timezone.current', { timeZone })}
+                </Tag>
+              </span>
+            </Tooltip>
+            <div
+              ref={setToolbarSlot}
+              className="hidden items-center gap-2 empty:hidden lg:flex"
+            />
             <GlobalSearch />
             <Tooltip title={t('theme.preset')}>
               <span>
@@ -339,18 +358,20 @@ export default function AppShell() {
               }
             />
           ) : null}
-          <Suspense
-            fallback={
-              <div className="p-6">
-                {/* FR-UX-021: a skeleton answers the click immediately; a spinner reads as a freeze. */}
-                <Skeleton active paragraph={{ rows: 8 }} />
+          <PageToolbarProvider container={toolbarSlot}>
+            <Suspense
+              fallback={
+                <div className="p-6">
+                  {/* FR-UX-021: a skeleton answers the click immediately; a spinner reads as a freeze. */}
+                  <Skeleton active paragraph={{ rows: 8 }} />
+                </div>
+              }
+            >
+              <div key={timeZone}>
+                <Outlet />
               </div>
-            }
-          >
-            <div key={timeZone}>
-              <Outlet />
-            </div>
-          </Suspense>
+            </Suspense>
+          </PageToolbarProvider>
           {status ? (
             <Typography.Text type="secondary" className="mt-6 block">
               {t('footer.version', { version: status.version })}

@@ -1,7 +1,5 @@
 {
   "requests": {
-    "subtitle": "Trace each call from routing decision through upstream attempts.",
-    "eyebrow": "REQUEST LOG",
     "error": {
       "requestId": "Request ID: {{requestId}}",
       "summary": "Failed to load traffic summary",

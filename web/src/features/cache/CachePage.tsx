@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Alert, App, Button, Col, Flex, Row, Space, Tag, Tooltip, Typography } from 'antd';
-import { ClockCircleOutlined, DollarOutlined, ReloadOutlined } from '@ant-design/icons';
+import { DollarOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
 import {
@@ -196,7 +196,6 @@ export default function CachePage() {
           <Typography.Text type="secondary">{t('subtitle')}</Typography.Text>
         </Space>
         <Space wrap>
-          <Tag icon={<ClockCircleOutlined />}>{t('common:timezone.current', { timeZone })}</Tag>
           {updatedLabel ? <Typography.Text type="secondary">{updatedLabel}</Typography.Text> : null}
           <Tooltip title={t('compareCostHint')}>
             <Button

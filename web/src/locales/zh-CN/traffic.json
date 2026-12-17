@@ -1,7 +1,5 @@
 {
   "requests": {
-    "subtitle": "查看每次调用从选路决策到上游尝试的完整链路。",
-    "eyebrow": "REQUEST LOG",
     "error": {
       "requestId": "请求 ID：{{requestId}}",
       "summary": "读取流量概览失败",

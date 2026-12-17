@@ -17,7 +17,7 @@ import {
   Tooltip,
   Typography,
 } from 'antd';
-import { ClockCircleOutlined, InfoCircleOutlined, ReloadOutlined } from '@ant-design/icons';
+import { InfoCircleOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
 import {
@@ -257,7 +257,6 @@ export default function CostPage() {
             <Typography.Text type="secondary">{t('subtitle')}</Typography.Text>
           </Space>
           <Space wrap>
-            <Tag icon={<ClockCircleOutlined />}>{t('common:timezone.current', { timeZone })}</Tag>
             <Tooltip title={t('status.clickHint')}>
               <Button
                 size="small"

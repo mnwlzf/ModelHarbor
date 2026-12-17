@@ -9,52 +9,6 @@
   gap: 14px;
 }
 
-.mh-log-heading {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.mh-log-heading-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-}
-
-.mh-log-eyebrow {
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: 1.6px;
-  color: var(--mh-brand);
-}
-
-.mh-log-heading h1 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 650;
-  line-height: 1.35;
-  letter-spacing: -0.3px;
-  color: var(--mh-text);
-}
-
-.mh-log-heading p {
-  max-width: 720px;
-  margin: 0;
-  font-size: 12px;
-  line-height: 1.65;
-  color: var(--mh-text-secondary);
-}
-
-.mh-log-heading-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .mh-log-filters {
   padding: 14px;
   border: 1px solid var(--mh-border);
@@ -75,10 +29,10 @@
 
 .mh-log-filter {
   display: flex;
-  flex: 0 1 160px;
+  flex: 0 1 150px;
   flex-direction: column;
   gap: 5px;
-  min-width: 136px;
+  min-width: 128px;
   font-size: 11px;
   color: var(--mh-text-tertiary);
 }
@@ -88,13 +42,21 @@
 }
 
 .mh-log-filter-wide {
-  flex: 0 1 300px;
-  min-width: 220px;
+  flex: 0 1 250px;
+  min-width: 200px;
 }
 
 .mh-log-filter-range {
   flex: 0 1 440px;
   min-width: 340px;
+}
+
+.mh-log-filter-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .mh-log-filter-foot {
@@ -442,10 +404,6 @@
 }
 
 @media (max-width: 700px) {
-  .mh-log-heading h1 {
-    font-size: 18px;
-  }
-
   .mh-log-filters {
     padding: 12px;
   }

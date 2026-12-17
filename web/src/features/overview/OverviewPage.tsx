@@ -502,9 +502,6 @@ export default function OverviewPage() {
               {t('common:nav.overview')}
             </h1>
             {healthChip}
-            <Chip variant="soft" size="sm">
-              <Chip.Label>{t('common:timezone.current', { timeZone })}</Chip.Label>
-            </Chip>
           </div>
           <p className="max-w-2xl text-sm text-muted">{t('header.subtitle')}</p>
           {updatedLabel ? <p className="text-xs text-muted">{updatedLabel}</p> : null}
