@@ -3,6 +3,7 @@ package persistence
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"time"
@@ -76,6 +77,7 @@ func (s *Store) requestWhere(f domain.RequestFilter) (string, []any) {
 }
 
 func (s *Store) ListRequests(ctx context.Context, f domain.RequestFilter) ([]domain.RequestRecord, error) {
+	// FR-BILL-035: include upstream actual costs after reconciliation.
 	f = f.Normalize()
 	all, err := s.listAllRequests(ctx, f)
 	if err != nil {
@@ -89,7 +91,61 @@ func (s *Store) ListRequests(ctx context.Context, f domain.RequestFilter) ([]dom
 	if end > len(all) {
 		end = len(all)
 	}
+	page := make([]*domain.RequestRecord, 0, end-start)
+	for i := start; i < end; i++ {
+		page = append(page, &all[i])
+	}
+	if err := s.attachUpstreamActualCosts(ctx, page); err != nil {
+		return nil, err
+	}
 	return all[start:end], nil
+}
+
+// FR-BILL-035: attachUpstreamActualCosts adds exact upstream actual_cost totals only when every
+// billed attempt for a request has been reconciled and has an actual amount.
+func (s *Store) attachUpstreamActualCosts(ctx context.Context, records []*domain.RequestRecord) error {
+	if len(records) == 0 {
+		return nil
+	}
+	ids := make([]any, len(records))
+	placeholders := make([]string, len(records))
+	byID := make(map[int64]int, len(records))
+	for i, record := range records {
+		ids[i] = record.ID
+		placeholders[i] = "?"
+		byID[record.ID] = i
+	}
+	query := `SELECT p.request_id,
+		CASE
+			WHEN COUNT(*) = SUM(CASE WHEN p.status='matched' AND json_extract(p.billing, '$.costSource')='actual' AND json_type(p.billing, '$.actualCostUsd')='text' THEN 1 ELSE 0 END)
+			THEN json_group_array(json_extract(p.billing, '$.actualCostUsd'))
+			ELSE NULL
+		END
+		FROM billing_pending p WHERE p.request_id IN (` + strings.Join(placeholders, ",") + `)
+		GROUP BY p.request_id`
+	rows, err := s.db.QueryContext(ctx, query, ids...)
+	if err != nil {
+		return wrap("read request upstream actual cost", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var raw sql.NullString
+		if err := rows.Scan(&id, &raw); err != nil {
+			return wrap("scan request upstream actual cost", err)
+		}
+		if !raw.Valid || raw.String == "" {
+			continue
+		}
+		var parts []*string
+		if err := json.Unmarshal([]byte(raw.String), &parts); err != nil {
+			return wrap("decode request upstream actual cost", err)
+		}
+		if total, ok := domain.SumCosts(parts...); ok {
+			records[byID[id]].UpstreamActualCostUSD = total
+		}
+	}
+	return wrap("read request upstream actual cost", rows.Err())
 }
 
 func (s *Store) listAllRequests(ctx context.Context, f domain.RequestFilter) ([]domain.RequestRecord, error) {
@@ -169,6 +225,9 @@ func (s *Store) GetRequest(ctx context.Context, id int64) (domain.RequestRecord,
 	rec.SettledMicro = ptrIfValid(settled)
 	if err := decodeJSON(raw, &rec.Data); err != nil {
 		return rec, wrap("decode request", err)
+	}
+	if err := s.attachUpstreamActualCosts(ctx, []*domain.RequestRecord{&rec}); err != nil {
+		return rec, err
 	}
 	if resolver, err := s.ModelNameResolver(ctx); err != nil {
 		return rec, err

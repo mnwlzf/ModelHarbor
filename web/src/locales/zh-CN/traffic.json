@@ -154,8 +154,9 @@
       "speed": "速度/方式",
       "speedLabel": "生成速度：{{value}} tok/s",
       "speedHint": "生成速度 = 输出 token ÷ 流式段用时（总耗时 − 首字）；流式段不足总耗时一半时按总耗时计。颜色：绿 ≥60、蓝 ≥30、橙 ≥15、红 <15 tok/s；仅成功请求计算。",
-      "localQuota": "本地额度",
-      "localQuotaHint": "结算为主值、预占为次行；本地额度使用整数微单位，未知显示 —。",
+      "localQuota": "上游实际消耗",
+      "localQuotaHint": "显示后台对账获取的上游实际美元费用；尚未匹配或上游未提供实际金额时显示 —。次行显示本地结算与预占额度。",
+      "localQuotaShort": "本地结算 {{value}} · 预占 {{reserved}}",
       "reservedShort": "预占 {{value}}",
       "viewDetail": "查看链路"
     },

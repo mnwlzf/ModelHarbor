@@ -585,6 +585,17 @@ func TestApplyBillingPageMatchesAndWritesEvidence(t *testing.T) {
 	if b.ActualCostUSD == nil || *b.ActualCostUSD != "0.00036" {
 		t.Fatalf("actualCostUsd = %v, want 0.00036", b.ActualCostUSD)
 	}
+	requestRows, err := f.store.ListRequests(f.ctx, domain.RequestFilter{Page: 1, PageSize: 20})
+	if err != nil || len(requestRows) != 1 {
+		t.Fatalf("list reconciled request: rows=%d err=%v", len(requestRows), err)
+	}
+	if requestRows[0].UpstreamActualCostUSD == nil || *requestRows[0].UpstreamActualCostUSD != "0.00036" {
+		t.Fatalf("request upstream actual cost = %v, want 0.00036", requestRows[0].UpstreamActualCostUSD)
+	}
+	detailRecord, err := f.store.GetRequest(f.ctx, reqID)
+	if err != nil || detailRecord.UpstreamActualCostUSD == nil || *detailRecord.UpstreamActualCostUSD != "0.00036" {
+		t.Fatalf("request detail upstream actual cost = %v, err=%v", detailRecord.UpstreamActualCostUSD, err)
+	}
 	if b.ListedCostUSD == nil || *b.ListedCostUSD != "0.0004" {
 		t.Fatalf("listedCostUsd = %v, want 0.0004", b.ListedCostUSD)
 	}

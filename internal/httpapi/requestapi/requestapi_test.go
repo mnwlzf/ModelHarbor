@@ -69,10 +69,11 @@ type listEnvelope struct {
 	PageSize int `json:"pageSize"`
 	Total    int `json:"total"`
 	Items    []struct {
-		ID     int64  `json:"id"`
-		KeyID  int64  `json:"keyId"`
-		Status string `json:"status"`
-		Data   struct {
+		ID                    int64   `json:"id"`
+		KeyID                 int64   `json:"keyId"`
+		Status                string  `json:"status"`
+		UpstreamActualCostUSD *string `json:"upstreamActualCostUsd"`
+		Data                  struct {
 			Model    string `json:"model"`
 			Platform string `json:"platform"`
 		} `json:"data"`
@@ -94,11 +95,12 @@ type summaryEnvelope struct {
 }
 
 type detailEnvelope struct {
-	ID            int64  `json:"id"`
-	Status        string `json:"status"`
-	ReservedMicro *int64 `json:"reservedMicro"`
-	SettledMicro  *int64 `json:"settledMicro"`
-	Attempts      []struct {
+	ID                    int64   `json:"id"`
+	Status                string  `json:"status"`
+	ReservedMicro         *int64  `json:"reservedMicro"`
+	SettledMicro          *int64  `json:"settledMicro"`
+	UpstreamActualCostUSD *string `json:"upstreamActualCostUsd"`
+	Attempts              []struct {
 		ID       int64  `json:"id"`
 		Sequence int    `json:"sequence"`
 		Status   string `json:"status"`
@@ -480,6 +482,9 @@ func TestRequestDetail(t *testing.T) {
 	}
 	if detail.SettledMicro == nil || *detail.SettledMicro != 350 {
 		t.Errorf("settledMicro = %v，想要 350", detail.SettledMicro)
+	}
+	if detail.UpstreamActualCostUSD != nil {
+		t.Errorf("unmatched upstream actual cost = %v，想要 null", detail.UpstreamActualCostUSD)
 	}
 	if len(detail.Attempts) != 2 {
 		t.Fatalf("attempts = %d，想要 2", len(detail.Attempts))

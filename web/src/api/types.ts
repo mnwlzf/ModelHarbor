@@ -824,6 +824,7 @@ export interface RequestRecord {
   status: string;
   reservedMicro: number | null;
   settledMicro: number | null;
+  upstreamActualCostUsd?: string | null;
   data: RequestData;
   attempts?: Attempt[];
 }

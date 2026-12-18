@@ -14,7 +14,7 @@ import {
   ttftTone,
 } from '../src/features/requests/metrics.ts';
 
-// FR-UI-015: request log metric tones (duration / first token / speed / usage).
+// FR-UI-015 / FR-BILL-035: request log metric tones and reconciled upstream actual cost.
 const here = dirname(fileURLToPath(import.meta.url));
 const srcRoot = join(resolve(here, '..'), 'src');
 
@@ -123,6 +123,17 @@ test('request log renders toned metrics and the speed/mode column', () => {
     'scroll={{ x: 1154',
   ]) {
     assert.ok(source.includes(token), `request log missing ${token}`);
+  }
+});
+
+test('request log displays reconciled upstream actual cost and preserves local quota as secondary info', () => {
+  const source = readFileSync(join(srcRoot, 'features/requests/RequestsPage.tsx'), 'utf8');
+  assert.ok(source.includes('formatUsd(record.upstreamActualCostUsd, locale)'));
+  assert.ok(source.includes("t('requests.table.localQuotaShort'"));
+  for (const language of ['zh-CN', 'en-US']) {
+    const requests = traffic(language).requests;
+    assert.equal(typeof requests.table.localQuotaHint, 'string');
+    assert.equal(typeof requests.table.localQuotaShort, 'string');
   }
 });
 

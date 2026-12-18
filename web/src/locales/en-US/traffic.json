@@ -154,8 +154,9 @@
       "speed": "Speed / mode",
       "speedLabel": "Generation speed: {{value}} tok/s",
       "speedHint": "Generation speed = output tokens / streaming segment (total - first token); the total duration is used when the streaming segment is shorter than half of it. Colors: green >= 60, blue >= 30, orange >= 15, red < 15 tok/s; computed for succeeded requests only.",
-      "localQuota": "Local quota",
-      "localQuotaHint": "Settled is the primary value and reserved the secondary line; local quota uses integer micro-units and unknown is shown as —.",
+      "localQuota": "Upstream actual cost",
+      "localQuotaHint": "Shows the upstream actual USD cost from background reconciliation; unmatched records or missing upstream amounts show —. The secondary line shows local settlement and reservation.",
+      "localQuotaShort": "Local settled {{value}} · reserved {{reserved}}",
       "reservedShort": "Reserved {{value}}",
       "viewDetail": "View trace"
     },

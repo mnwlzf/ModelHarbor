@@ -39,6 +39,7 @@ import {
   formatMicro,
   formatNumber,
   formatShortTime,
+  formatUsd,
   isoDateTimeInZone,
   todayInZone,
 } from '@/lib/format';
@@ -741,14 +742,15 @@ export default function RequestsPage() {
       align: 'right',
       render: (_, record) => (
         <span className="mh-log-numeric">
-          {formatMicro(record.settledMicro, locale)}
-          {record.reservedMicro !== null && record.reservedMicro !== undefined ? (
-            <span className="mh-log-secondary">
-              {t('requests.table.reservedShort', {
-                value: formatMicro(record.reservedMicro, locale),
-              })}
-            </span>
-          ) : null}
+          <Tooltip title={record.upstreamActualCostUsd ? `${record.upstreamActualCostUsd} USD` : undefined}>
+            {formatUsd(record.upstreamActualCostUsd, locale)}
+          </Tooltip>
+          <span className="mh-log-secondary">
+            {t('requests.table.localQuotaShort', {
+              value: formatMicro(record.settledMicro, locale),
+              reserved: formatMicro(record.reservedMicro, locale),
+            })}
+          </span>
         </span>
       ),
     },

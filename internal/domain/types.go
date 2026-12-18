@@ -446,10 +446,10 @@ type Route struct {
 // ----------------------------- 探测证据 -----------------------------
 
 type Probe struct {
-	TokenID      int64      `json:"tokenId"`
-	Model        string     `json:"model"`
-	Protocol     string     `json:"protocol"`
-	Status       string     `json:"status"`
+	TokenID  int64  `json:"tokenId"`
+	Model    string `json:"model"`
+	Protocol string `json:"protocol"`
+	Status   string `json:"status"`
 	// Owner 是调度归属（FR-POOL-038）：first = 独立首探队列，active = 主动探测。
 	Owner        string     `json:"owner,omitempty"`
 	TestedAt     *time.Time `json:"testedAt,omitempty"`
@@ -601,15 +601,18 @@ type AttemptData struct {
 }
 
 type RequestRecord struct {
-	ID            int64       `json:"id"`
-	KeyID         int64       `json:"keyId,omitempty"`
-	RouteID       int64       `json:"routeId,omitempty"`
-	StartedAt     time.Time   `json:"startedAt"`
-	Status        string      `json:"status"`
-	ReservedMicro *int64      `json:"reservedMicro"`
-	SettledMicro  *int64      `json:"settledMicro"`
-	Data          RequestData `json:"data"`
-	Attempts      []Attempt   `json:"attempts,omitempty"`
+	ID            int64     `json:"id"`
+	KeyID         int64     `json:"keyId,omitempty"`
+	RouteID       int64     `json:"routeId,omitempty"`
+	StartedAt     time.Time `json:"startedAt"`
+	Status        string    `json:"status"`
+	ReservedMicro *int64    `json:"reservedMicro"`
+	SettledMicro  *int64    `json:"settledMicro"`
+	// FR-BILL-035: populated from matched upstream billing actual_cost rows.
+	// It is intentionally separate from the local quota settlement fields.
+	UpstreamActualCostUSD *string     `json:"upstreamActualCostUsd"`
+	Data                  RequestData `json:"data"`
+	Attempts              []Attempt   `json:"attempts,omitempty"`
 }
 
 type Cooldown struct {
