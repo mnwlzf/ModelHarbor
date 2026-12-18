@@ -69,7 +69,7 @@
     },
     "notes": {
       "title": "读表说明",
-      "click": "点击任意一行打开站点详情；名称链接进入该站点的上游 Key 页。",
+      "click": "点击任意一行或名称链接进入该站点的上游 Key 页。",
       "status": "状态列显示业务状态与启用开关；停用会立即停止该站点参与同步与选路。",
       "amounts": "账号数、余额与今日消耗取不到时显示 —，不按 0 计入。",
       "filters": "搜索与筛选条件全部写入 URL，刷新或分享链接会保留当前现场。"
@@ -80,17 +80,15 @@
       "platform": "平台",
       "baseUrl": "根地址",
       "accounts": "账号数",
-      "balance": "余额",
       "balanceHint": "口径：站点下所有账号的上游管理快照余额之和（USD）；只要有一个账号没有快照或快照缺余额，整站显示 —，不按 0 计。",
       "balanceWithUnit": "余额 (USD)",
-      "todayCost": "今日消耗",
       "todayCostHint": "口径：站点下所有账号的上游快照今日实际消费之和（USD，上游服务器口径，不是本地日账）；只要有一个账号未知，整站显示 —。",
       "todayCostWithUnit": "今日消耗 (USD)",
       "snapshotAt": "数据时间",
       "snapshotAtHint": "口径：余额与今日消耗都取自各账号的上游管理快照；这里显示参与合计的快照里最近一次同步时间（业务时区）。任一账号没有快照或缺值时，金额与本列都显示 —，不按 0 计。",
       "moreActions": "站点“{{name}}”的更多操作",
       "toggleAria": "切换站点“{{name}}”的启用状态",
-      "rowLabel": "打开站点“{{name}}”的详情"
+      "rowLabel": "打开站点“{{name}}”的上游 Key 页"
     },
     "disable": {
       "title": "停用站点“{{name}}”？",
@@ -120,27 +118,20 @@
       "impactUnknown": "删除站点会同时删除其下的所有账号、上游 Key、模型目录与计费设置。当前账号数未知；删除仍会级联移除该站点下的全部账号与上游 Key。"
     },
     "detail": {
-      "title": "站点详情",
-      "notFound": "未找到该站点",
-      "accountsNote": "口径：站点下的账号数；列表未返回时显示 —，不按 0 计入。",
-      "snapshotNote": "上游快照时间：{{time}}",
-      "tabs": {
-        "accounts": "账号管理",
-        "sync": "同步与设置"
-      }
+      "notFound": "未找到该站点"
     }
   },
   "sitePage": {
     "back": "返回站点列表",
     "viewKeys": "查看 Key",
+    "header": {
+      "syncAll": "同步全部账号",
+      "siteDisabled": "站点已停用，启用后才能同步"
+    },
     "tabs": {
       "keys": "上游 Key",
       "accounts": "账号",
       "sync": "同步与设置"
-    },
-    "stats": {
-      "accounts": "账号数",
-      "keys": "上游 Key 数"
     },
     "filter": {
       "account": "账号",
@@ -157,19 +148,6 @@
       "bound": "已绑定",
       "unbound": "未绑定"
     },
-    "footer": {
-      "summary": "共 {{total}} 个，当前显示 {{start}}–{{end}}",
-      "empty": "共 {{total}} 个",
-      "pageSizePrefix": "每页",
-      "pageSizeSuffix": "条",
-      "pageSizeAria": "每页条数",
-      "jumpPrefix": "跳至",
-      "jumpSuffix": "页",
-      "jumpAria": "跳转页码",
-      "prev": "上一页",
-      "next": "下一页",
-      "pageIndicator": "第 {{page}} / {{pages}} 页"
-    },
     "row": {
       "label": "打开上游 Key“{{name}}”的模型目录"
     },
@@ -177,20 +155,26 @@
       "title": "页面说明",
       "click": "点击任意一行打开该 Key 的模型目录；行内按钮与开关保持各自操作。",
       "unknown": "配额、倍率、余额等取不到时显示 —，未知不等于 0。",
-      "pagination": "分页、每页条数与账号筛选都写在地址栏，可直接分享当前视图。"
+      "groups": "上游 Key 按账号分组展示；组头的余额与今日消耗取自该账号的上游快照。"
     },
     "keys": {
-      "account": "账号",
       "noAccountTitle": "这个站点还没有账号",
       "noAccountDescription": "先添加账号，再添加上游 Key。",
-      "groupNeedsAccount": "先在上方选择一个账号",
       "pickAccountTitle": "选择账号",
-      "pickAccountHint": "上游 Key 属于某个账号，请选择要添加到的账号。"
+      "pickAccountHint": "上游 Key 属于某个账号，请选择要添加到的账号。",
+      "group": {
+        "summary": "{{count}} 个 Key · {{enabled}} 个启用",
+        "balance": "余额 {{amount}}",
+        "todayCost": "今日消耗 {{amount}}",
+        "collapse": "收起",
+        "expand": "展开",
+        "empty": "该账号还没有上游 Key"
+      }
     }
   },
   "account": {
     "createAction": "新增账号",
-    "tokensAction": "上游 Key",
+    "viewKeysAction": "查看 Key",
     "managementAction": "同步与设置",
     "managementNote": "Sub2API 账号可在“同步与设置”中验证会话、整套更新凭证、执行管理快照同步与托管续期；未配置管理凭证的账号只做目录刷新。",
     "credentialConfigured": "管理凭证已配置",
@@ -198,10 +182,10 @@
     "table": {
       "toggleAria": "切换账号“{{name}}”的启用状态",
       "credential": "管理凭证",
-      "epoch": "管理代次"
-    },
-    "row": {
-      "label": "打开账号“{{name}}”的同步与设置"
+      "balanceCost": "余额 / 今日消耗（USD）",
+      "costSyncedAt": "同步于 {{time}}",
+      "costUnknown": "尚未同步上游",
+      "keyCount": "Key 数"
     },
     "empty": {
       "title": "还没有账号",
@@ -431,7 +415,7 @@
   },
   "management": {
     "title": "同步与设置 · {{name}}",
-    "subtitle": "账号 #{{id}} · 管理代次 #{{epoch}}",
+    "syncHead": "最后成功同步：{{success}} · 最近尝试：{{attempt}}",
     "unsupported": "当前平台不支持管理快照同步与会话托管（New API 管理同步尚未实现）；这里只保留本地同步设置与目录刷新。",
     "credentialMissing": "尚未配置管理凭证：请先在“编辑账号”补充，或使用下方“管理凭证 · 整套更新”；未配置时只做目录刷新。",
     "lastError": "最近同步失败，当前展示的是上次成功数据。",
@@ -439,6 +423,13 @@
     "sync": {
       "title": "同步上游快照",
       "action": "立即同步",
+      "syncNow": "立即同步上游数据",
+      "actionHint": "读取上游用户、余额、消费、分组与 Key。",
+      "blocked": {
+        "site": "站点已停用，启用后才能同步。",
+        "account": "账号已停用，启用后才能同步。",
+        "credential": "尚未配置管理凭证。"
+      },
       "withBilling": "同步后核验 Key 计费",
       "withBillingHint": "关闭后跳过自动核验（billing=false），可减少上游调用。",
       "catalogOnlyHint": "当前平台只执行目录刷新；管理快照同步仅支持 Sub2API。",

@@ -14,6 +14,7 @@ import {
   Skeleton,
   Space,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import { SyncOutlined } from '@ant-design/icons';
@@ -139,6 +140,17 @@ export function AccountManagementDrawer({ account, site, onClose }: AccountManag
   const countText = (value: number | null): string =>
     summary.hasSnapshot && value !== null ? formatNumber(value, locale) : DASH;
 
+  // A disabled sync button must say why, and each blocker has its own next step.
+  // The platform is not a blocker: a New API account still refreshes its catalog
+  // (FR-UP-020), it only has no management snapshot to sync — the warning below says so.
+  const syncBlocked = !site.enabled
+    ? t('management.sync.blocked.site')
+    : !account?.enabled
+      ? t('management.sync.blocked.account')
+      : sub2api && !account?.hasManagementCredential
+        ? t('management.sync.blocked.credential')
+        : '';
+
   const snapshotItems = [
     {
       key: 'user',
@@ -251,23 +263,46 @@ export function AccountManagementDrawer({ account, site, onClose }: AccountManag
     >
       {account ? (
         <Flex vertical gap="middle">
-          <Flex wrap gap="small" align="center">
-            <Tag>{site.name}</Tag>
-            <Tag>{site.platform}</Tag>
-            <Tag color={businessColor(toggleBusinessState(account.enabled))}>
-              {businessLabel(toggleBusinessState(account.enabled))}
-            </Tag>
-            <Tag color={account.hasManagementCredential ? 'success' : 'default'}>
-              {account.hasManagementCredential
-                ? t('account.credentialConfigured')
-                : t('account.credentialMissing')}
-            </Tag>
-            <Typography.Text type="secondary">
-              {t('management.subtitle', {
-                id: formatNumber(account.id, locale),
-                epoch: formatNumber(account.managementEpoch ?? 0, locale),
-              })}
-            </Typography.Text>
+          <Flex justify="space-between" align="flex-start" wrap gap="small">
+            <Flex vertical gap={4}>
+              <Space wrap size={8}>
+                <Typography.Text strong>{account.name}</Typography.Text>
+                <Tag>{site.name}</Tag>
+                <Tag>{site.platform}</Tag>
+                <Tag color={businessColor(toggleBusinessState(account.enabled))}>
+                  {businessLabel(toggleBusinessState(account.enabled))}
+                </Tag>
+                <Tag color={account.hasManagementCredential ? 'success' : 'default'}>
+                  {account.hasManagementCredential
+                    ? t('account.credentialConfigured')
+                    : t('account.credentialMissing')}
+                </Tag>
+              </Space>
+              <Typography.Text type="secondary">
+                {t('management.syncHead', {
+                  success: summary.syncedAt ? timeText(summary.syncedAt) : t('management.never'),
+                  attempt: data?.lastAttemptAt ? timeText(data.lastAttemptAt) : DASH,
+                })}
+              </Typography.Text>
+            </Flex>
+            <Tooltip
+              title={
+                syncBlocked ||
+                (sub2api ? t('management.sync.actionHint') : t('management.sync.catalogOnlyHint'))
+              }
+            >
+              <span>
+                <Button
+                  type="primary"
+                  icon={<SyncOutlined />}
+                  loading={syncMutation.isPending}
+                  disabled={Boolean(syncBlocked) || syncMutation.isPending}
+                  onClick={runSync}
+                >
+                  {t('management.sync.syncNow')}
+                </Button>
+              </span>
+            </Tooltip>
           </Flex>
 
           {sub2api ? null : <Alert type="warning" showIcon message={t('management.unsupported')} />}
@@ -297,17 +332,6 @@ export function AccountManagementDrawer({ account, site, onClose }: AccountManag
               <Card
                 size="small"
                 title={t('management.sync.title')}
-                extra={
-                  <Button
-                    type="primary"
-                    icon={<SyncOutlined />}
-                    loading={syncMutation.isPending}
-                    disabled={syncMutation.isPending}
-                    onClick={runSync}
-                  >
-                    {t('management.sync.action')}
-                  </Button>
-                }
               >
                 <Flex vertical gap="middle">
                   {sub2api ? (

@@ -464,6 +464,18 @@ try {
     });
   }
 
+  // /upstream/sites/{id}: the site detail is a page (DEC-019), with keys grouped by account.
+  const siteListResponse = await fetch(new URL('/api/v1/admin/sites', baseUrl), {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+  });
+  const siteList = await siteListResponse.json();
+  const firstSiteId = siteList?.sites?.[0]?.id;
+  if (!firstSiteId) throw new Error('no site available for the site detail page check');
+  await openPage('zh-site-detail', `/upstream/sites/${firstSiteId}`, {
+    screenshot: 'zh-site-detail.png',
+    mustContain: ['上游 Key', '账号'],
+  });
+
   // /cost: methodology drawer, reconciliation tab (billing-sync) and ledger detail tab
   // (consumption/records). Empty data is fine; no amount is required.
   // The methodology notes are a collapsed <details> block (MH-SPEC-15 FR-UX-023), not a

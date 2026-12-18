@@ -33,6 +33,11 @@ export interface Account {
   // M4 management surface (docs/plan-m4.md §3/§7): read-only epoch and credential flag.
   managementEpoch?: number;
   hasManagementCredential?: boolean;
+  // Account-level upstream amounts from GET /sites/{id}/accounts (decimal strings,
+  // never floats). Absent or null means unknown and must be shown as a dash.
+  balance?: string | null;
+  todayCost?: string | null;
+  costSyncedAt?: string | null;
 }
 
 export interface UpstreamToken {

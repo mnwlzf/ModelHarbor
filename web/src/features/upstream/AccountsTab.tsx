@@ -1,19 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, ConfigProvider, Empty, Space, Switch, Table, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, ConfigProvider, Empty, Space, Table, Tooltip, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { Account, Site } from '@/api/types';
-import { DASH, formatDateTime, formatNumber } from '@/lib/format';
+import { DASH, formatDateTime, formatNumber, formatUsd } from '@/lib/format';
 import { businessColor, businessLabel, toggleBusinessState } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
 import { useTheme } from '@/app/theme';
 import { AccountFormModal } from './AccountFormModal';
 import { AccountManagementDrawer } from './AccountManagementDrawer';
-import { TokensDrawer } from './TokensDrawer';
-import { ConclusionBand } from '../cost/report-parts';
 import {
   ErrorAlert,
   errorToastText,
@@ -24,26 +22,42 @@ import {
 interface AccountsTabProps {
   site: Site;
   active: boolean;
-  // The site page already lists every key, so it hides the per-account key drawer.
-  showTokensAction?: boolean;
   // FR-UX-019: the site page renders this tab as a full-height data panel whose table
   // body is the only scroll container; inside a drawer the tab keeps its natural height.
   flush?: boolean;
+  // FR-UI-012: the site page owns the "add account" button in its heading, so the tab
+  // takes the open state from the page when it is given one.
+  createOpen?: boolean;
+  onCreateOpenChange?: (open: boolean) => void;
+  // FR-UI-012: "view keys" switches the site page to the key tab filtered by account.
+  onViewKeys?: (accountId: number) => void;
 }
 
-// FR-UI-012 / FR-UP-009~011: accounts load on demand and key management lives
-// one level deeper, per account; "Sync & settings" hosts the management loop.
-export function AccountsTab({ site, active, showTokensAction = true, flush = false }: AccountsTabProps) {
+// FR-UI-012 / FR-UP-009~011: accounts load on demand; "Sync & settings" hosts the
+// management loop and the key list lives on the site page's key tab.
+export function AccountsTab({
+  site,
+  active,
+  flush = false,
+  createOpen,
+  onCreateOpenChange,
+  onViewKeys,
+}: AccountsTabProps) {
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
   const { timeZone } = useRuntime();
   const { tokens } = useTheme();
   const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
-  const [formOpen, setFormOpen] = useState(false);
+  const [internalFormOpen, setInternalFormOpen] = useState(false);
   const [editingAccount, setEditingAccount] = useState<Account | null>(null);
-  const [tokensAccount, setTokensAccount] = useState<Account | null>(null);
   const [managementAccount, setManagementAccount] = useState<Account | null>(null);
+
+  const formOpen = createOpen ?? internalFormOpen;
+  const setFormOpen = (open: boolean) => {
+    onCreateOpenChange?.(open);
+    if (createOpen === undefined) setInternalFormOpen(open);
+  };
 
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const [tableBodyHeight, setTableBodyHeight] = useState(0);
@@ -67,6 +81,17 @@ export function AccountsTab({ site, active, showTokensAction = true, flush = fal
     queryKey: upstreamQueryKeys.siteAccounts(site.id),
     queryFn: () => api.listAccounts(site.id),
     enabled: active,
+  });
+  const accounts = accountsQuery.data?.accounts ?? [];
+
+  // The account list carries no key count, so it is read from the same per-account
+  // token queries the key tab uses; an unknown count stays a dash, never 0.
+  const tokenQueries = useQueries({
+    queries: accounts.map((account) => ({
+      queryKey: upstreamQueryKeys.accountTokens(account.id),
+      queryFn: () => api.listTokens(account.id),
+      enabled: active,
+    })),
   });
 
   const toggleMutation = useMutation({
@@ -154,79 +179,95 @@ export function AccountsTab({ site, active, showTokensAction = true, flush = fal
       ),
     },
     {
+      // AGENTS §3.1: an absent amount is unknown and shows a dash; a real 0 shows 0.
+      title: t('account.table.balanceCost'),
+      key: 'balanceCost',
+      width: 200,
+      align: 'right',
+      render: (_, account) => (
+        <div>
+          <div className="mh-dp-numeric">
+            <span>{formatUsd(account.balance ?? null, locale)}</span>
+            <span className="mh-dp-secondary">
+              {formatUsd(account.todayCost ?? null, locale)}
+            </span>
+          </div>
+          <div className="mh-dp-secondary">
+            {account.costSyncedAt
+              ? t('account.table.costSyncedAt', {
+                  time: formatDateTime(account.costSyncedAt, locale, timeZone),
+                })
+              : t('account.table.costUnknown')}
+          </div>
+        </div>
+      ),
+    },
+    {
+      title: t('account.table.keyCount'),
+      key: 'keyCount',
+      width: 96,
+      align: 'right',
+      render: (_, account) => {
+        const index = accounts.findIndex((item) => item.id === account.id);
+        const query = index >= 0 ? tokenQueries[index] : undefined;
+        const count = query?.data?.tokens.length;
+        return <span className="mh-dp-numeric">{formatNumber(count ?? null, locale)}</span>;
+      },
+    },
+    {
       title: t('common:field.status'),
       key: 'status',
       width: 116,
       render: (_, account) => {
         const state = toggleBusinessState(account.enabled);
-        const pending = toggleMutation.isPending && toggleMutation.variables?.id === account.id;
         return (
-          <Space size="small">
-            <span className="mh-dp-status">
-              <i className={`mh-dp-dot is-${businessColor(state)}`} />
-              {businessLabel(state)}
-            </span>
-            <Switch
-              size="small"
-              checked={account.enabled}
-              loading={pending}
-              disabled={pending}
-              onChange={() => toggleMutation.mutate(account)}
-              aria-label={t('account.table.toggleAria', { name: account.name })}
-            />
-          </Space>
+          <span className="mh-dp-status">
+            <i className={`mh-dp-dot is-${businessColor(state)}`} />
+            {businessLabel(state)}
+          </span>
         );
       },
     },
     {
-      title: t('account.table.epoch'),
-      key: 'epoch',
-      width: 96,
-      align: 'right',
-      render: (_, account) => (
-        <span className="mh-dp-numeric">
-          {account.managementEpoch ? `#${formatNumber(account.managementEpoch, locale)}` : DASH}
-        </span>
-      ),
-    },
-    {
-      title: t('common:field.createdAt'),
-      dataIndex: 'createdAt',
-      key: 'createdAt',
-      width: 148,
-      render: (value: string) => (
-        <time className="mh-dp-time" dateTime={value}>
-          {formatDateTime(value, locale, timeZone)}
-        </time>
-      ),
-    },
-    {
       title: t('common:field.actions'),
       key: 'actions',
-      width: 236,
-      render: (_, account) => (
-        <Space wrap size={4}>
-          {showTokensAction ? (
-            <Button type="link" size="small" onClick={() => setTokensAccount(account)}>
-              {t('account.tokensAction')}
+      width: 320,
+      render: (_, account) => {
+        const pending = toggleMutation.isPending && toggleMutation.variables?.id === account.id;
+        return (
+          <Space wrap size={4}>
+            {onViewKeys ? (
+              <Button type="link" size="small" onClick={() => onViewKeys(account.id)}>
+                {t('account.viewKeysAction')}
+              </Button>
+            ) : null}
+            <Button type="link" size="small" onClick={() => setManagementAccount(account)}>
+              {t('account.managementAction')}
             </Button>
-          ) : null}
-          <Button type="link" size="small" onClick={() => setManagementAccount(account)}>
-            {t('account.managementAction')}
-          </Button>
-          <Button type="link" size="small" onClick={() => openEdit(account)}>
-            {t('common:action.edit')}
-          </Button>
-          <Button type="link" size="small" danger onClick={() => confirmDelete(account)}>
-            {t('common:action.delete')}
-          </Button>
-        </Space>
-      ),
+            <Button type="link" size="small" onClick={() => openEdit(account)}>
+              {t('common:action.edit')}
+            </Button>
+            <Button
+              type="link"
+              size="small"
+              danger={account.enabled}
+              loading={pending}
+              disabled={pending}
+              aria-label={t('account.table.toggleAria', { name: account.name })}
+              onClick={() => toggleMutation.mutate(account)}
+            >
+              {account.enabled ? t('common:action.disable') : t('common:action.enable')}
+            </Button>
+            <Button type="link" size="small" danger onClick={() => confirmDelete(account)}>
+              {t('common:action.delete')}
+            </Button>
+          </Space>
+        );
+      },
     },
   ];
 
-  const accounts = accountsQuery.data?.accounts ?? [];
-  // Keep the open drawer bound to the freshest list row so epoch/credential tags update
+  // Keep the open drawer bound to the freshest list row so credential tags update
   // after sync or credential rotation without reopening the drawer.
   const liveManagementAccount = managementAccount
     ? accounts.find((item) => item.id === managementAccount.id) ?? managementAccount
@@ -264,9 +305,6 @@ export function AccountsTab({ site, active, showTokensAction = true, flush = fal
     },
   };
 
-  const enabledCount = accounts.filter((account) => account.enabled).length;
-  const credentialCount = accounts.filter((account) => account.hasManagementCredential).length;
-
   // FR-FE-006: the tab body fills the card width; the panel owns the remaining height.
   return (
     // FR-UX-019: the panel must stay a direct child of the data page so it can own the
@@ -277,30 +315,7 @@ export function AccountsTab({ site, active, showTokensAction = true, flush = fal
         <ErrorAlert error={accountsQuery.error} onRetry={() => accountsQuery.refetch()} />
       ) : null}
       <section className="mh-dp-panel">
-        {/* DEC-017: the account conclusions are the shared conclusion-card band. */}
-        <ConclusionBand
-          items={[
-            {
-              key: 'accounts',
-              label: t('sitePage.stats.accounts'),
-              value: formatNumber(accounts.length, locale),
-            },
-            {
-              key: 'enabled',
-              label: t('sitePage.quick.enabled'),
-              value: formatNumber(enabledCount, locale),
-            },
-            {
-              key: 'credential',
-              label: t('account.credentialConfigured'),
-              value: formatNumber(credentialCount, locale),
-            },
-          ]}
-        />
         <div className="mh-dp-toolbar flex-none px-3 py-2">
-          <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreate}>
-            {t('account.createAction')}
-          </Button>
           <div className="mh-dp-toolbar-right">
             <span className="mh-dp-count-pill">
               {t('sitePage.toolbar.count', { count: formatNumber(accounts.length, locale) })}
@@ -327,32 +342,10 @@ export function AccountsTab({ site, active, showTokensAction = true, flush = fal
               dataSource={accounts}
               loading={accountsQuery.isFetching}
               pagination={false}
-              scroll={{ x: 1040, y: flush && tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+              scroll={{ x: 1000, y: flush && tableBodyHeight > 0 ? tableBodyHeight : undefined }}
               rowClassName={(account) =>
                 `mh-dp-row${managementAccount?.id === account.id ? ' is-detail' : ''}`
               }
-              onRow={(account) => ({
-                tabIndex: 0,
-                role: 'button',
-                'aria-label': t('account.row.label', { name: account.name }),
-                onClick: (event) => {
-                  // FR-UX-020: the row shortcut never hijacks a control inside the row.
-                  if (
-                    event.target instanceof HTMLElement &&
-                    event.target.closest('button, a, input, .ant-switch, .ant-select')
-                  ) {
-                    return;
-                  }
-                  setManagementAccount(account);
-                },
-                onKeyDown: (event) => {
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    setManagementAccount(account);
-                  }
-                },
-              })}
               locale={{ emptyText: accountsQuery.isLoading ? t('common:state.loading') : emptyText }}
             />
           </ConfigProvider>
@@ -363,13 +356,6 @@ export function AccountsTab({ site, active, showTokensAction = true, flush = fal
         site={site}
         account={editingAccount}
         onClose={closeForm}
-      />
-      <TokensDrawer
-        account={tokensAccount}
-        site={site}
-        onClose={() => {
-          setTokensAccount(null);
-        }}
       />
       <AccountManagementDrawer
         account={liveManagementAccount}

@@ -751,7 +751,7 @@ test('every management error code and upstream reason code is localised in both 
     const upstream = locale(language, 'upstream');
     for (const key of [
       'title',
-      'subtitle',
+      'syncHead',
       'unsupported',
       'credentialMissing',
       'lastError',

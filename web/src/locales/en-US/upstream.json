@@ -69,7 +69,7 @@
     },
     "notes": {
       "title": "Reading the table",
-      "click": "Click any row to open the site details; the name link opens that site's upstream key page.",
+      "click": "Click any row or the name link to open that site's upstream key page.",
       "status": "The status column shows the business state and the enable switch; disabling a site stops it taking part in sync and routing immediately.",
       "amounts": "Account counts, balances and today's cost show — when they are unavailable, never 0.",
       "filters": "Search and filters are stored in the URL, so refreshing or sharing the link keeps the current view."
@@ -80,17 +80,15 @@
       "platform": "Platform",
       "baseUrl": "Base URL",
       "accounts": "Accounts",
-      "balance": "Balance",
       "balanceHint": "Definition: the sum of upstream management-snapshot balances across the site's accounts (USD); if any account has no snapshot or no balance the whole figure shows — instead of counting it as 0.",
       "balanceWithUnit": "Balance (USD)",
-      "todayCost": "Today's cost",
       "todayCostHint": "Definition: the sum of upstream snapshot today's actual cost across the site's accounts (USD, upstream figures, not the local daily ledger); if any account is unknown the whole figure shows —.",
       "todayCostWithUnit": "Today's cost (USD)",
       "snapshotAt": "Data time",
       "snapshotAtHint": "Definition: balance and today's cost both come from the upstream management snapshots of the site's accounts; this shows the most recent sync time among the snapshots that were summed (business time zone). When any account has no snapshot or no value, both the amounts and this column show — instead of counting it as 0.",
       "moreActions": "More actions for site \"{{name}}\"",
       "toggleAria": "Toggle site \"{{name}}\"",
-      "rowLabel": "Open details for site \"{{name}}\""
+      "rowLabel": "Open the upstream keys of site \"{{name}}\""
     },
     "disable": {
       "title": "Disable site \"{{name}}\"?",
@@ -120,27 +118,20 @@
       "impactUnknown": "Deleting the site also deletes all of its accounts, upstream keys, model catalogs and billing settings. The account count is currently unknown; deletion still cascades to every account and upstream key under this site."
     },
     "detail": {
-      "title": "Site details",
-      "notFound": "Site not found",
-      "accountsNote": "Definition: the number of accounts under the site; shown as — when the list did not return it, never as 0.",
-      "snapshotNote": "Upstream snapshot at {{time}}",
-      "tabs": {
-        "accounts": "Accounts",
-        "sync": "Sync and settings"
-      }
+      "notFound": "Site not found"
     }
   },
   "sitePage": {
     "back": "Back to sites",
     "viewKeys": "View keys",
+    "header": {
+      "syncAll": "Sync all accounts",
+      "siteDisabled": "The site is disabled; enable it before syncing"
+    },
     "tabs": {
       "keys": "Upstream keys",
       "accounts": "Accounts",
       "sync": "Sync and settings"
-    },
-    "stats": {
-      "accounts": "Accounts",
-      "keys": "Upstream keys"
     },
     "filter": {
       "account": "Account",
@@ -157,19 +148,6 @@
       "bound": "Bound",
       "unbound": "Unbound"
     },
-    "footer": {
-      "summary": "{{total}} in total, showing {{start}}–{{end}}",
-      "empty": "{{total}} in total",
-      "pageSizePrefix": "Rows",
-      "pageSizeSuffix": "per page",
-      "pageSizeAria": "Rows per page",
-      "jumpPrefix": "Go to",
-      "jumpSuffix": "page",
-      "jumpAria": "Jump to page",
-      "prev": "Previous",
-      "next": "Next",
-      "pageIndicator": "Page {{page}} / {{pages}}"
-    },
     "row": {
       "label": "Open the model catalog of upstream key \"{{name}}\""
     },
@@ -177,20 +155,26 @@
       "title": "About this page",
       "click": "Click a row to open the model catalog of that key; buttons and switches inside a row keep their own actions.",
       "unknown": "Quota, rate and balance show — when unknown; unknown is never 0.",
-      "pagination": "Paging, page size and the account filter live in the address bar, so the current view can be shared."
+      "groups": "Upstream keys are grouped by account; the balance and today's cost in a group header come from that account's upstream snapshot."
     },
     "keys": {
-      "account": "Account",
       "noAccountTitle": "This site has no accounts yet",
       "noAccountDescription": "Add an account first, then add upstream keys.",
-      "groupNeedsAccount": "Pick an account above first",
       "pickAccountTitle": "Pick an account",
-      "pickAccountHint": "An upstream key belongs to an account; choose the account to add it to."
+      "pickAccountHint": "An upstream key belongs to an account; choose the account to add it to.",
+      "group": {
+        "summary": "{{count}} keys · {{enabled}} enabled",
+        "balance": "Balance {{amount}}",
+        "todayCost": "Today's cost {{amount}}",
+        "collapse": "Collapse",
+        "expand": "Expand",
+        "empty": "This account has no upstream keys yet"
+      }
     }
   },
   "account": {
     "createAction": "Add account",
-    "tokensAction": "Upstream keys",
+    "viewKeysAction": "View keys",
     "managementAction": "Sync and settings",
     "managementNote": "For Sub2API accounts, \"Sync and settings\" verifies the session, rotates the full credential set, runs management snapshot sync and hosts managed renewal. Accounts without a management credential only refresh catalogs.",
     "credentialConfigured": "Management credential configured",
@@ -198,10 +182,10 @@
     "table": {
       "toggleAria": "Toggle account \"{{name}}\"",
       "credential": "Management credential",
-      "epoch": "Management epoch"
-    },
-    "row": {
-      "label": "Open sync and settings of account \"{{name}}\""
+      "balanceCost": "Balance / today's cost (USD)",
+      "costSyncedAt": "Synced at {{time}}",
+      "costUnknown": "Never synced upstream",
+      "keyCount": "Keys"
     },
     "empty": {
       "title": "No accounts yet",
@@ -431,7 +415,7 @@
   },
   "management": {
     "title": "Sync and settings · {{name}}",
-    "subtitle": "Account #{{id}} · management epoch #{{epoch}}",
+    "syncHead": "Last successful sync: {{success}} · last attempt: {{attempt}}",
     "unsupported": "This platform does not support management snapshot sync or managed sessions (New API management sync is not implemented yet); only local sync settings and catalog refresh are available here.",
     "credentialMissing": "No management credential yet. Add one in \"Edit account\" or use \"Management credential · full update\" below; without it only catalog refresh runs.",
     "lastError": "The last sync failed; the data shown is from the last successful snapshot.",
@@ -439,6 +423,13 @@
     "sync": {
       "title": "Sync upstream snapshot",
       "action": "Sync now",
+      "syncNow": "Sync upstream data now",
+      "actionHint": "Reads the upstream user, balance, usage, groups and keys.",
+      "blocked": {
+        "site": "The site is disabled; enable it before syncing.",
+        "account": "The account is disabled; enable it before syncing.",
+        "credential": "No management credential is configured."
+      },
       "withBilling": "Verify key billing after sync",
       "withBillingHint": "Turn off to skip automatic inspection (billing=false) and reduce upstream calls.",
       "catalogOnlyHint": "This platform only refreshes catalogs; management snapshot sync supports Sub2API only.",

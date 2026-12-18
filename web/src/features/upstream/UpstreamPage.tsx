@@ -43,7 +43,6 @@ import { PageToolbar } from '@/app/page-toolbar';
 import { useColumnSettings } from '@/components/useColumnSettings';
 import { MetricCard } from '../cost/report-parts';
 import { SiteDeleteModal } from './SiteDeleteModal';
-import { SiteDetailDrawer } from './SiteDetailDrawer';
 import { SiteFormModal } from './SiteFormModal';
 import { SyncResultAlert } from './SyncResultAlert';
 import {
@@ -54,7 +53,7 @@ import {
 } from './shared';
 
 // FR-UI-012 / FR-UP-001~011: the M0 upstream surface is site → account → key.
-// Search and the open site drawer are both addressable through the URL.
+// Search is addressable through the URL; the site detail lives on its own route.
 interface BatchReport {
   enabled: boolean;
   succeeded: number;
@@ -148,8 +147,14 @@ export default function UpstreamPage() {
   }, []);
 
   const committedSearch = searchParams.get('siteSearch') ?? '';
-  const siteParam = searchParams.get('site');
-  const drawerSiteId = siteParam && /^\d+$/.test(siteParam) ? Number(siteParam) : null;
+  // Legacy deep links still carry ?site=<id>; the detail is a route now, so the old
+  // parameter is replaced by /upstream/sites/<id> instead of silently dropping it.
+  const legacySiteParam = searchParams.get('site');
+
+  useEffect(() => {
+    if (!legacySiteParam || !/^\d+$/.test(legacySiteParam)) return;
+    navigate(`/upstream/sites/${legacySiteParam}`, { replace: true });
+  }, [legacySiteParam, navigate]);
   // FR-UX-019: the quick filters are addressable too, next to the existing deep links.
   const platformFilter = searchParams.get('platform')?.trim() || undefined;
   const stateFilter =
@@ -217,10 +222,6 @@ export default function UpstreamPage() {
       return true;
     });
   }, [sites, keyword, platformFilter, stateFilter]);
-
-  const selectedSite = drawerSiteId !== null
-    ? sites.find((site) => site.id === drawerSiteId)
-    : undefined;
 
   // A new keyword or quick filter means a new result set, so paging restarts at page one.
   useEffect(() => {
@@ -336,23 +337,9 @@ export default function UpstreamPage() {
     },
   });
 
+  // FR-UI-012: both the row and the name link open the site page.
   const openSite = (siteId: number) => {
-    setSearchParams((previous) => {
-      const next = new URLSearchParams(previous);
-      next.set('site', String(siteId));
-      return next;
-    });
-  };
-
-  const closeSite = () => {
-    setSearchParams(
-      (previous) => {
-        const next = new URLSearchParams(previous);
-        next.delete('site');
-        return next;
-      },
-      { replace: true },
-    );
+    navigate(`/upstream/sites/${siteId}`);
   };
 
   const applyFilters = (patch: Record<string, string | undefined>) => {
@@ -466,7 +453,7 @@ export default function UpstreamPage() {
       sortOrder: sortOrderOf('name'),
       render: (_, site) => (
         // FR-UX-013: the list shows the name only; the identifier stays reachable through
-        // the site drawer (?site=<id>) instead of spending a second line on every row.
+        // the site page instead of spending a second line on every row.
         // FR-UI-012: the name opens the site's key page (one click to the keys).
         <span className="mh-dp-wrap">
           <Tooltip title={site.name}>
@@ -673,11 +660,6 @@ export default function UpstreamPage() {
               trigger={['click']}
               menu={{
                 items: [
-                  {
-                    key: 'details',
-                    label: t('common:action.details'),
-                    onClick: () => openSite(site.id),
-                  },
                   {
                     key: 'edit',
                     label: t('common:action.edit'),
@@ -1098,9 +1080,7 @@ export default function UpstreamPage() {
                 }),
               }}
               rowClassName={(site) =>
-                `mh-dp-row${selectedIds.includes(site.id) ? ' is-checked' : ''}${
-                  drawerSiteId === site.id ? ' is-detail' : ''
-                }`
+                `mh-dp-row${selectedIds.includes(site.id) ? ' is-checked' : ''}`
               }
               locale={{ emptyText: tableEmpty }}
               onRow={(site) => ({
@@ -1226,17 +1206,6 @@ export default function UpstreamPage() {
         open={deletingSite !== null}
         site={deletingSite}
         onClose={() => setDeletingSite(null)}
-        onDeleted={(siteId) => {
-          if (drawerSiteId === siteId) closeSite();
-        }}
-      />
-      <SiteDetailDrawer
-        open={drawerSiteId !== null}
-        site={selectedSite}
-        loading={sitesQuery.isLoading}
-        loadError={sitesQuery.isError && !sitesQuery.data ? sitesQuery.error : undefined}
-        onRetry={() => sitesQuery.refetch()}
-        onClose={closeSite}
       />
     </Flex>
   );

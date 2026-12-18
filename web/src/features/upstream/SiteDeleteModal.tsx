@@ -11,7 +11,8 @@ interface SiteDeleteModalProps {
   open: boolean;
   site: Site | null;
   onClose: () => void;
-  onDeleted: (siteId: number) => void;
+  // Optional: the list page has no per-site detail state left to clean up.
+  onDeleted?: (siteId: number) => void;
 }
 
 // FR-UX-005 / FR-UP-005: deleting a site cascades accounts and tokens, so the
@@ -32,7 +33,7 @@ export function SiteDeleteModal({ open, site, onClose, onDeleted }: SiteDeleteMo
       queryClient.invalidateQueries({ queryKey: ['token-models'] });
       queryClient.invalidateQueries({ queryKey: ['token-gateway'] });
       message.success(t('common:message.deleted'));
-      onDeleted(siteId);
+      onDeleted?.(siteId);
       onClose();
     },
   });
