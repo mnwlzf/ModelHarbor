@@ -243,7 +243,7 @@
     "summary": "{{start}}–{{end}} of {{total}}",
     "empty": "{{total}} rows",
     "pageSizePrefix": "Rows per page",
-    "pageSizeSuffix": "",
+    "pageSizeSuffix": "rows",
     "pageSizeAria": "Rows per page",
     "jumpPrefix": "Go to",
     "jumpSuffix": "page",

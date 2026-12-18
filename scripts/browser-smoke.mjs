@@ -281,7 +281,13 @@ async function openPage(name, path, options = {}) {
 async function clickTabAndWait(label, paths) {
   const mark = apiResponses.length;
   const clicked = await evaluate(`(() => {
-    const tab = [...document.querySelectorAll('[role="tab"]')].find((element) => element.innerText.trim() === ${JSON.stringify(label)});
+    // The data pages render their view switchers as quick-filter chips (MH-SPEC-15
+    // FR-UX-019), not as antd Tabs, so both shapes have to be accepted here.
+    const candidates = [
+      ...document.querySelectorAll('[role="tab"]'),
+      ...document.querySelectorAll('.ant-layout-content .mh-dp-chip'),
+    ];
+    const tab = candidates.find((element) => element.innerText.trim() === ${JSON.stringify(label)});
     if (!tab) return false;
     tab.click();
     return true;
@@ -460,21 +466,24 @@ try {
 
   // /cost: methodology drawer, reconciliation tab (billing-sync) and ledger detail tab
   // (consumption/records). Empty data is fine; no amount is required.
+  // The methodology notes are a collapsed <details> block (MH-SPEC-15 FR-UX-023), not a
+  // drawer: the 2026-12-18 data-page layout replaced the old drawer entry point.
   await openPage('zh-cost-interactions', '/cost', {
     waitApi: ['/api/v1/admin/consumption', '/api/v1/admin/key-sources', '/api/v1/admin/downstream-keys'],
   });
   const notesOpened = await evaluate(`(() => {
-    const button = [...document.querySelectorAll('.ant-layout-content button')].find((element) => element.innerText.trim() === '数据口径');
-    if (!button) return false;
-    button.click();
+    const summary = [...document.querySelectorAll('.ant-layout-content details.mh-dp-notes > summary')]
+      .find((element) => element.innerText.trim() === '数据口径');
+    if (!summary) return false;
+    summary.click();
     return true;
   })()`);
-  if (!notesOpened) throw new Error('/cost methodology button not found');
-  await poll('cost methodology drawer', async () => evaluate("Boolean(document.querySelector('.ant-drawer-open'))"));
+  if (!notesOpened) throw new Error('/cost methodology notes not found');
+  await poll('cost methodology notes', async () =>
+    evaluate("Boolean(document.querySelector('.ant-layout-content details.mh-dp-notes[open]'))"));
   await sleep(300);
   await screenshot('zh-cost-notes.png');
-  await closeDrawer();
-  billingChecks.push('cost-notes-drawer');
+  billingChecks.push('cost-notes-details');
 
   await clickTabAndWait('费用构成', []);
   billingChecks.push('cost-mix-tab');
@@ -492,6 +501,7 @@ try {
 
   // /pricing: no /pricing/series request before a model is picked (asserted by forbidApi
   // above); exercise the tabs and open the trend drawer only when the ledger has rows.
+  const pricingMark = apiResponses.length;
   await openPage('zh-pricing-interactions', '/pricing', {
     waitApi: ['/api/v1/admin/pricing', '/api/v1/admin/key-sources'],
     forbidApi: ['/api/v1/admin/pricing/series'],
@@ -516,7 +526,11 @@ try {
     billingChecks.push('pricing-trend-drawer-skipped-no-rows');
   }
   await clickTabAndWait('模型对比', []);
-  await clickTabAndWait('日志明细', ['/api/v1/admin/pricing/records']);
+  // The log-detail query is not gated by the tab, so its request already happened when the
+  // page opened; switching to the tab only changes the view.
+  await clickTabAndWait('日志明细', []);
+  await poll('pricing records request', async () =>
+    apiResponses.slice(pricingMark).some((item) => item.path === '/api/v1/admin/pricing/records'));
   await screenshot('zh-pricing-records.png');
   billingChecks.push('pricing-records-tab');
 
