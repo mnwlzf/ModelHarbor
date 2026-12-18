@@ -4,12 +4,16 @@
 /* FR-UI-015 request log: compact filters, one-line summary strip, dense table,
    and a trace drawer. All colors come from the semantic theme tokens. */
 .mh-content-flush {
+  /* FR-UX-019: the data pages stay flush with the shell header at the top, but keep a
+     symmetric 16px gutter on both sides so cards and tables never run into the window
+     edges. Alerts, the loading skeleton and the version footer share this gutter. */
+  --mh-flush-gutter: 16px;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-  padding: 0;
+  padding: 0 var(--mh-flush-gutter);
 }
 
 .mh-content-flush > * {
@@ -25,7 +29,7 @@
 
 .mh-content-flush-footer {
   flex: none;
-  padding: 2px 12px 4px;
+  padding: 2px 0 4px;
   font-size: 10.5px;
   line-height: 1.4;
 }
@@ -37,7 +41,8 @@
   min-height: 0;
   gap: 8px;
   /* FR-UX-019: no top padding — the page starts at the first pixel of the render area. */
-  padding: 0 8px;
+  /* The horizontal gutter belongs to `.mh-content-flush` so every child aligns to it. */
+  padding: 0;
   font-size: 12px;
   /* Fallback only: the table body is the real scroll container, but an extreme short
      viewport must never clip the footer, so the page may scroll without showing a bar. */
@@ -350,6 +355,7 @@
 
 .mh-log-table table {
   font-size: 11px;
+  --mh-log-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
 }
 
 .mh-log-table thead > tr > th {
@@ -357,6 +363,11 @@
   font-size: 10.5px;
   font-weight: 550;
   color: var(--mh-text-tertiary);
+  text-align: center;
+}
+
+.mh-log-table thead > tr > th:not(:last-child) {
+  border-inline-end: 1px solid var(--mh-border-subtle);
 }
 
 .mh-log-table tbody > tr > td {
@@ -481,6 +492,11 @@
 
 .mh-log-usage-main {
   white-space: nowrap;
+  color: var(--mh-text-secondary);
+  font-family: var(--mh-log-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
 }
 
 .mh-log-usage-arrow {
@@ -489,7 +505,78 @@
 }
 
 .mh-log-usage-sep {
-  color: var(--mh-text-disabled);
+  color: var(--mh-text-tertiary);
+  opacity: 0.65;
+}
+
+/* FR-UI-015 metric tones: duration, first token, speed and usage share the semantic
+   status tokens, so light and dark mode stay consistent without per-mode colors. */
+.mh-log-metric {
+  display: block;
+  white-space: nowrap;
+  color: var(--mh-text);
+  font-family: var(--mh-log-mono);
+  font-size: 12px;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-log-metric.is-sub {
+  margin-top: 2px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-metric.is-dim {
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-metric.is-tone-good {
+  color: var(--mh-status-success);
+}
+
+.mh-log-metric.is-tone-info {
+  color: var(--mh-status-info);
+}
+
+.mh-log-metric.is-tone-warn {
+  color: var(--mh-status-warning);
+}
+
+.mh-log-metric.is-tone-bad {
+  color: var(--mh-status-error);
+}
+
+.mh-log-metric.is-tone-good:not(.is-sub),
+.mh-log-metric.is-tone-info:not(.is-sub),
+.mh-log-metric.is-tone-warn:not(.is-sub),
+.mh-log-metric.is-tone-bad:not(.is-sub) {
+  font-weight: 500;
+}
+
+.mh-log-speed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.mh-log-mode-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 15px;
+  color: var(--mh-text-tertiary);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.mh-log-mode-tag.is-stream {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--mh-status-success) 10%, var(--mh-bg-container));
+  color: var(--mh-status-success);
 }
 
 .mh-log-notes {
@@ -831,7 +918,8 @@
   min-height: 0;
   gap: 8px;
   /* No top padding: the page starts at the first pixel of the render area. */
-  padding: 0 8px;
+  /* The horizontal gutter belongs to `.mh-content-flush` so every child aligns to it. */
+  padding: 0;
   font-size: 12px;
   /* Fallback only: the table body is the real scroll container, but an extreme short
      viewport must never clip the footer, so the page may scroll without showing a bar. */

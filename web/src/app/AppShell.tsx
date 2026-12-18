@@ -367,7 +367,7 @@ export default function AppShell() {
           <PageToolbarProvider container={toolbarSlot}>
             <Suspense
               fallback={
-                <div className="p-6">
+                <div className={flushContent ? 'py-4' : 'p-6'}>
                   {/* FR-UX-021: a skeleton answers the click immediately; a spinner reads as a freeze. */}
                   <Skeleton active paragraph={{ rows: 8 }} />
                 </div>

@@ -271,7 +271,31 @@ async function openPage(name, path, options = {}) {
       throw new Error(`${path} did not show seeded data: ${expected}`);
     }
   }
-  const report = { name, path, heading: heading.slice(0, 160), contentLength: text.length, bodyLength: body.length };
+  // FR-UX-019: data pages start flush with the shell header, but keep a symmetric 16px
+  // gutter on both sides so cards and tables never render straight into the window edge.
+  const gutter = await evaluate(`(() => {
+    const content = document.querySelector('.ant-layout-content');
+    const page = content?.querySelector('.mh-dp-page, .mh-log-page');
+    if (!content || !page) return null;
+    const outer = content.getBoundingClientRect();
+    const inner = page.getBoundingClientRect();
+    return {
+      left: Math.round(inner.left - outer.left),
+      right: Math.round(outer.right - inner.right),
+      top: Math.round(inner.top - outer.top),
+    };
+  })()`);
+  if (gutter && (gutter.left !== 16 || gutter.right !== 16 || gutter.top !== 0)) {
+    throw new Error(`${path} data-page gutter drifted: ${JSON.stringify(gutter)}`);
+  }
+  const report = {
+    name,
+    path,
+    heading: heading.slice(0, 160),
+    contentLength: text.length,
+    bodyLength: body.length,
+    ...(gutter ? { gutter } : {}),
+  };
   pageReports.push(report);
   writeFileSync(join(shotDir, `${name}.txt`), body);
   if (options.screenshot) await screenshot(options.screenshot);
