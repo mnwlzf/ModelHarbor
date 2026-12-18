@@ -27,9 +27,15 @@ var (
 
 // Store 是唯一的持久化入口。同一数据目录只允许单进程（NFR-REL-005）。
 type Store struct {
-	db    *sql.DB
-	path  string
-	vault *secure.Vault
+	db                     *sql.DB
+	path                   string
+	vault                  *secure.Vault
+	billingFirstReadJitter time.Duration // set at startup before workers start
+}
+
+// SetBillingFirstReadJitter configures the startup fallback before work begins.
+func (s *Store) SetBillingFirstReadJitter(jitter time.Duration) {
+	s.billingFirstReadJitter = jitter
 }
 
 // SetVault 注入主密钥加解密能力（M4）：会话 Refresh Token 托管、Key 导入与凭证轮换

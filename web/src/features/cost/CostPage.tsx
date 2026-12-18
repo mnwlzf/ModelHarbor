@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Alert, App, Button, DatePicker, Flex, Input, Popover, Select, Tooltip } from 'antd';
-import { FilterOutlined, ReloadOutlined } from '@ant-design/icons';
+import { FilterOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons';
 import dayjs, { type Dayjs } from 'dayjs';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
@@ -18,6 +18,7 @@ import {
   formatShortTime,
   formatUsd,
 } from '@/lib/format';
+import BillingScheduleModal from './BillingScheduleModal';
 import CostDims from './CostDims';
 import CostFresh from './CostFresh';
 import CostMix from './CostMix';
@@ -99,6 +100,7 @@ export default function CostPage() {
   const queryClient = useQueryClient();
   const controller = useReportFilters('cost', { includeKey: true });
   const [modelDraft, setModelDraft] = useState(controller.filters.model ?? '');
+  const [scheduleOpen, setScheduleOpen] = useState(false);
 
   useEffect(() => {
     setModelDraft(controller.filters.model ?? '');
@@ -603,7 +605,11 @@ export default function CostPage() {
           </Button>
         </Tooltip>
         {updatedLabel ? <span className="mh-dp-secondary">{updatedLabel}</span> : null}
+        <Button size="small" icon={<SettingOutlined />} onClick={() => setScheduleOpen(true)}>
+          {t('schedule.title')}
+        </Button>
       </PageToolbar>
+      {scheduleOpen ? <BillingScheduleModal onClose={() => setScheduleOpen(false)} /> : null}
 
       <section className="mh-dp-filters">
         <div className="mh-dp-toolbar">

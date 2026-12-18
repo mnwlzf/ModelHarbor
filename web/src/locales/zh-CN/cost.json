@@ -1,6 +1,22 @@
 {
   "subtitle": "上游账单级实际消费：业务与探测分列，待补账不按 0 计，未知显示 —。",
   "updatedAt": "更新于 {{time}}",
+  "schedule": {
+    "title": "账单采集设置",
+    "scope": "这些设置适用于所有上游账单采集任务，不改动已有排期。",
+    "timing": "每次安排首次读取、读取下一页或开始下一轮时，都会独立随机增加 0 到抖动上限秒的等待时间。",
+    "firstRead": "首读延迟",
+    "pageInterval": "翻页间隔",
+    "jitter": "抖动上限",
+    "roundInterval": "轮间隔",
+    "accountBudget": "每账号读取预算",
+    "originBudget": "同源读取预算",
+    "readsPerHour": "次/小时",
+    "integerRange": "请输入 {{min}}–{{max}} 之间的整数",
+    "loadFailed": "账单采集设置加载失败",
+    "saveFailed": "账单采集设置保存失败",
+    "saved": "账单采集设置已保存"
+  },
   "error": {
     "report": "金额与消费加载失败",
     "triage": "查看请求日志"

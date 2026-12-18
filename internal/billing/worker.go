@@ -197,6 +197,9 @@ func NewWorker(store *persistence.Store, vault *secure.Vault, clock *bizclock.Cl
 	}
 	persistence.SetBillingLocation(loc)
 	persistence.SetBillingFirstReadDelay(opts.FirstReadDelay)
+	if store != nil {
+		store.SetBillingFirstReadJitter(opts.PageJitter)
+	}
 	persistence.SetBillingSeedLimit(opts.MaxSeedPerRound)
 	platform.SetUsageTimezone(loc.String())
 
@@ -216,6 +219,21 @@ func NewWorker(store *persistence.Store, vault *secure.Vault, clock *bizclock.Cl
 		jitter:        nil,
 		lastPositions: make(map[string]persistence.BillingPosition),
 	}
+}
+
+func (w *Worker) effectiveOptions(ctx context.Context) (WorkerOptions, error) {
+	opts := w.opts
+	s, err := w.store.GetBillingSchedule(ctx)
+	if err != nil || s == nil {
+		return opts, err
+	}
+	opts.FirstReadDelay = time.Duration(s.FirstReadDelaySeconds) * time.Second
+	opts.PageInterval = time.Duration(s.PageIntervalSeconds) * time.Second
+	opts.PageJitter = time.Duration(s.JitterSeconds) * time.Second
+	opts.RoundInterval = time.Duration(s.RoundIntervalSeconds) * time.Second
+	opts.AccountBudget = s.AccountBudgetPerHour
+	opts.OriginBudget = s.OriginBudgetPerHour
+	return opts, nil
 }
 
 // Options 返回生效的 worker 选项（测试/诊断用）。
@@ -276,6 +294,11 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 	}
 
 	// 3) 到期任务（≤MaxTasksPerTick）。
+	opts, err := w.effectiveOptions(ctx)
+	if err != nil {
+		w.logger.Warn("billing.schedule_load_failed", "errorCode", "storage_error")
+		return errors.Join(append(errs, err)...)
+	}
 	tasks, err := w.store.DueBillingTasks(ctx, now, w.opts.MaxTasksPerTick)
 	if err != nil {
 		w.logger.Warn("billing.task_load_failed", "errorCode", "storage_error")
@@ -295,7 +318,7 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 				"reason", reason)
 			continue
 		}
-		skipReason, err := w.processTask(ctx, task, now)
+		skipReason, err := w.processTask(ctx, task, w.clock.Now(), opts)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -320,7 +343,7 @@ func (w *Worker) RunOnce(ctx context.Context) error {
 // 返回值 skipReason 非空表示该任务所属账号本轮因管理代次变化而停止（FR-UP-012）：调用方
 // 据此跳过同账号剩余任务；这种停止是预期状态而不是错误，不计入 RunOnce 的错误汇总。
 // error 只用于汇总存储类错误；上游失败与预算等待已在内部落库并记日志。
-func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, now time.Time) (string, error) {
+func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, now time.Time, opts WorkerOptions) (string, error) {
 
 	base := []any{
 		"accountId", task.AccountID,
@@ -350,9 +373,9 @@ func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, 
 	}
 
 	// 先扣预算（写 billing_reads）再联网（FR-BILL-003）；被门/预算挡住不是错误。
-	jitter := w.jitterDuration()
-	accepted, err := w.store.ReserveBillingRead(ctx, task, now, w.opts.PageInterval, jitter,
-		w.opts.AccountBudget, w.opts.OriginBudget)
+	jitter := w.jitterDuration(opts.PageJitter)
+	accepted, err := w.store.ReserveBillingRead(ctx, task, now, opts.PageInterval, jitter,
+		opts.AccountBudget, opts.OriginBudget)
 	if err != nil {
 		if errors.Is(err, persistence.ErrManagementChanged) {
 			// 管理代次已变（FR-UP-012 / FR-BILL-009）：旧任务不扣预算、不联网、不写账；
@@ -416,7 +439,7 @@ func (w *Worker) processTask(ctx context.Context, task persistence.BillingTask, 
 
 	// 提交：即使父 context 在读取后被取消，已取回的页也要落库（原子事务）。
 	commitCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), commitTimeout)
-	outcome, applyErr := w.applyPage(commitCtx, task, page, now)
+	outcome, applyErr := w.applyPage(commitCtx, task, page, now, opts, jitter)
 	cancel()
 	if applyErr != nil {
 		if errors.Is(applyErr, persistence.ErrBillingCursorConflict) {
@@ -503,7 +526,7 @@ func (w *Worker) fetchPage(ctx context.Context, task persistence.BillingTask, cr
 
 // applyPage 提交一页并带回上一页位置（整页重叠判定，FR-BILL-005）。
 func (w *Worker) applyPage(ctx context.Context, task persistence.BillingTask,
-	page platform.Sub2APIUsagePage, now time.Time) (persistence.BillingPageOutcome, error) {
+	page platform.Sub2APIUsagePage, now time.Time, opts WorkerOptions, jitter time.Duration) (persistence.BillingPageOutcome, error) {
 
 	key := positionKey(task.AccountID, task.Model, task.Day)
 	var previous *persistence.BillingPosition
@@ -516,9 +539,10 @@ func (w *Worker) applyPage(ctx context.Context, task persistence.BillingTask,
 
 	return w.store.ApplyBillingPage(ctx, task, page.Records, page.Total, now, persistence.BillingPageInput{
 		Timing: persistence.BillingTiming{
-			PageInterval:  w.opts.PageInterval,
-			RoundInterval: w.opts.RoundInterval,
-			RoundGap:      w.opts.RoundGap,
+			PageInterval:  opts.PageInterval,
+			RoundInterval: opts.RoundInterval,
+			RoundGap:      opts.RoundGap,
+			Jitter:        jitter,
 		},
 		PreviousLast: previous,
 	})
@@ -541,14 +565,14 @@ func positionKey(accountID int64, model, day string) string {
 }
 
 // jitterDuration 返回本次分页的随机抖动（0..PageJitter）；测试可注入 jitter。
-func (w *Worker) jitterDuration() time.Duration {
+func (w *Worker) jitterDuration(max time.Duration) time.Duration {
 	if w.jitter != nil {
 		return w.jitter()
 	}
-	if w.opts.PageJitter <= 0 {
+	if max <= 0 {
 		return 0
 	}
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(w.opts.PageJitter)+1))
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)+1))
 	if err != nil {
 		return 0
 	}

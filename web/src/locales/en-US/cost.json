@@ -1,6 +1,22 @@
 {
   "subtitle": "Upstream-ledger actual spend: business and probe spend are reported separately, pending rows are never counted as 0, and unknown values show —.",
   "updatedAt": "Updated at {{time}}",
+  "schedule": {
+    "title": "Billing collection settings",
+    "scope": "These settings apply to all upstream billing collection tasks. Existing schedules stay unchanged.",
+    "timing": "Each first read, next page, and new round independently adds a random wait of 0 seconds up to the jitter limit.",
+    "firstRead": "First read delay",
+    "pageInterval": "Page interval",
+    "jitter": "Jitter limit",
+    "roundInterval": "Round interval",
+    "accountBudget": "Per-account read budget",
+    "originBudget": "Per-origin read budget",
+    "readsPerHour": "reads/hour",
+    "integerRange": "Enter an integer between {{min}} and {{max}}",
+    "loadFailed": "Failed to load billing collection settings",
+    "saveFailed": "Failed to save billing collection settings",
+    "saved": "Billing collection settings saved"
+  },
   "error": {
     "report": "Failed to load amounts & consumption",
     "triage": "Open the request log"

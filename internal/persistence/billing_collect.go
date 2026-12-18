@@ -15,6 +15,7 @@ package persistence
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -288,7 +289,11 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 	}
 	defer tx.Rollback()
 
-	firstReadAt := now.Add(BillingFirstReadDelay())
+	schedule, err := getBillingScheduleTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	firstReadAt := func() time.Time { return now.Add(s.billingFirstReadWait(schedule)) }
 	activeUntil := now.Add(billingCacheTTL)
 	queuedAt := billingTime(now)
 
@@ -409,12 +414,12 @@ func (s *Store) SeedBillingPending(ctx context.Context, now time.Time) error {
 			continue
 		}
 		// 任务按 (账号, 模型, 业务日) 建/续；跨两个业务日的尝试各建一条（FR-BILL-001）。
-		if err := ensureBillingTaskTx(ctx, tx, row.accountID, model, day, firstReadAt, activeUntil); err != nil {
+		if err := ensureBillingTaskTx(ctx, tx, row.accountID, model, day, firstReadAt(), activeUntil); err != nil {
 			return err
 		}
 		if row.data.FinishedAt != nil && !row.data.FinishedAt.IsZero() {
 			if finishedDay := billingDay(*row.data.FinishedAt); finishedDay != day {
-				if err := ensureBillingTaskTx(ctx, tx, row.accountID, model, finishedDay, firstReadAt, activeUntil); err != nil {
+				if err := ensureBillingTaskTx(ctx, tx, row.accountID, model, finishedDay, firstReadAt(), activeUntil); err != nil {
 					return err
 				}
 			}
@@ -884,6 +889,7 @@ type BillingTiming struct {
 	PageInterval  time.Duration
 	RoundInterval time.Duration
 	RoundGap      time.Duration
+	Jitter        time.Duration
 }
 
 func (t BillingTiming) normalized() BillingTiming {
@@ -896,7 +902,28 @@ func (t BillingTiming) normalized() BillingTiming {
 	if t.RoundGap < 0 {
 		t.RoundGap = 0
 	}
+	if t.Jitter < 0 {
+		t.Jitter = 0
+	}
 	return t
+}
+
+func (s *Store) billingFirstReadWait(schedule *domain.BillingSchedule) time.Duration {
+	if schedule != nil {
+		return time.Duration(schedule.FirstReadDelaySeconds)*time.Second + billingScheduleJitter(time.Duration(schedule.JitterSeconds)*time.Second)
+	}
+	return BillingFirstReadDelay() + billingScheduleJitter(s.billingFirstReadJitter)
+}
+
+func billingScheduleJitter(max time.Duration) time.Duration {
+	if max <= 0 {
+		return 0
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)+1))
+	if err != nil {
+		return 0
+	}
+	return time.Duration(n.Int64())
 }
 
 // BillingPageInput 是提交一页时除上游记录外的上下文。
@@ -1068,7 +1095,7 @@ func (s *Store) ApplyBillingPage(ctx context.Context, t BillingTask, records []d
 	// 游标推进（FR-BILL-005）。
 	checkpointTime, checkpointID := t.CheckpointTime, t.CheckpointID
 	page, scans, nextTotal := t.Page+1, t.ScanCount, total
-	nextAt := now.Add(timing.PageInterval)
+	nextAt := now.Add(timing.PageInterval + timing.Jitter)
 	approximate := t.Approximate
 	lastError := ""
 	end := t.Page*t.PageSize >= total
@@ -1091,19 +1118,18 @@ func (s *Store) ApplyBillingPage(ctx context.Context, t BillingTask, records []d
 		}
 		page, nextTotal, scans = 1, -1, scans+1
 		head = BillingPosition{}
-		nextAt = now.Add(timing.RoundInterval)
+		nextAt = now.Add(timing.RoundInterval + timing.Jitter)
 	case drift:
 		// 总数变少且未命中：重开本轮并标 approximate（FR-BILL-005）。
 		page, nextTotal = 1, -1
 		head = BillingPosition{}
 		approximate = true
-		nextAt = now.Add(timing.PageInterval)
 	case end:
 		// 到末页仍没命中旧检查点：checkpoint_missing，+30 分钟（可配）。
 		page, nextTotal = 1, -1
 		head = BillingPosition{}
 		approximate, lastError = true, "checkpoint_missing"
-		nextAt = now.Add(timing.RoundGap)
+		nextAt = now.Add(timing.RoundGap + timing.Jitter)
 	default:
 		if t.Page > 1 && !progressed {
 			// 整页可能被新插入的行顶掉：只标 approximate，继续向更旧页扫（不重开本轮）。
