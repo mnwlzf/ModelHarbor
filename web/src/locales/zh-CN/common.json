@@ -136,21 +136,10 @@
   "theme": {
     "light": "浅色",
     "dark": "深色",
-    "preset": "配色方案",
     "language": "语言",
     "languageZh": "简体中文",
     "languageEn": "English",
-    "languagePseudo": "伪本地化",
-    "furina": "芙宁娜 · 水",
-    "zhongli": "钟离 · 岩",
-    "raiden": "雷电将军 · 雷",
-    "nahida": "纳西妲 · 草",
-    "mavuika": "玛薇卡 · 火",
-    "arlecchino": "仆人 · 烬",
-    "venti": "温迪 · 风",
-    "ayaka": "神里绫华 · 樱",
-    "neuvillette": "那维莱特 · 渊水",
-    "wriothesley": "莱欧斯利 · 霜"
+    "languagePseudo": "伪本地化"
   },
   "unit": {
     "ms": "毫秒",

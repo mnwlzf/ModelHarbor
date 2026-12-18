@@ -42,7 +42,6 @@ import { useRuntime } from './runtime';
 import { useTheme } from './theme';
 import { prefetchAllRoutes, prefetchRoute } from './routes';
 import GlobalSearch from './GlobalSearch';
-import PresetSelect from './PresetSelect';
 import { PageToolbarProvider } from './page-toolbar';
 import { isFlushRoute } from './page-layout';
 import { changeAppLanguage, LANGUAGES, type AppLanguage } from '@/i18n';
@@ -246,10 +245,12 @@ export default function AppShell() {
               <DeploymentUnitOutlined aria-hidden="true" />
               {collapsed ? null : (
                 <Flex vertical gap={0} className="min-w-0">
-                  <Typography.Text strong ellipsis className="text-[13px] leading-tight">
+                  {/* FR-FE-002: no Tailwind arbitrary values — the brand anchor uses the
+                      standard type scale (14px / 12px) instead of `text-[13px]` / `text-[11px]`. */}
+                  <Typography.Text strong ellipsis className="text-sm leading-tight">
                     {t('app.name')}
                   </Typography.Text>
-                  <Typography.Text ellipsis type="secondary" className="text-[11px] leading-tight">
+                  <Typography.Text ellipsis type="secondary" className="text-xs leading-tight">
                     {t('app.tagline')}
                   </Typography.Text>
                 </Flex>
@@ -306,11 +307,6 @@ export default function AppShell() {
               className="hidden items-center gap-2 empty:hidden lg:flex"
             />
             <GlobalSearch />
-            <Tooltip title={t('theme.preset')}>
-              <span>
-                <PresetSelect className="w-44" />
-              </span>
-            </Tooltip>
             <Tooltip title={t('tooltip.language')}>
               <Select
                 size="small"

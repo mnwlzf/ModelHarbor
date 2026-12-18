@@ -1,10 +1,9 @@
 // MH-SPEC-14 theme core: pure color math, semantic token derivation and validation.
 //
-// FR-PAL-001: one preset is six source colors plus a radius.
-// FR-PAL-002: deriveTheme(preset, mode) is pure and side-effect free; it returns one token set.
+// FR-PAL-001: one theme is six source colors plus a radius.
+// FR-PAL-002: deriveTheme(theme, mode) is pure and side-effect free; it returns one token set.
 // FR-PAL-003: every required contrast pair is corrected by moving lightness, never hue.
-// FR-PAL-004: dark mode is generated from the source colors (presets may override primary/page/sidebar).
-// FR-PAL-007: imported local JSON is validated with itemized errors.
+// FR-PAL-004: dark mode is generated from the source colors (the theme may override primary/page/sidebar).
 //
 // No React, no DOM, no component library and no runtime dependencies live here.
 
@@ -12,7 +11,7 @@ export type ThemeMode = 'light' | 'dark';
 
 export const THEME_MODES: readonly ThemeMode[] = ['light', 'dark'];
 
-/** FR-PAL-001: the six source colors. Only theme-core and the presets may read these. */
+/** FR-PAL-001: the six source colors. Only theme-core and the built-in theme may read these. */
 export interface ThemeSource {
   primary: string;
   sidebar: string;
@@ -23,13 +22,13 @@ export interface ThemeSource {
 }
 
 /**
- * FR-PAL-006: one preset file. `dark` may only carry primary/page/sidebar;
+ * FR-PAL-001: the built-in theme data. `dark` may only carry primary/page/sidebar;
  * validation enforces that rule while deriveTheme ignores any other key.
+ * DEC-015: there is exactly one built-in theme; `id` stays as a stable key for
+ * snapshots and diagnostics, never as a user-selectable option.
  */
 export interface ThemePreset {
-  schemaVersion?: number;
   id: string;
-  name: string;
   source: ThemeSource;
   radius: number;
   dark?: Partial<ThemeSource>;
@@ -40,10 +39,6 @@ export type SourceColorKey = (typeof SOURCE_COLOR_KEYS)[number];
 
 export const DARK_OVERRIDE_KEYS = ['primary', 'page', 'sidebar'] as const;
 export type DarkOverrideKey = (typeof DARK_OVERRIDE_KEYS)[number];
-
-/** FR-PAL-007: exported presets are tagged with this schema version. */
-export const THEME_SCHEMA_VERSION = 1;
-export const SUPPORTED_SCHEMA_VERSIONS: readonly number[] = [THEME_SCHEMA_VERSION];
 
 export const RADIUS_MIN = 2;
 export const RADIUS_MAX = 16;
@@ -170,12 +165,6 @@ export interface ThemeCorrection {
 export interface ThemeDerivation {
   tokens: ThemeTokens;
   corrections: ThemeCorrection[];
-}
-
-/** FR-PAL-007: result of validating one local JSON import. */
-export interface ThemeImportResult {
-  preset: ThemePreset | null;
-  errors: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -468,7 +457,7 @@ function deriveCharts(brand: string, mode: ThemeMode): [string, string, string, 
   return [colors[0], colors[1], colors[2], colors[3], colors[4]];
 }
 
-/** MH-SPEC-14 5: semantic status colors are shared by all presets, brightened in dark mode. */
+/** MH-SPEC-14 5: semantic status colors are shared by every mode, brightened in dark mode. */
 const STATUS_LIGHT = {
   success: '#2e7d32',
   warning: '#b26a00',
@@ -497,7 +486,7 @@ function formatPx(value: number): string {
 // ---------------------------------------------------------------------------
 
 /**
- * FR-PAL-002/003/004: derive every semantic token for one preset and mode.
+ * FR-PAL-002/003/004: derive every semantic token for the theme and one mode.
  * Raw colors that miss a gate are corrected in lightness; the input object is
  * never mutated and no state is read outside the arguments.
  */
@@ -649,7 +638,7 @@ export function deriveTheme(preset: ThemePreset, mode: ThemeMode): ThemeTokens {
   return deriveThemeWithDiagnostics(preset, mode).tokens;
 }
 
-/** FR-PAL-011: evaluate every required contrast gate for one preset and mode. */
+/** FR-PAL-011: evaluate every required contrast gate for the theme and one mode. */
 export function contrastChecks(preset: ThemePreset, mode: ThemeMode): ContrastCheck[] {
   const tokens = deriveTheme(preset, mode);
   return CONTRAST_GATES.map((gate) => {
@@ -694,7 +683,7 @@ const SOURCE_COLOR_KEY_SET: ReadonlySet<string> = new Set(SOURCE_COLOR_KEYS);
 const DARK_OVERRIDE_KEY_SET: ReadonlySet<string> = new Set(DARK_OVERRIDE_KEYS);
 
 /**
- * FR-PAL-006/007: validate a preset-shaped value without applying defaults.
+ * FR-PAL-011: validate the built-in theme data without applying defaults.
  * The returned list is itemized: one entry per broken field, with its path.
  * Contrast is intentionally not a rejection rule (FR-PAL-003 corrects it);
  * use contrastChecks/deriveThemeWithDiagnostics to inspect it.
@@ -707,25 +696,8 @@ export function validatePreset(input: unknown): string[] {
     return errors;
   }
 
-  if (input.schemaVersion !== undefined) {
-    const version = input.schemaVersion;
-    if (typeof version !== 'number' || !Number.isInteger(version)) {
-      errors.push(
-        `schemaVersion: expected an integer (supported: ${SUPPORTED_SCHEMA_VERSIONS.join(', ')}), got ${describeValue(version)}`,
-      );
-    } else if (!SUPPORTED_SCHEMA_VERSIONS.includes(version)) {
-      errors.push(
-        `schemaVersion: unsupported version ${version} (supported: ${SUPPORTED_SCHEMA_VERSIONS.join(', ')})`,
-      );
-    }
-  }
-
   if (typeof input.id !== 'string' || input.id.trim().length === 0) {
     errors.push('id: expected a non-empty string');
-  }
-
-  if (typeof input.name !== 'string' || input.name.trim().length === 0) {
-    errors.push('name: expected a non-empty string');
   }
 
   const source = input.source;
@@ -775,18 +747,4 @@ export function validatePreset(input: unknown): string[] {
   }
 
   return errors;
-}
-
-/** FR-PAL-007: parse local JSON, then validate it; never falls back to defaults. */
-export function parsePresetJson(text: string): ThemeImportResult {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'invalid JSON';
-    return { preset: null, errors: [`json: ${message}`] };
-  }
-  const errors = validatePreset(value);
-  if (errors.length > 0) return { preset: null, errors };
-  return { preset: value as ThemePreset, errors: [] };
 }

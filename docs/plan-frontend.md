@@ -31,8 +31,8 @@ M2 报表页面明确占位，不伪造数据**。
 - **组件库边界**：页面级二选一，`app/ui-kit.ts` 已登记 12 个路由（含登录与 404）；
   运行概览使用 HeroUI 作为代表页，其余页面及全站壳使用 antd。
   构建期边界插件禁止同一 chunk 同时包含 antd 与 `@heroui/react`。
-- **主题**：`theme-core` 纯函数派生 30 个语义 token；8 套预设；亮/暗两套；本地导入/导出；
-  `theme:check` 对 8 套 × 亮暗执行 112 项对比度检查。
+- **主题**：`theme-core` 纯函数派生 30 个语义 token；唯一内置主题 `harbor`；亮/暗两套；
+  `theme:check` 对 1 套 × 亮暗执行 14 项对比度检查（DEC-015 取消预设库与导入/导出）。
 - **国际化**：`zh-CN`、`en-US`、`pseudo` 三语言；11 个命名空间；服务端错误按 `code` 本地化；
   语言选择存本地并同步 URL `?lang=`；业务时区与语言分离。
 - **筛选与交互**：筛选条件写 URL；错误按层级呈现；破坏性操作有二次确认；
@@ -105,7 +105,7 @@ web/
   src/i18n/                i18next 初始化、语言检测、伪本地化
   src/locales/<lang>/      11 个命名空间：common、upstream、routing、keys、traffic、runtime、
                            overview、settings、status、errors、unavailable
-  src/theme/               theme-core 纯函数、8 套预设 JSON、token 推导
+  src/theme/               theme-core 纯函数、唯一内置主题 JSON（harbor）、token 推导
   src/lib/                 格式化、状态字典、错误映射、Query Client
   src/styles.css           唯一全局 CSS 入口（Tailwind/语义变量/字体）
   scripts/                 i18n-check、ui-check、theme-check、theme-snapshot、web-check
@@ -133,10 +133,11 @@ scripts/browser-smoke.mjs  通过本机 Edge/Chrome DevTools 驱动界面（无�
   错误码以 MH-SPEC-10 §5 为源，`i18n-check.mjs` 校验语言包 key 对齐、错误码覆盖与未使用 key；
   语言切换写 `localStorage` 与 `?lang=`；`<html lang>` 同步；业务时区来自 `/status`。
   尚未采用 ICU MessageFormat（FR-I18N-004），翻译工作流（FR-I18N-011）尚未交付。
-- **主题（FR-PAL-001~013）**：`theme-core.ts` 无 React/DOM 依赖；8 套预设放
-  `src/theme/presets/<id>.json`；亮/暗由纯函数推导；`app/theme.tsx` 在首屏挂载前注入
-  `--mh-*` 与 HeroUI 变量；antd 用 `ConfigProvider`。预设导入仅存本浏览器；
-  对比度自动校正而非拒绝（FR-PAL-007 部分），视觉回归未建立（FR-PAL-009）。
+- **主题（FR-PAL-001~013）**：`theme-core.ts` 无 React/DOM 依赖；唯一内置主题放
+  `src/theme/presets/harbor.json`；亮/暗由纯函数推导；`app/theme.tsx` 在首屏挂载前注入
+  `--mh-*` 与 HeroUI 变量；antd 用 `ConfigProvider`。DEC-015 起不再有预设库、选择器、
+  导入/导出与本地自定义预设（FR-PAL-005/006/007/009/010 已作废）；对比度自动校正而非拒绝；
+  视觉回归未建立（GAP-29）。
 - **交互与单用户（FR-UX/FR-SU）**：统一壳、页面五态与反馈层级、破坏性确认、URL 筛选、
   首次使用清单（6 步：站点→账号→上游 Key+同步→探测/路由→Key→调用，可折叠）、
   全局搜索、危险区说明、无多租户词条（`lint:web` 扫描）均已落地；
@@ -193,10 +194,9 @@ npm run build
 | 缺口 | 影响需求 | 现状 |
 |---|---|---|
 | `/cost`、`/pricing`、`/cache` 为显式占位 | FR-UI-016/017/018、FR-BILL | 后端 M2 报表端点未提供；页面不展示金额/单价/缓存数字，不伪造 0；概览明确提示计费不可用 |
-| 无 Playwright 视觉基线 | FR-FE-012、FR-PAL-009 | 只有浏览器 smoke 截图与页面检查，无像素 diff 基线（GAP-29） |
+| 无 Playwright 视觉基线 | FR-FE-012 | 只有浏览器 smoke 截图与页面检查，无像素 diff 基线（GAP-29） |
 | i18n 未采用 ICU MessageFormat / 复数语法 | FR-I18N-004 | 使用 i18next 原生 `{{name}}` 插值；英文复数与复杂插值受限（GAP-30） |
 | 翻译工作流未交付 | FR-I18N-011 | 无导出待翻译清单、回填与校对流程 |
-| 主题预设导入为部分实现 | FR-PAL-007 | 校验 schema/格式与本地保存；对比度不足时自动校正而非拒绝；导入校验的技术细节为英文（FR-FE-004 / FR-I18N-003 部分） |
 | 删除后无撤销、无全局事件中心 | FR-UX-006、FR-UX-016 | 破坏性确认与"不可逆"提示已有；撤销和事件聚合视图未交付（GAP-31） |
 | 无审计日志界面 | FR-SU-005 | 后端与界面均未交付 |
 | 批量操作/未保存保护仅部分页面 | FR-UX-010、FR-UX-011 | URL 筛选、版本冲突与部分确认已实现；不是所有列表页都有批量栏，未保存离开保护不完整 |

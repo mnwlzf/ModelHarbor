@@ -136,21 +136,10 @@
   "theme": {
     "light": "Light",
     "dark": "Dark",
-    "preset": "Color preset",
     "language": "Language",
     "languageZh": "Simplified Chinese",
     "languageEn": "English",
-    "languagePseudo": "Pseudo-localized",
-    "furina": "Furina · Hydro",
-    "zhongli": "Zhongli · Geo",
-    "raiden": "Raiden Shogun · Electro",
-    "nahida": "Nahida · Dendro",
-    "mavuika": "Mavuika · Pyro",
-    "arlecchino": "Arlecchino · Ember",
-    "venti": "Venti · Anemo",
-    "ayaka": "Kamisato Ayaka · Blossom",
-    "neuvillette": "Neuvillette · Deepwater",
-    "wriothesley": "Wriothesley · Frost"
+    "languagePseudo": "Pseudo-localized"
   },
   "unit": {
     "ms": "ms",

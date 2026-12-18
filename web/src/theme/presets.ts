@@ -1,42 +1,22 @@
-// MH-SPEC-14 FR-PAL-005/006: built-in character palette presets.
+// MH-SPEC-14 §5 / DEC-015: the one built-in theme.
 //
-// Each JSON file is the source of truth. This module only aggregates them in
-// the stable order of MH-SPEC-14 section 5 so consumers never depend on
-// filesystem enumeration order. New presets add a JSON file plus one import.
+// The preset library (FR-PAL-005/006/007/009/010) is retired: the console no
+// longer lets anyone pick, import or export a palette. `harbor.json` is design
+// data only — the six source colors plus a radius and three dark overrides —
+// and theme-core derives every semantic token from it.
 //
-// `import ... with { type: 'json' }` is understood by both Vite and Node 24;
-// JSON is handled as design data, not as executable code.
+// `import ... with { type: 'json' }` is understood by both Vite and Node 24.
 
 import type { ThemePreset } from './theme-core';
-import arlecchino from './presets/arlecchino.json' with { type: 'json' };
-import ayaka from './presets/ayaka.json' with { type: 'json' };
-import furina from './presets/furina.json' with { type: 'json' };
-import mavuika from './presets/mavuika.json' with { type: 'json' };
-import nahida from './presets/nahida.json' with { type: 'json' };
-import neuvillette from './presets/neuvillette.json' with { type: 'json' };
-import raiden from './presets/raiden.json' with { type: 'json' };
-import venti from './presets/venti.json' with { type: 'json' };
-import wriothesley from './presets/wriothesley.json' with { type: 'json' };
-import zhongli from './presets/zhongli.json' with { type: 'json' };
+import harbor from './presets/harbor.json' with { type: 'json' };
 
-/** Stable order matches the table in MH-SPEC-14 section 5. */
-export const presets: ThemePreset[] = [
-  furina,
-  zhongli,
-  raiden,
-  nahida,
-  mavuika,
-  arlecchino,
-  venti,
-  ayaka,
-  neuvillette,
-  wriothesley,
-];
+/** FR-PAL-001: the only theme the console ships with. */
+export const BUILT_IN_THEME: ThemePreset = harbor;
 
-export const DEFAULT_PRESET_ID = 'furina';
+/** Stable identifier of the built-in theme; used for snapshots and diagnostics only. */
+export const BUILT_IN_THEME_ID: string = BUILT_IN_THEME.id;
 
-export const PRESET_IDS: string[] = presets.map((preset) => preset.id);
-
-export function getPreset(id: string): ThemePreset | undefined {
-  return presets.find((preset) => preset.id === id);
+/** FR-PAL-001: no theme selection exists, so there is nothing to resolve. */
+export function getBuiltInTheme(): ThemePreset {
+  return BUILT_IN_THEME;
 }

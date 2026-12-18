@@ -1,0 +1,17 @@
+{
+  "id": "harbor",
+  "source": {
+    "primary": "#2B62C4",
+    "sidebar": "#FAFBFD",
+    "page": "#F2F5FA",
+    "surface": "#FFFFFF",
+    "text": "#101E33",
+    "border": "#D5DFEC"
+  },
+  "radius": 10,
+  "dark": {
+    "primary": "#74ACE8",
+    "page": "#0B121C",
+    "sidebar": "#0D1520"
+  }
+}
