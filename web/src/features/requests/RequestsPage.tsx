@@ -48,6 +48,13 @@ import {
   isRequestPlatform,
   type RequestPlatform,
 } from './platform-options';
+import {
+  formatTokensPerSecond,
+  speedTone,
+  tokensPerSecond,
+  toneClass,
+  ttftTone,
+} from './metrics';
 import RequestDetailDrawer from './RequestDetailDrawer';
 import RequestSummaryBar from './RequestSummaryBar';
 import { useColumnSettings } from '@/components/useColumnSettings';
@@ -456,17 +463,19 @@ export default function RequestsPage() {
       : DASH;
 
   const usageCell = (usage?: Usage): ReactNode => {
-    if (!usage) return <span className="mh-log-secondary">{DASH}</span>;
+    if (!usage) return <span className="mh-log-metric is-dim">{DASH}</span>;
     const promptKnown = usage.promptTokens !== undefined && usage.promptTokens !== null;
     const completionKnown = usage.completionTokens !== undefined && usage.completionTokens !== null;
     const totalKnown = usage.totalTokens !== undefined && usage.totalTokens !== null;
     if (!promptKnown && !completionKnown) {
       return totalKnown ? (
-        <span className="mh-log-numeric">
-          {t('requests.value.usageTotalOnly', { total: formatNumber(usage.totalTokens ?? null, locale) })}
+        <span className="mh-log-usage">
+          <span className="mh-log-metric is-dim">
+            {t('requests.value.usageTotalOnly', { total: formatNumber(usage.totalTokens ?? null, locale) })}
+          </span>
         </span>
       ) : (
-        <span className="mh-log-secondary">{DASH}</span>
+        <span className="mh-log-metric is-dim">{DASH}</span>
       );
     }
     return (
@@ -479,7 +488,7 @@ export default function RequestsPage() {
           {completionKnown ? formatNumber(usage.completionTokens ?? null, locale) : DASH}
         </span>
         {totalKnown ? (
-          <span className="mh-log-secondary">
+          <span className="mh-log-metric is-sub">
             {t('requests.value.usageTotalOnly', { total: formatNumber(usage.totalTokens ?? null, locale) })}
           </span>
         ) : null}
@@ -567,7 +576,7 @@ export default function RequestsPage() {
     {
       title: t('requests.table.platform'),
       key: 'platform',
-      width: 132,
+      width: 124,
       render: (_, record) => {
         const platformId = record.data.platform;
         if (!platformId) return <span className="mh-log-secondary">{DASH}</span>;
@@ -587,7 +596,7 @@ export default function RequestsPage() {
     {
       title: t('requests.table.keyName'),
       key: 'keyName',
-      width: 140,
+      width: 128,
       render: (_, record) => {
         const name =
           record.data.keyName ||
@@ -605,7 +614,7 @@ export default function RequestsPage() {
     {
       title: t('common:field.model'),
       key: 'model',
-      width: 162,
+      width: 150,
       render: (_, record) => {
         const modelName = record.data.model;
         const attempts = attemptsOf(record);
@@ -625,7 +634,7 @@ export default function RequestsPage() {
     {
       title: t('common:field.protocol'),
       key: 'protocol',
-      width: 130,
+      width: 118,
       render: (_, record) => {
         const attempts = attemptsOf(record);
         const upstream = attempts[attempts.length - 1]?.data.upstreamProtocol;
@@ -640,18 +649,20 @@ export default function RequestsPage() {
       },
     },
     {
-      title: t('common:field.duration'),
+      title: hintLabel(t('common:field.duration'), t('requests.table.durationHint')),
       key: 'duration',
       width: 90,
       align: 'right',
       render: (_, record) => {
         const attempts = attemptsOf(record);
         const ttft = attempts[attempts.length - 1]?.data.ttftMs;
+        // FR-UI-015: only a succeeded request gets a tone; everything else stays muted.
+        const tone = record.status === 'succeeded' ? toneClass(ttftTone(ttft)) : '';
         return (
           <span className="mh-log-numeric">
-            {durationText(record.data.durationMs)}
+            <span className="mh-log-metric">{durationText(record.data.durationMs)}</span>
             {ttft !== undefined && ttft !== null ? (
-              <span className="mh-log-secondary">
+              <span className={`mh-log-metric is-sub${tone}`}>
                 {t('requests.table.ttft', { value: formatNumber(ttft, locale) })}
               </span>
             ) : null}
@@ -660,9 +671,52 @@ export default function RequestsPage() {
       },
     },
     {
+      title: hintLabel(t('requests.table.speed'), t('requests.table.speedHint')),
+      key: 'speed',
+      width: 96,
+      align: 'center',
+      render: (_, record) => {
+        const attempts = attemptsOf(record);
+        const ttft = attempts[attempts.length - 1]?.data.ttftMs ?? null;
+        const rate =
+          record.status === 'succeeded'
+            ? tokensPerSecond({
+                completionTokens: record.data.usage?.completionTokens,
+                durationMs: record.data.durationMs,
+                ttftMs: ttft,
+              })
+            : null;
+        const speed = formatTokensPerSecond(rate);
+        const mode = record.data.stream;
+        return (
+          <Tooltip
+            title={
+              <>
+                {speed ? (
+                  <div>{t('requests.table.speedLabel', { value: speed })}</div>
+                ) : null}
+                <div>{t('requests.table.speedHint')}</div>
+              </>
+            }
+          >
+            <span className="mh-log-speed">
+              <span className={`mh-log-mode-tag${mode === true ? ' is-stream' : ''}`}>
+                {mode === true ? t('requests.detail.streamTrue') : t('requests.detail.streamFalse')}
+              </span>
+              {speed ? (
+                <span className={`mh-log-metric${toneClass(speedTone(rate))}`}>{speed} tok/s</span>
+              ) : (
+                <span className="mh-log-metric is-dim">{DASH}</span>
+              )}
+            </span>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: hintLabel(t('requests.table.usage'), t('requests.table.usageHint')),
       key: 'usage',
-      width: 144,
+      width: 136,
       align: 'right',
       render: (_, record) => usageCell(record.data.usage),
     },
@@ -1177,7 +1231,7 @@ export default function RequestsPage() {
               loading={listQuery.isFetching}
               columns={requestColumns.columns}
               dataSource={listQuery.data?.items ?? []}
-              scroll={{ x: 1124, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+              scroll={{ x: 1168, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
               rowClassName={(record) =>
                 `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
               }

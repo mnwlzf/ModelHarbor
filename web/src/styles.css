@@ -481,6 +481,7 @@
 
 .mh-log-usage-main {
   white-space: nowrap;
+  color: var(--mh-text-secondary);
 }
 
 .mh-log-usage-arrow {
@@ -489,7 +490,78 @@
 }
 
 .mh-log-usage-sep {
-  color: var(--mh-text-disabled);
+  color: var(--mh-text-tertiary);
+  opacity: 0.65;
+}
+
+/* FR-UI-015 metric tones: duration, first token, speed and usage share the semantic
+   status tokens, so light and dark mode stay consistent without per-mode colors. */
+.mh-log-metric {
+  display: block;
+  white-space: nowrap;
+  color: var(--mh-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-log-metric.is-sub {
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-metric.is-dim {
+  color: var(--mh-text-tertiary);
+}
+
+.mh-log-metric.is-tone-good {
+  color: var(--mh-status-success);
+}
+
+.mh-log-metric.is-tone-info {
+  color: var(--mh-status-info);
+}
+
+.mh-log-metric.is-tone-warn {
+  color: var(--mh-status-warning);
+}
+
+.mh-log-metric.is-tone-bad {
+  color: var(--mh-status-error);
+}
+
+.mh-log-metric.is-tone-good:not(.is-sub),
+.mh-log-metric.is-tone-info:not(.is-sub),
+.mh-log-metric.is-tone-warn:not(.is-sub),
+.mh-log-metric.is-tone-bad:not(.is-sub) {
+  font-weight: 500;
+}
+
+.mh-log-speed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.mh-log-mode-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 15px;
+  padding: 0 5px;
+  border: 1px solid var(--mh-border-subtle);
+  border-radius: 4px;
+  background: var(--mh-bg-sunken);
+  color: var(--mh-text-tertiary);
+  font-size: 10px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.mh-log-mode-tag.is-stream {
+  border-color: color-mix(in srgb, var(--mh-status-success) 35%, var(--mh-border-subtle));
+  background: color-mix(in srgb, var(--mh-status-success) 10%, var(--mh-bg-container));
+  color: var(--mh-status-success);
 }
 
 .mh-log-notes {
