@@ -422,7 +422,7 @@ try {
   const billingChecks = [];
 
   const zhPages = [
-    ['/reports', 'reports', true, ['用量与费用报表', '模型用量排行', '每日活动'], { waitApi: ['/api/v1/admin/consumption', '/api/v1/admin/cache'] }],
+    ['/reports', 'reports', true, ['用量与费用报表', '流量去向', '每日活动', '用量构成', '账单对账'], { waitApi: ['/api/v1/admin/consumption', '/api/v1/admin/cache'] }],
     ['/', 'overview', true, [], { waitApi: ['/api/v1/admin/consumption'] }],
     ['/upstream', 'upstream', true, ['Demo Site'], {}],
     ['/routing', 'routing', true, ['deepseek-v4-pro'], {}],
@@ -717,7 +717,7 @@ try {
   await sleep(400);
   await evaluate("localStorage.setItem('mh.language', 'en-US')");
   const enPages = [
-    ['/reports', 'reports', true, ['Usage and cost report', 'Top models by usage', 'Daily activity'], { waitApi: ['/api/v1/admin/consumption', '/api/v1/admin/cache'] }],
+    ['/reports', 'reports', true, ['Usage and cost report', 'Traffic breakdown', 'Daily activity', 'Token composition', 'Billing reconciliation'], { waitApi: ['/api/v1/admin/consumption', '/api/v1/admin/cache'] }],
     ['/', 'overview', true, [], { waitApi: ['/api/v1/admin/consumption'] }],
     ['/upstream', 'upstream', true, ['Demo Site'], {}],
     ['/routing', 'routing', true, ['deepseek-v4-pro'], {}],
