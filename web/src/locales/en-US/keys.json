@@ -1,5 +1,7 @@
 {
   "page": {
+    "title": "API keys",
+    "summary": "{{total}} total · {{active}} enabled",
     "create": "Issue key",
     "auxWarning": "The source tree or model catalog is unavailable",
     "auxWarningDescription": "The key list is still usable, but the source tree, model catalog and visibility percentage may be incomplete. Retry to edit the policy.",

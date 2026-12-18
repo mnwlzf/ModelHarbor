@@ -742,27 +742,125 @@
 }
 
 .mh-key-search {
-  flex: 1 1 240px;
+  flex: 1 1 280px;
   max-width: 420px;
 }
 
-.mh-key-facets.mh-dp-quickfilters {
-  display: block;
-  padding: 8px 12px 12px;
+.mh-dp-page.mh-key-list {
+  gap: 0;
+}
+
+.mh-key-list .mh-key-filters {
   flex: none;
-  max-height: 35%;
-  overflow: auto;
 }
 
-.mh-key-facets [aria-pressed='true'] {
-  border-color: var(--mh-brand);
-  background: color-mix(in srgb, var(--mh-brand) 8%, var(--mh-bg-container));
-  box-shadow: inset 0 -3px var(--mh-brand);
+.mh-dp-filters.mh-key-filters {
+  padding: 12px 16px 8px;
+  border-radius: 12px 12px 0 0;
 }
 
-.mh-key-facets [role='button']:focus-visible {
-  outline: 2px solid var(--mh-brand);
-  outline-offset: -2px;
+.mh-key-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.mh-key-heading .mh-key-title {
+  margin: 0;
+  color: var(--mh-text);
+}
+
+.mh-key-filters .mh-dp-toolbar {
+  justify-content: space-between;
+}
+
+.mh-key-status {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.mh-key-status b {
+  margin-left: 3px;
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-key-list .mh-key-filters + .mh-dp-panel {
+  flex: 1 1 auto;
+  min-height: 180px;
+  margin-top: 0;
+  border-top: 0;
+  border-radius: 0 0 12px 12px;
+}
+
+.mh-key-pagination-summary {
+  margin-left: 0;
+}
+
+.mh-key-list .mh-dp-table-footer-summary {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  white-space: normal;
+  flex-wrap: wrap;
+}
+
+.mh-key-list .mh-dp-table-footer-controls {
+  flex: 1 1 auto;
+}
+
+.mh-key-list .mh-dp-table-footer {
+  background: color-mix(in srgb, var(--mh-text) 6%, var(--mh-bg-container));
+  padding: 10px 16px;
+  font-size: 12px;
+  color: var(--mh-text-secondary);
+}
+
+.mh-key-list .mh-dp-table-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mh-key-list .mh-dp-table thead > tr > th {
+  text-align: center;
+  color: var(--mh-text-secondary);
+}
+
+.mh-key-list .mh-dp-table tbody > tr.mh-dp-row > td {
+  padding: 12px;
+  font-size: 13px;
+}
+
+.mh-key-list .mh-dp-time,
+.mh-key-list .mh-dp-secondary,
+.mh-key-list .mh-key-scope-line {
+  font-size: 12px;
+}
+
+.mh-key-list .mh-key-prefix code {
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--mh-text) 8%, var(--mh-bg-container));
+}
+
+.mh-key-list .mh-key-prefix {
+  max-width: 110px;
+  padding-block: 4px;
+}
+
+.mh-key-scope-line > i.mh-dp-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+}
+
+.mh-key-status + .mh-dp-toolbar-right {
+  flex: 1 1 320px;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
 }
 
 .mh-key-info,

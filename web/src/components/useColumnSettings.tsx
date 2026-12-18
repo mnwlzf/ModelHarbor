@@ -56,6 +56,7 @@ function columnKeyOf(column: TableColumnsType<unknown>[number]): string | undefi
 export function useColumnSettings<T extends object>(
   tableId: string,
   columns: TableColumnsType<T>,
+  options?: { alwaysShow?: boolean },
 ): { columns: TableColumnsType<T>; control: ReactNode } {
   const { t } = useTranslation('common');
   const meta = useMemo<ColumnMeta[]>(() => {
@@ -73,7 +74,7 @@ export function useColumnSettings<T extends object>(
   }, [columns]);
 
   const allKeys = useMemo(() => meta.map((item) => item.key), [meta]);
-  const enabled = needsColumnSettings(allKeys.length);
+  const enabled = options?.alwaysShow || needsColumnSettings(allKeys.length);
 
   const [hiddenKeys, setHiddenKeys] = useState<string[]>(() =>
     enabled ? readColumnPrefs(tableId, allKeys, browserStorage()) : [],
@@ -125,7 +126,7 @@ export function useColumnSettings<T extends object>(
       }
     >
       <Tooltip title={t('table.columns.tooltip')}>
-        <Button size="small" icon={<SettingOutlined />}>
+        <Button size={options?.alwaysShow ? 'middle' : 'small'} icon={<SettingOutlined />}>
           {t('table.columns.action')}
         </Button>
       </Tooltip>

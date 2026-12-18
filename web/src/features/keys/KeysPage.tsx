@@ -11,6 +11,7 @@ import {
   Input,
   InputNumber,
   Popover,
+  Segmented,
   Select,
   Skeleton,
   Space,
@@ -54,7 +55,6 @@ import KeyEditor from './KeyEditor';
 import { SecretModal, TypedConfirmModal } from './KeysModals';
 import type { SecretKind } from './KeysModals';
 import { ErrorDetail, KeyStatusTag } from './parts';
-import { ConclusionBand } from '../cost/report-parts';
 import {
   formatLocale,
   keyStatusDetail,
@@ -88,7 +88,7 @@ const LEGACY_STATUS_PARAM = 'status';
 const LEGACY_QUERY_PARAM = 'q';
 const LEGACY_PAGE_PARAM = 'page';
 const PAGE_SIZES = [10, 20, 50] as const;
-const DEFAULT_PAGE_SIZE = 20;
+const DEFAULT_PAGE_SIZE = 50;
 
 // FR-UX-019: the status is never carried by colour alone — the dot only repeats the
 // business state that the tag text already states.
@@ -608,10 +608,7 @@ export default function KeysPage() {
                   {key.name}
                 </Typography.Text>
               </Tooltip>
-              <span className="mh-dp-status">
-                <span className={statusDotClass(detail)} aria-hidden="true" />
-                <KeyStatusTag policy={key} />
-              </span>
+              {detail !== 'available' && <KeyStatusTag policy={key} />}
             </Flex>
             <Tooltip
               title={
@@ -622,8 +619,8 @@ export default function KeysPage() {
               }
             >
               <span className="mh-key-scope-line">
-                <Typography.Text type="secondary">{t('list.models.visible', { count: key.visibleModelCount })}</Typography.Text>
-                <span className="mh-key-scope-text">{sourceScopeText(key)} · {modelScopeText(key)}</span>
+                <i className={statusDotClass(detail)} aria-hidden="true" />
+                <span className="mh-key-scope-text">{scope}</span>
               </span>
             </Tooltip>
           </Flex>
@@ -671,6 +668,7 @@ export default function KeysPage() {
     {
       title: t('table.concurrency'),
       key: 'concurrency',
+      align: 'center',
       width: 100,
       render: (_, key) => (
         <Tooltip title={`${t('detail.rateWindow')}: ${rateWindowText(key)}`}>
@@ -680,14 +678,9 @@ export default function KeysPage() {
                 ? t('list.limits.unlimited')
                 : t('list.limits.concurrency', { value: formatNumber(key.maxInflight, locale) })}
             </span>
-            <span className="mh-dp-secondary">
-              {t('list.limits.rpm', {
-                value:
-                  key.maxRpm === 0
-                    ? t('list.limits.unlimited')
-                    : formatNumber(key.maxRpm, locale),
-              })}
-            </span>
+            {key.maxRpm > 0 && <span className="mh-dp-secondary">
+              {t('list.limits.rpm', { value: formatNumber(key.maxRpm, locale) })}
+            </span>}
           </div>
         </Tooltip>
       ),
@@ -699,6 +692,7 @@ export default function KeysPage() {
         </Tooltip>
       ),
       key: 'quota',
+      align: 'center',
       width: 170,
       render: (_, key) => (
         <div className="mh-dp-numeric">
@@ -710,8 +704,7 @@ export default function KeysPage() {
           {/* FR-UX-013: the list API returns no usage, so unknown stays — and never 0. */}
           <Tooltip title={t('list.budget.usedHint')}>
             <span className="mh-dp-secondary">
-              {t('list.budget.maxRequest', { value: formatMicro(key.maxRequestMicro, locale) })}
-              {' · '}
+              {key.maxRequestMicro != null && <>{t('list.budget.maxRequest', { value: formatMicro(key.maxRequestMicro, locale) })} · </>}
               {t('list.budget.used')} {DASH}
             </span>
           </Tooltip>
@@ -719,34 +712,29 @@ export default function KeysPage() {
       ),
     },
     {
-      title: t('table.activity'),
+      title: t('table.createdAt'),
       key: 'createdAt',
+      align: 'center',
       width: 184,
       render: (_, key) => (
-        <Flex vertical gap={2}>
-          <Tooltip title={`${t('table.createdAt')}: ${formatDateTime(key.createdAt, locale, timeZone)}`}>
-            <span className="mh-dp-time">
-              {key.lastUsedAt ? formatDateTime(key.lastUsedAt, locale, timeZone) : t('detail.neverUsed')}
-            </span>
-          </Tooltip>
-          <Tooltip title={statusDetailText(keyStatusDetail(key))}>
-            <span className="mh-dp-secondary">
-              {key.expiresAt ? t('table.expires', { time: formatDateTime(key.expiresAt, locale, timeZone) }) : t('detail.neverExpires')}
-            </span>
-          </Tooltip>
-        </Flex>
+        <Tooltip title={<>
+          <div>{t('list.times.lastUsed')}: {key.lastUsedAt ? formatDateTime(key.lastUsedAt, locale, timeZone) : t('detail.neverUsed')}</div>
+          <div>{key.expiresAt ? t('table.expires', { time: formatDateTime(key.expiresAt, locale, timeZone) }) : t('detail.neverExpires')}</div>
+        </>}>
+          <time className="mh-dp-time" dateTime={key.createdAt}>{formatDateTime(key.createdAt, locale, timeZone)}</time>
+        </Tooltip>
       ),
     },
     {
       title: t('table.enabled'),
       key: 'enabled',
+      align: 'center',
       width: 64,
       render: (_, key) => {
         const busy = pendingAction !== null;
         return (
           <Tooltip title={statusDetailText(keyStatusDetail(key))}>
             <Switch
-              size="small"
               checked={key.enabled && !key.revoked}
               disabled={busy || key.revoked}
               loading={pendingAction === `patch:${key.id}`}
@@ -760,7 +748,8 @@ export default function KeysPage() {
     {
       title: t('common:field.actions'),
       key: 'actions',
-      width: 136,
+      align: 'right',
+      width: 192,
       render: (_, key) => {
         const busy = pendingAction !== null;
         // FR-UX-001: keep direct actions visible and demote the rest into one menu.
@@ -783,26 +772,25 @@ export default function KeysPage() {
             },
           );
         }
-        menuItems.push({
-          key: 'delete', danger: true, icon: <DeleteOutlined />,
-          label: t('common:action.delete'),
-          onClick: () => openTypedConfirm('delete', key),
-        });
         return (
           <Space size={4}>
+            <Button type="text" size="small" onClick={() => setDetailId(key.id)}>{t('common:action.details')}</Button>
             <Button type="link" size="small" disabled={busy} onClick={() => openEdit(key)}>
               {t('common:action.edit')}
             </Button>
-            <Dropdown menu={{ items: menuItems }} trigger={['click']} disabled={busy}>
+            {!key.revoked && <Dropdown menu={{ items: menuItems }} trigger={['click']} disabled={busy}>
                 <Button
                   type="link"
                   size="small"
                   icon={<MoreOutlined />}
                   aria-label={t('table.moreActions', { name: key.name })}
-                >
-                  {t('table.more')}
-                </Button>
-            </Dropdown>
+                />
+            </Dropdown>}
+            <Tooltip title={t('common:action.delete')}>
+              <Button type="text" size="small" disabled={busy} icon={<DeleteOutlined />}
+                aria-label={t('table.deleteKey', { name: key.name })}
+                onClick={() => openTypedConfirm('delete', key)} />
+            </Tooltip>
           </Space>
         );
       },
@@ -810,7 +798,7 @@ export default function KeysPage() {
   ];
 
   // FR-UX-013: the column picker keeps its choice in this browser only.
-  const keyColumns = useColumnSettings<KeyRow>('keys', columns);
+  const keyColumns = useColumnSettings<KeyRow>('keys', columns, { alwaysShow: true });
 
   // FR-UX-008: loading keeps the table header and shows a skeleton body; "no data"
   // and "no match" stay two different states with one executable action each.
@@ -920,49 +908,55 @@ export default function KeysPage() {
   );
 
   return (
-    <Flex vertical gap="middle" className="mh-dp-page">
-      {/* FR-UX-001: the shell breadcrumb already names the page, so the content area starts
-          with the filters; the page state tag lives in the shell utility bar. */}
+    <Flex vertical className="mh-dp-page mh-key-list">
       <PageToolbar>
         {pageState ? (
           <Tag color={businessColor(pageState)}>{businessLabel(pageState)}</Tag>
         ) : null}
       </PageToolbar>
 
-      <section className="mh-dp-filters">
+      <section className="mh-dp-filters mh-key-filters">
+        <div className="mh-key-heading">
+          <Flex align="center" gap="small">
+            <Typography.Title level={5} className="mh-key-title">{t('page.title')}</Typography.Title>
+            <Typography.Text type="secondary">{statsReady ? t('page.summary', { total: counts.total, active: counts.available }) : DASH}</Typography.Text>
+          </Flex>
+          <Flex align="center" gap="small">
+            {keyColumns.control}
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>{t('page.create')}</Button>
+          </Flex>
+        </div>
         <div className="mh-dp-toolbar">
-          <Input
-            allowClear
-            className="mh-key-search"
-            prefix={<SearchOutlined />}
-            value={q}
-            onChange={(event) => changeQuery(event.target.value)}
-            placeholder={t('filter.searchPlaceholder')}
-            aria-label={t('filter.searchLabel')}
+          <Segmented<StatusFilter>
+            aria-label={t('filter.statusLabel')}
+            className="mh-key-status"
+            value={status}
+            options={statusOptions.map((option) => ({
+              value: option.value,
+              label: <span>{option.label} <b>{statsReady ? formatNumber(option.count, locale) : DASH}</b></span>,
+            }))}
+            onChange={(value) => changeStatus(value)}
           />
           <div className="mh-dp-toolbar-right">
-            <Tooltip title={t('list.clientPageHint')}>
-              <span className="mh-dp-count-pill">{resultCountLabel}</span>
+            <Input
+              allowClear
+              className="mh-key-search"
+              prefix={<SearchOutlined />}
+              value={q}
+              onChange={(event) => changeQuery(event.target.value)}
+              placeholder={t('filter.searchPlaceholder')}
+              aria-label={t('filter.searchLabel')}
+            />
+            <Tooltip title={t('common:action.refresh')}>
+              <Button type="text" aria-label={t('common:action.refresh')} icon={<ReloadOutlined />}
+                loading={keysQuery.isFetching} onClick={() => void keysQuery.refetch()} />
             </Tooltip>
-            {keyColumns.control}
-            <Button
-              size="small"
-              icon={<ReloadOutlined />}
-              loading={keysQuery.isFetching}
-              onClick={() => {
-                void keysQuery.refetch();
-              }}
-            >
-              {t('common:action.refresh')}
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-              {t('page.create')}
-            </Button>
           </div>
         </div>
 
         {filterTags.length > 0 ? (
           <div className="mh-dp-chips">
+            <span>{resultCountLabel}</span>
             <div className="mh-dp-filter-tags">
               {filterTags.map((tag) => (
                 <Tag key={tag.key} closable className="mh-dp-filter-tag" onClose={tag.onClose}>
@@ -1027,36 +1021,6 @@ export default function KeysPage() {
 
       {showTable ? (
         <section className="mh-dp-panel">
-          {/* DEC-017: the status conclusions are the shared conclusion-card band; the rule
-              entry stays in the band header. */}
-          <div className="mh-key-facets mh-dp-quickfilters">
-          <ConclusionBand
-            dense
-            title={t('filter.statusLabel')}
-            items={statusOptions.map((option) => ({
-              key: option.value,
-              label: option.label,
-              active: status === option.value,
-              onClick: () => changeStatus(status === option.value ? 'all' : option.value),
-              value: statsReady ? formatNumber(option.count, locale) : DASH,
-            }))}
-            loading={keysQuery.isPending}
-            meta={
-              <Popover
-                trigger="click"
-                placement="topRight"
-                title={t('footer.rulesTitle')}
-                content={rulesContent}
-              >
-                <Button type="link" size="small" icon={<InfoCircleOutlined />}>
-                  {t('footer.rules')}
-                </Button>
-              </Popover>
-            }
-          />
-
-          </div>
-
           <div className="mh-dp-table-scroll" ref={tableScrollRef}>
             <Table<KeyRow>
               className="mh-dp-table"
@@ -1066,7 +1030,7 @@ export default function KeysPage() {
               columns={keyColumns.columns}
               dataSource={pagedKeys}
               loading={keysQuery.isFetching && keysQuery.data !== undefined}
-              scroll={{ x: 1086, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+              scroll={{ x: 1142, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
               locale={{ emptyText }}
               rowClassName={(key) => `mh-dp-row${detailId === key.id ? ' is-detail' : ''}`}
               onRow={(key) => ({
@@ -1092,15 +1056,19 @@ export default function KeysPage() {
 
           <div className="mh-dp-table-footer">
             <span className="mh-dp-table-footer-summary">
-              {filteredKeys.length > 0
+              <span>{t('footer.authHint')}</span>
+              <Popover trigger="click" placement="topRight" title={t('footer.rulesTitle')} content={rulesContent}>
+                <Button type="link" size="small" icon={<InfoCircleOutlined />}>{t('footer.rules')}</Button>
+              </Popover>
+            </span>
+            <div className="mh-dp-table-footer-controls">
+              <span className="mh-key-pagination-summary">{!statsReady ? DASH : filteredKeys.length > 0
                 ? t('footer.summary', {
                     total: formatNumber(filteredKeys.length, locale),
                     start: formatNumber(rangeStart, locale),
                     end: formatNumber(rangeEnd, locale),
                   })
-                : t('footer.empty', { total: formatNumber(0, locale) })}
-            </span>
-            <div className="mh-dp-table-footer-controls">
+                  : t('footer.empty', { total: formatNumber(0, locale) })}</span>
               <span className="mh-dp-page-size">
                 <span>{t('footer.pageSizePrefix')}</span>
                 <Select<number>

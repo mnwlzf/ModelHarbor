@@ -1,6 +1,8 @@
 {
   "page": {
-    "create": "签发 Key",
+    "title": "API Key 列表",
+    "summary": "共 {{total}} 把 · {{active}} 启用",
+    "create": "新建 Key",
     "auxWarning": "来源或模型目录未加载",
     "auxWarningDescription": "分发 Key 列表仍可查看，但来源树、模型目录与可见比例可能不完整；重试后可继续编辑。",
     "error": {
