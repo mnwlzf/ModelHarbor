@@ -220,8 +220,8 @@ export default function AppShell() {
         // DEC-011: the sidebar is light by default and only turns dark in dark mode,
         // so navigation and content share one ink instead of a black column.
         theme={mode === 'dark' ? 'dark' : 'light'}
-        width={232}
-        collapsedWidth={64}
+        width={196}
+        collapsedWidth={56}
         collapsed={collapsed}
         trigger={null}
         collapsible
@@ -233,20 +233,23 @@ export default function AppShell() {
               colorText: tokens.sidebarText,
               colorTextSecondary: tokens.sidebarText,
               colorTextHeading: tokens.sidebarText,
+              // The navigation column is dense by design: a smaller base size lets
+              // the whole menu fit in a narrower sidebar without truncating labels.
+              fontSize: 13,
             },
           }}
         >
           <Flex vertical className="h-full">
             {/* FR-UX-001: the navigation shell owns a stable brand anchor, so the
                 current page never has to compete with a second logo in the utility bar. */}
-            <Flex align="center" gap="small" className="h-16 shrink-0 px-4">
+            <Flex align="center" gap="small" className="h-16 shrink-0 px-3">
               <DeploymentUnitOutlined aria-hidden="true" />
               {collapsed ? null : (
                 <Flex vertical gap={0} className="min-w-0">
-                  <Typography.Text strong ellipsis>
+                  <Typography.Text strong ellipsis className="text-[13px] leading-tight">
                     {t('app.name')}
                   </Typography.Text>
-                  <Typography.Text ellipsis type="secondary">
+                  <Typography.Text ellipsis type="secondary" className="text-[11px] leading-tight">
                     {t('app.tagline')}
                   </Typography.Text>
                 </Flex>
