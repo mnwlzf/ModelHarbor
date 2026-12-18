@@ -255,7 +255,8 @@ func (h *handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := h.deps.Store.GetSite(r.Context(), siteID); err != nil {
+	site, err := h.deps.Store.GetSite(r.Context(), siteID)
+	if err != nil {
 		h.storeError(w, err, domain.CodeSiteNotFound)
 		return
 	}
@@ -264,7 +265,9 @@ func (h *handler) listAccounts(w http.ResponseWriter, r *http.Request) {
 		h.storeError(w, err, domain.CodeAccountNotFound)
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"accounts": accounts, "total": len(accounts)})
+	// MH-SPEC-10 §3.2：每个账号补自己快照的 balance/todayCost/costSyncedAt；未知三项全为 null。
+	items := h.accountListItems(r.Context(), site, accounts)
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"accounts": items, "total": len(items)})
 }
 
 type createAccountRequest struct {
@@ -347,6 +350,10 @@ type accountUpdateRequest struct {
 	ManagementEpoch         int64      `json:"managementEpoch,omitempty"`
 	HasManagementCredential bool       `json:"hasManagementCredential,omitempty"`
 	Accounts                int        `json:"accounts,omitempty"`
+	// 账号级金额（GET /sites/{id}/accounts 的只读富化字段）同样是只读，原样回传时忽略。
+	Balance      *string `json:"balance,omitempty"`
+	TodayCost    *string `json:"todayCost,omitempty"`
+	CostSyncedAt *string `json:"costSyncedAt,omitempty"`
 
 	Name           *string `json:"name"`
 	Credential     *string `json:"credential"`
