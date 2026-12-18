@@ -741,6 +741,30 @@
   box-shadow: inset 3px 0 0 var(--mh-brand);
 }
 
+.mh-key-search {
+  flex: 1 1 240px;
+  max-width: 420px;
+}
+
+.mh-key-facets.mh-dp-quickfilters {
+  display: block;
+  padding: 8px 12px 12px;
+  flex: none;
+  max-height: 35%;
+  overflow: auto;
+}
+
+.mh-key-facets [aria-pressed='true'] {
+  border-color: var(--mh-brand);
+  background: color-mix(in srgb, var(--mh-brand) 8%, var(--mh-bg-container));
+  box-shadow: inset 0 -3px var(--mh-brand);
+}
+
+.mh-key-facets [role='button']:focus-visible {
+  outline: 2px solid var(--mh-brand);
+  outline-offset: -2px;
+}
+
 .mh-key-info,
 .mh-key-info-head {
   min-width: 0;

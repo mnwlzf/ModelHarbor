@@ -16,6 +16,7 @@
       "all": "All",
       "active": "Enabled",
       "disabled": "Disabled",
+      "expired": "Expired",
       "limited": "With limits",
       "revoked": "Revoked"
     }
@@ -26,6 +27,8 @@
     "concurrency": "Concurrency limit",
     "quota": "Usage limit",
     "createdAt": "Created",
+    "activity": "Last used / Expiry",
+    "expires": "Expires {{time}}",
     "enabled": "Enabled",
     "openDetail": "Open details for downstream key \"{{name}}\"",
     "toggleEnabled": "Toggle the enabled state of downstream key \"{{name}}\"",
@@ -86,7 +89,7 @@
     "rulesTitle": "Downstream key rules",
     "ruleStatus": "The status tag shows the business state only (available / disabled); revoked and expired are explained in the tooltip, and a revoked key can never be enabled again.",
     "ruleSecret": "Viewing and copying the secret requests the plaintext once from the server; it is never written to a cache or local storage.",
-    "ruleExpiry": "Expiry and dispatch strategy are maintained in the detail and edit drawers.",
+    "ruleExpiry": "Edit the expiry to reuse an expired key. With limits includes concurrency, RPM, rate or budget limits and may overlap other states.",
     "summary": "{{total}} rows · showing {{start}}–{{end}}",
     "empty": "{{total}} rows",
     "pageSizePrefix": "Per page",
@@ -263,7 +266,7 @@
     },
     "forKey": "Downstream key: {{name}}",
     "warning": "The full secret is shown only once here and is not automatically shown again after closing. Copy it now and store it safely; never put it in logs or chat.",
-    "hint": "Rotating invalidates the old secret immediately. To view it later, use \"View secret\" in the list.",
+    "hint": "New and rotated keys use sk- followed by 64 hexadecimal characters. Update your client immediately after rotation.",
     "fieldLabel": "Downstream key plaintext",
     "copyFailed": "Copy failed. Select the secret and copy it manually."
   },

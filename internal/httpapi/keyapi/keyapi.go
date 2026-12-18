@@ -22,6 +22,8 @@ package keyapi
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -352,11 +354,12 @@ func (a *api) newSecret() (secret, prefix, hash, cipher string, err error) {
 	if a.deps.Vault == nil {
 		return "", "", "", "", errors.New("keyapi: vault is not configured")
 	}
-	raw, err := secure.RandomToken("")
-	if err != nil {
+	// FR-DK-001 / FR-DK-005：仅分发 Key 使用固定 64 位十六进制后缀。
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
 		return "", "", "", "", err
 	}
-	secret = "sk-" + raw
+	secret = "sk-" + hex.EncodeToString(raw[:])
 	prefix = secretPrefix(secret)
 	cipher, err = a.deps.Vault.Encrypt(secret)
 	if err != nil {

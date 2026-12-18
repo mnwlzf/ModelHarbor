@@ -124,22 +124,27 @@ test('key table renders the reference columns, per-row switch and data-page shel
     'className="mh-dp-panel"',
     // DEC-017: the conclusion area is the shared conclusion-card band.
     '<ConclusionBand',
-    'className="mh-dp-quickfilters"',
+    'className="mh-key-facets mh-dp-quickfilters"',
+    "value: 'expired', label: t('filter.status.expired'), count: counts.expired",
+    'state === status',
+    'active: status === option.value',
+    "onClick: () => changeStatus(status === option.value ? 'all' : option.value)",
     'className="mh-dp-table-scroll"',
     'className="mh-dp-table-footer"',
-    'className="mh-dp-notes"',
     '<PageToolbar>',
     '<Switch',
     '<Popover',
     '<InputNumber',
     'dataSource={pagedKeys}',
     'pagination={false}',
-    'scroll={{ x: 1118',
+    'scroll={{ x: 1086',
     "t('table.nameScope')",
     "t('table.secret')",
     "t('table.concurrency')",
     "t('table.quota')",
+    "t('table.activity')",
     "t('table.createdAt')",
+    "t('table.expires'",
     "t('table.enabled')",
     "t('actions.copySecret')",
     "t('footer.authHint')",
@@ -180,7 +185,8 @@ test('key rows open details while switches, menus and icon buttons keep their ow
     "event.key === 'Enter' || event.key === ' '",
     "target?.closest('button, a, input, label, [role=\"menuitem\"]')",
     "t('table.toggleEnabled'",
-    "t('table.deleteKey'",
+    "key: 'delete'",
+    "onClick: () => openTypedConfirm('delete', key)",
     'onClick={() => void copySecret(key)}',
     'rowClassName={(key) => `mh-dp-row',
   ]) {
@@ -232,7 +238,7 @@ test('reference key table labels exist in both languages and superseded keys are
     assert.equal('header' in dictionary, false, `${language}: obsolete header block remains`);
     assert.equal(typeof dictionary.filter.resultCount, 'string', `${language}: filter.resultCount`);
     assert.equal('subtitle' in dictionary.page, false, `${language}: obsolete page.subtitle remains`);
-    for (const key of ['all', 'active', 'disabled', 'limited', 'revoked']) {
+    for (const key of ['all', 'active', 'disabled', 'expired', 'limited', 'revoked']) {
       assert.equal(typeof dictionary.filter.status[key], 'string', `${language}: filter.status.${key}`);
     }
     for (const key of ['authHint', 'rules', 'rulesTitle', 'summary', 'prev', 'next', 'pageIndicator']) {

@@ -57,7 +57,6 @@ import { ErrorDetail, KeyStatusTag } from './parts';
 import { ConclusionBand } from '../cost/report-parts';
 import {
   formatLocale,
-  keyBusinessState,
   keyStatusDetail,
   scopeOf,
   type KeyStatusDetail,
@@ -74,13 +73,13 @@ import {
 
 type KeyRow = KeyItem & { id: number };
 
-type StatusFilter = 'all' | 'active' | 'disabled' | 'limited' | 'revoked';
+type StatusFilter = 'all' | 'active' | 'disabled' | 'expired' | 'limited' | 'revoked';
 type EditorState = { mode: 'create' } | { mode: 'edit'; id: number };
 type SecretState = { kind: SecretKind; name: string; secret: string };
 type TypedConfirmKind = 'delete' | 'rotate';
 type TypedConfirmState = { kind: TypedConfirmKind; key: KeyRow };
 
-const STATUS_FILTERS: StatusFilter[] = ['all', 'active', 'disabled', 'limited', 'revoked'];
+const STATUS_FILTERS: StatusFilter[] = ['all', 'active', 'disabled', 'expired', 'limited', 'revoked'];
 const STATUS_PARAM = 'keysStatus';
 const QUERY_PARAM = 'keysQ';
 const PAGE_PARAM = 'keysPage';
@@ -126,6 +125,8 @@ export default function KeysPage() {
   const [confirmState, setConfirmState] = useState<TypedConfirmState | null>(null);
   const [confirmError, setConfirmError] = useState<unknown>(null);
   const [jumpDraft, setJumpDraft] = useState('');
+  const keysQuery = useQuery({ queryKey: ['keys', 'list'], queryFn: api.listKeys });
+  const showTable = keysQuery.data !== undefined || !keysQuery.isError;
 
   // FR-UX-019: the table body is the only scroll container of this page. Its height is
   // measured from the flex box that owns the remaining vertical space, so the stat bar
@@ -145,7 +146,7 @@ export default function KeysPage() {
     const observer = new ResizeObserver(measure);
     observer.observe(container);
     return () => observer.disconnect();
-  }, []);
+  }, [showTable]);
 
   // FR-UI-004: every filter lives in the URL with the page prefix; legacy
   // unprefixed names are still read so old shared links keep working.
@@ -204,7 +205,6 @@ export default function KeysPage() {
     setParams({ [STATUS_PARAM]: null, [QUERY_PARAM]: null, [PAGE_PARAM]: null }, true);
   };
 
-  const keysQuery = useQuery({ queryKey: ['keys', 'list'], queryFn: api.listKeys });
   const catalogQuery = useQuery({
     queryKey: ['keys', 'catalog'],
     queryFn: api.modelCatalog,
@@ -234,30 +234,20 @@ export default function KeysPage() {
       if (keyword && !keySearchText(key, sourceNamesById.get(key.id) ?? []).includes(keyword)) {
         return false;
       }
-      const state = keyBusinessState(key);
+      const state = keyStatusDetail(key);
       if (status === 'active') return state === 'available';
-      if (status === 'disabled') return state === 'disabled' && !key.revoked;
       if (status === 'limited') return hasKeyLimits(key);
-      if (status === 'revoked') return key.revoked === true;
-      return true;
+      return status === 'all' || state === status;
     });
   }, [allKeys, q, status, sourceNamesById]);
 
   const counts = useMemo(() => {
-    let active = 0;
-    let disabled = 0;
-    let revoked = 0;
-    let limited = 0;
+    const totals = { available: 0, disabled: 0, expired: 0, revoked: 0, limited: 0 };
     for (const key of allKeys) {
-      if (hasKeyLimits(key)) limited += 1;
-      if (key.revoked) {
-        revoked += 1;
-        continue;
-      }
-      if (keyBusinessState(key) === 'available') active += 1;
-      else disabled += 1;
+      if (hasKeyLimits(key)) totals.limited += 1;
+      totals[keyStatusDetail(key)] += 1;
     }
-    return { total: allKeys.length, active, disabled, revoked, limited };
+    return { total: allKeys.length, ...totals };
   }, [allKeys]);
 
   const totalPages = Math.max(1, Math.ceil(filteredKeys.length / pageSize));
@@ -267,8 +257,8 @@ export default function KeysPage() {
 
   // FR-UI-004: a shared URL must describe the page that is actually shown.
   useEffect(() => {
-    if (page !== safePage) changePage(safePage);
-  }, [page, safePage]);
+    if (statsReady && page !== safePage) changePage(safePage);
+  }, [statsReady, page, safePage]);
 
   useEffect(() => {
     setJumpDraft('');
@@ -521,7 +511,6 @@ export default function KeysPage() {
 
   const auxDataMissing =
     (catalogQuery.isError && !catalogQuery.data) || (sourcesQuery.isError && !sourcesQuery.data);
-  const showTable = keysQuery.data !== undefined || !keysQuery.isError;
 
   const listFormatter = useMemo(() => {
     try {
@@ -601,13 +590,12 @@ export default function KeysPage() {
     }
   };
 
-  // FR-UI-014: the reference column set — name and scope, key, concurrency, usage
-  // limit, created, enabled switch and actions. Only the density changes here.
+  // FR-UI-014: keep identity, access and expiry visible before management actions.
   const columns: TableColumnsType<KeyRow> = [
     {
       title: t('table.nameScope'),
       key: 'name',
-      width: 234,
+      width: 258,
       render: (_, key) => {
         const scope = scopeLine(key);
         const percent = catalogPercentText(key);
@@ -634,8 +622,8 @@ export default function KeysPage() {
               }
             >
               <span className="mh-key-scope-line">
-                <i className="mh-key-dot" aria-hidden="true" />
-                <span className="mh-key-scope-text">{scope}</span>
+                <Typography.Text type="secondary">{t('list.models.visible', { count: key.visibleModelCount })}</Typography.Text>
+                <span className="mh-key-scope-text">{sourceScopeText(key)} · {modelScopeText(key)}</span>
               </span>
             </Tooltip>
           </Flex>
@@ -645,7 +633,7 @@ export default function KeysPage() {
     {
       title: t('table.secret'),
       key: 'secret',
-      width: 160,
+      width: 174,
       render: (_, key) => (
         <Flex align="center" gap={2} className="mh-key-secret">
           {key.prefix ? (
@@ -731,19 +719,19 @@ export default function KeysPage() {
       ),
     },
     {
-      title: t('table.createdAt'),
+      title: t('table.activity'),
       key: 'createdAt',
-      width: 160,
+      width: 184,
       render: (_, key) => (
         <Flex vertical gap={2}>
-          <time className="mh-dp-time" dateTime={key.createdAt}>
-            {formatDateTime(key.createdAt, locale, timeZone)}
-          </time>
-          <Tooltip title={t('list.times.lastUsed')}>
+          <Tooltip title={`${t('table.createdAt')}: ${formatDateTime(key.createdAt, locale, timeZone)}`}>
+            <span className="mh-dp-time">
+              {key.lastUsedAt ? formatDateTime(key.lastUsedAt, locale, timeZone) : t('detail.neverUsed')}
+            </span>
+          </Tooltip>
+          <Tooltip title={statusDetailText(keyStatusDetail(key))}>
             <span className="mh-dp-secondary">
-              {key.lastUsedAt
-                ? formatDateTime(key.lastUsedAt, locale, timeZone)
-                : t('detail.neverUsed')}
+              {key.expiresAt ? t('table.expires', { time: formatDateTime(key.expiresAt, locale, timeZone) }) : t('detail.neverExpires')}
             </span>
           </Tooltip>
         </Flex>
@@ -772,7 +760,7 @@ export default function KeysPage() {
     {
       title: t('common:field.actions'),
       key: 'actions',
-      width: 230,
+      width: 136,
       render: (_, key) => {
         const busy = pendingAction !== null;
         // FR-UX-001: keep direct actions visible and demote the rest into one menu.
@@ -795,21 +783,17 @@ export default function KeysPage() {
             },
           );
         }
+        menuItems.push({
+          key: 'delete', danger: true, icon: <DeleteOutlined />,
+          label: t('common:action.delete'),
+          onClick: () => openTypedConfirm('delete', key),
+        });
         return (
           <Space size={4}>
-            <Button
-              type="link"
-              size="small"
-              disabled={busy}
-              onClick={() => setDetailId(key.id)}
-            >
-              {t('common:action.details')}
-            </Button>
             <Button type="link" size="small" disabled={busy} onClick={() => openEdit(key)}>
               {t('common:action.edit')}
             </Button>
-            {menuItems.length > 0 ? (
-              <Dropdown menu={{ items: menuItems }} trigger={['click']} disabled={busy}>
+            <Dropdown menu={{ items: menuItems }} trigger={['click']} disabled={busy}>
                 <Button
                   type="link"
                   size="small"
@@ -818,19 +802,7 @@ export default function KeysPage() {
                 >
                   {t('table.more')}
                 </Button>
-              </Dropdown>
-            ) : null}
-            <Tooltip title={t('common:action.delete')}>
-              <Button
-                type="text"
-                size="small"
-                danger
-                icon={<DeleteOutlined />}
-                disabled={busy}
-                aria-label={t('table.deleteKey', { name: key.name })}
-                onClick={() => openTypedConfirm('delete', key)}
-              />
-            </Tooltip>
+            </Dropdown>
           </Space>
         );
       },
@@ -900,8 +872,9 @@ export default function KeysPage() {
 
   const statusOptions: Array<{ value: StatusFilter; label: string; count: number }> = [
     { value: 'all', label: t('filter.status.all'), count: counts.total },
-    { value: 'active', label: t('filter.status.active'), count: counts.active },
+    { value: 'active', label: t('filter.status.active'), count: counts.available },
     { value: 'disabled', label: t('filter.status.disabled'), count: counts.disabled },
+    { value: 'expired', label: t('filter.status.expired'), count: counts.expired },
     { value: 'limited', label: t('filter.status.limited'), count: counts.limited },
     { value: 'revoked', label: t('filter.status.revoked'), count: counts.revoked },
   ];
@@ -935,10 +908,11 @@ export default function KeysPage() {
         });
 
   const pageState =
-    !statsReady || allKeys.length === 0 ? null : counts.active > 0 ? 'available' : 'disabled';
+    !statsReady || allKeys.length === 0 ? null : counts.available > 0 ? 'available' : 'disabled';
 
   const rulesContent = (
     <ul>
+      <li>{t('footer.authHint')}</li>
       <li>{t('footer.ruleStatus')}</li>
       <li>{t('footer.ruleSecret')}</li>
       <li>{t('footer.ruleExpiry')}</li>
@@ -959,25 +933,13 @@ export default function KeysPage() {
         <div className="mh-dp-toolbar">
           <Input
             allowClear
-            size="small"
-            className="w-56"
+            className="mh-key-search"
             prefix={<SearchOutlined />}
             value={q}
             onChange={(event) => changeQuery(event.target.value)}
             placeholder={t('filter.searchPlaceholder')}
             aria-label={t('filter.searchLabel')}
           />
-          <Select<StatusFilter>
-            size="small"
-            className="w-32"
-            value={status}
-            aria-label={t('filter.statusLabel')}
-            options={statusOptions.map((option) => ({ value: option.value, label: option.label }))}
-            onChange={(value) => changeStatus(value)}
-          />
-          <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreate}>
-            {t('page.create')}
-          </Button>
           <div className="mh-dp-toolbar-right">
             <Tooltip title={t('list.clientPageHint')}>
               <span className="mh-dp-count-pill">{resultCountLabel}</span>
@@ -992,6 +954,9 @@ export default function KeysPage() {
               }}
             >
               {t('common:action.refresh')}
+            </Button>
+            <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+              {t('page.create')}
             </Button>
           </div>
         </div>
@@ -1064,10 +1029,15 @@ export default function KeysPage() {
         <section className="mh-dp-panel">
           {/* DEC-017: the status conclusions are the shared conclusion-card band; the rule
               entry stays in the band header. */}
+          <div className="mh-key-facets mh-dp-quickfilters">
           <ConclusionBand
+            dense
+            title={t('filter.statusLabel')}
             items={statusOptions.map((option) => ({
               key: option.value,
               label: option.label,
+              active: status === option.value,
+              onClick: () => changeStatus(status === option.value ? 'all' : option.value),
               value: statsReady ? formatNumber(option.count, locale) : DASH,
             }))}
             loading={keysQuery.isPending}
@@ -1085,27 +1055,7 @@ export default function KeysPage() {
             }
           />
 
-          {statsReady ? (
-            <div className="mh-dp-quickfilters">
-              <div className="mh-dp-quickgroup">
-                <span className="mh-dp-quicklabel">{t('filter.statusLabel')}</span>
-                {statusOptions.map((option) => (
-                  <button
-                    key={option.value}
-                    type="button"
-                    className={`mh-dp-chip${status === option.value ? ' is-active' : ''}`}
-                    aria-pressed={status === option.value}
-                    onClick={() =>
-                      changeStatus(status === option.value && option.value !== 'all' ? 'all' : option.value)
-                    }
-                  >
-                    <span>{option.label}</span>
-                    <span className="mh-dp-chip-count">{formatNumber(option.count, locale)}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ) : null}
+          </div>
 
           <div className="mh-dp-table-scroll" ref={tableScrollRef}>
             <Table<KeyRow>
@@ -1116,7 +1066,7 @@ export default function KeysPage() {
               columns={keyColumns.columns}
               dataSource={pagedKeys}
               loading={keysQuery.isFetching && keysQuery.data !== undefined}
-              scroll={{ x: 1118, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+              scroll={{ x: 1086, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
               locale={{ emptyText }}
               rowClassName={(key) => `mh-dp-row${detailId === key.id ? ' is-detail' : ''}`}
               onRow={(key) => ({
@@ -1204,18 +1154,6 @@ export default function KeysPage() {
           </div>
         </section>
       ) : null}
-
-      <details className="mh-dp-notes">
-        <summary>{t('footer.authHint')}</summary>
-        <ul>
-          <li>{t('list.clientPageHint')}</li>
-          <li>{t('list.budget.columnHint')}</li>
-          <li>{t('list.budget.usedHint')}</li>
-          <li>{t('footer.ruleStatus')}</li>
-          <li>{t('footer.ruleSecret')}</li>
-          <li>{t('footer.ruleExpiry')}</li>
-        </ul>
-      </details>
 
       <Drawer
         title={detailRow ? t('detail.title', { name: detailRow.name }) : t('detail.titleFallback')}

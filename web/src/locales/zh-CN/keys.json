@@ -16,6 +16,7 @@
       "all": "全部",
       "active": "启用中",
       "disabled": "已停用",
+      "expired": "已过期",
       "limited": "设有限制",
       "revoked": "已吊销"
     }
@@ -26,6 +27,8 @@
     "concurrency": "并发上限",
     "quota": "用量限制",
     "createdAt": "创建时间",
+    "activity": "最近使用 / 有效期",
+    "expires": "到期 {{time}}",
     "enabled": "启用",
     "openDetail": "查看分发 Key「{{name}}」的详情",
     "toggleEnabled": "切换分发 Key「{{name}}」的启用状态",
@@ -86,7 +89,7 @@
     "rulesTitle": "分发 Key 规则说明",
     "ruleStatus": "状态标签只显示业务状态（可用 / 停用）；已吊销与已过期在悬浮提示中说明，吊销后无法再启用。",
     "ruleSecret": "查看与复制密钥会向服务端请求一次明文，明文不写入缓存或本地存储。",
-    "ruleExpiry": "到期时间与调度策略在详情抽屉与编辑抽屉中维护。",
+    "ruleExpiry": "过期后需编辑到期时间才能恢复使用。设有限制包括并发、RPM、倍率或预算限制，可与其他状态重叠。",
     "summary": "共 {{total}} 条 · 当前第 {{start}}–{{end}} 条",
     "empty": "共 {{total}} 条",
     "pageSizePrefix": "每页",
@@ -263,7 +266,7 @@
     },
     "forKey": "分发 Key：{{name}}",
     "warning": "完整密钥只此一次显示，关闭后不再自动显示；请立即复制并妥善保存，不要写入日志或聊天记录。",
-    "hint": "轮换会立即使旧密钥失效；如之后仍需查看，可在列表中使用「查看密钥」。",
+    "hint": "新签发或轮换的 Key 以 sk- 开头，后接 64 位十六进制字符。轮换后请立即更新客户端。",
     "fieldLabel": "分发 Key 明文",
     "copyFailed": "复制失败，请手动选择并复制。"
   },

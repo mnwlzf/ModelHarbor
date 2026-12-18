@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -173,8 +174,9 @@ func TestKeyLifecycle(t *testing.T) {
 		"maxInflight": 4,
 		"expiresAt":   futureRFC3339(),
 	})
-	if !strings.HasPrefix(created.Secret, "sk-") {
-		t.Fatalf("secret = %q, want sk- prefix", created.Secret)
+	keyFormat := regexp.MustCompile(`^sk-[0-9a-f]{64}$`)
+	if !keyFormat.MatchString(created.Secret) {
+		t.Fatal("issued key must use sk- and 64 lowercase hex digits")
 	}
 	if created.Key.Prefix != created.Secret[:10] {
 		t.Fatalf("prefix = %q, want %q", created.Key.Prefix, created.Secret[:10])
@@ -289,8 +291,8 @@ func TestKeyLifecycle(t *testing.T) {
 	if err := json.Unmarshal(rotateRec.Body.Bytes(), &rotated); err != nil {
 		t.Fatalf("decode rotate: %v", err)
 	}
-	if rotated["secret"] == "" || rotated["secret"] == created.Secret {
-		t.Fatalf("rotate returned %q", rotated["secret"])
+	if !keyFormat.MatchString(rotated["secret"]) || rotated["secret"] == created.Secret {
+		t.Fatal("rotation must return a distinct key in the standard format")
 	}
 	if _, err := f.store.GetKeyByHash(ctx, oldHash); !errors.Is(err, persistence.ErrNotFound) {
 		t.Fatalf("old secret hash still resolves: %v", err)

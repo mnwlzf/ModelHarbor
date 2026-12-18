@@ -120,6 +120,8 @@ export interface ConclusionItem {
   hint?: string;
   /** In-place annotation under the value. */
   note?: string;
+  active?: boolean;
+  onClick?: () => void;
 }
 
 export interface ConclusionBandProps {
@@ -154,6 +156,8 @@ export function ConclusionBand({ items, loading, title, meta, dense }: Conclusio
               hint={item.hint}
               value={item.value}
               note={item.note}
+              active={item.active}
+              onClick={item.onClick}
               loading={loading}
             />
           </Col>

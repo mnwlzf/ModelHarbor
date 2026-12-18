@@ -40,6 +40,7 @@ export function SecretModal({ kind, name, secret, onClose }: SecretModalProps) {
       open
       title={title}
       width={560}
+      maskClosable={false}
       onCancel={onClose}
       destroyOnHidden
       footer={
@@ -56,12 +57,14 @@ export function SecretModal({ kind, name, secret, onClose }: SecretModalProps) {
         <Alert type="warning" showIcon message={t('secret.warning')} />
         <Input.TextArea
           readOnly
+          onFocus={(event) => event.target.select()}
           value={secret}
           autoSize={{ minRows: 2 }}
           autoComplete="off"
           spellCheck={false}
           aria-label={t('secret.fieldLabel')}
         />
+        <Typography.Text code>{t('footer.authHint')}</Typography.Text>
         <Typography.Text type="secondary">{t('secret.hint')}</Typography.Text>
       </Flex>
     </Modal>
