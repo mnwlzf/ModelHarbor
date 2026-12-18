@@ -199,7 +199,12 @@ export const api = {
   deleteKey: (id: number) => del<DeleteResult>(`${ADMIN}/downstream-keys/${id}`),
   revealKeySecret: (id: number) => get<{ secret: string }>(`${ADMIN}/downstream-keys/${id}/secret`),
   rotateKey: (id: number) => post<{ secret: string }>(`${ADMIN}/downstream-keys/${id}/rotate`),
-  previewKey: (input: Partial<KeyPolicy>) => post<KeyPreview>(`${ADMIN}/downstream-keys/preview`, input),
+  previewKey: (input: Partial<KeyPolicy>, signal?: AbortSignal) =>
+    request<KeyPreview>(`${ADMIN}/downstream-keys/preview`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+      signal,
+    }),
   modelCatalog: () => get<ModelCatalog>(`${ADMIN}/model-catalog`),
   keySources: () => get<KeySources>(`${ADMIN}/key-sources`),
 

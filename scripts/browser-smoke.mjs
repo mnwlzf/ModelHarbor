@@ -488,6 +488,46 @@ try {
     });
   }
 
+  // FR-UI-014 / FR-DK-033: check the real drawer and preview API without issuing a key.
+  await navigate('/keys', { expectedPath: '/keys' });
+  const previewPath = '/api/v1/admin/downstream-keys/preview';
+  const previewMark = apiResponses.length;
+  const openEditor = await poll('issue key button', async () => evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('button')).find((item) => item.innerText.trim() === '新建 Key');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`));
+  if (!openEditor) throw new Error('key editor did not open');
+  await waitForApiPaths('initial key draft preview', [previewPath], previewMark);
+  await poll('preview model and two-column layout', async () => evaluate(`(() => {
+    const drawer = document.querySelector('.ant-drawer-open');
+    const formInput = drawer?.querySelector('input[placeholder="例如：Claude Code 工作项目"]');
+    const panel = drawer?.querySelector('section[aria-label="模型实时预览"]');
+    if (!panel?.innerText.includes('deepseek-v4-pro') || !formInput) return false;
+    const left = formInput.getBoundingClientRect();
+    const right = panel.getBoundingClientRect();
+    const submit = drawer.querySelector('button[type="submit"]').getBoundingClientRect();
+    return left.right < right.left && right.top < innerHeight / 2 && submit.bottom <= innerHeight;
+  })()`));
+  const filterMark = apiResponses.length;
+  const searched = await evaluate(`(() => {
+    const search = document.querySelector('input[aria-label="在预览中搜索模型"]');
+    if (!search) return false;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, 'browser-smoke-no-match');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  if (!searched) throw new Error('model preview search not found');
+  await poll('model preview search filters locally', async () => evaluate(`(() => {
+    const panel = document.querySelector('section[aria-label="模型实时预览"]');
+    return !!panel?.querySelector('.ant-empty') && !panel.innerText.includes('deepseek-v4-pro');
+  })()`));
+  if (apiResponses.slice(filterMark).some(({ path }) => path === previewPath)) {
+    throw new Error('local preview search unexpectedly requested the API');
+  }
+  await closeDrawer();
+
   // /upstream/sites/{id}: the site detail is a page (DEC-019), with keys grouped by account.
   const siteListResponse = await fetch(new URL('/api/v1/admin/sites', baseUrl), {
     headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },

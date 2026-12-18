@@ -148,7 +148,9 @@
     "sections": {
       "basics": "1 · Basics",
       "models": "2 · Model scope",
-      "sources": "3 · Source scope and limits"
+      "sources": "3 · Source scope",
+      "rates": "4 · Rate window",
+      "limits": "5 · Usage and request limits"
     },
     "scope": {
       "mode": "Model scope mode",
@@ -211,10 +213,12 @@
       "micro": "Enter a non-negative integer in micro units within JavaScript's exact integer range"
     },
     "preview": {
-      "title": "Server preview",
-      "note": "Enabled, revoked and expiry state are not part of the preview; they only affect the list count and live requests.",
-      "button": "Run preview",
-      "notRun": "No preview has been run. One runs automatically before saving.",
+      "title": "Live model preview",
+      "note": "Updates with model rules, sources, and rates. Shows authorization only, independent of key status and live health.",
+      "search": "Search models in preview",
+      "jump": "View model preview",
+      "updating": "Updating model list…",
+      "empty": "No models are currently visible. Check Hidden models for reasons, or adjust the authorization settings.",
       "noneVisible": "The server sees no visible models for this draft.",
       "unavailableProceed": "The server preview is unavailable; this save was not preview-checked."
     },
