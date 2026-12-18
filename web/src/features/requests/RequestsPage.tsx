@@ -49,6 +49,8 @@ import {
   type RequestPlatform,
 } from './platform-options';
 import {
+  formatCompactTokens,
+  formatDurationCompact,
   formatTokensPerSecond,
   speedTone,
   tokensPerSecond,
@@ -453,9 +455,7 @@ export default function RequestsPage() {
   };
 
   const durationText = (value?: number): string =>
-    value === undefined || value === null
-      ? DASH
-      : t('requests.value.milliseconds', { value: formatNumber(value, locale) });
+    value === undefined || value === null ? DASH : formatDurationCompact(value) || DASH;
 
   const httpText = (value?: number): string =>
     value !== undefined && value > 0
@@ -467,32 +467,46 @@ export default function RequestsPage() {
     const promptKnown = usage.promptTokens !== undefined && usage.promptTokens !== null;
     const completionKnown = usage.completionTokens !== undefined && usage.completionTokens !== null;
     const totalKnown = usage.totalTokens !== undefined && usage.totalTokens !== null;
+    // FR-UI-015: the cell stays compact; the tooltip keeps the exact counts.
+    const exact = t('requests.value.usageDetail', {
+      prompt: promptKnown ? formatNumber(usage.promptTokens ?? null, locale) : DASH,
+      completion: completionKnown ? formatNumber(usage.completionTokens ?? null, locale) : DASH,
+      total: totalKnown ? formatNumber(usage.totalTokens ?? null, locale) : DASH,
+    });
     if (!promptKnown && !completionKnown) {
       return totalKnown ? (
-        <span className="mh-log-usage">
-          <span className="mh-log-metric is-dim">
-            {t('requests.value.usageTotalOnly', { total: formatNumber(usage.totalTokens ?? null, locale) })}
+        <Tooltip title={exact}>
+          <span className="mh-log-usage">
+            <span className="mh-log-metric is-dim">
+              {t('requests.value.usageTotalOnly', {
+                total: formatCompactTokens(usage.totalTokens ?? null, locale),
+              })}
+            </span>
           </span>
-        </span>
+        </Tooltip>
       ) : (
         <span className="mh-log-metric is-dim">{DASH}</span>
       );
     }
     return (
-      <span className="mh-log-usage">
-        <span className="mh-log-usage-main">
-          <b className="mh-log-usage-arrow">↑</b>{' '}
-          {promptKnown ? formatNumber(usage.promptTokens ?? null, locale) : DASH}
-          <span className="mh-log-usage-sep"> · </span>
-          <b className="mh-log-usage-arrow">↓</b>{' '}
-          {completionKnown ? formatNumber(usage.completionTokens ?? null, locale) : DASH}
-        </span>
-        {totalKnown ? (
-          <span className="mh-log-metric is-sub">
-            {t('requests.value.usageTotalOnly', { total: formatNumber(usage.totalTokens ?? null, locale) })}
+      <Tooltip title={exact}>
+        <span className="mh-log-usage">
+          <span className="mh-log-usage-main">
+            <b className="mh-log-usage-arrow">↑</b>
+            {promptKnown ? formatCompactTokens(usage.promptTokens ?? null, locale) : DASH}
+            <span className="mh-log-usage-sep"> · </span>
+            <b className="mh-log-usage-arrow">↓</b>
+            {completionKnown ? formatCompactTokens(usage.completionTokens ?? null, locale) : DASH}
           </span>
-        ) : null}
-      </span>
+          {totalKnown ? (
+            <span className="mh-log-metric is-sub">
+              {t('requests.value.usageTotalOnly', {
+                total: formatCompactTokens(usage.totalTokens ?? null, locale),
+              })}
+            </span>
+          ) : null}
+        </span>
+      </Tooltip>
     );
   };
 
@@ -649,9 +663,9 @@ export default function RequestsPage() {
       },
     },
     {
-      title: hintLabel(t('common:field.duration'), t('requests.table.durationHint')),
+      title: hintLabel(t('requests.table.duration'), t('requests.table.durationHint')),
       key: 'duration',
-      width: 90,
+      width: 84,
       align: 'right',
       render: (_, record) => {
         const attempts = attemptsOf(record);
@@ -663,7 +677,7 @@ export default function RequestsPage() {
             <span className="mh-log-metric">{durationText(record.data.durationMs)}</span>
             {ttft !== undefined && ttft !== null ? (
               <span className={`mh-log-metric is-sub${tone}`}>
-                {t('requests.table.ttft', { value: formatNumber(ttft, locale) })}
+                {t('requests.table.ttft', { value: formatDurationCompact(ttft) || DASH })}
               </span>
             ) : null}
           </span>
@@ -716,7 +730,7 @@ export default function RequestsPage() {
     {
       title: hintLabel(t('requests.table.usage'), t('requests.table.usageHint')),
       key: 'usage',
-      width: 136,
+      width: 128,
       align: 'right',
       render: (_, record) => usageCell(record.data.usage),
     },
@@ -1231,7 +1245,7 @@ export default function RequestsPage() {
               loading={listQuery.isFetching}
               columns={requestColumns.columns}
               dataSource={listQuery.data?.items ?? []}
-              scroll={{ x: 1168, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+              scroll={{ x: 1154, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
               rowClassName={(record) =>
                 `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
               }

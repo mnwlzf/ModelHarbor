@@ -54,6 +54,33 @@ export function formatTokensPerSecond(rate: number | null): string {
   return rate >= 100 ? String(Math.round(rate)) : rate.toFixed(1);
 }
 
+/**
+ * Compact duration for list cells: ms below 1s, two decimals below 10s, one
+ * decimal below 60s, minutes and seconds above. Unknown or non-positive
+ * values return '' so the caller can show "—" instead of a fake 0.
+ */
+export function formatDurationCompact(ms: number | null | undefined): string {
+  const rounded = Math.round(Number(ms) || 0);
+  if (!Number.isFinite(rounded) || rounded <= 0) return '';
+  if (rounded < 1000) return `${rounded}ms`;
+  if (rounded < 10_000) return `${(rounded / 1000).toFixed(2)}s`;
+  if (rounded < 60_000) return `${(rounded / 1000).toFixed(1)}s`;
+  const seconds = Math.floor(rounded / 1000);
+  return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+/**
+ * Compact token count for list cells: grouped digits below 10,000, locale
+ * compact notation above (18.3万 / 183K). Exact values stay in the tooltip.
+ */
+export function formatCompactTokens(value: number | null | undefined, locale: string): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return '';
+  if (Math.abs(value) < 10_000) {
+    return new Intl.NumberFormat(locale, { maximumFractionDigits: 0 }).format(value);
+  }
+  return new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+}
+
 export function toneClass(tone: MetricTone): string {
   return tone ? ` is-tone-${tone}` : '';
 }

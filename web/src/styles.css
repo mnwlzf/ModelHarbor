@@ -350,6 +350,7 @@
 
 .mh-log-table table {
   font-size: 11px;
+  --mh-log-mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
 }
 
 .mh-log-table thead > tr > th {
@@ -357,6 +358,11 @@
   font-size: 10.5px;
   font-weight: 550;
   color: var(--mh-text-tertiary);
+  text-align: center;
+}
+
+.mh-log-table thead > tr > th:not(:last-child) {
+  border-inline-end: 1px solid var(--mh-border-subtle);
 }
 
 .mh-log-table tbody > tr > td {
@@ -482,6 +488,10 @@
 .mh-log-usage-main {
   white-space: nowrap;
   color: var(--mh-text-secondary);
+  font-family: var(--mh-log-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
 }
 
 .mh-log-usage-arrow {
@@ -500,12 +510,15 @@
   display: block;
   white-space: nowrap;
   color: var(--mh-text);
+  font-family: var(--mh-log-mono);
+  font-size: 12px;
+  line-height: 1.35;
   font-variant-numeric: tabular-nums;
 }
 
 .mh-log-metric.is-sub {
   margin-top: 2px;
-  font-size: 10px;
+  font-size: 10.5px;
   line-height: 1.35;
   color: var(--mh-text-tertiary);
 }
@@ -548,18 +561,15 @@
   display: inline-flex;
   align-items: center;
   min-height: 15px;
-  padding: 0 5px;
-  border: 1px solid var(--mh-border-subtle);
-  border-radius: 4px;
-  background: var(--mh-bg-sunken);
   color: var(--mh-text-tertiary);
-  font-size: 10px;
+  font-size: 10.5px;
   line-height: 1.4;
   white-space: nowrap;
 }
 
 .mh-log-mode-tag.is-stream {
-  border-color: color-mix(in srgb, var(--mh-status-success) 35%, var(--mh-border-subtle));
+  padding: 0 5px;
+  border-radius: 4px;
   background: color-mix(in srgb, var(--mh-status-success) 10%, var(--mh-bg-container));
   color: var(--mh-status-success);
 }

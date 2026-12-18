@@ -5,6 +5,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   STREAM_MS_FLOOR,
+  formatCompactTokens,
+  formatDurationCompact,
   formatTokensPerSecond,
   speedTone,
   tokensPerSecond,
@@ -74,6 +76,30 @@ test('speed text rounds to an integer from 100 tok/s and keeps one decimal below
   assert.equal(formatTokensPerSecond(null), '');
 });
 
+test('duration text is compact: ms, seconds, then minutes and seconds', () => {
+  assert.equal(formatDurationCompact(734), '734ms');
+  assert.equal(formatDurationCompact(999), '999ms');
+  assert.equal(formatDurationCompact(1580), '1.58s');
+  assert.equal(formatDurationCompact(9990), '9.99s');
+  assert.equal(formatDurationCompact(12_340), '12.3s');
+  assert.equal(formatDurationCompact(60_000), '1m 0s');
+  assert.equal(formatDurationCompact(125_000), '2m 5s');
+  assert.equal(formatDurationCompact(0), '');
+  assert.equal(formatDurationCompact(-5), '');
+  assert.equal(formatDurationCompact(null), '');
+  assert.equal(formatDurationCompact(undefined), '');
+});
+
+test('token text stays grouped below 10,000 and turns compact above', () => {
+  assert.equal(formatCompactTokens(1256, 'zh-CN'), '1,256');
+  assert.equal(formatCompactTokens(9999, 'en-US'), '9,999');
+  assert.equal(formatCompactTokens(183_181, 'zh-CN'), '18.3万');
+  assert.equal(formatCompactTokens(183_181, 'en-US'), '183.2K');
+  assert.equal(formatCompactTokens(0, 'zh-CN'), '0');
+  assert.equal(formatCompactTokens(null, 'zh-CN'), '');
+  assert.equal(formatCompactTokens(undefined, 'en-US'), '');
+});
+
 test('request log renders toned metrics and the speed/mode column', () => {
   const source = readFileSync(join(srcRoot, 'features/requests/RequestsPage.tsx'), 'utf8');
   for (const token of [
@@ -89,9 +115,12 @@ test('request log renders toned metrics and the speed/mode column', () => {
     "t('requests.table.speedHint')",
     "t('requests.table.speedLabel'",
     "t('requests.table.durationHint')",
+    "t('requests.table.duration')",
+    'formatDurationCompact(',
+    'formatCompactTokens(',
     "t('requests.detail.streamTrue')",
     "t('requests.detail.streamFalse')",
-    'scroll={{ x: 1168',
+    'scroll={{ x: 1154',
   ]) {
     assert.ok(source.includes(token), `request log missing ${token}`);
   }
@@ -129,7 +158,7 @@ test('metric tone styles only use semantic status tokens', () => {
 test('speed and duration hints exist in both languages', () => {
   for (const language of ['zh-CN', 'en-US']) {
     const table = traffic(language).requests.table;
-    for (const key of ['durationHint', 'speed', 'speedLabel', 'speedHint']) {
+    for (const key of ['duration', 'durationHint', 'speed', 'speedLabel', 'speedHint']) {
       assert.equal(typeof table[key], 'string', `${language}: missing table.${key}`);
       assert.ok(table[key].trim().length > 0, `${language}: empty table.${key}`);
     }
