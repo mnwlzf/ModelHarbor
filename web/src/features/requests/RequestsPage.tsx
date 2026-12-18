@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useSearchParams, Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
@@ -149,9 +149,29 @@ export default function RequestsPage() {
   const [now, setNow] = useState(() => Date.now());
   const [modelDraft, setModelDraft] = useState('');
   const [jumpDraft, setJumpDraft] = useState('');
+  // FR-UX-019: the table body is the only scroll container of this page. Its height is
+  // measured from the flex box that owns the remaining vertical space, so the summary bar
+  // above and the pagination footer below never leave the viewport.
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const [tableBodyHeight, setTableBodyHeight] = useState(0);
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    const container = tableScrollRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const header = container.querySelector('thead');
+      const headerHeight = header instanceof HTMLElement ? header.getBoundingClientRect().height : 0;
+      const available = container.clientHeight - headerHeight - 2;
+      setTableBodyHeight(available > 0 ? Math.floor(available) : 0);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
   }, []);
 
   // 业务日：页面停留跨过业务时区零点时，“今日 / 近 7 天”要跟着滚动。
@@ -805,9 +825,9 @@ export default function RequestsPage() {
           headerColor: tokens.textTertiary,
           borderColor: tokens.borderSubtle,
           rowHoverBg: tokens.bgSunken,
-          cellPaddingBlockSM: 9,
-          cellPaddingInlineSM: 7,
-          cellFontSizeSM: 12,
+          cellPaddingBlockSM: 5,
+          cellPaddingInlineSM: 6,
+          cellFontSizeSM: 11,
           headerSplitColor: tokens.borderSubtle,
           headerBorderRadius: 0,
         },
@@ -927,6 +947,7 @@ export default function RequestsPage() {
       <section className="mh-log-filters mh-log-toolbar-card">
         <div className="mh-log-toolbar">
           <Segmented<TimePreset | 'all'>
+            size="small"
             className="mh-log-time-seg"
             value={timePreset ?? 'all'}
             aria-label={t('requests.filters.time')}
@@ -935,6 +956,7 @@ export default function RequestsPage() {
           />
           <Select<string[]>
             mode="multiple"
+            size="small"
             maxTagCount="responsive"
             className="mh-log-tool-select mh-log-tool-status"
             value={statusValues.filter((value) => !invalidStatusValues.includes(value))}
@@ -953,6 +975,7 @@ export default function RequestsPage() {
           />
           <Select<string>
             showSearch
+            size="small"
             optionFilterProp="label"
             className="mh-log-tool-select mh-log-tool-platform"
             value={platform ?? 'all'}
@@ -969,6 +992,7 @@ export default function RequestsPage() {
             content={advancedFilters}
           >
             <Button
+              size="small"
               className={`mh-log-filter-trigger${advancedFilterCount > 0 ? ' is-active' : ''}`}
               icon={<FilterOutlined />}
             >
@@ -980,6 +1004,7 @@ export default function RequestsPage() {
           {timePreset === 'custom' && (
             <DatePicker.RangePicker
               allowEmpty={[true, true]}
+              size="small"
               className="mh-log-tool-date"
               value={rangeValue}
               format="YYYY-MM-DD"
@@ -993,6 +1018,7 @@ export default function RequestsPage() {
             </Tooltip>
             {requestColumns.control}
             <Button
+              size="small"
               icon={<ReloadOutlined />}
               loading={busy}
               disabled={busy}
@@ -1141,39 +1167,40 @@ export default function RequestsPage() {
           onModelClick={toggleModel}
           onReasonClick={toggleReason}
         />
-        <ConfigProvider theme={tableTheme}>
-          <Table<RequestRecord>
-            className="mh-log-table"
-            rowKey="id"
-            size="small"
-            tableLayout="fixed"
-            loading={listQuery.isFetching}
-            columns={requestColumns.columns}
-            dataSource={listQuery.data?.items ?? []}
-            sticky
-            scroll={{ x: 1124 }}
-            rowClassName={(record) =>
-              `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
-            }
-            locale={{ emptyText }}
-            onRow={(record) => ({
-              tabIndex: 0,
-              role: 'button',
-              'aria-label': t('common:search.requestLabel', { id: record.id }),
-              onClick: () => openDetail(record.id),
-              onKeyDown: (event) => {
-                // FR-UX-020: the row shortcut is keyboard reachable without
-                // hijacking Enter/Space from an explicit control inside the row.
-                if (event.target !== event.currentTarget) return;
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault();
-                  openDetail(record.id);
-                }
-              },
-            })}
-            pagination={false}
-          />
-        </ConfigProvider>
+        <div className="mh-log-table-scroll" ref={tableScrollRef}>
+          <ConfigProvider theme={tableTheme}>
+            <Table<RequestRecord>
+              className="mh-log-table"
+              rowKey="id"
+              size="small"
+              tableLayout="fixed"
+              loading={listQuery.isFetching}
+              columns={requestColumns.columns}
+              dataSource={listQuery.data?.items ?? []}
+              scroll={{ x: 1124, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+              rowClassName={(record) =>
+                `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
+              }
+              locale={{ emptyText }}
+              onRow={(record) => ({
+                tabIndex: 0,
+                role: 'button',
+                'aria-label': t('common:search.requestLabel', { id: record.id }),
+                onClick: () => openDetail(record.id),
+                onKeyDown: (event) => {
+                  // FR-UX-020: the row shortcut is keyboard reachable without
+                  // hijacking Enter/Space from an explicit control inside the row.
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    openDetail(record.id);
+                  }
+                },
+              })}
+              pagination={false}
+            />
+          </ConfigProvider>
+        </div>
         <div className="mh-log-table-footer">
           <span className="mh-log-table-footer-summary">
             {total > 0

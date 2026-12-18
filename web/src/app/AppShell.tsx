@@ -208,6 +208,10 @@ export default function AppShell() {
         (key) => key !== '/' && location.pathname.startsWith(`${key}/`),
       ) ?? '/404';
   const pageLabel = t(pageLabelKeys[currentPath]);
+  // FR-UX-019: /requests renders a full-height data table whose own body scrolls, so its
+  // content area must start at the very top of the render area: no divider and no padding
+  // between the shell utility bar (theme switch) and the first pixel of page content.
+  const flushContent = currentPath === '/requests';
 
   return (
     <Layout className="h-screen overflow-hidden">
@@ -336,10 +340,12 @@ export default function AppShell() {
             </Tooltip>
           </div>
         </Layout.Header>
-        <Divider className="m-0" />
+        {flushContent ? null : <Divider className="m-0" />}
         {/* FR-UX-019: the content area is the single scroll container; it starts at the
             page origin so there is no gap between the header and the first conclusion card. */}
-        <Layout.Content className="min-h-0 flex-1 overflow-auto p-4 md:p-6">
+        <Layout.Content
+          className={flushContent ? 'mh-content-flush' : 'min-h-0 flex-1 overflow-auto p-4 md:p-6'}
+        >
           {statusError ? (
             <Alert
               className="mb-4"
@@ -367,13 +373,16 @@ export default function AppShell() {
                 </div>
               }
             >
-              <div key={timeZone}>
+              <div key={timeZone} className={flushContent ? 'mh-content-flush-body' : undefined}>
                 <Outlet />
               </div>
             </Suspense>
           </PageToolbarProvider>
           {status ? (
-            <Typography.Text type="secondary" className="mt-6 block">
+            <Typography.Text
+              type="secondary"
+              className={flushContent ? 'mh-content-flush-footer' : 'mt-6 block'}
+            >
               {t('footer.version', { version: status.version })}
             </Typography.Text>
           ) : null}

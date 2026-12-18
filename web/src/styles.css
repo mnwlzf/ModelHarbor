@@ -3,14 +3,58 @@
 
 /* FR-UI-015 request log: compact filters, one-line summary strip, dense table,
    and a trace drawer. All colors come from the semantic theme tokens. */
+.mh-content-flush {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+.mh-content-flush > * {
+  flex: none;
+}
+
+.mh-content-flush-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.mh-content-flush-footer {
+  flex: none;
+  padding: 2px 12px 4px;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
 .mh-log-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 8px;
+  /* FR-UX-019: no top padding — the page starts at the first pixel of the render area. */
+  padding: 0 8px;
+  font-size: 12px;
+  /* Fallback only: the table body is the real scroll container, but an extreme short
+     viewport must never clip the footer, so the page may scroll without showing a bar. */
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.mh-log-page::-webkit-scrollbar {
+  display: none;
+}
+
+.mh-log-page > * {
+  flex: none;
 }
 
 .mh-log-filters {
-  padding: 12px 14px;
+  padding: 8px 12px;
   border: 1px solid var(--mh-border);
   border-radius: var(--mh-radius-lg);
   background: var(--mh-bg-container);
@@ -20,7 +64,7 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px 10px;
+  gap: 6px 8px;
 }
 
 .mh-log-time-seg {
@@ -61,21 +105,21 @@
 }
 
 .mh-log-toolbar-right > button {
-  height: 30px;
-  padding-inline: 10px;
+  height: 26px;
+  padding-inline: 8px;
   border-radius: 8px;
 }
 
 .mh-log-count-pill {
   display: inline-flex;
   align-items: center;
-  height: 30px;
-  padding: 0 12px;
+  height: 26px;
+  padding: 0 10px;
   border: 1px solid var(--mh-border);
   border-radius: 999px;
   background: var(--mh-bg-container);
   color: var(--mh-text);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
@@ -87,8 +131,8 @@
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  margin-top: 10px;
-  padding-top: 10px;
+  margin-top: 6px;
+  padding-top: 6px;
   border-top: 1px solid var(--mh-border-subtle);
 }
 
@@ -98,7 +142,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .mh-log-filter-tag {
@@ -106,7 +150,7 @@
 }
 
 .mh-log-toolbar-errors {
-  margin-top: 10px;
+  margin-top: 6px;
 }
 
 .mh-log-filter-popover {
@@ -126,8 +170,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 6px 22px;
-  padding: 9px 14px;
+  flex: none;
+  gap: 4px 18px;
+  padding: 6px 12px;
   border-bottom: 1px solid var(--mh-border-subtle);
   background: var(--mh-bg-sunken);
 }
@@ -139,26 +184,26 @@
 .mh-log-stat {
   display: inline-flex;
   align-items: baseline;
-  gap: 7px;
-  font-size: 12px;
+  gap: 5px;
+  font-size: 11px;
   color: var(--mh-text-tertiary);
 }
 
 .mh-log-stat-value {
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--mh-text);
   font-variant-numeric: tabular-nums;
 }
 
 .mh-log-stat-note {
-  font-size: 11.5px;
+  font-size: 10.5px;
   color: var(--mh-text-tertiary);
 }
 
 .mh-log-statbar-meta {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--mh-text-tertiary);
   white-space: nowrap;
 }
@@ -167,8 +212,9 @@
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
-  gap: 8px 18px;
-  padding: 9px 14px;
+  flex: none;
+  gap: 5px 14px;
+  padding: 5px 12px;
   border-bottom: 1px solid var(--mh-border-subtle);
   background: var(--mh-bg-container);
 }
@@ -182,7 +228,7 @@
 }
 
 .mh-log-quicklabel {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--mh-text-tertiary);
   white-space: nowrap;
 }
@@ -190,14 +236,14 @@
 .mh-log-chip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 9px;
+  gap: 5px;
+  padding: 0 8px;
   border: 1px solid var(--mh-border);
   border-radius: 999px;
   background: var(--mh-bg-container);
   color: var(--mh-text-secondary);
-  font-size: 11px;
-  line-height: 18px;
+  font-size: 10.5px;
+  line-height: 17px;
   cursor: pointer;
 }
 
@@ -223,10 +269,33 @@
 }
 
 .mh-log-table-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 180px;
   overflow: hidden;
   border: 1px solid var(--mh-border);
   border-radius: var(--mh-radius-lg);
   background: var(--mh-bg-container);
+}
+
+.mh-log-table-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* FR-UX-019: the table body scrolls, but no scrollbar is ever painted for it. */
+.mh-log-table-scroll,
+.mh-log-table-scroll * {
+  scrollbar-width: none;
+}
+
+.mh-log-table-scroll::-webkit-scrollbar,
+.mh-log-table-scroll *::-webkit-scrollbar {
+  display: none;
 }
 
 .mh-log-table-footer {
@@ -234,12 +303,13 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 8px 16px;
-  padding: 10px 14px;
+  flex: none;
+  gap: 6px 14px;
+  padding: 6px 12px;
   border-top: 1px solid var(--mh-border-subtle);
   background: var(--mh-bg-container);
   color: var(--mh-text-tertiary);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .mh-log-table-footer-summary {
@@ -279,12 +349,12 @@
 }
 
 .mh-log-table table {
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .mh-log-table thead > tr > th {
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 550;
   color: var(--mh-text-tertiary);
 }
@@ -304,9 +374,9 @@
 
 .mh-log-secondary {
   display: block;
-  margin-top: 3px;
-  font-size: 10.5px;
-  line-height: 1.4;
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.35;
   color: var(--mh-text-tertiary);
   overflow-wrap: anywhere;
 }
@@ -320,24 +390,24 @@
 .mh-log-time {
   display: block;
   white-space: nowrap;
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--mh-text-secondary);
   font-variant-numeric: tabular-nums;
 }
 
 .mh-log-time-date {
   display: block;
-  margin-top: 3px;
-  font-size: 10px;
+  margin-top: 2px;
+  font-size: 9.5px;
   color: var(--mh-text-tertiary);
 }
 
 .mh-log-status {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   white-space: nowrap;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--mh-text);
 }
 
@@ -382,13 +452,13 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border: 1px solid color-mix(in srgb, var(--mh-brand) 22%, var(--mh-border-subtle));
   border-radius: 5px;
   background: color-mix(in srgb, var(--mh-brand) 12%, var(--mh-bg-container));
   color: var(--mh-brand);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 650;
   line-height: 1;
 }
@@ -423,11 +493,11 @@
 }
 
 .mh-log-notes {
-  padding: 12px 16px;
+  padding: 8px 12px;
   border: 1px solid var(--mh-border);
   border-radius: var(--mh-radius-lg);
   background: var(--mh-bg-container);
-  font-size: 12px;
+  font-size: 11px;
   color: var(--mh-text-tertiary);
 }
 
@@ -438,9 +508,9 @@
 }
 
 .mh-log-notes ul {
-  margin: 10px 0 0;
+  margin: 6px 0 0;
   padding-left: 18px;
-  line-height: 1.8;
+  line-height: 1.6;
 }
 
 .mh-log-notes li + li {
