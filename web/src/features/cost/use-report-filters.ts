@@ -19,7 +19,7 @@ import {
   type ResolvedRange,
 } from './report-range';
 
-export type ReportPrefix = 'cost' | 'price' | 'cache';
+export type ReportPrefix = 'cost' | 'price' | 'cache' | 'report';
 
 export interface ReportGroupFields {
   name: string;

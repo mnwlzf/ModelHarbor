@@ -12,6 +12,7 @@ const routeLoaders = {
   '/keys': () => import('@/features/keys/KeysPage'),
   '/requests': () => import('@/features/requests/RequestsPage'),
   '/cost': () => import('@/features/cost/CostPage'),
+  '/reports': () => import('@/features/reports/ReportsPage'),
   '/pricing': () => import('@/features/pricing/PricingPage'),
   '/cache': () => import('@/features/cache/CachePage'),
   '/runtime': () => import('@/features/runtime/RuntimePage'),
