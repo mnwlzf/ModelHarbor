@@ -105,7 +105,7 @@ test('paging helpers clamp pages and report the visible range', () => {
   assert.deepEqual(pageRange(45, 3, 20), { start: 41, end: 45 });
 });
 
-test('key table renders the reference columns, per-row switch and custom footer', () => {
+test('key table renders the reference columns, per-row switch and data-page shell', () => {
   const source = readFileSync(join(srcRoot, 'features/keys/KeysPage.tsx'), 'utf8');
   for (const token of [
     "key: 'name'",
@@ -116,15 +116,24 @@ test('key table renders the reference columns, per-row switch and custom footer'
     "key: 'enabled'",
     "key: 'actions'",
     'className="mh-key-scope-line"',
-    'className="mh-keys-table-panel"',
-    'className="mh-keys-table-footer"',
-    '<Segmented<StatusFilter>',
+    // FR-UX-019: the page shares the /requests full-screen data-page skeleton.
+    'className="mh-dp-page"',
+    'className="mh-dp-filters"',
+    'className="mh-dp-toolbar-right"',
+    'className="mh-dp-count-pill"',
+    'className="mh-dp-panel"',
+    'className="mh-dp-statbar',
+    'className="mh-dp-quickfilters"',
+    'className="mh-dp-table-scroll"',
+    'className="mh-dp-table-footer"',
+    'className="mh-dp-notes"',
+    '<PageToolbar>',
     '<Switch',
     '<Popover',
     '<InputNumber',
     'dataSource={pagedKeys}',
     'pagination={false}',
-    'scroll={{ x: 1118 }}',
+    'scroll={{ x: 1118',
     "t('table.nameScope')",
     "t('table.secret')",
     "t('table.concurrency')",
@@ -135,7 +144,7 @@ test('key table renders the reference columns, per-row switch and custom footer'
     "t('footer.authHint')",
     "t('footer.rules')",
     "t('footer.pageIndicator'",
-    "t('header.counts'",
+    "t('filter.resultCount'",
   ]) {
     assert.ok(source.includes(token), `key table missing ${token}`);
   }
@@ -147,6 +156,15 @@ test('key table renders the reference columns, per-row switch and custom footer'
     "t('table.scope')",
     'scroll={{ x: 1124 }}',
     'MetricCard',
+    // The old page header, toolbar and panel are replaced by the shared data-page shell.
+    'mh-keys-page',
+    'mh-keys-toolbar',
+    'mh-keys-table-panel',
+    'mh-keys-table-footer',
+    'mh-keys-row',
+    '<Segmented',
+    'Typography.Title',
+    "t('header.counts'",
   ]) {
     assert.equal(source.includes(removed), false, `key table still has old layout marker ${removed}`);
   }
@@ -163,19 +181,23 @@ test('key rows open details while switches, menus and icon buttons keep their ow
     "t('table.toggleEnabled'",
     "t('table.deleteKey'",
     'onClick={() => void copySecret(key)}',
+    'rowClassName={(key) => `mh-dp-row',
   ]) {
     assert.ok(source.includes(token), `key table interaction missing ${token}`);
   }
   const css = readFileSync(join(srcRoot, 'styles.css'), 'utf8');
   for (const token of [
-    '.mh-keys-table-panel',
-    '.mh-keys-row',
-    '.mh-keys-row.is-detail > td',
+    '.mh-dp-page',
+    '.mh-dp-filters',
+    '.mh-dp-panel',
+    '.mh-dp-table-scroll',
+    '.mh-dp-row',
+    '.mh-dp-row.is-detail > td',
+    '.mh-dp-table-footer',
+    '.mh-dp-page-jump',
     '.mh-key-scope-line',
     '.mh-key-scope-text',
     '.mh-key-prefix',
-    '.mh-keys-table-footer',
-    '.mh-keys-page-jump',
   ]) {
     assert.ok(css.includes(token), `key table style missing ${token}`);
   }
@@ -204,13 +226,13 @@ test('reference key table labels exist in both languages and superseded keys are
     assert.equal('scope' in dictionary.table, false, `${language}: obsolete table.scope remains`);
     assert.equal('stats' in dictionary, false, `${language}: obsolete stats block remains`);
     assert.equal('batch' in dictionary.list, false, `${language}: obsolete list.batch block remains`);
-    assert.equal('resultCount' in dictionary.filter, false, `${language}: obsolete filter.resultCount remains`);
+    // The page header is gone: the shell breadcrumb names the page and the count pill
+    // reports the filtered result count instead.
+    assert.equal('header' in dictionary, false, `${language}: obsolete header block remains`);
+    assert.equal(typeof dictionary.filter.resultCount, 'string', `${language}: filter.resultCount`);
     assert.equal('subtitle' in dictionary.page, false, `${language}: obsolete page.subtitle remains`);
     for (const key of ['all', 'active', 'disabled', 'limited', 'revoked']) {
       assert.equal(typeof dictionary.filter.status[key], 'string', `${language}: filter.status.${key}`);
-    }
-    for (const key of ['counts']) {
-      assert.equal(typeof dictionary.header[key], 'string', `${language}: header.${key}`);
     }
     for (const key of ['authHint', 'rules', 'rulesTitle', 'summary', 'prev', 'next', 'pageIndicator']) {
       assert.equal(typeof dictionary.footer[key], 'string', `${language}: footer.${key}`);

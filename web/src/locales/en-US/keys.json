@@ -7,13 +7,11 @@
       "troubleshoot": "Open request logs"
     }
   },
-  "header": {
-    "counts": "{{total}} keys · {{active}} enabled"
-  },
   "filter": {
     "searchPlaceholder": "Search name, prefix, source or model…",
     "searchLabel": "Search downstream keys",
     "statusLabel": "Filter by status",
+    "resultCount": "{{filtered}} of {{total}} results",
     "status": {
       "all": "All",
       "active": "Enabled",

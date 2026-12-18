@@ -5,14 +5,12 @@
 // The reference implementation of this layout is /requests (web/src/features/requests).
 // Pages that are not data pages (overview, settings, login, 404) keep the padded content
 // area whose single scroll container is the content element itself.
-//
-// /keys joins this list once its table is rebuilt on the shared skeleton; until then it
-// keeps the padded content area so the existing key table is not rendered edge to edge.
 
 export const FLUSH_ROUTES: readonly string[] = [
   '/requests',
   '/upstream',
   '/routing',
+  '/keys',
   '/cost',
   '/pricing',
   '/cache',

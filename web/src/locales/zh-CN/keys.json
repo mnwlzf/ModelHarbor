@@ -7,13 +7,11 @@
       "troubleshoot": "查看请求日志"
     }
   },
-  "header": {
-    "counts": "共 {{total}} 把 · {{active}} 启用"
-  },
   "filter": {
     "searchPlaceholder": "搜索名称、前缀、来源或模型…",
     "searchLabel": "搜索分发 Key",
     "statusLabel": "按状态筛选",
+    "resultCount": "结果 {{filtered}} / {{total}}",
     "status": {
       "all": "全部",
       "active": "启用中",

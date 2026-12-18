@@ -266,5 +266,39 @@ export default function KeyDetail({
     },
   ];
 
-  return <Tabs items={tabs} />;
+  return (
+    <Flex vertical gap="middle">
+      {/* FR-UX-019: the drawer header uses the shared data-page detail metrics, so the
+          first screen of the drawer answers "is it usable, what does it see, when". */}
+      <div className="mh-dp-detail-summary">
+        <div className="mh-dp-detail-metric">
+          <span className="mh-dp-detail-label">{t('common:field.status')}</span>
+          <span className="mh-dp-detail-value">
+            <KeyStatusTag policy={row} />
+          </span>
+        </div>
+        <div className="mh-dp-detail-metric">
+          <span className="mh-dp-detail-label">{t('detail.visibleModels')}</span>
+          <span className="mh-dp-detail-value mh-dp-numeric">
+            {t('detail.visibleModelsValue', { count: row.visibleModelCount })}
+          </span>
+        </div>
+        <div className="mh-dp-detail-metric">
+          <span className="mh-dp-detail-label">{t('detail.expiresAt')}</span>
+          <span className="mh-dp-detail-value">
+            {row.expiresAt ? formatDateTime(row.expiresAt, locale, timeZone) : t('detail.neverExpires')}
+          </span>
+        </div>
+        <div className="mh-dp-detail-metric">
+          <span className="mh-dp-detail-label">{t('detail.lastUsedAt')}</span>
+          <span className="mh-dp-detail-value">
+            {row.lastUsedAt
+              ? formatDateTime(row.lastUsedAt, locale, timeZone)
+              : t('detail.neverUsed')}
+          </span>
+        </div>
+      </div>
+      <Tabs items={tabs} />
+    </Flex>
+  );
 }
