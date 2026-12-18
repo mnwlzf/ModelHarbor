@@ -1012,6 +1012,7 @@ export default function RequestsPage() {
         />
       )}
 
+      <section className="mh-log-workspace">
       <section className="mh-log-filters mh-log-toolbar-card">
         <div className="mh-log-toolbar">
           <Segmented<TimePreset | 'all'>
@@ -1329,6 +1330,7 @@ export default function RequestsPage() {
             </span>
           </div>
         </div>
+      </section>
       </section>
 
       <details className="mh-log-notes">

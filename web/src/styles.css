@@ -58,11 +58,20 @@
   flex: none;
 }
 
-.mh-log-filters {
-  padding: 8px 12px;
+.mh-log-workspace {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 180px;
+  overflow: hidden;
   border: 1px solid var(--mh-border);
   border-radius: var(--mh-radius-lg);
   background: var(--mh-bg-container);
+}
+
+.mh-log-filters {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--mh-border-subtle);
 }
 
 .mh-log-toolbar {
@@ -279,9 +288,9 @@
   flex: 1 1 auto;
   min-height: 180px;
   overflow: hidden;
-  border: 1px solid var(--mh-border);
-  border-radius: var(--mh-radius-lg);
-  background: var(--mh-bg-container);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .mh-log-table-scroll {
