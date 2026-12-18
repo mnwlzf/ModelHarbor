@@ -86,6 +86,8 @@
       "todayCost": "今日消耗",
       "todayCostHint": "口径：站点下所有账号的上游快照今日实际消费之和（USD，上游服务器口径，不是本地日账）；只要有一个账号未知，整站显示 —。",
       "todayCostWithUnit": "今日消耗 (USD)",
+      "snapshotAt": "数据时间",
+      "snapshotAtHint": "口径：余额与今日消耗都取自各账号的上游管理快照；这里显示参与合计的快照里最近一次同步时间（业务时区）。任一账号没有快照或缺值时，金额与本列都显示 —，不按 0 计。",
       "moreActions": "站点“{{name}}”的更多操作",
       "toggleAria": "切换站点“{{name}}”的启用状态",
       "rowLabel": "打开站点“{{name}}”的详情"

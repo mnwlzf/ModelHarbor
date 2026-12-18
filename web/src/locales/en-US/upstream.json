@@ -86,6 +86,8 @@
       "todayCost": "Today's cost",
       "todayCostHint": "Definition: the sum of upstream snapshot today's actual cost across the site's accounts (USD, upstream figures, not the local daily ledger); if any account is unknown the whole figure shows —.",
       "todayCostWithUnit": "Today's cost (USD)",
+      "snapshotAt": "Data time",
+      "snapshotAtHint": "Definition: balance and today's cost both come from the upstream management snapshots of the site's accounts; this shows the most recent sync time among the snapshots that were summed (business time zone). When any account has no snapshot or no value, both the amounts and this column show — instead of counting it as 0.",
       "moreActions": "More actions for site \"{{name}}\"",
       "toggleAria": "Toggle site \"{{name}}\"",
       "rowLabel": "Open details for site \"{{name}}\""

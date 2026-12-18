@@ -83,13 +83,23 @@ function compareAmounts(left: string | null | undefined, right: string | null | 
 // FR-UX-022 / AGENTS §3.2: the amount is never re-parsed or rounded — only its emphasis
 // is split, so the integer part reads first and the fraction stops competing with it.
 // Unknown ("—") and bound values ("<$0.000001") keep their exact text.
-function MoneyAmount({ text }: { text: string }) {
+// DEC-018: the two amount columns carry different inks (balance stays in the body ink,
+// today's cost uses the accent), and a real zero drops to the muted ink so it stops
+// competing with the values that need attention (DEC-013).
+function MoneyAmount({ text, tone }: { text: string; tone: 'balance' | 'cost' }) {
   const parts = /^([^.]*)(\.\d+)$/.exec(text);
   if (!parts) return <span className="mh-dp-numeric">{text}</span>;
+  const zero = !/[1-9]/.test(text);
+  const integerClass = zero
+    ? 'font-semibold text-muted'
+    : tone === 'cost'
+      ? 'font-semibold text-accent'
+      : 'font-semibold';
+  const fractionClass = zero ? 'text-muted' : tone === 'cost' ? 'text-accent' : 'text-muted';
   return (
     <span className="mh-dp-numeric">
-      <Typography.Text strong>{parts[1]}</Typography.Text>
-      <Typography.Text type="secondary">{parts[2]}</Typography.Text>
+      <span className={integerClass}>{parts[1]}</span>
+      <span className={fractionClass}>{parts[2]}</span>
     </span>
   );
 }
@@ -234,6 +244,15 @@ export default function UpstreamPage() {
     },
     balance: (left, right) => compareAmounts(left.balance, right.balance),
     todayCost: (left, right) => compareAmounts(left.todayCost, right.todayCost),
+    // DEC-018: an unknown snapshot time sorts last, like every other unknown value.
+    snapshotSyncedAt: (left, right) => {
+      const leftValue = left.snapshotSyncedAt;
+      const rightValue = right.snapshotSyncedAt;
+      const leftKnown = typeof leftValue === 'string' && leftValue !== '';
+      const rightKnown = typeof rightValue === 'string' && rightValue !== '';
+      if (!leftKnown || !rightKnown) return Number(rightKnown) - Number(leftKnown);
+      return new Date(leftValue).getTime() - new Date(rightValue).getTime();
+    },
     createdAt: (left, right) =>
       new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime(),
   };
@@ -464,7 +483,7 @@ export default function UpstreamPage() {
       key: 'platform',
       // FR-UX-013: fixed-format content gets a pixel width that fits it; a percentage
       // shrinks below the mark on a narrow window and clips it.
-      width: 118,
+      width: 110,
       ellipsis: true,
       sorter: comparators.platform,
       sortOrder: sortOrderOf('platform'),
@@ -502,7 +521,7 @@ export default function UpstreamPage() {
       title: t('site.table.accounts'),
       dataIndex: 'accounts',
       key: 'accounts',
-      width: 84,
+      width: 80,
       align: 'right',
       sorter: comparators.accounts,
       sortOrder: sortOrderOf('accounts'),
@@ -520,13 +539,13 @@ export default function UpstreamPage() {
       ),
       dataIndex: 'balance',
       key: 'balance',
-      width: 116,
+      width: 108,
       align: 'right',
       ellipsis: true,
       sorter: comparators.balance,
       sortOrder: sortOrderOf('balance'),
       render: (value: string | null | undefined) => (
-        <MoneyAmount text={formatUsd(value, locale)} />
+        <MoneyAmount text={formatUsd(value, locale)} tone="balance" />
       ),
     },
     {
@@ -537,19 +556,41 @@ export default function UpstreamPage() {
       ),
       dataIndex: 'todayCost',
       key: 'todayCost',
-      width: 124,
+      width: 116,
       align: 'right',
       ellipsis: true,
       sorter: comparators.todayCost,
       sortOrder: sortOrderOf('todayCost'),
       render: (value: string | null | undefined) => (
-        <MoneyAmount text={formatUsd(value, locale)} />
+        <MoneyAmount text={formatUsd(value, locale)} tone="cost" />
       ),
+    },
+    {
+      // DEC-018: balance and today's cost come from the same upstream management snapshot,
+      // so the list shows when that snapshot was taken instead of leaving the reader to guess.
+      title: (
+        <Tooltip title={t('site.table.snapshotAtHint')}>
+          <span>{t('site.table.snapshotAt')}</span>
+        </Tooltip>
+      ),
+      dataIndex: 'snapshotSyncedAt',
+      key: 'snapshotSyncedAt',
+      width: 136,
+      sorter: comparators.snapshotSyncedAt,
+      sortOrder: sortOrderOf('snapshotSyncedAt'),
+      render: (value: string | null | undefined) =>
+        value ? (
+          <time className="mh-dp-time" dateTime={value}>
+            {formatDateTime(value, locale, timeZone)}
+          </time>
+        ) : (
+          <span className="mh-dp-numeric">{DASH}</span>
+        ),
     },
     {
       title: t('common:field.status'),
       key: 'status',
-      width: 132,
+      width: 118,
       render: (_, site) => {
         const state = toggleBusinessState(site.enabled);
         const pending = toggleSiteMutation.isPending && toggleSiteMutation.variables?.id === site.id;
@@ -579,7 +620,7 @@ export default function UpstreamPage() {
       // FR-UX-013: a timestamp is fixed-format text, so it gets a pixel width that
       // fits it instead of a percentage that clips it. The full business-time-zone
       // shape is one line, so the cell never wraps into two lines.
-      width: 150,
+      width: 136,
       sorter: comparators.createdAt,
       sortOrder: sortOrderOf('createdAt'),
       render: (value: string) => (
@@ -593,7 +634,7 @@ export default function UpstreamPage() {
       key: 'actions',
       // FR-UX-013: the action group needs the full label plus both icon buttons; a
       // percentage width shrinks below "查看 Key" and clips it.
-      width: 172,
+      width: 158,
       // The action labels must never break mid-word into two lines.
       ellipsis: true,
       // FR-UX-011: the two frequent actions stay visible; edit and the destructive
@@ -1045,7 +1086,7 @@ export default function UpstreamPage() {
               // width-less name and base URL columns collapse to 0px instead of the
               // table scrolling.
               tableLayout="fixed"
-              scroll={{ x: 1140, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+              scroll={{ x: 1200, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
               columns={siteColumns.columns}
               dataSource={pageSites}
               loading={sitesQuery.isFetching && sitesQuery.data !== undefined}
