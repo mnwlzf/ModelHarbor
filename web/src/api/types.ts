@@ -770,6 +770,8 @@ export interface Decision {
 
 export interface AttemptData {
   siteId?: number;
+  upstreamSent?: boolean;
+  groupRate?: number | null;
   accountId?: number;
   upstreamModel?: string;
   clientProtocol?: string;

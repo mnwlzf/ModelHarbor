@@ -38,6 +38,7 @@ import {
   formatDateTime,
   formatMicro,
   formatNumber,
+  formatRate,
   formatShortTime,
   formatUsd,
   isoDateTimeInZone,
@@ -53,6 +54,8 @@ import {
   formatCompactTokens,
   formatDurationCompact,
   formatTokensPerSecond,
+  groupRateStatus,
+  requestGroupRate,
   speedTone,
   tokensPerSecond,
   toneClass,
@@ -736,6 +739,37 @@ export default function RequestsPage() {
       render: (_, record) => usageCell(record.data.usage),
     },
     {
+      title: hintLabel(t('requests.table.groupRate'), t('requests.table.groupRateHint')),
+      key: 'groupRate',
+      width: 106,
+      align: 'right',
+      render: (_, record) => {
+        const rate = requestGroupRate(attemptsOf(record));
+        if (rate == null) return <span className="mh-log-metric is-dim">{DASH}</span>;
+        const policy = record.data.keySnapshot;
+        const status = groupRateStatus(rate, policy);
+        const tone = status === 'within' ? 'good' : status === 'above' || status === 'below' ? 'bad' : '';
+        const labels = {
+          below: t('requests.table.groupRateBelow'),
+          above: t('requests.table.groupRateAbove'),
+          within: t('requests.table.groupRateWithin'),
+          unlimited: t('requests.table.groupRateUnlimited'),
+          unknown: t('requests.table.groupRateUnknown'),
+        };
+        return (
+          <Tooltip title={t('requests.table.groupRateLimits', {
+            min: formatRate(policy?.minRate, locale),
+            max: formatRate(policy?.maxRate, locale),
+          })}>
+            <span className="mh-log-numeric">
+              <span className={`mh-log-metric${toneClass(tone)}`}>{formatRate(rate, locale)}×</span>
+              <span className={`mh-log-metric is-sub${toneClass(tone)}`}>{labels[status]}</span>
+            </span>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: hintLabel(t('requests.table.localQuota'), t('requests.table.localQuotaHint')),
       key: 'quota',
       width: 124,
@@ -1248,7 +1282,7 @@ export default function RequestsPage() {
               loading={listQuery.isFetching}
               columns={requestColumns.columns}
               dataSource={listQuery.data?.items ?? []}
-              scroll={{ x: 1154, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+              scroll={{ x: 1260, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
               rowClassName={(record) =>
                 `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
               }

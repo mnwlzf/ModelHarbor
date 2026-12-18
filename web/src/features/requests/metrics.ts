@@ -5,6 +5,29 @@
 
 export type MetricTone = 'good' | 'info' | 'warn' | 'bad' | '';
 
+// FR-UI-015: the last sent attempt is authoritative, even when its rate is unknown.
+export function requestGroupRate(
+  attempts: readonly { sequence: number; data: { upstreamSent?: boolean; groupRate?: number | null } }[],
+): number | null {
+  let last: (typeof attempts)[number] | undefined;
+  for (const attempt of attempts) {
+    if (attempt.data.upstreamSent && (!last || attempt.sequence > last.sequence)) last = attempt;
+  }
+  return last?.data.groupRate ?? null;
+}
+
+export function groupRateStatus(
+  rate: number,
+  policy?: { minRate?: number | null; maxRate?: number | null },
+): 'below' | 'above' | 'within' | 'unlimited' | 'unknown' {
+  if (!policy) return 'unknown';
+  const { minRate, maxRate } = policy;
+  if (minRate == null && maxRate == null) return 'unlimited';
+  if (minRate != null && rate < minRate) return 'below';
+  if (maxRate != null && rate > maxRate) return 'above';
+  return 'within';
+}
+
 /** First-token latency tone: good < 2s, info < 5s, warn < 10s, bad otherwise. */
 export function ttftTone(ms: number | null | undefined): MetricTone {
   const value = typeof ms === 'number' ? ms : Number(ms);
