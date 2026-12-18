@@ -428,14 +428,14 @@ try {
     ['/keys', 'keys', true, ['demo-key'], {}],
     ['/requests', 'requests', true, ['deepseek-v4-pro'], {}],
     [
-      '/runtime',
+      '/runtime?view=matrix',
       'runtime',
       true,
       ['deepseek-v4-pro', '仅看失败或重试'],
       { waitApi: ['/api/v1/admin/probe-flow/matrix'] },
     ],
-    ['/runtime?view=overview', 'runtime-overview', true, ['转换探测'], { waitApi: ['/api/v1/admin/probe-flow/overview'] }],
-    ['/runtime?view=timeline&kind=event', 'runtime-timeline', true, ['deepseek-v4-pro', '耗时（毫秒）'], { waitApi: ['/api/v1/admin/probe-flow/timeline'] }],
+    ['/runtime', 'runtime-overview', true, ['转换探测', '调查近期事件'], { waitApi: ['/api/v1/admin/probe-flow/overview'] }],
+    ['/runtime?view=timeline&kind=event', 'runtime-timeline', true, ['deepseek-v4-pro', '事件队列'], { waitApi: ['/api/v1/admin/probe-flow/timeline'] }],
     ['/settings', 'settings', true, [], {}],
     [
       '/settings?tab=probe',
@@ -489,6 +489,28 @@ try {
       ...options,
     });
   }
+
+  await navigate('/runtime?view=matrix', { expectedPath: '/runtime' });
+  await poll('matrix investigation action', () => evaluate(`(() => {
+    const row = [...document.querySelectorAll('tr')].find((item) => item.innerText.includes('deepseek-v4-pro'));
+    const button = row?.querySelector('button');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`));
+  await poll('matrix context carried into investigation', () => evaluate(`(() => {
+    const params = new URLSearchParams(location.search);
+    return params.get('view') === 'timeline' && params.get('kind') === 'event' && params.get('timelineModel') === 'deepseek-v4-pro' && Boolean(params.get('timelineProtocol'));
+  })()`));
+  // A matrix row can exist without a corresponding event in the bounded history.
+  await navigate('/runtime?view=timeline&kind=event', { expectedPath: '/runtime' });
+  await poll('open recent event', () => evaluate(`(() => {
+    const record = document.querySelector('main button[data-probe-record]');
+    if (!record) return false;
+    record.click();
+    return true;
+  })()`));
+  await poll('record diagnostics visible', () => evaluate(`document.body.innerText.includes('诊断信息') && document.body.innerText.includes('耗时（毫秒）')`));
 
   // FR-UI-014 / FR-DK-033: check the real drawer and preview API without issuing a key.
   await navigate('/keys', { expectedPath: '/keys' });
@@ -700,13 +722,13 @@ try {
     ['/keys', 'keys', true, ['demo-key'], {}],
     ['/requests', 'requests', true, ['deepseek-v4-pro'], {}],
     [
-      '/runtime',
+      '/runtime?view=matrix',
       'runtime',
       true,
       ['deepseek-v4-pro', 'Failed or retrying only'],
       { waitApi: ['/api/v1/admin/probe-flow/matrix'] },
     ],
-    ['/runtime?view=overview', 'runtime-overview', true, ['Conversion probes'], { waitApi: ['/api/v1/admin/probe-flow/overview'] }],
+    ['/runtime', 'runtime-overview', true, ['Conversion probes'], { waitApi: ['/api/v1/admin/probe-flow/overview'] }],
     ['/settings', 'settings', true, [], {}],
     [
       '/settings?tab=probe',

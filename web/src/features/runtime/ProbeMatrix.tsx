@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Button, Input, InputNumber, Select, Table, Tag, Tooltip } from 'antd';
+import { Button, Card, Flex, Input, Progress, Select, Table, Tag, Tooltip, Typography } from 'antd';
 import type { TableProps } from 'antd';
-import { SearchOutlined } from '@ant-design/icons';
+import { ArrowRightOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import type { ProbeFlowMatrixRow } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
@@ -12,414 +12,75 @@ import { DASH, formatDateTime, formatNumber } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
 import { EmptyGuidance, ErrorNotice, LoadingBlock } from './RuntimeStateBlocks';
 import { useFormatLocale, useTableBodyHeight } from './runtimeFormat';
-import { ConclusionBand } from '../cost/report-parts';
+import { investigationLink } from './workbench';
 
-// FR-UI-004 / FR-UI-019: matrix filters live in the URL; rows keep the backend sort order.
-// FR-UX-019: the matrix is a full-height panel: stat bar, quick filters, the only scrolling
-// table body of the page, and an always-visible footer that owns paging.
-const MATRIX_PAGE_SIZE = 20;
-const MATRIX_PAGE_SIZES = [10, 20, 50, 100] as const;
-const MATRIX_QUERY_PARAM = 'matrixQ';
-const MATRIX_SCROLL_X = 780;
+const STATUSES = ['passed', 'pending', 'retry', 'failed'] as const;
+const TONES = { passed: 'success', pending: 'default', retry: 'warning', failed: 'error' } as const;
 
-interface ProbeMatrixProps {
-  onOpenConfig: () => void;
-}
-
-export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
+// FR-UI-019: aggregate evidence is distinct from the recent event window.
+export function ProbeMatrix({ onOpenConfig }: { onOpenConfig: () => void }) {
   const { t } = useTranslation(['runtime', 'common']);
   const locale = useFormatLocale();
   const { timeZone } = useRuntime();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const search = searchParams.get(MATRIX_QUERY_PARAM) ?? '';
-  const trimmedSearch = search.trim();
-  const attentionOnly = searchParams.get('matrixAttention') === '1';
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<number>(MATRIX_PAGE_SIZE);
-  const [protocolFilter, setProtocolFilter] = useState<string | null>(null);
-  const [jumpDraft, setJumpDraft] = useState('');
-  const { ref: tableScrollRef, height: tableBodyHeight } = useTableBodyHeight();
-
-  const query = useQuery({
-    queryKey: ['probe-flow', 'matrix'],
-    queryFn: api.probeFlowMatrix,
-  });
-
-  const rows = query.data?.rows ?? [];
-
-  const searchFilteredRows = useMemo(() => {
-    if (!trimmedSearch) return rows;
-    const needle = trimmedSearch.toLowerCase();
-    return rows.filter(
-      (row) =>
-        row.model.toLowerCase().includes(needle) || row.protocol.toLowerCase().includes(needle),
-    );
-  }, [rows, trimmedSearch]);
-
-  const protocols = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const row of searchFilteredRows) {
-      counts.set(row.protocol, (counts.get(row.protocol) ?? 0) + 1);
+  const [params, setParams] = useSearchParams();
+  const text = params.get('matrixQ') ?? '';
+  const protocol = params.get('matrixProtocol') ?? '';
+  const attention = params.get('matrixAttention') === '1';
+  const [paging, setPaging] = useState({ filter: '', page: 1, size: 20 });
+  const filter = JSON.stringify([text, protocol, attention]);
+  const { ref, height } = useTableBodyHeight();
+  const query = useQuery({ queryKey: ['probe-flow', 'matrix'], queryFn: api.probeFlowMatrix });
+  const rows = query.data?.rows;
+  const protocols = useMemo(() => [...new Set(rows?.map((row) => row.protocol))], [rows]);
+  const visible = useMemo(() => {
+    const needle = text.trim().toLowerCase();
+    return (rows ?? []).filter((row) => (!needle || `${row.model} ${row.protocol} ${enumLabel('protocol', row.protocol)}`.toLowerCase().includes(needle)) &&
+      (!protocol || row.protocol === protocol) && (!attention || row.failed > 0 || row.retry > 0));
+  }, [rows, text, protocol, attention, locale]);
+  const setFilters = (changes: Record<string, string>) => setParams((previous) => {
+    const next = new URLSearchParams(previous);
+    next.set('view', 'matrix');
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
     }
-    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  }, [searchFilteredRows]);
-
-  const filteredRows = useMemo(() => {
-    return searchFilteredRows.filter((row) =>
-      (!protocolFilter || row.protocol === protocolFilter) &&
-      (!attentionOnly || row.failed > 0 || row.retry > 0),
-    );
-  }, [searchFilteredRows, protocolFilter, attentionOnly]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [trimmedSearch, protocolFilter, attentionOnly, pageSize]);
-
-  const total = filteredRows.length;
-  const pageCount = Math.max(1, Math.ceil(total / pageSize));
-  const safePage = Math.min(page, pageCount);
-  const rangeStart = total > 0 ? (safePage - 1) * pageSize + 1 : 0;
-  const rangeEnd = total > 0 ? Math.min(safePage * pageSize, total) : 0;
-  const pagedRows = useMemo(
-    () => filteredRows.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [filteredRows, safePage, pageSize],
-  );
-
-  useEffect(() => {
-    setJumpDraft('');
-  }, [safePage, pageSize]);
-
-  const updateMatrixFilters = (value: string, attention: boolean) => {
-    setSearchParams(
-      (previous) => {
-        const next = new URLSearchParams(previous);
-        if (value) next.set(MATRIX_QUERY_PARAM, value);
-        else next.delete(MATRIX_QUERY_PARAM);
-        if (attention) next.set('matrixAttention', '1');
-        else next.delete('matrixAttention');
-        return next;
-      },
-      { replace: true },
-    );
-  };
-  const updateSearch = (value: string) => updateMatrixFilters(value, attentionOnly);
-  const clearFilters = () => {
-    updateMatrixFilters('', false);
-    setProtocolFilter(null);
-  };
-
-  const goToPage = (target: number) => {
-    const parsed = Number.isFinite(target) ? Math.trunc(target) : 1;
-    setPage(Math.min(Math.max(1, parsed), pageCount));
-  };
-
-  const submitJump = () => {
-    const parsed = Number.parseInt(jumpDraft, 10);
-    if (Number.isFinite(parsed)) goToPage(parsed);
-    else setJumpDraft('');
-  };
-
-  const totals = useMemo(() => {
-    const sum = { total: 0, passed: 0, failed: 0, retry: 0, pending: 0 };
-    for (const row of filteredRows) {
-      sum.total += row.total;
-      sum.passed += row.passed;
-      sum.failed += row.failed;
-      sum.retry += row.retry;
-      sum.pending += row.pending;
-    }
-    return sum;
-  }, [filteredRows]);
-
-  const hasFilters = trimmedSearch !== '' || protocolFilter !== null || attentionOnly;
-
+    return next;
+  }, { replace: true });
+  const clear = () => setFilters({ matrixQ: '', matrixProtocol: '', matrixAttention: '' });
   const columns: TableProps<ProbeFlowMatrixRow>['columns'] = [
-    {
-      title: t('common:field.model'),
-      dataIndex: 'model',
-      key: 'model',
-      width: 220,
-      render: (value: string) =>
-        value ? (
-          <Tooltip title={value}>
-            <span className="mh-dp-wrap">{value}</span>
-          </Tooltip>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
-    },
-    {
-      title: t('common:field.protocol'),
-      dataIndex: 'protocol',
-      key: 'protocol',
-      width: 120,
-      render: (value: string) => <span className="mh-dp-wrap">{enumLabel('protocol', value)}</span>,
-    },
-    {
-      title: t('runtime:matrix.total'),
-      dataIndex: 'total',
-      key: 'total',
-      width: 90,
-      align: 'right',
-      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
-    },
-    {
-      title: enumLabel('probe', 'passed'),
-      dataIndex: 'passed',
-      key: 'passed',
-      width: 88,
-      align: 'right',
-      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
-    },
-    {
-      title: enumLabel('probe', 'failed'),
-      dataIndex: 'failed',
-      key: 'failed',
-      width: 88,
-      align: 'right',
-      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
-    },
-    {
-      title: enumLabel('probe', 'retry'),
-      dataIndex: 'retry',
-      key: 'retry',
-      width: 88,
-      align: 'right',
-      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
-    },
-    {
-      title: enumLabel('probe', 'pending'),
-      dataIndex: 'pending',
-      key: 'pending',
-      width: 86,
-      align: 'right',
-      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
-    },
+    { key: 'model', title: t('common:field.model'), dataIndex: 'model', render: (value: string) => <Typography.Text strong className="mh-dp-wrap">{value}</Typography.Text> },
+    { key: 'protocol', title: t('common:field.protocol'), width: 130, render: (_, row) => <Tag>{enumLabel('protocol', row.protocol)}</Tag> },
+    { key: 'coverage', title: t('runtime:workbench.coverage'), width: 180, render: (_, row) => row.total > 0 ? (
+      <Flex vertical>
+        <Typography.Text className="mh-dp-numeric">{t('runtime:workbench.coverageValue', { passed: formatNumber(row.passed, locale), total: formatNumber(row.total, locale) })}</Typography.Text>
+        <Progress percent={Math.floor(row.passed * 100 / row.total)} size="small" showInfo={false} />
+      </Flex>
+    ) : DASH },
+    { key: 'distribution', title: t('runtime:workbench.distribution'), width: 320, render: (_, row) => <Flex wrap gap={4}>
+      {STATUSES.map((status) => <Tag key={status} color={row[status] > 0 ? TONES[status] : undefined}>{enumLabel('probe', status)} {formatNumber(row[status], locale)}</Tag>)}
+    </Flex> },
+    { key: 'investigate', width: 128, fixed: 'right', render: (_, row) => <Button type="link" icon={<ArrowRightOutlined />} onClick={() => setParams((previous) => investigationLink(previous, row))}>{t('runtime:workbench.investigate')}</Button> },
   ];
 
-  const body = query.isLoading ? (
-    <LoadingBlock rows={5} />
-  ) : !query.data ? null : rows.length === 0 ? (
-    <EmptyGuidance
-      title={t('runtime:matrix.emptyTitle')}
-      description={t('runtime:matrix.emptyDescription')}
-      action={
-        <Button size="small" onClick={onOpenConfig}>
-          {t('runtime:matrix.openConfig')}
-        </Button>
-      }
-    />
-  ) : filteredRows.length === 0 ? (
-    <EmptyGuidance
-      title={t('runtime:matrix.noMatchTitle')}
-      description={t('runtime:matrix.noMatchDescription')}
-      action={
-        <Button
-          size="small"
-          onClick={clearFilters}
-        >
-          {t('common:action.clearFilters')}
-        </Button>
-      }
-    />
-  ) : (
-    <Table<ProbeFlowMatrixRow>
-      className="mh-dp-table"
-      rowKey={(row) => `${row.model}::${row.protocol}`}
-      size="small"
-      tableLayout="fixed"
-      columns={columns}
-      dataSource={pagedRows}
-      loading={query.isFetching}
-      scroll={{ x: MATRIX_SCROLL_X, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
-      pagination={false}
-    />
-  );
-
-  return (
-    <>
-      <section className="mh-dp-filters">
-        <div className="mh-dp-toolbar">
-          <Input
-            allowClear
-            size="small"
-            className="w-64"
-            value={search}
-            prefix={<SearchOutlined />}
-            placeholder={t('runtime:matrix.searchPlaceholder')}
-            aria-label={t('runtime:matrix.searchLabel')}
-            onChange={(event) => updateSearch(event.target.value)}
-          />
-          <Tooltip title={t('runtime:matrix.attentionHint')}>
-            <Button size="small" type={attentionOnly ? 'primary' : 'default'} aria-pressed={attentionOnly}
-              onClick={() => updateMatrixFilters(search, !attentionOnly)}>
-              {t('runtime:matrix.attention')}
-            </Button>
-          </Tooltip>
-          <div className="mh-dp-toolbar-right">
-            <Tooltip title={t('runtime:matrix.countHint')}>
-              <span className="mh-dp-count-pill">
-                {t('common:table.total', { total: formatNumber(total, locale) })}
-              </span>
-            </Tooltip>
-          </div>
-        </div>
-
-        {hasFilters ? (
-          <div className="mh-dp-chips">
-            <div className="mh-dp-filter-tags">
-              {trimmedSearch ? (
-                <Tag
-                  closable
-                  className="mh-dp-filter-tag"
-                  onClose={() => updateSearch('')}
-                >
-                  {`${t('runtime:matrix.searchLabel')}: ${trimmedSearch}`}
-                </Tag>
-              ) : null}
-              {protocolFilter ? (
-                <Tag
-                  closable
-                  className="mh-dp-filter-tag"
-                  onClose={() => setProtocolFilter(null)}
-                >
-                  {`${t('common:field.protocol')}: ${enumLabel('protocol', protocolFilter)}`}
-                </Tag>
-              ) : null}
-            </div>
-            <Button
-              type="link"
-              size="small"
-              onClick={clearFilters}
-            >
-              {t('common:action.clearFilters')}
-            </Button>
-          </div>
-        ) : null}
-
-        {query.isError ? (
-          <div className="mh-dp-toolbar-errors">
-            <ErrorNotice
-              error={query.error}
-              onRetry={() => {
-                void query.refetch();
-              }}
-              retrying={query.isFetching}
-            />
-          </div>
-        ) : null}
-      </section>
-
-      <section className="mh-dp-panel">
-        {/* DEC-017: the matrix conclusions are the shared conclusion-card band. */}
-        <ConclusionBand
-          loading={query.isFetching}
-          items={[
-            { key: 'rowCount', label: t('runtime:matrix.rowCount'), value: formatNumber(total, locale) },
-            { key: 'total', label: t('runtime:matrix.total'), value: formatNumber(totals.total, locale) },
-            { key: 'passed', label: enumLabel('probe', 'passed'), value: formatNumber(totals.passed, locale) },
-            { key: 'failed', label: enumLabel('probe', 'failed'), value: formatNumber(totals.failed, locale) },
-            { key: 'retry', label: enumLabel('probe', 'retry'), value: formatNumber(totals.retry, locale) },
-            { key: 'pending', label: enumLabel('probe', 'pending'), value: formatNumber(totals.pending, locale) },
-          ]}
-          meta={
-            query.data
-              ? t('runtime:overview.generatedAt', {
-                  at: formatDateTime(query.data.generatedAt, locale, timeZone),
-                })
-              : undefined
-          }
-        />
-
-        {protocols.length > 1 ? (
-          <div className="mh-dp-quickfilters">
-            <div className="mh-dp-quickgroup">
-              <span className="mh-dp-quicklabel">{t('common:field.protocol')}</span>
-              {protocols.map(([protocol, count]) => (
-                <button
-                  key={protocol}
-                  type="button"
-                  className={`mh-dp-chip${protocolFilter === protocol ? ' is-active' : ''}`}
-                  aria-pressed={protocolFilter === protocol}
-                  onClick={() =>
-                    setProtocolFilter((current) => (current === protocol ? null : protocol))
-                  }
-                >
-                  <span>{enumLabel('protocol', protocol)}</span>
-                  <span className="mh-dp-chip-count">{formatNumber(count, locale)}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        <div className="mh-dp-table-scroll" ref={tableScrollRef}>
-          {body}
-        </div>
-
-        <div className="mh-dp-table-footer">
-          <span className="mh-dp-table-footer-summary">
-            {total > 0
-              ? t('runtime:footer.summary', {
-                  total: formatNumber(total, locale),
-                  start: formatNumber(rangeStart, locale),
-                  end: formatNumber(rangeEnd, locale),
-                })
-              : t('runtime:footer.empty', { total: formatNumber(0, locale) })}
-          </span>
-          <div className="mh-dp-table-footer-controls">
-            <span className="mh-dp-page-size">
-              <span>{t('runtime:footer.pageSizePrefix')}</span>
-              <Select<number>
-                size="small"
-                className="mh-dp-page-size-select"
-                value={pageSize}
-                aria-label={t('runtime:footer.pageSizeAria')}
-                options={MATRIX_PAGE_SIZES.map((size) => ({ value: size, label: String(size) }))}
-                onChange={(nextSize) => setPageSize(nextSize)}
-              />
-              <span>{t('runtime:footer.pageSizeSuffix')}</span>
-            </span>
-            <span className="mh-dp-page-jump-wrap">
-              <span>{t('runtime:footer.jumpPrefix')}</span>
-              <InputNumber
-                size="small"
-                controls={false}
-                className="mh-dp-page-jump"
-                min={1}
-                max={pageCount}
-                value={jumpDraft === '' ? null : Number(jumpDraft)}
-                aria-label={t('runtime:footer.jumpAria')}
-                onChange={(value) =>
-                  setJumpDraft(value === null || value === undefined ? '' : String(value))
-                }
-                onPressEnter={submitJump}
-              />
-              <span>{t('runtime:footer.jumpSuffix')}</span>
-            </span>
-            <Button
-              size="small"
-              disabled={safePage <= 1 || query.isFetching || total === 0}
-              onClick={() => goToPage(safePage - 1)}
-            >
-              {t('runtime:footer.prev')}
-            </Button>
-            <Button
-              size="small"
-              disabled={safePage >= pageCount || query.isFetching || total === 0}
-              onClick={() => goToPage(safePage + 1)}
-            >
-              {t('runtime:footer.next')}
-            </Button>
-            <span className="mh-dp-page-indicator">
-              {t('runtime:footer.pageIndicator', {
-                page: formatNumber(safePage, locale),
-                pages: formatNumber(pageCount, locale),
-              })}
-            </span>
-          </div>
-        </div>
-      </section>
-    </>
-  );
+  return <section className="mh-dp-panel">
+    <Card size="small" variant="borderless" title={t('runtime:tab.matrix')} extra={query.data && <Typography.Text type="secondary">{t('runtime:overview.generatedAt', { at: formatDateTime(query.data.generatedAt, locale, timeZone) })}</Typography.Text>}>
+      <Flex gap="small" wrap align="center">
+        <Input className="w-64" allowClear prefix={<SearchOutlined />} value={text} aria-label={t('runtime:matrix.searchLabel')} placeholder={t('runtime:matrix.searchPlaceholder')} onChange={(event) => setFilters({ matrixQ: event.target.value })} />
+        <Select className="w-40" allowClear aria-label={t('common:field.protocol')} placeholder={t('runtime:workbench.allProtocols')} value={protocol || undefined} options={protocols.map((value) => ({ value, label: enumLabel('protocol', value) }))} onChange={(value) => setFilters({ matrixProtocol: value ?? '' })} />
+        <Tooltip title={t('runtime:matrix.attentionHint')}><Button type={attention ? 'primary' : 'default'} aria-pressed={attention} onClick={() => setFilters({ matrixAttention: attention ? '' : '1' })}>{t('runtime:matrix.attention')}</Button></Tooltip>
+        {text || protocol || attention ? <Button type="link" onClick={clear}>{t('common:action.clearFilters')}</Button> : null}
+      </Flex>
+    </Card>
+    {query.isError && <ErrorNotice error={query.error} onRetry={() => void query.refetch()} retrying={query.isFetching} />}
+    <div className="mh-dp-table-scroll" ref={ref}>
+      {query.isLoading ? <LoadingBlock rows={5} /> : rows && visible.length === 0 ? <EmptyGuidance
+        title={rows.length ? t('runtime:matrix.noMatchTitle') : t('runtime:matrix.emptyTitle')}
+        description={rows.length ? t('runtime:matrix.noMatchDescription') : t('runtime:matrix.emptyDescription')}
+        action={<Button onClick={rows.length ? clear : onOpenConfig}>{rows.length ? t('common:action.clearFilters') : t('runtime:matrix.openConfig')}</Button>}
+      /> : rows ? <Table className="mh-dp-table" size="small" rowKey={(row) => JSON.stringify([row.model, row.protocol])}
+        columns={columns} dataSource={visible} loading={query.isFetching} scroll={{ x: 960, y: height > 0 ? Math.max(80, height - 48) : undefined }}
+        pagination={{ current: paging.filter === filter ? Math.min(paging.page, Math.ceil(visible.length / paging.size)) : 1, pageSize: paging.size, showSizeChanger: true, onChange: (page, size) => setPaging({ filter, page, size }), showTotal: (total) => t('common:table.total', { total: formatNumber(total, locale) }) }}
+      /> : null}
+    </div>
+  </section>;
 }

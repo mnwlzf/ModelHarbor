@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { App, Button, Flex, Segmented, Tag } from 'antd';
+import { App, Button, Card, Flex, Segmented, Tag, Typography } from 'antd';
 import { AppstoreOutlined, DashboardOutlined, HistoryOutlined, ReloadOutlined, SettingOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { errorText } from '@/lib/errors';
@@ -12,6 +12,7 @@ import { ProbeOverview } from './ProbeOverview';
 import { ProbeTimeline } from './ProbeTimeline';
 import { TokenProbeConfig } from './TokenProbeConfig';
 import type { TokenOption } from './types';
+import { runtimeView } from './workbench';
 
 // FR-UI-019: probing and observation page. It reads local records only (FR-POOL-035)
 // and never asks the browser to contact an upstream service.
@@ -25,11 +26,7 @@ export default function RuntimePage() {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
-  const view = searchParams.get('view');
-  const activeTab: RuntimeTab = view === 'matrix' || view === 'timeline' || view === 'config' || view === 'overview'
-    ? view
-    : searchParams.has('tokenId') || searchParams.has('limit') ? 'timeline'
-      : searchParams.has('token') ? 'config' : 'matrix';
+  const activeTab = runtimeView(searchParams);
   const setActiveTab = (tab: RuntimeTab) => {
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
@@ -87,9 +84,9 @@ export default function RuntimePage() {
   };
 
   const tabOptions = [
+    { value: 'overview' as const, label: t('runtime:overview.title'), icon: <DashboardOutlined /> },
     { value: 'matrix' as const, label: t('runtime:tab.matrix'), icon: <AppstoreOutlined /> },
     { value: 'timeline' as const, label: t('runtime:tab.timeline'), icon: <HistoryOutlined /> },
-    { value: 'overview' as const, label: t('runtime:overview.title'), icon: <DashboardOutlined /> },
     { value: 'config' as const, label: t('runtime:tab.config'), icon: <SettingOutlined /> },
   ];
 
@@ -100,29 +97,23 @@ export default function RuntimePage() {
         {activeTab !== 'config' ? <Tag>{t('runtime:page.readOnlyTag')}</Tag> : null}
       </PageToolbar>
 
-      <section className="mh-dp-filters">
-        <div className="mh-dp-toolbar">
+      <Card size="small">
+        <Flex vertical gap="small">
+          <Flex justify="space-between" align="start" gap="small" wrap>
+            <Flex vertical>
+              <Typography.Title level={4} className="m-0">{t('runtime:workbench.title')}</Typography.Title>
+              <Typography.Text type="secondary">{t('runtime:workbench.intro')}</Typography.Text>
+            </Flex>
+            <Button icon={<ReloadOutlined />} loading={refreshing} onClick={() => void refreshAll()}>{t('common:action.refresh')}</Button>
+          </Flex>
           <Segmented<RuntimeTab>
-            size="small"
             value={activeTab}
             aria-label={t('runtime:tab.label')}
             options={tabOptions}
             onChange={(value) => setActiveTab(value)}
           />
-          <div className="mh-dp-toolbar-right">
-            <Button
-              size="small"
-              icon={<ReloadOutlined />}
-              loading={refreshing}
-              onClick={() => {
-                void refreshAll();
-              }}
-            >
-              {t('common:action.refresh')}
-            </Button>
-          </div>
-        </div>
-      </section>
+        </Flex>
+      </Card>
 
       {activeTab === 'matrix' ? <ProbeMatrix onOpenConfig={openConfig} /> : null}
 
@@ -148,7 +139,7 @@ export default function RuntimePage() {
       {activeTab === 'overview' ? (
         <section className="mh-dp-panel">
           <Flex vertical gap="small" className="mh-dp-table-scroll is-scrollable">
-            <ProbeOverview onOpenConfig={openConfig} />
+            <ProbeOverview onOpenConfig={openConfig} onOpenMatrix={() => setActiveTab('matrix')} onOpenTimeline={() => setActiveTab('timeline')} />
           </Flex>
         </section>
       ) : null}
