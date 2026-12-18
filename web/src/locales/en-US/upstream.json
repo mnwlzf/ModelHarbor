@@ -10,14 +10,19 @@
       "countHint": "Total sites under the current filters"
     },
     "summary": {
+      "title": "Site overview",
       "total": "Total sites",
       "totalHint": "Definition: every site returned by the list endpoint (numerator), from the same query as the table below; shown as — while not loaded.",
+      "totalNote": "Registered upstream sites",
       "enabled": "Enabled sites",
       "enabledHint": "Definition: sites with enabled=true; the denominator is the total site count. Disabled sites take part in neither sync nor routing.",
+      "enabledNote": "{{count}} disabled · enabled ≠ available",
       "accounts": "Total accounts",
       "accountsHint": "Definition: the sum of per-site account counts; if any site returns no count the whole figure shows — instead of counting it as 0.",
+      "accountsNote": "Across {{count}} sites",
       "syncFailed": "Sync failures",
       "syncFailedHint": "Definition: upstream keys whose latest catalog refresh failed, taken from the sync-job snapshot (/sync-jobs) rather than derived from site rows; shown as — while not loaded.",
+      "syncFailedNote": "From the sync-job snapshot",
       "updated": "Updated at {{time}}"
     },
     "quick": {
@@ -59,6 +64,9 @@
       "next": "Next",
       "pageIndicator": "Page {{page}} / {{pages}}"
     },
+    "table": {
+      "endOfList": "All {{count}} sites shown"
+    },
     "notes": {
       "title": "Reading the table",
       "click": "Click any row to open the site details; the name link opens that site's upstream key page.",
@@ -74,8 +82,10 @@
       "accounts": "Accounts",
       "balance": "Balance",
       "balanceHint": "Definition: the sum of upstream management-snapshot balances across the site's accounts (USD); if any account has no snapshot or no balance the whole figure shows — instead of counting it as 0.",
+      "balanceWithUnit": "Balance (USD)",
       "todayCost": "Today's cost",
       "todayCostHint": "Definition: the sum of upstream snapshot today's actual cost across the site's accounts (USD, upstream figures, not the local daily ledger); if any account is unknown the whole figure shows —.",
+      "todayCostWithUnit": "Today's cost (USD)",
       "moreActions": "More actions for site \"{{name}}\"",
       "toggleAria": "Toggle site \"{{name}}\"",
       "rowLabel": "Open details for site \"{{name}}\""

@@ -10,14 +10,19 @@
       "countHint": "当前筛选条件下的站点数"
     },
     "summary": {
+      "title": "站点概况",
       "total": "站点总数",
       "totalHint": "口径：当前列表接口返回的全部站点数（分子），与下方表格同一份查询；未加载时显示 —。",
+      "totalNote": "已登记的上游站点",
       "enabled": "已启用站点",
       "enabledHint": "口径：站点总数中 enabled=true 的数量；分母为站点总数。停用站点不参与同步与选路。",
+      "enabledNote": "停用 {{count}} 个 · 启用 ≠ 可用",
       "accounts": "账号总数",
       "accountsHint": "口径：各站点账号数之和；只要有一个站点未返回账号数，整项显示 —，不按 0 计入。",
+      "accountsNote": "跨 {{count}} 个站点",
       "syncFailed": "同步异常",
       "syncFailedHint": "口径：最近一次目录刷新失败的上游 Key 数，来自同步任务快照（/sync-jobs），不是站点行推导；未加载时显示 —。",
+      "syncFailedNote": "来自同步任务快照",
       "updated": "更新于 {{time}}"
     },
     "quick": {
@@ -59,6 +64,9 @@
       "next": "下一页",
       "pageIndicator": "第 {{page}} / {{pages}} 页"
     },
+    "table": {
+      "endOfList": "已显示全部 {{count}} 个站点"
+    },
     "notes": {
       "title": "读表说明",
       "click": "点击任意一行打开站点详情；名称链接进入该站点的上游 Key 页。",
@@ -74,8 +82,10 @@
       "accounts": "账号数",
       "balance": "余额",
       "balanceHint": "口径：站点下所有账号的上游管理快照余额之和（USD）；只要有一个账号没有快照或快照缺余额，整站显示 —，不按 0 计。",
+      "balanceWithUnit": "余额 (USD)",
       "todayCost": "今日消耗",
       "todayCostHint": "口径：站点下所有账号的上游快照今日实际消费之和（USD，上游服务器口径，不是本地日账）；只要有一个账号未知，整站显示 —。",
+      "todayCostWithUnit": "今日消耗 (USD)",
       "moreActions": "站点“{{name}}”的更多操作",
       "toggleAria": "切换站点“{{name}}”的启用状态",
       "rowLabel": "打开站点“{{name}}”的详情"

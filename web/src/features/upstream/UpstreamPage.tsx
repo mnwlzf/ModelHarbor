@@ -4,12 +4,15 @@ import {
   Alert,
   App,
   Button,
+  Col,
   ConfigProvider,
+  Divider,
   Dropdown,
   Empty,
   Flex,
   Input,
   InputNumber,
+  Row,
   Select,
   Skeleton,
   Space,
@@ -28,7 +31,6 @@ import { api } from '@/api/endpoints';
 import type { Site, SyncResponse } from '@/api/types';
 import {
   DASH,
-  formatDate,
   formatDateTime,
   formatNumber,
   formatShortTime,
@@ -39,6 +41,7 @@ import { useRuntime } from '@/app/runtime';
 import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import { useColumnSettings } from '@/components/useColumnSettings';
+import { MetricCard } from '../cost/report-parts';
 import { SiteDeleteModal } from './SiteDeleteModal';
 import { SiteDetailDrawer } from './SiteDetailDrawer';
 import { SiteFormModal } from './SiteFormModal';
@@ -75,6 +78,20 @@ function compareAmounts(left: string | null | undefined, right: string | null | 
   const rightKnown = typeof right === 'string' && right !== '';
   if (!leftKnown || !rightKnown) return Number(rightKnown) - Number(leftKnown);
   return Number(left) - Number(right);
+}
+
+// FR-UX-022 / AGENTS §3.2: the amount is never re-parsed or rounded — only its emphasis
+// is split, so the integer part reads first and the fraction stops competing with it.
+// Unknown ("—") and bound values ("<$0.000001") keep their exact text.
+function MoneyAmount({ text }: { text: string }) {
+  const parts = /^([^.]*)(\.\d+)$/.exec(text);
+  if (!parts) return <span className="mh-dp-numeric">{text}</span>;
+  return (
+    <span className="mh-dp-numeric">
+      <Typography.Text strong>{parts[1]}</Typography.Text>
+      <Typography.Text type="secondary">{parts[2]}</Typography.Text>
+    </span>
+  );
 }
 
 export default function UpstreamPage() {
@@ -429,7 +446,8 @@ export default function UpstreamPage() {
       sorter: comparators.name,
       sortOrder: sortOrderOf('name'),
       render: (_, site) => (
-        // The cell truncates long names; the tooltip keeps the full name reachable.
+        // FR-UX-013: the list shows the name only; the identifier stays reachable through
+        // the site drawer (?site=<id>) instead of spending a second line on every row.
         // FR-UI-012: the name opens the site's key page (one click to the keys).
         <span className="mh-dp-wrap">
           <Tooltip title={site.name}>
@@ -437,16 +455,6 @@ export default function UpstreamPage() {
               {site.name}
             </Typography.Link>
           </Tooltip>
-          {/* FR-UX-013: the identifier stays reachable and copyable under the name. */}
-          <Typography.Text
-            className="mh-dp-secondary"
-            copyable={{
-              text: String(site.id),
-              tooltips: [t('common:action.copy'), t('common:action.copied')],
-            }}
-          >
-            #{site.id}
-          </Typography.Text>
         </span>
       ),
     },
@@ -507,35 +515,35 @@ export default function UpstreamPage() {
       // FR-UI-012: site-level upstream amounts; unknown is a dash, never 0.
       title: (
         <Tooltip title={t('site.table.balanceHint')}>
-          <span>{t('site.table.balance')}</span>
+          <span>{t('site.table.balanceWithUnit')}</span>
         </Tooltip>
       ),
       dataIndex: 'balance',
       key: 'balance',
-      width: 96,
+      width: 116,
       align: 'right',
       ellipsis: true,
       sorter: comparators.balance,
       sortOrder: sortOrderOf('balance'),
       render: (value: string | null | undefined) => (
-        <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>
+        <MoneyAmount text={formatUsd(value, locale)} />
       ),
     },
     {
       title: (
         <Tooltip title={t('site.table.todayCostHint')}>
-          <span>{t('site.table.todayCost')}</span>
+          <span>{t('site.table.todayCostWithUnit')}</span>
         </Tooltip>
       ),
       dataIndex: 'todayCost',
       key: 'todayCost',
-      width: 96,
+      width: 124,
       align: 'right',
       ellipsis: true,
       sorter: comparators.todayCost,
       sortOrder: sortOrderOf('todayCost'),
       render: (value: string | null | undefined) => (
-        <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>
+        <MoneyAmount text={formatUsd(value, locale)} />
       ),
     },
     {
@@ -547,11 +555,11 @@ export default function UpstreamPage() {
         const pending = toggleSiteMutation.isPending && toggleSiteMutation.variables?.id === site.id;
         return (
           <Space size="small" align="center">
-            {/* FR-UX-019: the state is never carried by colour alone. */}
-            <span className="mh-dp-status">
-              <i className={`mh-dp-dot is-${businessColor(state)}`} />
+            {/* FR-UX-019 / FR-PAL-012: the state word is always present, so the tag colour
+                is never the only carrier of the state. */}
+            <Tag color={businessColor(state)} className="m-0">
               {businessLabel(state)}
-            </span>
+            </Tag>
             <Switch
               size="small"
               checked={site.enabled}
@@ -569,22 +577,16 @@ export default function UpstreamPage() {
       dataIndex: 'createdAt',
       key: 'createdAt',
       // FR-UX-013: a timestamp is fixed-format text, so it gets a pixel width that
-      // fits it instead of a percentage that clips it.
-      width: 96,
+      // fits it instead of a percentage that clips it. The full business-time-zone
+      // shape is one line, so the cell never wraps into two lines.
+      width: 150,
       sorter: comparators.createdAt,
       sortOrder: sortOrderOf('createdAt'),
-      // FR-UX-013: one row per record, so a timestamp never wraps into two lines.
-      render: (value: string) => {
-        const full = formatDateTime(value, locale, timeZone);
-        return (
-          <Tooltip title={full}>
-            <time className="mh-dp-time" dateTime={value}>
-              {formatShortTime(value, locale, timeZone)}
-              <span className="mh-dp-time-date">{formatDate(value, locale, timeZone)}</span>
-            </time>
-          </Tooltip>
-        );
-      },
+      render: (value: string) => (
+        <time className="mh-dp-time" dateTime={value}>
+          {formatDateTime(value, locale, timeZone)}
+        </time>
+      ),
     },
     {
       title: t('common:field.actions'),
@@ -716,24 +718,31 @@ export default function UpstreamPage() {
       label: t('page.summary.total'),
       hint: t('page.summary.totalHint'),
       value: statsReady ? formatNumber(sites.length, locale) : DASH,
+      note: statsReady ? t('page.summary.totalNote') : undefined,
     },
     {
       key: 'enabled',
       label: t('page.summary.enabled'),
       hint: t('page.summary.enabledHint'),
       value: statsReady ? formatNumber(enabledSites, locale) : DASH,
+      // FR-UX-010: "enabled" must never read as "available", so the card says so in place.
+      note: statsReady
+        ? t('page.summary.enabledNote', { count: formatNumber(sites.length - enabledSites, locale) })
+        : undefined,
     },
     {
       key: 'accounts',
       label: t('page.summary.accounts'),
       hint: t('page.summary.accountsHint'),
       value: statsReady ? formatNumber(accountTotal, locale) : DASH,
+      note: statsReady ? t('page.summary.accountsNote', { count: formatNumber(sites.length, locale) }) : undefined,
     },
     {
       key: 'syncFailed',
       label: t('page.summary.syncFailed'),
       hint: t('page.summary.syncFailedHint'),
       value: syncFailed === null ? DASH : formatNumber(syncFailed, locale),
+      note: t('page.summary.syncFailedNote'),
     },
   ];
 
@@ -854,18 +863,68 @@ export default function UpstreamPage() {
         {pageState ? <Tag color={businessColor(pageState)}>{businessLabel(pageState)}</Tag> : null}
       </PageToolbar>
 
+      {/* FR-UX-007: the conclusion area comes before the content area; every card reads the
+          same query as the table and keeps its definition one hover away. DEC-013: one
+          conclusion-card look for the whole console, with a real 0 or an unknown "—" kept
+          as a number but pushed into the secondary ink. */}
+      <Flex vertical gap={4}>
+        <Flex justify="space-between" align="baseline" gap="small">
+          <Typography.Text type="secondary">{t('page.summary.title')}</Typography.Text>
+          {updated ? <Typography.Text type="secondary">{updated}</Typography.Text> : null}
+        </Flex>
+        <Row gutter={[8, 8]}>
+          {stats.map((stat) => (
+            <Col key={stat.key} xs={24} sm={12} lg={6}>
+              <MetricCard
+                label={stat.label}
+                hint={stat.hint}
+                value={stat.value}
+                note={stat.note}
+                loading={sitesQuery.isLoading}
+              />
+            </Col>
+          ))}
+        </Row>
+      </Flex>
+
       <section className="mh-dp-filters">
         <div className="mh-dp-toolbar">
-          <Input
-            allowClear
-            size="small"
-            className="w-64 max-w-full"
-            prefix={<SearchOutlined />}
-            value={searchDraft}
-            onChange={(event) => setSearchDraft(event.target.value)}
-            placeholder={t('page.searchPlaceholder')}
-            aria-label={t('page.searchLabel')}
-          />
+          {/* FR-UX-020: antd's unlayered input width beats a Tailwind utility on the input
+              itself, so the search box takes the whole filter row and pushes the filters to
+              a second line. Sizing a plain wrapper keeps the row to one line. */}
+          <div className="w-64 max-w-full">
+            <Input
+              allowClear
+              size="small"
+              prefix={<SearchOutlined />}
+              value={searchDraft}
+              onChange={(event) => setSearchDraft(event.target.value)}
+              placeholder={t('page.searchPlaceholder')}
+              aria-label={t('page.searchLabel')}
+            />
+          </div>
+          {/* FR-UX-012: the quick filters sit in the filter row they belong to, so the
+              panel below is the table alone. */}
+          {quickGroups.map((group) => (
+            <div key={group.key} className="mh-dp-quickgroup">
+              <Tooltip title={group.hint}>
+                <span className="mh-dp-quicklabel">{group.label}</span>
+              </Tooltip>
+              {group.items.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`mh-dp-chip${item.active ? ' is-active' : ''}`}
+                  aria-pressed={item.active}
+                  disabled={busy}
+                  onClick={item.onClick}
+                >
+                  <span>{item.label}</span>
+                  <span className="mh-dp-chip-count">{formatNumber(item.count, locale)}</span>
+                </button>
+              ))}
+            </div>
+          ))}
           <div className="mh-dp-toolbar-right">
             <Tooltip title={t('page.toolbar.countHint')}>
               <span className="mh-dp-count-pill">{resultCountLabel}</span>
@@ -973,43 +1032,6 @@ export default function UpstreamPage() {
       ) : null}
 
       <section className="mh-dp-panel">
-        <div className={`mh-dp-statbar${sitesQuery.isLoading ? ' is-loading' : ''}`}>
-          {stats.map((stat) => (
-            <Tooltip key={stat.key} title={stat.hint}>
-              <span className="mh-dp-stat">
-                <span>{stat.label}</span>
-                <b className="mh-dp-stat-value">{stat.value}</b>
-              </span>
-            </Tooltip>
-          ))}
-          {updated ? <span className="mh-dp-statbar-meta">{updated}</span> : null}
-        </div>
-
-        {quickGroups.length > 0 ? (
-          <div className="mh-dp-quickfilters">
-            {quickGroups.map((group) => (
-              <div key={group.key} className="mh-dp-quickgroup">
-                <Tooltip title={group.hint}>
-                  <span className="mh-dp-quicklabel">{group.label}</span>
-                </Tooltip>
-                {group.items.map((item) => (
-                  <button
-                    key={item.key}
-                    type="button"
-                    className={`mh-dp-chip${item.active ? ' is-active' : ''}`}
-                    aria-pressed={item.active}
-                    disabled={busy}
-                    onClick={item.onClick}
-                  >
-                    <span>{item.label}</span>
-                    <span className="mh-dp-chip-count">{formatNumber(item.count, locale)}</span>
-                  </button>
-                ))}
-              </div>
-            ))}
-          </div>
-        ) : null}
-
         <div className="mh-dp-table-scroll" ref={tableScrollRef}>
           <ConfigProvider theme={tableTheme}>
             <Table<Site>
@@ -1023,7 +1045,7 @@ export default function UpstreamPage() {
               // width-less name and base URL columns collapse to 0px instead of the
               // table scrolling.
               tableLayout="fixed"
-              scroll={{ x: 1040, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+              scroll={{ x: 1140, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
               columns={siteColumns.columns}
               dataSource={pageSites}
               loading={sitesQuery.isFetching && sitesQuery.data !== undefined}
@@ -1077,6 +1099,11 @@ export default function UpstreamPage() {
               pagination={false}
             />
           </ConfigProvider>
+          {/* FR-UX-008: an explicit end-of-list marker, so a short list reads as "this is all
+              of it" instead of as a table that failed to load more rows. */}
+          {pageSites.length > 0 && !sitesQuery.isLoading ? (
+            <Divider plain>{t('page.table.endOfList', { count: formatNumber(total, locale) })}</Divider>
+          ) : null}
         </div>
 
         <div className="mh-dp-table-footer">
