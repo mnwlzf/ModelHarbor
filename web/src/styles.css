@@ -4,16 +4,19 @@
 /* FR-UI-015 request log: compact filters, one-line summary strip, dense table,
    and a trace drawer. All colors come from the semantic theme tokens. */
 .mh-content-flush {
-  /* FR-UX-019: the data pages stay flush with the shell header at the top, but keep a
-     symmetric 16px gutter on both sides so cards and tables never run into the window
-     edges. Alerts, the loading skeleton and the version footer share this gutter. */
-  --mh-flush-gutter: 16px;
+  /* FR-UX-019: keep the top flush and align cards, alerts, skeleton and footer. */
+  --mh-flush-gutter: clamp(16px, 2.5vw, 40px);
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
   padding: 0 var(--mh-flush-gutter);
+}
+
+/* FR-UI-012: reserve 1204px for the site table and panel borders when space permits. */
+.mh-content-flush.mh-sites-content {
+  --mh-flush-gutter: clamp(16px, calc(50% - 602px), 40px);
 }
 
 .mh-content-flush > * {

@@ -347,7 +347,11 @@ export default function AppShell() {
         {/* FR-UX-019: the content area is the single scroll container; it starts at the
             page origin so there is no gap between the header and the first conclusion card. */}
         <Layout.Content
-          className={flushContent ? 'mh-content-flush' : 'min-h-0 flex-1 overflow-auto p-4 md:p-6'}
+          className={
+            flushContent
+              ? `mh-content-flush${/^\/upstream\/?$/.test(location.pathname) ? ' mh-sites-content' : ''}`
+              : 'min-h-0 flex-1 overflow-auto p-4 md:p-6'
+          }
         >
           {statusError ? (
             <Alert

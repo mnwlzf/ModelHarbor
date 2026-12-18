@@ -271,8 +271,7 @@ async function openPage(name, path, options = {}) {
       throw new Error(`${path} did not show seeded data: ${expected}`);
     }
   }
-  // FR-UX-019: data pages start flush with the shell header, but keep a symmetric 16px
-  // gutter on both sides so cards and tables never render straight into the window edge.
+  // FR-UX-019: check the responsive gutter independently of the CSS variable.
   const gutter = await evaluate(`(() => {
     const content = document.querySelector('.ant-layout-content');
     const page = content?.querySelector('.mh-dp-page, .mh-log-page');
@@ -282,10 +281,12 @@ async function openPage(name, path, options = {}) {
     return {
       left: Math.round(inner.left - outer.left),
       right: Math.round(outer.right - inner.right),
+      expected: Math.round(Math.max(16, Math.min(40,
+        /^\\/upstream\\/?$/.test(location.pathname) ? (outer.width - 1204) / 2 : innerWidth / 40))),
       top: Math.round(inner.top - outer.top),
     };
   })()`);
-  if (gutter && (gutter.left !== 16 || gutter.right !== 16 || gutter.top !== 0)) {
+  if (gutter && (gutter.left !== gutter.expected || gutter.right !== gutter.expected || gutter.top !== 0)) {
     throw new Error(`${path} data-page gutter drifted: ${JSON.stringify(gutter)}`);
   }
   const report = {
