@@ -24,7 +24,7 @@
     "probe": "其中探测消耗",
     "probeHint": "探测调用实际被扣的费用；只有 token 没有金额的探测不按 0 计，并在卡片上标注未计价次数。",
     "probeNote": "{{calls}} 次调用 · {{unpriced}} 次未计价；输入 {{input}} · 输出 {{output}} · 缓存读 {{cacheRead}} · 缓存写 {{cacheCreation}}",
-    "probeShare": "探测占比 {{percent}}",
+    "probeShareLabel": "探测占比",
     "listed": "标准费用",
     "listedHint": "业务标准费用 + 探测标准费用（combinedListedUsd）；倍率前金额，仅作对照。",
     "listedNote": "业务 {{business}} + 探测 {{probe}}",

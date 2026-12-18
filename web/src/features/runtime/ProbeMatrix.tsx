@@ -12,6 +12,7 @@ import { DASH, formatDateTime, formatNumber } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
 import { EmptyGuidance, ErrorNotice, LoadingBlock } from './RuntimeStateBlocks';
 import { useFormatLocale, useTableBodyHeight } from './runtimeFormat';
+import { ConclusionBand } from '../cost/report-parts';
 
 // FR-UI-004 / FR-UI-019: matrix filters live in the URL; rows keep the backend sort order.
 // FR-UX-019: the matrix is a full-height panel: stat bar, quick filters, the only scrolling
@@ -301,49 +302,25 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
       </section>
 
       <section className="mh-dp-panel">
-        <div className={`mh-dp-statbar${query.isFetching ? ' is-loading' : ''}`}>
-          <span className="mh-dp-stat">
-            <span>{t('runtime:matrix.rowCount')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">{formatNumber(total, locale)}</b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{t('runtime:matrix.total')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">
-              {formatNumber(totals.total, locale)}
-            </b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{enumLabel('probe', 'passed')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">
-              {formatNumber(totals.passed, locale)}
-            </b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{enumLabel('probe', 'failed')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">
-              {formatNumber(totals.failed, locale)}
-            </b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{enumLabel('probe', 'retry')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">
-              {formatNumber(totals.retry, locale)}
-            </b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{enumLabel('probe', 'pending')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">
-              {formatNumber(totals.pending, locale)}
-            </b>
-          </span>
-          {query.data ? (
-            <span className="mh-dp-statbar-meta">
-              {t('runtime:overview.generatedAt', {
-                at: formatDateTime(query.data.generatedAt, locale, timeZone),
-              })}
-            </span>
-          ) : null}
-        </div>
+        {/* DEC-017: the matrix conclusions are the shared conclusion-card band. */}
+        <ConclusionBand
+          loading={query.isFetching}
+          items={[
+            { key: 'rowCount', label: t('runtime:matrix.rowCount'), value: formatNumber(total, locale) },
+            { key: 'total', label: t('runtime:matrix.total'), value: formatNumber(totals.total, locale) },
+            { key: 'passed', label: enumLabel('probe', 'passed'), value: formatNumber(totals.passed, locale) },
+            { key: 'failed', label: enumLabel('probe', 'failed'), value: formatNumber(totals.failed, locale) },
+            { key: 'retry', label: enumLabel('probe', 'retry'), value: formatNumber(totals.retry, locale) },
+            { key: 'pending', label: enumLabel('probe', 'pending'), value: formatNumber(totals.pending, locale) },
+          ]}
+          meta={
+            query.data
+              ? t('runtime:overview.generatedAt', {
+                  at: formatDateTime(query.data.generatedAt, locale, timeZone),
+                })
+              : undefined
+          }
+        />
 
         {protocols.length > 1 ? (
           <div className="mh-dp-quickfilters">

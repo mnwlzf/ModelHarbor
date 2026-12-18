@@ -19,7 +19,7 @@ import { useRuntime } from '@/app/runtime';
 import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import { formatNumber, formatShortTime } from '@/lib/format';
-import { ReportError } from '../cost/report-parts';
+import { ConclusionBand, ReportError } from '../cost/report-parts';
 import { useReportFilters } from '../cost/use-report-filters';
 import PricingChanges, { usePricingChangesColumns } from './PricingChanges';
 import PricingModels, { usePricingModelsColumns } from './PricingModels';
@@ -448,23 +448,17 @@ export default function PricingPage() {
       ) : null}
 
       <section className="mh-dp-panel">
-        <div className={`mh-dp-statbar${reportQuery.isLoading && !report ? ' is-loading' : ''}`}>
-          {coverageStats.map((stat) => (
-            <Tooltip key={stat.key} title={stat.hint}>
-              <span className="mh-dp-stat">
-                <span>{stat.label}</span>
-                <b className="mh-dp-stat-value">{stat.value}</b>
-                {stat.note ? <span className="mh-dp-stat-note">{stat.note}</span> : null}
-              </span>
-            </Tooltip>
-          ))}
-          {totals ? (
-            <span className="mh-dp-statbar-meta">
-              {t('card.rateChanges', { count: formatNumber(totals.rateChanges, locale) })}
-            </span>
-          ) : null}
-          {updatedLabel ? <span className="mh-dp-statbar-meta">{updatedLabel}</span> : null}
-        </div>
+        {/* DEC-017: the coverage conclusions are the shared conclusion-card band. */}
+        <ConclusionBand
+          items={coverageStats}
+          loading={reportQuery.isLoading && !report}
+          meta={
+            <>
+              {totals ? <span>{t('card.rateChanges', { count: formatNumber(totals.rateChanges, locale) })}</span> : null}
+              {updatedLabel ? <span>{updatedLabel}</span> : null}
+            </>
+          }
+        />
 
         <div className="mh-dp-quickfilters">
           <div className="mh-dp-quickgroup">

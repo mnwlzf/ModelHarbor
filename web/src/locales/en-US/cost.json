@@ -24,7 +24,7 @@
     "probe": "Probe spend",
     "probeHint": "Amount actually charged for probe calls. Probes with tokens but no amount are not counted as 0 and the unpriced count is shown on the card.",
     "probeNote": "{{calls}} calls · {{unpriced}} unpriced; input {{input}} · output {{output}} · cache read {{cacheRead}} · cache write {{cacheCreation}}",
-    "probeShare": "Probe share {{percent}}",
+    "probeShareLabel": "Probe share",
     "listed": "Listed cost",
     "listedHint": "Business listed + probe listed (combinedListedUsd); pre-rate amounts for comparison only.",
     "listedNote": "Business {{business}} + probe {{probe}}",

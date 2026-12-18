@@ -28,6 +28,7 @@ import {
 import { parsePositiveInt, useFormatLocale, useTableBodyHeight } from './runtimeFormat';
 import { timelineProtocolPair } from './probe-display';
 import type { TokenOption } from './types';
+import { ConclusionBand } from '../cost/report-parts';
 
 // FR-UI-019 / FR-POOL-034: timeline merges probe events and decisions; filters stay in the URL.
 // FR-UX-019: one full-height panel whose table body is the only scroll container of the page.
@@ -616,28 +617,28 @@ export function ProbeTimeline({
       ) : null}
 
       <section className="mh-dp-panel">
-        <div className={`mh-dp-statbar${query.isFetching ? ' is-loading' : ''}`}>
-          <span className="mh-dp-stat">
-            <span>{t('runtime:timeline.rowCount')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">{formatNumber(total, locale)}</b>
-          </span>
-          {kindCounts.map(([kind, count]) => (
-            <span key={kind} className="mh-dp-stat">
-              <span>{enumLabel('kind', kind)}</span>
-              <b className="mh-dp-stat-value mh-dp-numeric">{formatNumber(count, locale)}</b>
-            </span>
-          ))}
-          {data ? (
-            <span className="mh-dp-statbar-meta">
+        {/* DEC-017: the timeline conclusions are the shared conclusion-card band. */}
+        <ConclusionBand
+          loading={query.isFetching}
+          items={[
+            { key: 'rowCount', label: t('runtime:timeline.rowCount'), value: formatNumber(total, locale) },
+            ...kindCounts.map(([kind, count]) => ({
+              key: kind,
+              label: enumLabel('kind', kind),
+              value: formatNumber(count, locale),
+            })),
+          ]}
+          meta={
+            data ? (
               <span className="mh-dp-status">
                 <i className={`mh-dp-dot is-${data.decisionsAvailable ? 'success' : 'warning'}`} />
                 {data.decisionsAvailable
                   ? t('runtime:overview.decisionsReadable')
                   : t('runtime:overview.decisionsUnreadable')}
               </span>
-            </span>
-          ) : null}
-        </div>
+            ) : undefined
+          }
+        />
 
         {kindCounts.length > 1 ? (
           <div className="mh-dp-quickfilters">

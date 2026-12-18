@@ -18,11 +18,12 @@ import { api } from '@/api/endpoints';
 import { ApiError } from '@/api/client';
 import type { ModelPoolConfig, TokenModelPool } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
-import { formatDateTime, formatNumber } from '@/lib/format';
+import { DASH, formatDateTime, formatNumber } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
-import { EmptyGuidance, ErrorCodeValue, ErrorNotice, LoadingBlock } from './RuntimeStateBlocks';
-import { parsePositiveInt, useFormatLocale } from './runtimeFormat';
+import { EmptyGuidance, ErrorNotice, LoadingBlock } from './RuntimeStateBlocks';
+import { errorCodeText, parsePositiveInt, useFormatLocale } from './runtimeFormat';
 import type { TokenOption } from './types';
+import { ConclusionBand } from '../cost/report-parts';
 
 // FR-UI-019 / FR-POOL-033: token probe configuration and the explicit probe reset.
 // FR-UX-019: the view keeps the shared data-page skeleton: a compact filter card that selects
@@ -412,48 +413,50 @@ export function TokenProbeConfig({
       {tokenKnown && pool ? (
         <>
           <section className="mh-dp-card">
-            <div className={`mh-dp-statbar${poolQuery.isFetching ? ' is-loading' : ''}`}>
-              <span className="mh-dp-quicklabel">{t('runtime:config.usageTitle')}</span>
-              <span className="mh-dp-stat">
-                <span>{t('runtime:config.discovery')}</span>
-                <b className="mh-dp-stat-value mh-dp-numeric">
-                  {t('runtime:config.discoveryValue', {
+            {/* DEC-017: the usage conclusions are the shared conclusion-card band. The last
+                error keeps its stable code as the value and its localized label as the note. */}
+            <ConclusionBand
+              title={t('runtime:config.usageTitle')}
+              loading={poolQuery.isFetching}
+              items={[
+                {
+                  key: 'discovery',
+                  label: t('runtime:config.discovery'),
+                  value: t('runtime:config.discoveryValue', {
                     used: formatNumber(pool.usage.discoveryToday, locale),
                     limit: formatNumber(pool.usage.discoveryLimit, locale),
-                  })}
-                </b>
-              </span>
-              <span className="mh-dp-stat">
-                <span>{t('runtime:config.probeUsage')}</span>
-                <b className="mh-dp-stat-value mh-dp-numeric">
-                  {t('runtime:config.probeValue', {
+                  }),
+                },
+                {
+                  key: 'probeUsage',
+                  label: t('runtime:config.probeUsage'),
+                  value: t('runtime:config.probeValue', {
                     passed: formatNumber(pool.usage.passed, locale),
                     probes: formatNumber(pool.usage.probes, locale),
-                  })}
-                </b>
-              </span>
-              <span className="mh-dp-stat">
-                <span>{t('runtime:config.lastRefresh')}</span>
-                <b className="mh-dp-stat-value mh-dp-numeric">
-                  {formatDateTime(pool.lastRefresh, locale, timeZone)}
-                </b>
-              </span>
-              <span className="mh-dp-stat">
-                <span>{t('runtime:config.nextRefresh')}</span>
-                <b className="mh-dp-stat-value mh-dp-numeric">
-                  {formatDateTime(pool.nextRefresh, locale, timeZone)}
-                </b>
-              </span>
-              <span className="mh-dp-stat">
-                <span>{t('runtime:config.lastError')}</span>
-                <b className="mh-dp-stat-value">
-                  <ErrorCodeValue code={pool.lastError} />
-                </b>
-              </span>
-              <span className="mh-dp-statbar-meta">
-                {t('runtime:config.versionTag', { version: pool.version })}
-              </span>
-            </div>
+                  }),
+                },
+                {
+                  key: 'lastRefresh',
+                  label: t('runtime:config.lastRefresh'),
+                  value: formatDateTime(pool.lastRefresh, locale, timeZone),
+                },
+                {
+                  key: 'nextRefresh',
+                  label: t('runtime:config.nextRefresh'),
+                  value: formatDateTime(pool.nextRefresh, locale, timeZone),
+                },
+                {
+                  key: 'lastError',
+                  label: t('runtime:config.lastError'),
+                  value: pool.lastError ?? DASH,
+                  note:
+                    pool.lastError && errorCodeText(pool.lastError) !== pool.lastError
+                      ? errorCodeText(pool.lastError)
+                      : undefined,
+                },
+              ]}
+              meta={t('runtime:config.versionTag', { version: pool.version })}
+            />
 
             <div className="mh-dp-toolbar">
               <div className="mh-dp-toolbar-right">

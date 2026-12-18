@@ -14,6 +14,7 @@ import { useTheme } from '@/app/theme';
 import { managementJobState } from './management-display';
 import { ErrorAlert, invalidateUpstreamSurface, upstreamLocale, upstreamQueryKeys } from './shared';
 import { SyncResultAlert } from './SyncResultAlert';
+import { ConclusionBand } from '../cost/report-parts';
 
 interface SyncTabProps {
   site: Site;
@@ -223,35 +224,31 @@ export function SyncTab({ site, active, flush = false }: SyncTabProps) {
       ) : null}
 
       <section className={flush ? 'mh-dp-panel flex-1' : 'mh-dp-panel'}>
-        <div className="mh-dp-statbar">
-          <span className="mh-dp-stat">
-            <span>{t('site.table.platform')}</span>
-            <b className="mh-dp-stat-value">{site.platform}</b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{t('common:field.status')}</span>
-            <b className="mh-dp-stat-value">
-              <span className="mh-dp-status">
-                <i className={`mh-dp-dot is-${businessColor(siteState)}`} />
-                {businessLabel(siteState)}
-              </span>
-            </b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{t('site.table.accounts')}</span>
-            <b className="mh-dp-stat-value">{formatNumber(site.accounts ?? 0, locale)}</b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{t('sync.management.failed')}</span>
-            <b className="mh-dp-stat-value">{formatNumber(failedManagement, locale)}</b>
-          </span>
-          <span className="mh-dp-statbar-meta">
-            <Typography.Text type="secondary" copyable={{ text: site.baseUrl }}>
-              {site.baseUrl}
-            </Typography.Text>
-            <span className="mh-dp-secondary">{formatDateTime(site.createdAt, locale, timeZone)}</span>
-          </span>
-        </div>
+        {/* DEC-017: the sync conclusions are the shared conclusion-card band. */}
+        <ConclusionBand
+          items={[
+            { key: 'platform', label: t('site.table.platform'), value: site.platform },
+            { key: 'status', label: t('common:field.status'), value: businessLabel(siteState) },
+            {
+              key: 'accounts',
+              label: t('site.table.accounts'),
+              value: formatNumber(site.accounts ?? 0, locale),
+            },
+            {
+              key: 'failed',
+              label: t('sync.management.failed'),
+              value: formatNumber(failedManagement, locale),
+            },
+          ]}
+          meta={
+            <>
+              <Typography.Text type="secondary" copyable={{ text: site.baseUrl }}>
+                {site.baseUrl}
+              </Typography.Text>
+              <span className="mh-dp-secondary">{formatDateTime(site.createdAt, locale, timeZone)}</span>
+            </>
+          }
+        />
 
         <div className="mh-dp-toolbar flex-none px-3 py-2">
           <Button

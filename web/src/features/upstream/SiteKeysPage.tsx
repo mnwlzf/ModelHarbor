@@ -33,6 +33,7 @@ import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import { useColumnSettings } from '@/components/useColumnSettings';
 import { AccountsTab } from './AccountsTab';
+import { ConclusionBand } from '../cost/report-parts';
 import { KeyGroupCreatorModal } from './KeyGroupCreatorModal';
 import { SyncTab } from './SyncTab';
 import { TokenBillingDrawer } from './TokenBillingDrawer';
@@ -847,19 +848,16 @@ export default function SiteKeysPage() {
 
       {tab === 'keys' ? (
         <section className="mh-dp-panel">
-          <div className={`mh-dp-statbar${tokensLoading && allTokens.length === 0 ? ' is-loading' : ''}`}>
-            {statItems.map((stat) => (
-              <span key={stat.key} className="mh-dp-stat">
-                <span>{stat.label}</span>
-                <b className="mh-dp-stat-value">{stat.value}</b>
-              </span>
-            ))}
-            <span className="mh-dp-statbar-meta">
+          {/* DEC-017: the site conclusions are the shared conclusion-card band. */}
+          <ConclusionBand
+            items={statItems}
+            loading={tokensLoading && allTokens.length === 0}
+            meta={
               <Typography.Text type="secondary" copyable={{ text: site.baseUrl }}>
                 {site.baseUrl}
               </Typography.Text>
-            </span>
-          </div>
+            }
+          />
 
           <div className="mh-dp-quickfilters">
             {quickGroups.map((group) => (

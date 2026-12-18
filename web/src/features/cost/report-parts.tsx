@@ -1,5 +1,5 @@
 import type { KeyboardEvent, ReactNode } from 'react';
-import { Alert, Button, Card, Flex, Skeleton, Tooltip, Typography } from 'antd';
+import { Alert, Button, Card, Col, Flex, Row, Skeleton, Tooltip, Typography } from 'antd';
 import { useTranslation } from 'react-i18next';
 import { errorText, requestIdOf } from '@/lib/errors';
 import { DASH } from '@/lib/format';
@@ -108,5 +108,57 @@ export function MetricCard({ label, hint, value, note, extra, loading, active, o
         {extra}
       </Flex>
     </Card>
+  );
+}
+
+export interface ConclusionItem {
+  key: string;
+  label: string;
+  /** Already formatted; an unknown value must be DASH (AGENTS 3.1). */
+  value: string;
+  /** Basis of the number, one hover away. */
+  hint?: string;
+  /** In-place annotation under the value. */
+  note?: string;
+}
+
+export interface ConclusionBandProps {
+  items: ConclusionItem[];
+  loading?: boolean;
+  /** Optional small heading above the cards. */
+  title?: string;
+  /** Right side: updated-at, window summary, rule entry button, ... */
+  meta?: ReactNode;
+  /** Six cards per row instead of four, for bands that carry a dozen metrics. */
+  dense?: boolean;
+}
+
+// DEC-017 / FR-UX-007 / FR-UX-019: one conclusion-card look for every antd data page.
+// The band reuses MetricCard so the value stays the largest element and a real 0 or an
+// unknown "—" keeps its number in the secondary ink. Pages keep the position of their own
+// conclusion area; only the shape changes.
+export function ConclusionBand({ items, loading, title, meta, dense }: ConclusionBandProps) {
+  return (
+    <Flex vertical gap={4}>
+      {title || meta ? (
+        <Flex justify="space-between" align="baseline" gap="small">
+          <Typography.Text type="secondary">{title}</Typography.Text>
+          {meta ? <Typography.Text type="secondary">{meta}</Typography.Text> : null}
+        </Flex>
+      ) : null}
+      <Row gutter={[8, 8]}>
+        {items.map((item) => (
+          <Col key={item.key} xs={24} sm={12} md={dense ? 8 : 12} lg={dense ? 4 : 6}>
+            <MetricCard
+              label={item.label}
+              hint={item.hint}
+              value={item.value}
+              note={item.note}
+              loading={loading}
+            />
+          </Col>
+        ))}
+      </Row>
+    </Flex>
   );
 }

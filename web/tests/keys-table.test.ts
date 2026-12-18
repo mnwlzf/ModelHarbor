@@ -122,7 +122,8 @@ test('key table renders the reference columns, per-row switch and data-page shel
     'className="mh-dp-toolbar-right"',
     'className="mh-dp-count-pill"',
     'className="mh-dp-panel"',
-    'className="mh-dp-statbar',
+    // DEC-017: the conclusion area is the shared conclusion-card band.
+    '<ConclusionBand',
     'className="mh-dp-quickfilters"',
     'className="mh-dp-table-scroll"',
     'className="mh-dp-table-footer"',

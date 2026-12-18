@@ -24,7 +24,7 @@ import CostMix from './CostMix';
 import CostRecords from './CostRecords';
 import CostTrend from './CostTrend';
 import { codeLabel } from './report-labels';
-import { ReportError } from './report-parts';
+import { ConclusionBand, ReportError } from './report-parts';
 import {
   DEFAULT_REPORT_PRESET,
   REPORT_PRESETS,
@@ -512,29 +512,26 @@ export default function CostPage() {
       ? DASH
       : t('toolbar.count', { count: formatNumber(totals.requests, locale) });
 
+  // DEC-017: the conclusion area is the shared card band; the probe share keeps its own
+  // label and now shows the share as its value. An unknown share is still not shown.
   const statBar = (
-    <div className={`mh-dp-statbar${reportQuery.isLoading && !report ? ' is-loading' : ''}`}>
-      {stats.map((stat) => (
-        <Tooltip key={stat.key} title={stat.hint}>
-          <span className="mh-dp-stat">
-            <span>{stat.label}</span>
-            <b className="mh-dp-stat-value">{stat.value}</b>
-            {stat.note ? <span className="mh-dp-stat-note">{stat.note}</span> : null}
-          </span>
-        </Tooltip>
-      ))}
-      {probeShareText !== DASH ? (
-        <Tooltip title={t('card.probeHint')}>
-          <span className="mh-dp-stat">
-            <span>{t('card.probeShare', { percent: probeShareText })}</span>
-          </span>
-        </Tooltip>
-      ) : null}
-      <span className="mh-dp-statbar-meta">
-        {windowSummary}
-        {updatedLabel ? ` · ${updatedLabel}` : ''}
-      </span>
-    </div>
+    <ConclusionBand
+      items={
+        probeShareText !== DASH
+          ? [
+              ...stats,
+              {
+                key: 'probeShare',
+                label: t('card.probeShareLabel'),
+                hint: t('card.probeHint'),
+                value: probeShareText,
+              },
+            ]
+          : stats
+      }
+      loading={reportQuery.isLoading && !report}
+      meta={`${windowSummary}${updatedLabel ? ` · ${updatedLabel}` : ''}`}
+    />
   );
 
   const viewChips = (

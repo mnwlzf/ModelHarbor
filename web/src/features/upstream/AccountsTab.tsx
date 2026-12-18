@@ -13,6 +13,7 @@ import { useTheme } from '@/app/theme';
 import { AccountFormModal } from './AccountFormModal';
 import { AccountManagementDrawer } from './AccountManagementDrawer';
 import { TokensDrawer } from './TokensDrawer';
+import { ConclusionBand } from '../cost/report-parts';
 import {
   ErrorAlert,
   errorToastText,
@@ -276,20 +277,26 @@ export function AccountsTab({ site, active, showTokensAction = true, flush = fal
         <ErrorAlert error={accountsQuery.error} onRetry={() => accountsQuery.refetch()} />
       ) : null}
       <section className="mh-dp-panel">
-        <div className="mh-dp-statbar">
-          <span className="mh-dp-stat">
-            <span>{t('sitePage.stats.accounts')}</span>
-            <b className="mh-dp-stat-value">{formatNumber(accounts.length, locale)}</b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{t('sitePage.quick.enabled')}</span>
-            <b className="mh-dp-stat-value">{formatNumber(enabledCount, locale)}</b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{t('account.credentialConfigured')}</span>
-            <b className="mh-dp-stat-value">{formatNumber(credentialCount, locale)}</b>
-          </span>
-        </div>
+        {/* DEC-017: the account conclusions are the shared conclusion-card band. */}
+        <ConclusionBand
+          items={[
+            {
+              key: 'accounts',
+              label: t('sitePage.stats.accounts'),
+              value: formatNumber(accounts.length, locale),
+            },
+            {
+              key: 'enabled',
+              label: t('sitePage.quick.enabled'),
+              value: formatNumber(enabledCount, locale),
+            },
+            {
+              key: 'credential',
+              label: t('account.credentialConfigured'),
+              value: formatNumber(credentialCount, locale),
+            },
+          ]}
+        />
         <div className="mh-dp-toolbar flex-none px-3 py-2">
           <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreate}>
             {t('account.createAction')}

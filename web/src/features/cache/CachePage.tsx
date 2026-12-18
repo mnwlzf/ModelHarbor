@@ -28,7 +28,7 @@ import {
   formatUsd,
 } from '@/lib/format';
 import { buildCostComparisonLink } from '../cost/report-range';
-import { ReportError } from '../cost/report-parts';
+import { ConclusionBand, ReportError } from '../cost/report-parts';
 import { useReportFilters } from '../cost/use-report-filters';
 import ReportFilterToolbar from '../pricing/ReportFilterToolbar';
 import { cacheSavingsParts } from './cache-calc';
@@ -393,19 +393,19 @@ export default function CachePage() {
       <CacheCompose totals={totals} />
 
       <section className="mh-dp-panel">
-        <div className={`mh-dp-statbar${reportQuery.isLoading && !report ? ' is-loading' : ''}`}>
-          {stats.map((stat) => (
-            <Tooltip key={stat.key} title={stat.hint}>
-              <span className="mh-dp-stat">
-                <span>{stat.label}</span>
-                <b className="mh-dp-stat-value">{stat.value}</b>
-                {stat.note ? <span className="mh-dp-stat-note">{stat.note}</span> : null}
-                {stat.extra ? <span className="mh-dp-stat-note">{stat.extra}</span> : null}
-              </span>
-            </Tooltip>
-          ))}
-          {updatedLabel ? <span className="mh-dp-statbar-meta">{updatedLabel}</span> : null}
-        </div>
+        {/* DEC-017: the conclusion area is the shared card band; the unreported-token note
+            of the hit-rate card stays under the value as part of its annotation. */}
+        <ConclusionBand
+          items={stats.map((stat) => ({
+            key: stat.key,
+            label: stat.label,
+            hint: stat.hint,
+            value: stat.value,
+            note: [stat.note, stat.extra].filter(Boolean).join(' · ') || undefined,
+          }))}
+          loading={reportQuery.isLoading && !report}
+          meta={updatedLabel ?? undefined}
+        />
 
         <div className="mh-dp-quickfilters">
           <div className="mh-dp-quickgroup">

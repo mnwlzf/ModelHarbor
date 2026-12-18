@@ -54,6 +54,7 @@ import KeyEditor from './KeyEditor';
 import { SecretModal, TypedConfirmModal } from './KeysModals';
 import type { SecretKind } from './KeysModals';
 import { ErrorDetail, KeyStatusTag } from './parts';
+import { ConclusionBand } from '../cost/report-parts';
 import {
   formatLocale,
   keyBusinessState,
@@ -1061,16 +1062,16 @@ export default function KeysPage() {
 
       {showTable ? (
         <section className="mh-dp-panel">
-          <div className={`mh-dp-statbar${keysQuery.isPending ? ' is-loading' : ''}`}>
-            {statusOptions.map((option) => (
-              <span key={option.value} className="mh-dp-stat">
-                <span>{option.label}</span>
-                <b className="mh-dp-stat-value">
-                  {statsReady ? formatNumber(option.count, locale) : DASH}
-                </b>
-              </span>
-            ))}
-            <span className="mh-dp-statbar-meta">
+          {/* DEC-017: the status conclusions are the shared conclusion-card band; the rule
+              entry stays in the band header. */}
+          <ConclusionBand
+            items={statusOptions.map((option) => ({
+              key: option.value,
+              label: option.label,
+              value: statsReady ? formatNumber(option.count, locale) : DASH,
+            }))}
+            loading={keysQuery.isPending}
+            meta={
               <Popover
                 trigger="click"
                 placement="topRight"
@@ -1081,8 +1082,8 @@ export default function KeysPage() {
                   {t('footer.rules')}
                 </Button>
               </Popover>
-            </span>
-          </div>
+            }
+          />
 
           {statsReady ? (
             <div className="mh-dp-quickfilters">

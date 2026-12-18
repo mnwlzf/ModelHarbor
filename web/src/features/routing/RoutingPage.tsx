@@ -34,6 +34,7 @@ import { errorText } from '@/lib/errors';
 import { enumLabel, toggleBusinessState } from '@/lib/status';
 import { useColumnSettings } from '@/components/useColumnSettings';
 import { RequestErrorAlert, RequestErrorResult } from './RequestError';
+import { ConclusionBand } from '../cost/report-parts';
 import { BusinessStateTag, ChannelStateTag } from './StatusTags';
 import { ModelPoolDrawer } from './ModelPoolDrawer';
 import { PoolCards, PoolMatrix } from './PoolViews';
@@ -827,17 +828,8 @@ export default function RoutingPage() {
       </section>
 
       <section className="mh-dp-panel">
-        <div className={`mh-dp-statbar${statsLoading ? ' is-loading' : ''}`}>
-          {stats.map((stat) => (
-            <Tooltip key={stat.key} title={stat.hint}>
-              <span className="mh-dp-stat">
-                <span>{stat.label}</span>
-                <b className="mh-dp-stat-value">{stat.value}</b>
-                {stat.note ? <span className="mh-dp-stat-note">{stat.note}</span> : null}
-              </span>
-            </Tooltip>
-          ))}
-        </div>
+        {/* DEC-017: the conclusion area is the shared conclusion-card band. */}
+        <ConclusionBand items={stats} loading={statsLoading} />
 
         {tab === 'pools' && poolData ? (
           <div className="mh-dp-quickfilters">

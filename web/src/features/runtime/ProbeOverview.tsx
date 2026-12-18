@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Tooltip } from 'antd';
+import { Alert, Button, Flex } from 'antd';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
 import { DASH, formatDateTime, formatNumber } from '@/lib/format';
@@ -8,6 +8,7 @@ import { enumLabel } from '@/lib/status';
 import { ErrorNotice, LoadingBlock } from './RuntimeStateBlocks';
 import { conversionCountCells } from './probe-display';
 import { useFormatLocale } from './runtimeFormat';
+import { ConclusionBand } from '../cost/report-parts';
 
 // FR-UI-019: probe overview is a read-only view of local probe records (FR-POOL-035).
 // FR-UX-019: the overview is a compact band of stat bars instead of a stack of cards, so the
@@ -85,99 +86,98 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
       ) : null}
 
       <section className="mh-dp-card">
-        <div className={`mh-dp-statbar${query.isFetching ? ' is-loading' : ''}`}>
-          <span className="mh-dp-quicklabel">{t('runtime:overview.title')}</span>
-          <span className="mh-dp-stat">
-            <span>{t('runtime:overview.tokens')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.tokens)}</b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{t('runtime:overview.probesTotal')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.probes.total)}</b>
-          </span>
-          {PROBE_STATUSES.map((status) => (
-            <span key={status} className="mh-dp-stat">
-              <span>{enumLabel('probe', status)}</span>
-              <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.probes[status])}</b>
-            </span>
-          ))}
-          <span className="mh-dp-statbar-meta">
-            {t('runtime:overview.generatedAt', {
-              at: formatDateTime(data.generatedAt, locale, timeZone),
-            })}
-          </span>
-        </div>
+        <Flex vertical gap="small">
+        {/* DEC-017: the three overview bands are the shared conclusion-card band. They carry
+            up to seventeen metrics, so they use the dense grid — otherwise the matrix below
+            is pushed out of the first screen. */}
+        <ConclusionBand
+          dense
+          title={t('runtime:overview.title')}
+          loading={query.isFetching}
+          items={[
+            { key: 'tokens', label: t('runtime:overview.tokens'), value: countText(data.tokens) },
+            {
+              key: 'probesTotal',
+              label: t('runtime:overview.probesTotal'),
+              value: countText(data.probes.total),
+            },
+            ...PROBE_STATUSES.map((status) => ({
+              key: status,
+              label: enumLabel('probe', status),
+              value: countText(data.probes[status]),
+            })),
+          ]}
+          meta={t('runtime:overview.generatedAt', {
+            at: formatDateTime(data.generatedAt, locale, timeZone),
+          })}
+        />
 
         {conversionCells ? (
-          <div className="mh-dp-statbar">
-            <span className="mh-dp-quicklabel">{t('runtime:overview.conversionTitle')}</span>
-            {conversionCells.map((cell) => (
-              <span key={cell.field} className="mh-dp-stat">
-                <span>
-                  {cell.field === 'total'
-                    ? t('runtime:overview.conversionTotal')
-                    : enumLabel('probe', cell.field)}
-                </span>
-                <b className="mh-dp-stat-value mh-dp-numeric">{countText(cell.count)}</b>
-              </span>
-            ))}
-          </div>
+          <ConclusionBand
+            dense
+            title={t('runtime:overview.conversionTitle')}
+            items={conversionCells.map((cell) => ({
+              key: cell.field,
+              label:
+                cell.field === 'total'
+                  ? t('runtime:overview.conversionTotal')
+                  : enumLabel('probe', cell.field),
+              value: countText(cell.count),
+            }))}
+          />
         ) : null}
 
-        <div className="mh-dp-statbar">
-          <span className="mh-dp-quicklabel">{t('runtime:overview.evidenceTitle')}</span>
-          <span className="mh-dp-stat">
-            <span>{t('runtime:overview.evidenceTotal')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.evidence.total)}</b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{enumLabel('support', 'supported')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.evidence.supported)}</b>
-          </span>
-          <span className="mh-dp-stat">
-            <span>{enumLabel('support', 'unsupported')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">
-              {countText(data.evidence.unsupported)}
-            </b>
-          </span>
-          {/* FR-POOL-034: failure attribution stays in its three classes; unknown stays "—". */}
-          {failureEntries.length > 0 ? (
-            failureEntries.map(([failureClass, count]) => (
-              <span key={failureClass} className="mh-dp-stat">
-                <span>{enumLabel('failureClass', failureClass)}</span>
-                <b className="mh-dp-stat-value mh-dp-numeric">{countText(count)}</b>
-              </span>
-            ))
-          ) : (
-            <span className="mh-dp-stat">
-              <span>{t('runtime:overview.failureClasses')}</span>
-              <b className="mh-dp-stat-value">{DASH}</b>
-            </span>
-          )}
-          <span className="mh-dp-stat">
-            <span>{t('runtime:overview.lastEventAt')}</span>
-            <b className="mh-dp-stat-value mh-dp-numeric">
-              {formatDateTime(data.lastEventAt, locale, timeZone)}
-            </b>
-          </span>
-          <Tooltip
-            title={
-              data.decisionsAvailable
+        <ConclusionBand
+          dense
+          title={t('runtime:overview.evidenceTitle')}
+          items={[
+            {
+              key: 'evidenceTotal',
+              label: t('runtime:overview.evidenceTotal'),
+              value: countText(data.evidence.total),
+            },
+            {
+              key: 'supported',
+              label: enumLabel('support', 'supported'),
+              value: countText(data.evidence.supported),
+            },
+            {
+              key: 'unsupported',
+              label: enumLabel('support', 'unsupported'),
+              value: countText(data.evidence.unsupported),
+            },
+            // FR-POOL-034: failure attribution stays in its three classes; unknown stays "—".
+            ...(failureEntries.length > 0
+              ? failureEntries.map(([failureClass, count]) => ({
+                  key: `failure-${failureClass}`,
+                  label: enumLabel('failureClass', failureClass),
+                  value: countText(count),
+                }))
+              : [
+                  {
+                    key: 'failureClasses',
+                    label: t('runtime:overview.failureClasses'),
+                    value: DASH,
+                  },
+                ]),
+            {
+              key: 'lastEventAt',
+              label: t('runtime:overview.lastEventAt'),
+              value: formatDateTime(data.lastEventAt, locale, timeZone),
+            },
+            {
+              key: 'decisionsAvailable',
+              label: t('runtime:overview.decisionsAvailable'),
+              value: data.decisionsAvailable
                 ? t('runtime:overview.decisionsReadable')
-                : t('runtime:overview.decisionsUnreadable')
-            }
-          >
-            <span className="mh-dp-stat">
-              <span>{t('runtime:overview.decisionsAvailable')}</span>
-              <span className="mh-dp-status">
-                <i className={`mh-dp-dot is-${data.decisionsAvailable ? 'success' : 'warning'}`} />
-                {data.decisionsAvailable
-                  ? t('runtime:overview.decisionsReadable')
-                  : t('runtime:overview.decisionsUnreadable')}
-              </span>
-            </span>
-          </Tooltip>
-        </div>
+                : t('runtime:overview.decisionsUnreadable'),
+              hint: data.decisionsAvailable
+                ? t('runtime:overview.decisionsReadable')
+                : t('runtime:overview.decisionsUnreadable'),
+            },
+          ]}
+        />
+        </Flex>
       </section>
     </>
   );
