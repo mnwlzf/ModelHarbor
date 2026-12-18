@@ -53,6 +53,8 @@
     "openConfig": "打开探测配置"
   },
   "matrix": {
+    "attention": "仅看失败或重试",
+    "attentionHint": "只显示至少有一条失败或待重试记录的模型 × 协议组合。",
     "searchPlaceholder": "按模型或协议搜索",
     "searchLabel": "筛选模型或协议",
     "countHint": "当前筛选条件下的矩阵行数",
@@ -61,7 +63,7 @@
     "emptyTitle": "还没有可展示的矩阵行",
     "emptyDescription": "探测记录生成后，这里会按后端顺序显示模型 × 协议统计。先为上游 Key 启用探测配置，或重置一次探测。",
     "noMatchTitle": "没有匹配的矩阵行",
-    "noMatchDescription": "调整搜索关键字后再试。",
+    "noMatchDescription": "调整关键字、协议或失败筛选后再试。",
     "openConfig": "打开探测配置"
   },
   "timeline": {
@@ -90,11 +92,17 @@
     "emptyTitle": "还没有探测记录",
     "emptyDescription": "探测事件会在后台探测执行后出现。先在“探测配置”中设置上游 Key 的探测配置，或重置探测后再查看。",
     "noMatchTitle": "没有匹配的记录",
-    "noMatchDescription": "当前上游 Key 筛选下没有探测事件。清除筛选后可查看全部记录。",
+    "noMatchDescription": "最近获取的记录中没有符合筛选条件的条目。试试扩大条数上限或清除筛选。",
     "openConfig": "打开探测配置",
     "unknownToken": "上游 Key #{{id}}",
     "tokenWithId": "{{name}}（#{{id}}）",
-    "detailTitle": "探测记录详情"
+    "detailTitle": "探测记录详情",
+    "openDetail": "详情",
+    "result": "结果",
+    "context": "探测对象",
+    "diagnostics": "诊断信息",
+    "filterToKey": "只看此 Key",
+    "keyContext": "{{path}}（#{{id}}）"
   },
   "config": {
     "tokenSelect": "选择上游 Key",

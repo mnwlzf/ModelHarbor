@@ -33,6 +33,7 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const search = searchParams.get(MATRIX_QUERY_PARAM) ?? '';
   const trimmedSearch = search.trim();
+  const attentionOnly = searchParams.get('matrixAttention') === '1';
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(MATRIX_PAGE_SIZE);
   const [protocolFilter, setProtocolFilter] = useState<string | null>(null);
@@ -64,13 +65,15 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
   }, [searchFilteredRows]);
 
   const filteredRows = useMemo(() => {
-    if (!protocolFilter) return searchFilteredRows;
-    return searchFilteredRows.filter((row) => row.protocol === protocolFilter);
-  }, [searchFilteredRows, protocolFilter]);
+    return searchFilteredRows.filter((row) =>
+      (!protocolFilter || row.protocol === protocolFilter) &&
+      (!attentionOnly || row.failed > 0 || row.retry > 0),
+    );
+  }, [searchFilteredRows, protocolFilter, attentionOnly]);
 
   useEffect(() => {
     setPage(1);
-  }, [trimmedSearch, protocolFilter, pageSize]);
+  }, [trimmedSearch, protocolFilter, attentionOnly, pageSize]);
 
   const total = filteredRows.length;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
@@ -86,17 +89,23 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
     setJumpDraft('');
   }, [safePage, pageSize]);
 
-  const updateSearch = (value: string) => {
-    const nextValue = value.trim();
+  const updateMatrixFilters = (value: string, attention: boolean) => {
     setSearchParams(
       (previous) => {
         const next = new URLSearchParams(previous);
-        if (nextValue) next.set(MATRIX_QUERY_PARAM, nextValue);
+        if (value) next.set(MATRIX_QUERY_PARAM, value);
         else next.delete(MATRIX_QUERY_PARAM);
+        if (attention) next.set('matrixAttention', '1');
+        else next.delete('matrixAttention');
         return next;
       },
       { replace: true },
     );
+  };
+  const updateSearch = (value: string) => updateMatrixFilters(value, attentionOnly);
+  const clearFilters = () => {
+    updateMatrixFilters('', false);
+    setProtocolFilter(null);
   };
 
   const goToPage = (target: number) => {
@@ -122,7 +131,7 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
     return sum;
   }, [filteredRows]);
 
-  const hasFilters = trimmedSearch !== '' || protocolFilter !== null;
+  const hasFilters = trimmedSearch !== '' || protocolFilter !== null || attentionOnly;
 
   const columns: TableProps<ProbeFlowMatrixRow>['columns'] = [
     {
@@ -190,7 +199,7 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
 
   const body = query.isLoading ? (
     <LoadingBlock rows={5} />
-  ) : rows.length === 0 ? (
+  ) : !query.data ? null : rows.length === 0 ? (
     <EmptyGuidance
       title={t('runtime:matrix.emptyTitle')}
       description={t('runtime:matrix.emptyDescription')}
@@ -207,10 +216,7 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
       action={
         <Button
           size="small"
-          onClick={() => {
-            updateSearch('');
-            setProtocolFilter(null);
-          }}
+          onClick={clearFilters}
         >
           {t('common:action.clearFilters')}
         </Button>
@@ -244,6 +250,12 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
             aria-label={t('runtime:matrix.searchLabel')}
             onChange={(event) => updateSearch(event.target.value)}
           />
+          <Tooltip title={t('runtime:matrix.attentionHint')}>
+            <Button size="small" type={attentionOnly ? 'primary' : 'default'} aria-pressed={attentionOnly}
+              onClick={() => updateMatrixFilters(search, !attentionOnly)}>
+              {t('runtime:matrix.attention')}
+            </Button>
+          </Tooltip>
           <div className="mh-dp-toolbar-right">
             <Tooltip title={t('runtime:matrix.countHint')}>
               <span className="mh-dp-count-pill">
@@ -278,10 +290,7 @@ export function ProbeMatrix({ onOpenConfig }: ProbeMatrixProps) {
             <Button
               type="link"
               size="small"
-              onClick={() => {
-                updateSearch('');
-                setProtocolFilter(null);
-              }}
+              onClick={clearFilters}
             >
               {t('common:action.clearFilters')}
             </Button>

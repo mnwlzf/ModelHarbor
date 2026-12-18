@@ -5,13 +5,16 @@ import { useTranslation } from 'react-i18next';
 import {
   Alert,
   Button,
+  Descriptions,
+  Drawer,
+  Flex,
   InputNumber,
-  Modal,
   Select,
   Table,
   Tag,
   Tooltip,
 } from 'antd';
+import { RightOutlined } from '@ant-design/icons';
 import type { TableProps } from 'antd';
 import { api } from '@/api/endpoints';
 import type { ProbeTimelineItem } from '@/api/types';
@@ -75,7 +78,7 @@ export function ProbeTimeline({
   const limit = parsedLimit.value;
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(TIMELINE_PAGE_SIZE);
-  const [kindFilter, setKindFilter] = useState<string | null>(null);
+  const kindFilter = searchParams.get('kind');
   const [limitDraft, setLimitDraft] = useState<number | null>(limit);
   const [jumpDraft, setJumpDraft] = useState('');
   const [selected, setSelected] = useState<ProbeTimelineItem | null>(null);
@@ -98,6 +101,7 @@ export function ProbeTimeline({
 
   const setTokenFilter = (value: number | null) => {
     updateParams((next) => {
+      next.set('view', 'timeline');
       if (value === null) next.delete('tokenId');
       else next.set('tokenId', String(value));
     });
@@ -105,8 +109,17 @@ export function ProbeTimeline({
 
   const setLimitFilter = (value: number | null) => {
     updateParams((next) => {
+      next.set('view', 'timeline');
       if (value === null) next.delete('limit');
       else next.set('limit', String(value));
+    });
+  };
+
+  const setKindFilter = (value: string | null) => {
+    updateParams((next) => {
+      next.set('view', 'timeline');
+      if (value === null) next.delete('kind');
+      else next.set('kind', value);
     });
   };
 
@@ -114,14 +127,13 @@ export function ProbeTimeline({
     updateParams((next) => {
       next.delete('tokenId');
       next.delete('limit');
+      next.delete('kind');
+      next.set('view', 'timeline');
     });
   };
 
   const handleLimitChange = (value: number | null) => {
     setLimitDraft(value);
-    if (value !== null && Number.isInteger(value) && value >= 1 && value <= 200) {
-      setLimitFilter(value);
-    }
   };
 
   const handleLimitBlur = () => {
@@ -132,6 +144,8 @@ export function ProbeTimeline({
     }
     if (!Number.isInteger(limitDraft) || limitDraft < 1 || limitDraft > 200) {
       setLimitDraft(limit);
+    } else if (limitDraft !== limit) {
+      setLimitFilter(limitDraft);
     }
   };
 
@@ -198,6 +212,14 @@ export function ProbeTimeline({
   };
 
   const hasDecisionRows = items.some((item) => item.type === 'decision');
+  const resultText = (item: ProbeTimelineItem) => item.type === 'decision'
+    ? enumLabel('decision', item.decision)
+    : enumLabel('probe', item.status);
+  const resultTag = (item: ProbeTimelineItem) => (
+    <Tag color={item.status && item.type !== 'decision' ? businessColor(probeBusinessState(item.status)) : undefined}>
+      {resultText(item)}
+    </Tag>
+  );
 
   // FR-POOL-024: conversion probe events carry clientProtocol and show "client → upstream";
   // native events leave it empty and keep the single protocol label.
@@ -290,31 +312,18 @@ export function ProbeTimeline({
         ),
     },
     {
-      title: t('common:field.status'),
-      dataIndex: 'status',
+      title: t('runtime:timeline.result'),
       key: 'status',
-      width: 104,
-      render: (value: string | undefined) =>
-        value ? (
-          <span className="mh-dp-status">
-            <i className={`mh-dp-dot is-${businessColor(probeBusinessState(value))}`} />
-            {enumLabel('probe', value)}
-          </span>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
+      width: 132,
+      render: (_value, item) => resultTag(item),
     },
     {
-      title: t('runtime:timeline.decisionColumn'),
-      dataIndex: 'decision',
-      key: 'decision',
-      width: 88,
-      render: (value: string | undefined) =>
-        value ? (
-          <span className="mh-dp-wrap">{enumLabel('decision', value)}</span>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
+      title: t('runtime:timeline.durationMs'),
+      dataIndex: 'durationMs',
+      key: 'duration',
+      align: 'right',
+      width: 100,
+      render: (value: number | undefined) => <span className="mh-dp-numeric">{value == null ? DASH : formatNumber(value, locale)}</span>,
     },
     {
       title: t('common:field.reason'),
@@ -347,60 +356,7 @@ export function ProbeTimeline({
   // FR-UX-013: the timeline table is wider than eight columns, so it offers a column picker.
   const timelineColumns = useColumnSettings<ProbeTimelineItem>('runtime-timeline', columns);
 
-  const detailMetrics = selected
-    ? [
-        { key: 'type', label: t('common:field.type'), value: enumLabel('kind', selected.type) },
-        {
-          key: 'at',
-          label: t('common:field.time'),
-          value: formatDateTime(selected.at, locale, timeZone),
-        },
-        {
-          key: 'token',
-          label: t('runtime:timeline.tokenColumn'),
-          value: tokenLabel(selected.tokenId, true),
-        },
-        { key: 'model', label: t('common:field.model'), value: selected.model || DASH },
-        {
-          key: 'protocol',
-          label: t('common:field.protocol'),
-          value: protocolText(selected.clientProtocol, selected.protocol),
-        },
-        { key: 'tier', label: t('runtime:timeline.tierColumn'), value: enumLabel('tier', selected.tier) },
-        {
-          key: 'status',
-          label: t('common:field.status'),
-          value: selected.status ? enumLabel('probe', selected.status) : DASH,
-        },
-        {
-          key: 'decision',
-          label: t('runtime:timeline.decisionColumn'),
-          value: enumLabel('decision', selected.decision),
-        },
-        {
-          key: 'reason',
-          label: t('common:field.reason'),
-          value: enumLabel('probeReason', selected.reason),
-        },
-        {
-          key: 'httpStatus',
-          label: t('runtime:timeline.httpStatus'),
-          value:
-            selected.httpStatus === undefined ? DASH : formatNumber(selected.httpStatus, locale),
-        },
-        {
-          key: 'duration',
-          label: t('runtime:timeline.durationMs'),
-          value:
-            selected.durationMs === undefined ? DASH : formatNumber(selected.durationMs, locale),
-        },
-        {
-          key: 'failureClass',
-          label: t('runtime:timeline.failureClassColumn'),
-          value: enumLabel('failureClass', selected.failureClass),
-        },
-      ]
-    : [];
+  const selectedToken = selected ? tokenById.get(selected.tokenId) : undefined;
 
   const hasUrlFilters = searchParams.has('tokenId') || searchParams.has('limit');
 
@@ -446,28 +402,30 @@ export function ProbeTimeline({
       }
       size="small"
       tableLayout="fixed"
-      columns={timelineColumns.columns}
+      columns={[
+        ...timelineColumns.columns,
+        {
+          key: 'details',
+          width: 92,
+          fixed: 'right',
+          render: (_value, item) => (
+            <Button type="link" size="small" icon={<RightOutlined />} aria-label={t('runtime:timeline.rowLabel', {
+              type: enumLabel('kind', item.type), at: formatDateTime(item.at, locale, timeZone),
+            })} onClick={(event) => {
+              event.stopPropagation();
+              setSelected(item);
+            }}>
+              {t('runtime:timeline.openDetail')}
+            </Button>
+          ),
+        },
+      ]}
       dataSource={pagedItems}
       loading={query.isFetching}
       scroll={{ x: TIMELINE_SCROLL_X, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
       rowClassName={(item) => `mh-dp-row${selected === item ? ' is-selected' : ''}`}
       onRow={(item) => ({
-        tabIndex: 0,
-        role: 'button',
-        'aria-label': t('runtime:timeline.rowLabel', {
-          type: enumLabel('kind', item.type),
-          at: formatDateTime(item.at, locale, timeZone),
-        }),
         onClick: () => setSelected(item),
-        onKeyDown: (event) => {
-          // FR-UX-020: the row shortcut stays keyboard reachable and never hijacks a control
-          // rendered inside the row.
-          if (event.target !== event.currentTarget) return;
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            setSelected(item);
-          }
-        },
       })}
       pagination={false}
     />
@@ -505,6 +463,7 @@ export function ProbeTimeline({
               aria-label={t('runtime:timeline.limitFilter')}
               onChange={handleLimitChange}
               onBlur={handleLimitBlur}
+              onPressEnter={(event) => event.currentTarget.blur()}
             />
           </span>
           <div className="mh-dp-toolbar-right">
@@ -543,10 +502,7 @@ export function ProbeTimeline({
             <Button
               type="link"
               size="small"
-              onClick={() => {
-                clearFilters();
-                setKindFilter(null);
-              }}
+              onClick={clearFilters}
             >
               {t('common:action.clearFilters')}
             </Button>
@@ -640,7 +596,7 @@ export function ProbeTimeline({
           }
         />
 
-        {kindCounts.length > 1 ? (
+        {kindCounts.length > 1 || kindFilter ? (
           <div className="mh-dp-quickfilters">
             <div className="mh-dp-quickgroup">
               <span className="mh-dp-quicklabel">{t('common:field.type')}</span>
@@ -650,7 +606,7 @@ export function ProbeTimeline({
                   type="button"
                   className={`mh-dp-chip${kindFilter === kind ? ' is-active' : ''}`}
                   aria-pressed={kindFilter === kind}
-                  onClick={() => setKindFilter((current) => (current === kind ? null : kind))}
+                  onClick={() => setKindFilter(kindFilter === kind ? null : kind)}
                 >
                   <span>{enumLabel('kind', kind)}</span>
                   <span className="mh-dp-chip-count">{formatNumber(count, locale)}</span>
@@ -728,30 +684,46 @@ export function ProbeTimeline({
         </div>
       </section>
 
-      <Modal
+      <Drawer
         open={selected !== null}
         title={t('runtime:timeline.detailTitle')}
-        footer={null}
-        onCancel={() => setSelected(null)}
+        size="large"
+        className="max-w-full"
+        onClose={() => setSelected(null)}
+        extra={selected && selected.tokenId > 0 && tokenId !== selected.tokenId ? (
+          <Button size="small" onClick={() => {
+            setTokenFilter(selected.tokenId);
+            setSelected(null);
+          }}>{t('runtime:timeline.filterToKey')}</Button>
+        ) : null}
       >
         {selected ? (
-          <div className="mh-dp-detail-summary">
-            {detailMetrics.map((metric) => (
-              <div key={metric.key} className="mh-dp-detail-metric">
-                <span className="mh-dp-detail-label">{metric.label}</span>
-                <span className="mh-dp-detail-value mh-dp-numeric">{metric.value}</span>
-              </div>
-            ))}
-            {/* FR-POOL-034: the error code is an identifier, never a raw upstream message. */}
-            <div className="mh-dp-detail-metric">
-              <span className="mh-dp-detail-label">{t('runtime:timeline.errorCode')}</span>
-              <span className="mh-dp-detail-value">
-                <ErrorCodeValue code={selected.errorCode} />
-              </span>
-            </div>
-          </div>
+          <Flex vertical gap="large">
+            <Flex align="center" wrap gap="small">
+              {resultTag(selected)}
+              <Tag>{enumLabel('kind', selected.type)}</Tag>
+              <time className="mh-dp-secondary" dateTime={selected.at}>{formatDateTime(selected.at, locale, timeZone)}</time>
+            </Flex>
+            <Descriptions title={t('runtime:timeline.context')} bordered size="small" column={{ xs: 1, sm: 2 }} items={[
+              { key: 'token', span: 'filled', label: t('runtime:timeline.tokenColumn'), children: selectedToken
+                ? t('runtime:timeline.keyContext', { path: selectedToken.label, id: selected.tokenId })
+                : tokenLabel(selected.tokenId, true) },
+              { key: 'model', span: 'filled', label: t('common:field.model'), children: selected.model || DASH },
+              { key: 'protocol', label: t('common:field.protocol'), children: protocolText(selected.clientProtocol, selected.protocol) },
+              { key: 'tier', label: t('runtime:timeline.tierColumn'), children: enumLabel('tier', selected.tier) },
+            ]} />
+            <Descriptions title={t('runtime:timeline.diagnostics')} bordered size="small" column={{ xs: 1, sm: 2 }} items={selected.type === 'decision' ? [
+              { key: 'reason', span: 'filled', label: t('common:field.reason'), children: enumLabel('probeReason', selected.reason) },
+            ] : [
+              { key: 'http', label: t('runtime:timeline.httpStatus'), children: selected.httpStatus == null ? DASH : formatNumber(selected.httpStatus, locale) },
+              { key: 'duration', label: t('runtime:timeline.durationMs'), children: selected.durationMs == null ? DASH : formatNumber(selected.durationMs, locale) },
+              { key: 'failure', label: t('runtime:timeline.failureClassColumn'), children: enumLabel('failureClass', selected.failureClass) },
+              // FR-POOL-034: only the sanitized code, never an upstream error message.
+              { key: 'error', label: t('runtime:timeline.errorCode'), children: <ErrorCodeValue code={selected.errorCode} /> },
+            ]} />
+          </Flex>
         ) : null}
-      </Modal>
+      </Drawer>
     </>
   );
 }

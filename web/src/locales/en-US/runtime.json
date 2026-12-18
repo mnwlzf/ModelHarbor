@@ -53,6 +53,8 @@
     "openConfig": "Open probe configuration"
   },
   "matrix": {
+    "attention": "Failed or retrying only",
+    "attentionHint": "Show model × protocol pairs with at least one failed or retrying record.",
     "searchPlaceholder": "Search by model or protocol",
     "searchLabel": "Filter by model or protocol",
     "countHint": "Matrix rows under the current filters",
@@ -61,7 +63,7 @@
     "emptyTitle": "No matrix rows to show yet",
     "emptyDescription": "After probe records exist, model × protocol totals appear here in backend order. Enable probing for an upstream key, or reset probing once.",
     "noMatchTitle": "No matching matrix rows",
-    "noMatchDescription": "Adjust the search term and try again.",
+    "noMatchDescription": "Try changing the search term, protocol, or failure filter.",
     "openConfig": "Open probe configuration"
   },
   "timeline": {
@@ -90,11 +92,17 @@
     "emptyTitle": "No probe records yet",
     "emptyDescription": "Probe events appear after backend probing runs. Set the upstream key's probe configuration in Probe configuration, or reset probing, then check again.",
     "noMatchTitle": "No matching records",
-    "noMatchDescription": "No probe events match the current upstream key filter. Clear the filter to see all records.",
+    "noMatchDescription": "No recent records match the current filters. Try increasing the row limit or clearing the filters.",
     "openConfig": "Open probe configuration",
     "unknownToken": "Upstream key #{{id}}",
     "tokenWithId": "{{name}} (#{{id}})",
-    "detailTitle": "Probe record details"
+    "detailTitle": "Probe record details",
+    "openDetail": "Details",
+    "result": "Result",
+    "context": "Probe target",
+    "diagnostics": "Diagnostics",
+    "filterToKey": "Filter to this key",
+    "keyContext": "{{path}} (#{{id}})"
   },
   "config": {
     "tokenSelect": "Select an upstream key",
