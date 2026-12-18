@@ -153,6 +153,7 @@
     "available": "Execution data available",
     "unavailable": "No execution data",
     "taskDetail": "{{runs}} runs · last run {{at}}",
+    "runsValue": "{{count}} runs",
     "staticTitle": "Execution state unavailable",
     "staticDescription": "This milestone returns only a static task list; available=false means runtime metrics are unavailable and 0 runs does not indicate a failure.",
     "empty": "No task records.",

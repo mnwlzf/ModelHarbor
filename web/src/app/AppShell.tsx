@@ -44,6 +44,7 @@ import { prefetchAllRoutes, prefetchRoute } from './routes';
 import GlobalSearch from './GlobalSearch';
 import PresetSelect from './PresetSelect';
 import { PageToolbarProvider } from './page-toolbar';
+import { isFlushRoute } from './page-layout';
 import { changeAppLanguage, LANGUAGES, type AppLanguage } from '@/i18n';
 import { errorText } from '@/lib/errors';
 
@@ -208,10 +209,10 @@ export default function AppShell() {
         (key) => key !== '/' && location.pathname.startsWith(`${key}/`),
       ) ?? '/404';
   const pageLabel = t(pageLabelKeys[currentPath]);
-  // FR-UX-019: /requests renders a full-height data table whose own body scrolls, so its
+  // FR-UX-019: data pages render a full-height table whose own body scrolls, so their
   // content area must start at the very top of the render area: no divider and no padding
   // between the shell utility bar (theme switch) and the first pixel of page content.
-  const flushContent = currentPath === '/requests';
+  const flushContent = isFlushRoute(location.pathname);
 
   return (
     <Layout className="h-screen overflow-hidden">

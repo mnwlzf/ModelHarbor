@@ -1,14 +1,7 @@
-// FR-RT-002/010/023/024, FR-UI-013: static channel facts plus live health and cooldown actions.
+// FR-RT-002/010/023/024, FR-UI-013, FR-UX-019: static channel facts plus live health and
+// cooldown actions, rendered with the shared data-page density.
 import { useMemo } from 'react';
-import {
-  Button,
-  Flex,
-  Popconfirm,
-  Space,
-  Table,
-  Tag,
-  Typography,
-} from 'antd';
+import { Button, Flex, Popconfirm, Table, Tooltip } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { ReloadOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
@@ -122,118 +115,118 @@ export function RouteChannelTable({
     });
   }, [preview, route.channels, health]);
 
+  const protocolText = (protocols: readonly string[]) =>
+    protocols.length > 0
+      ? sortProtocols(protocols)
+          .map((protocol) => enumLabel('protocol', protocol))
+          .join(' · ')
+      : DASH;
+
   const columns: TableColumnsType<ChannelRow> = [
     {
       title: t('routing:channels.priority'),
       dataIndex: 'priority',
       key: 'priority',
+      width: 88,
       align: 'right',
       sorter: (left, right) => left.priority - right.priority,
-      render: (value: number) => formatNumber(value, locale),
+      render: (value: number) => (
+        <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>
+      ),
     },
     {
       title: t('routing:channels.site'),
       key: 'site',
-      render: (_value, row) => nameOrId(row.siteName, row.siteId),
+      width: 150,
+      render: (_value, row) => (
+        <Tooltip title={nameOrId(row.siteName, row.siteId)}>
+          <span className="mh-dp-wrap">{nameOrId(row.siteName, row.siteId)}</span>
+        </Tooltip>
+      ),
     },
     {
       title: t('routing:channels.account'),
       key: 'account',
-      render: (_value, row) => nameOrId(row.accountName, row.accountId),
+      width: 150,
+      render: (_value, row) => (
+        <Tooltip title={nameOrId(row.accountName, row.accountId)}>
+          <span className="mh-dp-wrap">{nameOrId(row.accountName, row.accountId)}</span>
+        </Tooltip>
+      ),
     },
     {
       title: t('routing:channels.token'),
       key: 'token',
-      render: (_value, row) => nameOrId(row.tokenName, row.tokenId),
+      width: 150,
+      render: (_value, row) => (
+        <Tooltip title={nameOrId(row.tokenName, row.tokenId)}>
+          <span className="mh-dp-wrap">{nameOrId(row.tokenName, row.tokenId)}</span>
+        </Tooltip>
+      ),
     },
     {
       title: t('routing:channels.upstreamModel'),
       dataIndex: 'upstreamModel',
       key: 'upstreamModel',
+      width: 180,
+      render: (value: string) => (
+        <Tooltip title={value}>
+          <span className="mh-dp-wrap">{value || DASH}</span>
+        </Tooltip>
+      ),
     },
     {
       title: t('routing:channels.enabled'),
       key: 'enabled',
-      render: (_value, row) => (
-        <BusinessStateTag state={toggleBusinessState(row.enabled)} />
-      ),
+      width: 100,
+      render: (_value, row) => <BusinessStateTag state={toggleBusinessState(row.enabled)} />,
     },
     {
       title: t('routing:channels.protocols'),
       key: 'protocols',
-      render: (_value, row) => {
-        const declared = sortProtocols(row.declaredProtocols);
-        const supported = sortProtocols(row.supportedProtocols);
-        return (
-          <Flex vertical gap={4}>
-            <Space size={[4, 4]} wrap>
-              <Typography.Text type="secondary">
-                {t('routing:channels.declared')}
-              </Typography.Text>
-              {declared.length > 0 ? (
-                declared.map((protocol) => (
-                  <Tag key={protocol}>{enumLabel('protocol', protocol)}</Tag>
-                ))
-              ) : (
-                <Typography.Text>{DASH}</Typography.Text>
-              )}
-            </Space>
-            <Space size={[4, 4]} wrap>
-              <Typography.Text type="secondary">
-                {t('routing:channels.supported')}
-              </Typography.Text>
-              {supported.length > 0 ? (
-                supported.map((protocol) => (
-                  <Tag key={protocol} color="success">
-                    {enumLabel('protocol', protocol)}
-                  </Tag>
-                ))
-              ) : (
-                <Typography.Text>{DASH}</Typography.Text>
-              )}
-            </Space>
-          </Flex>
-        );
-      },
+      width: 220,
+      render: (_value, row) => (
+        <span className="mh-dp-wrap">
+          {t('routing:channels.declared')}: {protocolText(row.declaredProtocols)}
+          <span className="mh-dp-secondary">
+            {t('routing:channels.supported')}: {protocolText(row.supportedProtocols)}
+          </span>
+        </span>
+      ),
     },
     {
       title: t('routing:channels.cooldown'),
       key: 'cooldown',
+      width: 220,
       render: (_value, row) => (
-        <Flex vertical gap={4}>
-          {row.healthState ? (
-            <ChannelStateTag state={row.healthState} />
-          ) : (
-            <Typography.Text>{DASH}</Typography.Text>
-          )}
+        <span className="mh-dp-wrap">
+          {row.healthState ? <ChannelStateTag state={row.healthState} /> : DASH}
           {row.cooldown ? (
-            <>
-              <Typography.Text type="secondary">
-                {t('routing:channels.cooldownScope', { scope: row.cooldown.scope })}
-              </Typography.Text>
-              <Typography.Text type="secondary">
+            <span className="mh-dp-secondary">
+              {t('routing:channels.cooldownScope', { scope: row.cooldown.scope })}
+              {' · '}
+              {t('routing:channels.cooldownReason', {
+                reason: row.cooldown.reason
+                  ? enumLabel('cooldownReason', row.cooldown.reason)
+                  : DASH,
+              })}
+              <time className="mh-dp-time" dateTime={row.cooldown.untilAt}>
                 {t('routing:channels.cooldownUntil', {
                   time: formatDateTime(row.cooldown.untilAt, locale, timeZone),
                 })}
-              </Typography.Text>
-              {row.cooldown.reason ? (
-                <Typography.Text type="secondary">
-                  {t('routing:channels.cooldownReason', {
-                    reason: enumLabel('cooldownReason', row.cooldown.reason),
-                  })}
-                </Typography.Text>
-              ) : null}
-            </>
+              </time>
+            </span>
           ) : null}
-        </Flex>
+        </span>
       ),
     },
     {
       title: t('common:field.actions'),
       key: 'actions',
+      width: 120,
       render: (_value, row) => {
         const cooldown = row.cooldown;
-        if (!cooldown) return DASH;
+        if (!cooldown) return <span className="mh-dp-secondary">{DASH}</span>;
         return (
           <Popconfirm
             title={t('routing:channels.resetConfirmTitle')}
@@ -262,11 +255,12 @@ export function RouteChannelTable({
 
   return (
     <Flex vertical gap="small">
-      <Flex justify="space-between" align="center" gap="small" wrap="wrap">
-        <Typography.Text type="secondary">{t('routing:channels.healthHint')}</Typography.Text>
-        <Space wrap>
+      <div className="mh-dp-toolbar">
+        <span className="mh-dp-secondary">{t('routing:channels.healthHint')}</span>
+        <div className="mh-dp-toolbar-right">
           {channelColumns.control}
           <Button
+            size="small"
             icon={<ReloadOutlined />}
             onClick={onRefreshPreview}
             loading={previewLoading}
@@ -275,6 +269,7 @@ export function RouteChannelTable({
             {t('routing:routes.drawer.refreshFacts')}
           </Button>
           <Button
+            size="small"
             icon={<ReloadOutlined />}
             onClick={onRefreshHealth}
             loading={healthLoading}
@@ -282,8 +277,8 @@ export function RouteChannelTable({
           >
             {t('routing:routes.drawer.refreshHealth')}
           </Button>
-        </Space>
-      </Flex>
+        </div>
+      </div>
 
       {previewError ? (
         <RequestErrorAlert
@@ -317,12 +312,14 @@ export function RouteChannelTable({
       ) : null}
 
       <Table<ChannelRow>
+        className="mh-dp-table"
         rowKey="channelId"
         columns={channelColumns.columns}
         dataSource={rows}
         size="small"
+        tableLayout="fixed"
         loading={previewLoading}
-        scroll={{ x: 1320 }}
+        scroll={{ x: 1378 }}
         pagination={false}
         locale={{ emptyText: t('common:table.empty') }}
       />

@@ -1,11 +1,14 @@
 {
   "page": {
     "title": "Sites and accounts",
-    "subtitle": "Manage upstream sites, accounts and keys; inspect model catalogs, billing settings and sync cursors on demand.",
     "createSite": "Add site",
     "syncAll": "Sync all",
     "searchLabel": "Search sites",
     "searchPlaceholder": "Search by name, ID, platform or base URL",
+    "toolbar": {
+      "count": "{{count}} sites",
+      "countHint": "Total sites under the current filters"
+    },
     "summary": {
       "total": "Total sites",
       "totalHint": "Definition: every site returned by the list endpoint (numerator), from the same query as the table below; shown as — while not loaded.",
@@ -14,7 +17,12 @@
       "accounts": "Total accounts",
       "accountsHint": "Definition: the sum of per-site account counts; if any site returns no count the whole figure shows — instead of counting it as 0.",
       "syncFailed": "Sync failures",
-      "syncFailedHint": "Definition: upstream keys whose latest catalog refresh failed, taken from the sync-job snapshot (/sync-jobs) rather than derived from site rows; shown as — while not loaded."
+      "syncFailedHint": "Definition: upstream keys whose latest catalog refresh failed, taken from the sync-job snapshot (/sync-jobs) rather than derived from site rows; shown as — while not loaded.",
+      "updated": "Updated at {{time}}"
+    },
+    "quick": {
+      "platformHint": "Filter by platform; click again to clear.",
+      "stateHint": "Filter by enabled state; click again to clear."
     },
     "error": {
       "troubleshoot": "Open probes and observability"
@@ -37,6 +45,26 @@
     "noMatch": {
       "title": "No matching sites",
       "description": "Adjust the search or clear it to see all sites."
+    },
+    "footer": {
+      "summary": "{{total}} sites · showing {{start}}–{{end}}",
+      "empty": "{{total}} sites",
+      "pageSizePrefix": "Per page",
+      "pageSizeSuffix": "sites",
+      "pageSizeAria": "Sites per page",
+      "jumpPrefix": "Go to",
+      "jumpSuffix": "page",
+      "jumpAria": "Jump to page",
+      "prev": "Previous",
+      "next": "Next",
+      "pageIndicator": "Page {{page}} / {{pages}}"
+    },
+    "notes": {
+      "title": "Reading the table",
+      "click": "Click any row to open the site details; the name link opens that site's upstream key page.",
+      "status": "The status column shows the business state and the enable switch; disabling a site stops it taking part in sync and routing immediately.",
+      "amounts": "Account counts, balances and today's cost show — when they are unavailable, never 0.",
+      "filters": "Search and filters are stored in the URL, so refreshing or sharing the link keeps the current view."
     }
   },
   "site": {
@@ -49,7 +77,8 @@
       "todayCost": "Today's cost",
       "todayCostHint": "Definition: the sum of upstream snapshot today's actual cost across the site's accounts (USD, upstream figures, not the local daily ledger); if any account is unknown the whole figure shows —.",
       "moreActions": "More actions for site \"{{name}}\"",
-      "toggleAria": "Toggle site \"{{name}}\""
+      "toggleAria": "Toggle site \"{{name}}\"",
+      "rowLabel": "Open details for site \"{{name}}\""
     },
     "disable": {
       "title": "Disable site \"{{name}}\"?",
@@ -81,6 +110,8 @@
     "detail": {
       "title": "Site details",
       "notFound": "Site not found",
+      "accountsNote": "Definition: the number of accounts under the site; shown as — when the list did not return it, never as 0.",
+      "snapshotNote": "Upstream snapshot at {{time}}",
       "tabs": {
         "accounts": "Accounts",
         "sync": "Sync and settings"
@@ -101,7 +132,40 @@
     },
     "filter": {
       "account": "Account",
-      "allAccounts": "All accounts"
+      "allAccounts": "All accounts",
+      "namePlaceholder": "Search upstream keys by name"
+    },
+    "toolbar": {
+      "count": "{{count}} in total"
+    },
+    "quick": {
+      "enabled": "Enabled",
+      "disabled": "Disabled",
+      "binding": "Upstream binding",
+      "bound": "Bound",
+      "unbound": "Unbound"
+    },
+    "footer": {
+      "summary": "{{total}} in total, showing {{start}}–{{end}}",
+      "empty": "{{total}} in total",
+      "pageSizePrefix": "Rows",
+      "pageSizeSuffix": "per page",
+      "pageSizeAria": "Rows per page",
+      "jumpPrefix": "Go to",
+      "jumpSuffix": "page",
+      "jumpAria": "Jump to page",
+      "prev": "Previous",
+      "next": "Next",
+      "pageIndicator": "Page {{page}} / {{pages}}"
+    },
+    "row": {
+      "label": "Open the model catalog of upstream key \"{{name}}\""
+    },
+    "notes": {
+      "title": "About this page",
+      "click": "Click a row to open the model catalog of that key; buttons and switches inside a row keep their own actions.",
+      "unknown": "Quota, rate and balance show — when unknown; unknown is never 0.",
+      "pagination": "Paging, page size and the account filter live in the address bar, so the current view can be shared."
     },
     "keys": {
       "account": "Account",
@@ -123,6 +187,9 @@
       "toggleAria": "Toggle account \"{{name}}\"",
       "credential": "Management credential",
       "epoch": "Management epoch"
+    },
+    "row": {
+      "label": "Open sync and settings of account \"{{name}}\""
     },
     "empty": {
       "title": "No accounts yet",

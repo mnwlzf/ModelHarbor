@@ -7,7 +7,7 @@
 // FR-I18N-012: the business time zone, not the browser zone, decides "today".
 
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Button, Chip, Skeleton, Spinner } from '@heroui/react';
+import { Alert, Button, Skeleton, Spinner, Tooltip } from '@heroui/react';
 import {
   ApiOutlined,
   ArrowRightOutlined,
@@ -39,17 +39,18 @@ import {
 } from '@/lib/format';
 import { businessLabel, enumLabel, toggleBusinessState, type BusinessState } from '@/lib/status';
 import {
-  BigMetric,
-  BusinessChip,
   ChannelLanes,
   InlineValue,
   LoadingLines,
   SectionAction,
   SectionCard,
+  StatBar,
+  StatusWord,
   StateRow,
   StatRow,
-  StatusStrip,
   StepStateChip,
+  TimeCell,
+  type StatBarItem,
   type LaneChannel,
   type LaneGroup,
   type StepState,
@@ -449,7 +450,16 @@ export default function OverviewPage() {
     failed: formatNumber(failedCount, locale),
   });
 
-  const stripItems = [
+  // FR-UX-019: the four primary metrics become one compact conclusion bar; every number
+  // keeps the same 口径 and shows it on hover instead of in a large card.
+  const channelsHint = t('metrics.channelsHint', {
+    total: formatNumber(routesReady ? channelCounts.total : null, locale),
+    cooling: formatNumber(coolingFromLanes, locale),
+    disabled: formatNumber(disabledChannels, locale),
+  });
+  const statsLoading =
+    routesQuery.isLoading || summaryQuery.isLoading || consumptionQuery.isLoading;
+  const stats: StatBarItem[] = [
     {
       key: 'ready',
       label: t('strip.ready'),
@@ -459,66 +469,121 @@ export default function OverviewPage() {
             total: formatNumber(channelCounts.total, locale),
           })
         : DASH,
-      tone: 'default' as const,
+      hint: channelsHint,
+      tone: 'success',
     },
     {
       key: 'cooling',
       label: t('strip.cooling'),
       value: formatNumber(coolingChannels, locale),
-      tone: (coolingChannels ?? 0) > 0 ? ('warning' as const) : ('default' as const),
+      hint: channelsHint,
+      tone: (coolingChannels ?? 0) > 0 ? 'warning' : 'default',
+    },
+    {
+      key: 'successRate',
+      label: t('requests.successRate'),
+      value: successRate,
+      hint: successHint,
     },
     {
       key: 'spend',
       label: t('strip.spend'),
       value: spendValue,
-      tone: 'default' as const,
+      hint: spendHint,
     },
     {
       key: 'anomalies',
       label: t('strip.anomalies'),
       value: formatNumber(anomaliesTotal, locale),
-      tone: (anomaliesTotal ?? 0) > 0 ? ('danger' as const) : ('default' as const),
+      hint: anomaliesHint,
+      tone: (anomaliesTotal ?? 0) > 0 ? 'error' : 'default',
     },
   ];
 
-  const healthChip = statusHealth ? (
-    <Chip color={statusHealth === 'available' ? 'success' : statusHealth === 'pending' ? 'warning' : 'danger'} variant="soft" size="sm">
-      <Chip.Label>{t('header.overall', { state: businessLabel(statusHealth) })}</Chip.Label>
-    </Chip>
-  ) : statusLoading ? (
-    <Skeleton className="h-6 w-28 rounded-full" />
-  ) : (
-    <Chip color="default" variant="soft" size="sm">
-      <Chip.Label>{t('status.unknown')}</Chip.Label>
-    </Chip>
-  );
+  const billingRows = [
+    { key: 'actual', label: t('billing.actual'), value: spendValue },
+    {
+      key: 'business',
+      label: t('billing.business'),
+      value: formatUsd(consumptionQuery.data?.totals.actualUsd, locale),
+    },
+    {
+      key: 'probe',
+      label: t('billing.probe'),
+      value: formatUsd(consumptionQuery.data?.totals.probe.actualUsd, locale),
+    },
+    {
+      key: 'pending',
+      label: t('billing.pending'),
+      value: formatNumber(consumptionQuery.data?.totals.pending, locale),
+    },
+  ];
 
   return (
-    <div className="flex flex-col gap-6">
-      <header className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-semibold tracking-tight text-foreground">
-              {t('common:nav.overview')}
-            </h1>
-            {healthChip}
-          </div>
-          <p className="max-w-2xl text-sm text-muted">{t('header.subtitle')}</p>
-          {updatedLabel ? <p className="text-xs text-muted">{updatedLabel}</p> : null}
-        </div>
-        <Button isPending={refreshing} isDisabled={refreshing} onPress={handleRefresh}>
-          {({ isPending }) => (
-            <>
-              {isPending ? (
-                <Spinner color="current" size="sm" />
-              ) : (
-                <ReloadOutlined aria-hidden="true" />
-              )}
-              {t('common:action.refresh')}
-            </>
+    <div className="flex flex-col gap-2">
+      {/* FR-UX-001/007/019: situation first. One card carries the overall state, the
+          conclusion bar (numbers keep their 口径 on hover) and the next step. */}
+      <section className="mh-dp-card flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-sm font-semibold text-foreground">{t('common:nav.overview')}</h1>
+          {statusHealth ? (
+            <span className="mh-dp-status">
+              <span
+                className={`mh-dp-dot is-${
+                  statusHealth === 'available'
+                    ? 'success'
+                    : statusHealth === 'pending'
+                      ? 'warning'
+                      : 'error'
+                }`}
+                aria-hidden="true"
+              />
+              {t('header.overall', { state: businessLabel(statusHealth) })}
+            </span>
+          ) : statusLoading ? (
+            <Skeleton className="h-3 w-24 rounded" />
+          ) : (
+            <span className="mh-dp-status">
+              <span className="mh-dp-dot is-default" aria-hidden="true" />
+              {t('status.unknown')}
+            </span>
           )}
-        </Button>
-      </header>
+          <Button
+            className="ml-auto"
+            size="sm"
+            isPending={refreshing}
+            isDisabled={refreshing}
+            onPress={handleRefresh}
+          >
+            {({ isPending }) => (
+              <>
+                {isPending ? (
+                  <Spinner color="current" size="sm" />
+                ) : (
+                  <ReloadOutlined aria-hidden="true" />
+                )}
+                {t('common:action.refresh')}
+              </>
+            )}
+          </Button>
+        </div>
+        <p className="mh-dp-secondary max-w-2xl">{t('header.subtitle')}</p>
+        <StatBar items={stats} meta={updatedLabel} loading={statsLoading} />
+        {!checklistDismissed && nextStep ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="mh-dp-quicklabel mh-dp-numeric">
+              {t('checklist.progress', {
+                done: completedCount,
+                total: checklistSteps.length,
+              })}
+            </span>
+            <Button size="sm" onPress={() => navigate(nextStep.path)}>
+              {t('checklist.next', { step: nextStep.title })}
+              <ArrowRightOutlined aria-hidden="true" />
+            </Button>
+          </div>
+        ) : null}
+      </section>
 
       {hasError ? (
         <Alert status={allOverviewFailed ? 'danger' : 'warning'}>
@@ -555,42 +620,7 @@ export default function OverviewPage() {
         </Alert>
       ) : null}
 
-      {/* FR-UX-001/007: the conclusion strip stays above the fold and never scrolls away. */}
-      <StatusStrip items={stripItems} />
-
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <BigMetric
-          label={t('metrics.channels')}
-          value={formatNumber(readyChannels, locale)}
-          loading={routesQuery.isLoading}
-          hint={t('metrics.channelsHint', {
-            total: formatNumber(routesReady ? channelCounts.total : null, locale),
-            cooling: formatNumber(coolingFromLanes, locale),
-            disabled: formatNumber(disabledChannels, locale),
-          })}
-        />
-        <BigMetric
-          label={t('requests.successRate')}
-          value={successRate}
-          loading={summaryQuery.isLoading}
-          hint={successHint}
-          tone={(failedCount ?? 0) > 0 ? 'warning' : 'default'}
-        />
-        <BigMetric
-          label={t('billing.actual')}
-          value={spendValue}
-          loading={consumptionQuery.isLoading}
-          hint={spendHint}
-        />
-        <BigMetric
-          label={t('metrics.anomalies')}
-          value={formatNumber(anomaliesTotal, locale)}
-          loading={poolsQuery.isLoading || summaryQuery.isLoading}
-          hint={anomaliesHint}
-          tone={(anomaliesTotal ?? 0) > 0 ? 'danger' : 'default'}
-        />
-      </div>
-
+      {/* DEC-011 focus layer: channel health lanes, directly under the conclusion bar. */}
       <SectionCard
         title={t('lanes.title')}
         description={t('lanes.description')}
@@ -650,29 +680,29 @@ export default function OverviewPage() {
               </div>
             }
           >
-            <p className="text-sm text-muted">
+            <p className="mh-dp-secondary mh-dp-numeric">
               {t('checklist.progress', {
                 done: completedCount,
                 total: checklistSteps.length,
               })}
             </p>
             {checklistCollapsed ? null : (
-              <ol className="flex flex-col gap-3">
+              <ol className="flex flex-col gap-2">
                 {checklistSteps.map((step) => (
                   <li
                     key={step.key}
-                    className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+                    className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between"
                   >
-                    <div className="flex items-start gap-3">
+                    <div className="flex items-start gap-2">
                       <span className="mt-0.5 shrink-0 text-muted" aria-hidden="true">
                         {step.icon}
                       </span>
-                      <div className="flex flex-col gap-1">
+                      <div className="flex min-w-0 flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-medium text-foreground">{step.title}</span>
+                          <span className="text-xs font-medium text-foreground">{step.title}</span>
                           <StepStateChip state={step.state} labels={stepLabels} />
                         </div>
-                        <span className="text-xs text-muted">{step.description}</span>
+                        <span className="mh-dp-secondary">{step.description}</span>
                       </div>
                     </div>
                     <Button size="sm" variant="secondary" onPress={() => navigate(step.path)}>
@@ -694,7 +724,7 @@ export default function OverviewPage() {
       ) : null}
 
       {/* Detail area: the four FR-UI-011 information blocks, quieter than the focus area. */}
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-4">
         <SectionCard
           title={t('health.title')}
           description={t('health.description')}
@@ -705,9 +735,9 @@ export default function OverviewPage() {
           {statusLoading && !status ? (
             <LoadingLines lines={3} />
           ) : !status ? (
-            <p className="text-sm text-muted">{t('card.unavailable')}</p>
+            <p className="mh-dp-secondary">{t('card.unavailable')}</p>
           ) : (
-            <dl className="flex flex-col gap-3">
+            <dl className="flex flex-col gap-2">
               {statusHealth ? (
                 <StateRow label={t('health.database')} state={statusHealth} />
               ) : null}
@@ -736,9 +766,9 @@ export default function OverviewPage() {
           {keySourcesQuery.isLoading ? (
             <LoadingLines lines={3} />
           ) : keySourcesQuery.isError && !keySourcesQuery.data ? (
-            <p className="text-sm text-muted">{t('card.unavailable')}</p>
+            <p className="mh-dp-secondary">{t('card.unavailable')}</p>
           ) : (
-            <dl className="flex flex-col gap-3">
+            <dl className="flex flex-col gap-2">
               <StatRow
                 label={t('sources.sites')}
                   value={formatNumber(siteCount, locale)}
@@ -787,9 +817,9 @@ export default function OverviewPage() {
             <LoadingLines lines={4} />
           ) : (poolsQuery.isError && !poolsQuery.data) &&
             (routesQuery.isError && !routesQuery.data) ? (
-            <p className="text-sm text-muted">{t('card.unavailable')}</p>
+            <p className="mh-dp-secondary">{t('card.unavailable')}</p>
           ) : (
-            <dl className="flex flex-col gap-3">
+            <dl className="flex flex-col gap-2">
               <StatRow
                 label={t('routing.poolsTotal')}
                 value={formatNumber(poolsTotal, locale)}
@@ -829,9 +859,9 @@ export default function OverviewPage() {
           {summaryQuery.isLoading ? (
             <LoadingLines lines={4} />
           ) : summaryQuery.isError && !summaryQuery.data ? (
-            <p className="text-sm text-muted">{t('card.unavailable')}</p>
+            <p className="mh-dp-secondary">{t('card.unavailable')}</p>
           ) : (
-            <dl className="flex flex-col gap-3">
+            <dl className="flex flex-col gap-2">
               <StatRow label={t('requests.total')} value={formatNumber(todayTotal, locale)} />
               <StatRow label={t('requests.successRate')} value={successRate} hint={successHint} />
               <StatRow label={t('requests.failed')} value={formatNumber(failedCount, locale)} />
@@ -852,38 +882,20 @@ export default function OverviewPage() {
         {consumptionQuery.isLoading ? (
           <LoadingLines lines={4} />
         ) : consumptionQuery.isError && !consumptionQuery.data ? (
-          <p className="text-sm text-muted">{t('card.unavailable')}</p>
+          <p className="mh-dp-secondary">{t('card.unavailable')}</p>
         ) : (
-          <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <div className="flex flex-col gap-1 rounded-lg border border-separator bg-surface-secondary p-3">
-              <dt className="text-xs text-muted">{t('billing.actual')}</dt>
-              <dd className="text-xl font-semibold text-foreground tabular-nums">
-                {spendValue}
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1 rounded-lg border border-separator bg-surface-secondary p-3">
-              <dt className="text-xs text-muted">{t('billing.business')}</dt>
-              <dd className="text-xl font-semibold text-foreground tabular-nums">
-                {formatUsd(consumptionQuery.data?.totals.actualUsd, locale)}
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1 rounded-lg border border-separator bg-surface-secondary p-3">
-              <dt className="text-xs text-muted">{t('billing.probe')}</dt>
-              <dd className="text-xl font-semibold text-foreground tabular-nums">
-                {formatUsd(consumptionQuery.data?.totals.probe.actualUsd, locale)}
-              </dd>
-            </div>
-            <div className="flex flex-col gap-1 rounded-lg border border-separator bg-surface-secondary p-3">
-              <dt className="text-xs text-muted">{t('billing.pending')}</dt>
-              <dd className="text-xl font-semibold text-foreground tabular-nums">
-                {formatNumber(consumptionQuery.data?.totals.pending, locale)}
-              </dd>
-            </div>
+          <dl className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+            {billingRows.map((row) => (
+              <div key={row.key} className="flex items-baseline justify-between gap-2">
+                <dt className="mh-dp-stat">{row.label}</dt>
+                <dd className="mh-dp-stat-value">{row.value}</dd>
+              </div>
+            ))}
           </dl>
         )}
       </SectionCard>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-2 lg:grid-cols-2">
         <SectionCard
           title={t('anomalies.title')}
           description={t('anomalies.description')}
@@ -895,9 +907,9 @@ export default function OverviewPage() {
             </>
           }
         >
-          <dl className="flex flex-col gap-3">
+          <dl className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt className="text-sm text-muted">{t('anomalies.unreachable')}</dt>
+              <dt className="mh-dp-stat">{t('anomalies.unreachable')}</dt>
               <dd>
                 <InlineValue
                   loading={poolsQuery.isLoading}
@@ -906,7 +918,7 @@ export default function OverviewPage() {
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt className="text-sm text-muted">{t('anomalies.failed')}</dt>
+              <dt className="mh-dp-stat">{t('anomalies.failed')}</dt>
               <dd>
                 <InlineValue
                   loading={summaryQuery.isLoading}
@@ -915,42 +927,47 @@ export default function OverviewPage() {
               </dd>
             </div>
             <div className="flex flex-col gap-1">
-              <dt className="text-sm text-muted">{t('anomalies.topReason')}</dt>
-              <dd className="flex flex-wrap items-center gap-2">
+              <dt className="mh-dp-stat">{t('anomalies.topReason')}</dt>
+              <dd className="flex min-w-0 flex-wrap items-center gap-2">
                 {summaryQuery.isLoading ? (
-                  <Skeleton className="h-4 w-32 rounded" />
+                  <Skeleton className="h-3 w-32 rounded" />
                 ) : topReason ? (
                   <>
-                    <span className="text-sm font-medium text-foreground">
-                      {enumLabel('reason', topReason.reason)}
-                    </span>
-                    <span className="text-xs text-muted">
+                    <Tooltip>
+                      <Tooltip.Trigger>
+                        <span className="max-w-full truncate text-xs font-medium text-foreground">
+                          {enumLabel('reason', topReason.reason)}
+                        </span>
+                      </Tooltip.Trigger>
+                      <Tooltip.Content>{enumLabel('reason', topReason.reason)}</Tooltip.Content>
+                    </Tooltip>
+                    <span className="mh-dp-quicklabel mh-dp-numeric">
                       {t('anomalies.reasonCount', {
                         count: formatNumber(topReason.count, locale),
                       })}
                     </span>
                   </>
                 ) : (
-                  <span className="text-sm text-muted">
+                  <span className="mh-dp-secondary">
                     {summaryQuery.isError ? DASH : t('anomalies.noReason')}
                   </span>
                 )}
               </dd>
             </div>
           </dl>
-          {noAnomalies ? <p className="text-sm text-muted">{t('anomalies.none')}</p> : null}
+          {noAnomalies ? <p className="mh-dp-secondary">{t('anomalies.none')}</p> : null}
         </SectionCard>
 
         <SectionCard title={t('scheduler.title')} description={t('scheduler.description')}>
           {schedulerQuery.isLoading ? (
             <LoadingLines lines={4} />
           ) : schedulerQuery.isError && !schedulerData ? (
-            <p className="text-sm text-muted">{t('scheduler.loadFailed')}</p>
+            <p className="mh-dp-secondary">{t('scheduler.loadFailed')}</p>
           ) : schedulerData ? (
-            <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-sm text-muted">{t('health.workers')}</span>
-                <BusinessChip state={toggleBusinessState(schedulerData.workersEnabled)} />
+                <span className="mh-dp-stat">{t('health.workers')}</span>
+                <StatusWord state={toggleBusinessState(schedulerData.workersEnabled)} />
               </div>
               {hasUnavailableTasks ? (
                 <Alert status="warning">
@@ -962,34 +979,44 @@ export default function OverviewPage() {
                 </Alert>
               ) : null}
               {schedulerData.tasks.length === 0 ? (
-                <p className="text-sm text-muted">{t('scheduler.empty')}</p>
+                <p className="mh-dp-secondary">{t('scheduler.empty')}</p>
               ) : (
-                <ul className="flex flex-col gap-3">
+                <ul className="flex flex-col gap-2">
                   {schedulerData.tasks.map((task) => (
                     <li key={task.name} className="flex flex-col gap-1">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-sm font-medium text-foreground">
+                        <span className="text-xs font-medium text-foreground">
                           {enumLabel('schedulerTask', task.name)}
                         </span>
-                        <Chip
-                          color={task.available ? 'success' : 'default'}
-                          variant="soft"
-                          size="sm"
-                        >
-                          <Chip.Label>
-                            {task.available
-                              ? t('scheduler.available')
-                              : t('scheduler.unavailable')}
-                          </Chip.Label>
-                        </Chip>
+                        <span className="mh-dp-status">
+                          <span
+                            className={`mh-dp-dot is-${task.available ? 'success' : 'default'}`}
+                            aria-hidden="true"
+                          />
+                          {task.available
+                            ? t('scheduler.available')
+                            : t('scheduler.unavailable')}
+                        </span>
                       </div>
                       {task.available ? (
-                        <span className="text-xs text-muted">
-                          {t('scheduler.taskDetail', {
-                            runs: formatNumber(task.runs, locale),
-                            at: formatDateTime(task.lastRunAt, locale, timeZone),
-                          })}
-                        </span>
+                        <Tooltip>
+                          <Tooltip.Trigger>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="mh-dp-quicklabel mh-dp-numeric">
+                                {t('scheduler.runsValue', {
+                                  count: formatNumber(task.runs, locale),
+                                })}
+                              </span>
+                              <TimeCell value={task.lastRunAt} timeZone={timeZone} />
+                            </div>
+                          </Tooltip.Trigger>
+                          <Tooltip.Content>
+                            {t('scheduler.taskDetail', {
+                              runs: formatNumber(task.runs, locale),
+                              at: formatDateTime(task.lastRunAt, locale, timeZone),
+                            })}
+                          </Tooltip.Content>
+                        </Tooltip>
                       ) : null}
                     </li>
                   ))}
@@ -997,7 +1024,7 @@ export default function OverviewPage() {
               )}
             </div>
           ) : (
-            <p className="text-sm text-muted">{t('card.unavailable')}</p>
+            <p className="mh-dp-secondary">{t('card.unavailable')}</p>
           )}
         </SectionCard>
       </div>
@@ -1005,8 +1032,8 @@ export default function OverviewPage() {
       {/* FR-UX-015: the checklist never auto-dismisses; it only hides once complete. */}
       {allComplete && !checklistDismissed ? (
         <SectionCard title={t('checklist.title')} description={t('checklist.description')}>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="flex items-center gap-2 text-sm text-muted">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="mh-dp-stat flex items-center gap-2">
               <CheckCircleOutlined aria-hidden="true" />
               {t('checklist.progress', {
                 done: completedCount,

@@ -3,20 +3,19 @@ import {
   Alert,
   App,
   Button,
-  Card,
   Empty,
   Flex,
   Form,
   InputNumber,
   Select,
   Skeleton,
-  Typography,
 } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { GatewaySettings } from '@/api/types';
 import { errorText } from '@/lib/errors';
+import { SettingsCard } from './SettingsCard';
 import { SettingsErrorAlert } from './SettingsErrorAlert';
 
 interface GatewayFormValues {
@@ -70,9 +69,8 @@ export function GatewaySettingsCard() {
   const pending = save.isPending;
 
   return (
-    <Card title={t('gateway.title')}>
-      <Flex vertical gap="middle">
-        <Typography.Text type="secondary">{t('gateway.description')}</Typography.Text>
+    <SettingsCard title={t('gateway.title')} description={t('gateway.description')}>
+      <Flex vertical gap="small">
         <Alert
           type="info"
           showIcon
@@ -148,6 +146,6 @@ export function GatewaySettingsCard() {
           <Empty description={t('common:state.emptyTitle')} />
         )}
       </Flex>
-    </Card>
+    </SettingsCard>
   );
 }

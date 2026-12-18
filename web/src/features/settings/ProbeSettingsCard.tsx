@@ -3,20 +3,19 @@ import {
   Alert,
   App,
   Button,
-  Card,
   Empty,
   Flex,
   Form,
   InputNumber,
   Skeleton,
   Switch,
-  Typography,
 } from 'antd';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { ProbeSettings } from '@/api/types';
 import { errorText } from '@/lib/errors';
+import { SettingsCard } from './SettingsCard';
 import { SettingsErrorAlert } from './SettingsErrorAlert';
 
 export const PROBE_SETTINGS_QUERY_KEY = ['settings', 'probe'] as const;
@@ -217,11 +216,11 @@ export function ProbeSettingsCard() {
   };
 
   return (
-    <Flex vertical gap="large">
+    <Flex vertical gap="small">
       {probeQuery.isLoading ? (
-        <Card>
+        <SettingsCard title={t('probe.active.title')}>
           <Skeleton active paragraph={{ rows: 6 }} />
-        </Card>
+        </SettingsCard>
       ) : probeQuery.isError && !probeQuery.data ? (
         <SettingsErrorAlert
           error={probeQuery.error}
@@ -235,16 +234,20 @@ export function ProbeSettingsCard() {
           disabled={pending}
           onFinish={submit}
         >
-          <Flex vertical gap="large">
-            <Card title={t('probe.active.title')}>
-              <Flex vertical gap="middle">
-                <Typography.Text type="secondary">{t('probe.active.description')}</Typography.Text>
+          <Flex vertical gap="small">
+            <SettingsCard
+              title={t('probe.active.title')}
+              description={t('probe.active.description')}
+            >
+              <Flex vertical gap="small">
                 {activeFields.map(renderNumberField)}
               </Flex>
-            </Card>
-            <Card title={t('probe.first.title')}>
-              <Flex vertical gap="middle">
-                <Typography.Text type="secondary">{t('probe.first.description')}</Typography.Text>
+            </SettingsCard>
+            <SettingsCard
+              title={t('probe.first.title')}
+              description={t('probe.first.description')}
+            >
+              <Flex vertical gap="small">
                 <Form.Item
                   label={t('probe.fields.firstEnabled.label')}
                   name="firstEnabled"
@@ -268,13 +271,13 @@ export function ProbeSettingsCard() {
                   </Button>
                 </Form.Item>
               </Flex>
-            </Card>
+            </SettingsCard>
           </Flex>
         </Form>
       ) : (
-        <Card>
+        <SettingsCard title={t('probe.first.title')}>
           <Empty description={t('common:state.emptyTitle')} />
-        </Card>
+        </SettingsCard>
       )}
     </Flex>
   );

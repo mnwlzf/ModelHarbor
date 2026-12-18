@@ -1,5 +1,5 @@
 import { useTranslation } from 'react-i18next';
-import { Alert, Card, Descriptions, Empty, Flex, Progress, Table, Typography } from 'antd';
+import { Alert, Empty, Flex, Progress, Table, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import type { CacheStats } from '@/api/types';
 import { DASH, formatNumber, formatPercentFloor, formatUsd } from '@/lib/format';
@@ -7,7 +7,6 @@ import { cacheComposition } from './cache-calc';
 
 interface CacheComposeProps {
   totals: CacheStats | undefined;
-  loading: boolean;
 }
 
 interface DirectionRow {
@@ -28,7 +27,7 @@ const BAR_KEYS: Array<{ key: 'miss' | 'read' | 'write'; color: string; labelKey:
 // FR-BILL-029/030: direction composition. The prompt side is input + cacheRead +
 // cacheCreation (output never enters the denominator). Bars are only drawn when the
 // denominator is known; a zero denominator is "—", not 0%.
-export default function CacheCompose({ totals, loading }: CacheComposeProps) {
+export default function CacheCompose({ totals }: CacheComposeProps) {
   const { t, i18n } = useTranslation(['cache', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
 
@@ -125,14 +124,16 @@ export default function CacheCompose({ totals, loading }: CacheComposeProps) {
 
   if (!totals) {
     return (
-      <Card size="small" title={t('compose.title')}>
+      <section className="mh-dp-card">
+        <p className="mh-dp-section-title">{t('compose.title')}</p>
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('compose.empty')} />
-      </Card>
+      </section>
     );
   }
 
   return (
-    <Card size="small" title={t('compose.title')} loading={loading}>
+    <section className="mh-dp-card">
+      <p className="mh-dp-section-title">{t('compose.title')}</p>
       <Flex vertical gap="middle">
         <Typography.Text type="secondary">{t('compose.hint')}</Typography.Text>
         {settled === 0 ? (
@@ -172,24 +173,30 @@ export default function CacheCompose({ totals, loading }: CacheComposeProps) {
               <Alert type="info" showIcon message={t('compose.empty')} />
             )}
             <Table<DirectionRow>
+              className="mh-dp-table"
               rowKey="key"
               size="small"
+              tableLayout="fixed"
               columns={columns}
               dataSource={rows}
               pagination={false}
-              sticky
               scroll={{ x: 700 }}
             />
-            <Descriptions
-              size="small"
-              bordered
-              column={{ xs: 1, sm: 3 }}
-              items={[
-                { key: 'gross', label: t('compose.gross'), children: formatUsd(totals.grossSavedUsd, locale) },
-                { key: 'premium', label: t('compose.premium'), children: formatUsd(totals.writePremiumUsd, locale) },
-                { key: 'net', label: t('compose.net'), children: formatUsd(totals.netSavedUsd, locale) },
-              ]}
-            />
+            {/* FR-UX-019: the saved/premium/net trio reads as one detail metric band. */}
+            <div className="mh-dp-detail-summary">
+              <div className="mh-dp-detail-metric">
+                <span className="mh-dp-detail-label">{t('compose.gross')}</span>
+                <span className="mh-dp-detail-value">{formatUsd(totals.grossSavedUsd, locale)}</span>
+              </div>
+              <div className="mh-dp-detail-metric">
+                <span className="mh-dp-detail-label">{t('compose.premium')}</span>
+                <span className="mh-dp-detail-value">{formatUsd(totals.writePremiumUsd, locale)}</span>
+              </div>
+              <div className="mh-dp-detail-metric">
+                <span className="mh-dp-detail-label">{t('compose.net')}</span>
+                <span className="mh-dp-detail-value">{formatUsd(totals.netSavedUsd, locale)}</span>
+              </div>
+            </div>
             <Typography.Text type="secondary">
               {totals.cacheCreation > 0
                 ? t('compose.readWriteValue', {
@@ -201,6 +208,6 @@ export default function CacheCompose({ totals, loading }: CacheComposeProps) {
           </>
         )}
       </Flex>
-    </Card>
+    </section>
   );
 }

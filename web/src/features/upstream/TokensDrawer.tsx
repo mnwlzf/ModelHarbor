@@ -13,6 +13,7 @@ import {
   Switch,
   Table,
   Tag,
+  Tooltip,
   Typography,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
@@ -195,9 +196,12 @@ export function TokensDrawer({ account, site, onClose }: TokensDrawerProps) {
       title: t('common:field.name'),
       dataIndex: 'name',
       key: 'name',
+      ellipsis: true,
       render: (_value: string, token) => (
         <Space size={4} wrap>
-          <Typography.Text strong>{token.name}</Typography.Text>
+          <Tooltip title={token.name}>
+            <span className="mh-dp-wrap">{token.name}</span>
+          </Tooltip>
           {token.isDefault ? <Tag>{t('token.list.default')}</Tag> : null}
         </Space>
       ),
@@ -205,50 +209,67 @@ export function TokensDrawer({ account, site, onClose }: TokensDrawerProps) {
     {
       title: t('token.table.upstreamId'),
       key: 'upstreamId',
+      width: 120,
       render: (_, token) =>
         tokenUpstreamBound(token) ? (
-          <Typography.Text>#{formatNumber(token.upstreamId ?? null, locale)}</Typography.Text>
+          <Typography.Text className="mh-dp-numeric" copyable={{ text: String(token.upstreamId ?? '') }}>
+            #{formatNumber(token.upstreamId ?? null, locale)}
+          </Typography.Text>
         ) : (
-          <Typography.Text type="secondary">{t('token.table.unbound')}</Typography.Text>
+          <span className="mh-dp-secondary">{t('token.table.unbound')}</span>
         ),
     },
     {
       title: t('token.table.upstreamStatus'),
       key: 'upstreamStatus',
+      width: 120,
       render: (_, token) =>
         token.upstreamStatus ? (
-          <Tag color={token.upstreamStatus === 'active' ? 'success' : 'default'}>
+          <span className="mh-dp-status">
+            <i className={`mh-dp-dot is-${token.upstreamStatus === 'active' ? 'success' : 'default'}`} />
             {enumLabel('upstreamStatus', token.upstreamStatus)}
-          </Tag>
+          </span>
         ) : (
-          <Typography.Text type="secondary">{DASH}</Typography.Text>
+          <span className="mh-dp-secondary">{DASH}</span>
         ),
     },
     {
       title: t('token.table.quota'),
       key: 'quota',
-      render: (_, token) => quotaText(token),
+      align: 'right',
+      render: (_, token) => <span className="mh-dp-numeric">{quotaText(token)}</span>,
     },
     {
       title: t('token.table.expiresAt'),
       key: 'expiresAt',
-      render: (_, token) => formatDateTime(token.upstreamExpiresAt, locale, timeZone),
+      width: 148,
+      render: (_, token) => (
+        <time className="mh-dp-time" dateTime={token.upstreamExpiresAt ?? undefined}>
+          {formatDateTime(token.upstreamExpiresAt, locale, timeZone)}
+        </time>
+      ),
     },
     {
       title: t('token.table.group'),
       key: 'group',
+      ellipsis: true,
       render: (_, token) => groupText(token),
     },
     {
       title: t('common:field.status'),
       key: 'status',
+      width: 116,
       render: (_, token) => {
         const state = toggleBusinessState(token.enabled);
         const pending = toggleMutation.isPending && toggleMutation.variables?.id === token.id;
         return (
           <Space size="small">
-            <Tag color={businessColor(state)}>{businessLabel(state)}</Tag>
+            <span className="mh-dp-status">
+              <i className={`mh-dp-dot is-${businessColor(state)}`} />
+              {businessLabel(state)}
+            </span>
             <Switch
+              size="small"
               checked={token.enabled}
               loading={pending}
               disabled={pending}
@@ -332,8 +353,10 @@ export function TokensDrawer({ account, site, onClose }: TokensDrawerProps) {
         </Space>
         {tokensQuery.isError && !tokensQuery.data ? null : (
           <Table<UpstreamToken>
+            className="mh-dp-table"
             rowKey="id"
             size="small"
+            tableLayout="fixed"
             columns={columns}
             dataSource={tokensQuery.data?.tokens ?? []}
             loading={tokensQuery.isFetching}

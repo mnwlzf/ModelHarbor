@@ -3,7 +3,6 @@ import {
   Alert,
   App,
   Button,
-  Card,
   Empty,
   Flex,
   Form,
@@ -13,7 +12,6 @@ import {
   Skeleton,
   Space,
   Table,
-  Typography,
   type TableProps,
 } from 'antd';
 import { PlusOutlined } from '@ant-design/icons';
@@ -23,7 +21,6 @@ import { api } from '@/api/endpoints';
 import type { ModelNameMapping } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { errorText } from '@/lib/errors';
-import { formatDateTime } from '@/lib/format';
 import {
   MODEL_MAPPINGS_QUERY_KEY,
   isBlankMappingName,
@@ -32,6 +29,7 @@ import {
   type ModelMappingFormValues,
   type ModelMappingPayload,
 } from './model-mapping-utils';
+import { SettingsCard, SettingsEllipsis, SettingsTime } from './SettingsCard';
 import { SettingsErrorAlert } from './SettingsErrorAlert';
 
 interface MappingFormModalProps {
@@ -217,19 +215,19 @@ export function ModelMappingsCard() {
       title: t('mappings.columns.alias'),
       dataIndex: 'alias',
       key: 'alias',
-      render: (alias: string) => <Typography.Text code>{alias}</Typography.Text>,
+      render: (alias: string) => <SettingsEllipsis text={alias} />,
     },
     {
       title: t('mappings.columns.target'),
       dataIndex: 'target',
       key: 'target',
-      render: (target: string) => <Typography.Text code>{target}</Typography.Text>,
+      render: (target: string) => <SettingsEllipsis text={target} />,
     },
     {
       title: t('common:field.updatedAt'),
       dataIndex: 'updatedAt',
       key: 'updatedAt',
-      render: (value: string) => formatDateTime(value, locale, timeZone),
+      render: (value: string) => <SettingsTime value={value} timeZone={timeZone} />,
     },
     {
       title: t('common:field.actions'),
@@ -280,8 +278,9 @@ export function ModelMappingsCard() {
   ];
 
   return (
-    <Card
+    <SettingsCard
       title={t('mappings.title')}
+      description={t('mappings.description')}
       extra={
         <Flex gap="small" wrap>
           <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreate}>
@@ -298,8 +297,7 @@ export function ModelMappingsCard() {
         </Flex>
       }
     >
-      <Flex vertical gap="middle">
-        <Typography.Text type="secondary">{t('mappings.description')}</Typography.Text>
+      <Flex vertical gap="small">
         <Alert
           type="info"
           showIcon
@@ -307,7 +305,9 @@ export function ModelMappingsCard() {
           description={
             <Flex vertical gap="small">
               {rules.map((rule) => (
-                <Typography.Text key={rule}>{rule}</Typography.Text>
+                <span key={rule} className="mh-dp-secondary">
+                  {rule}
+                </span>
               ))}
             </Flex>
           }
@@ -332,14 +332,16 @@ export function ModelMappingsCard() {
             {data.items.length === 0 ? (
               <Empty description={t('mappings.empty')} />
             ) : (
-              <Table<ModelNameMapping>
-                rowKey="id"
-                size="small"
-                columns={columns}
-                dataSource={data.items}
-                pagination={false}
-                scroll={{ x: 'max-content' }}
-              />
+              <div className="mh-dp-table">
+                <Table<ModelNameMapping>
+                  rowKey="id"
+                  size="small"
+                  columns={columns}
+                  dataSource={data.items}
+                  pagination={false}
+                  scroll={{ x: 'max-content' }}
+                />
+              </div>
             )}
           </>
         ) : (
@@ -354,6 +356,6 @@ export function ModelMappingsCard() {
         onSubmit={(payload) => saveMutation.mutate(payload)}
         onCancel={closeModal}
       />
-    </Card>
+    </SettingsCard>
   );
 }

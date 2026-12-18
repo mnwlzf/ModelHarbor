@@ -37,11 +37,33 @@
     "coverageEmpty": "暂无需要对账的记录"
   },
   "tab": {
+    "label": "视图",
     "trend": "每日趋势",
     "mix": "费用构成",
     "fresh": "补账与采集",
     "dims": "维度拆分",
     "records": "账单明细"
+  },
+  "toolbar": {
+    "count": "请求 {{count}}",
+    "countHint": "当前窗口内的下游请求数：已对账业务行去重后的请求数，探测不计入。"
+  },
+  "filters": {
+    "more": "更多筛选",
+    "moreActive": "更多筛选（{{count}}）"
+  },
+  "footer": {
+    "summary": "第 {{start}}–{{end}} 条 / 共 {{total}} 条",
+    "empty": "共 {{total}} 条",
+    "pageSizePrefix": "每页",
+    "pageSizeSuffix": "条",
+    "pageSizeAria": "每页条数",
+    "jumpPrefix": "跳至",
+    "jumpSuffix": "页",
+    "jumpAria": "跳转到页码",
+    "prev": "上一页",
+    "next": "下一页",
+    "pageIndicator": "第 {{page}} / {{pages}} 页"
   },
   "actions": {
     "notes": "数据口径"
@@ -224,7 +246,8 @@
   "empty": {
     "title": "所选窗口内没有账单或探测记录",
     "description": "待补账数据会在后台自动补全；若尚未接入站点，请先完成站点、账号与分发 Key 配置并产生请求。",
-    "openUpstream": "去站点与账号"
+    "openUpstream": "去站点与账号",
+    "restoreWindow": "恢复默认窗口"
   },
   "notes": {
     "title": "数据口径",

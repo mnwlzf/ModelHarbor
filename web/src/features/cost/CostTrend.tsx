@@ -1,11 +1,20 @@
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
-import { Alert, Button, Card, Empty, Flex, Progress, Table, Tag, Tooltip, Typography } from 'antd';
+import { Alert, Button, Empty, Flex, Progress, Table, Tooltip } from 'antd';
 import type { TableColumnsType } from 'antd';
 import type { ConsumptionDay } from '@/api/types';
-import { DASH, decimalSharePercent, decimalSharePercentValue, formatCoverage, formatDayKey, formatNumber, formatUsd } from '@/lib/format';
+import {
+  DASH,
+  decimalSharePercent,
+  decimalSharePercentValue,
+  formatCoverage,
+  formatDayKey,
+  formatNumber,
+  formatUsd,
+} from '@/lib/format';
 import { ReportError } from './report-parts';
-import { DAY_STATE_COLORS, labelOrRaw } from './report-labels';
+import { labelOrRaw } from './report-labels';
 import { useColumnSettings } from '@/components/useColumnSettings';
 
 const DAY_STATE_KEYS: Record<string, string> = {
@@ -13,6 +22,14 @@ const DAY_STATE_KEYS: Record<string, string> = {
   partial: 'trend.dayState.partial',
   empty: 'trend.dayState.empty',
   today: 'trend.dayState.today',
+};
+
+// FR-UX-019: status dots replace coloured tags; the technical state stays in the tooltip.
+const DAY_STATE_DOTS: Record<string, string> = {
+  settled: 'success',
+  partial: 'warning',
+  empty: 'default',
+  today: 'default',
 };
 
 interface CostTrendProps {
@@ -29,6 +46,7 @@ interface CostTrendProps {
 
 // FR-UI-016 / FR-BILL-018: one row per business day in the window. A day without settled
 // data shows "—" and never draws a zero-height bar; only real amounts get a bar.
+// FR-UX-019: the table body is the only scroll container of this panel.
 export default function CostTrend({
   days,
   windowCombined,
@@ -43,71 +61,91 @@ export default function CostTrend({
   const { t, i18n } = useTranslation(['cost', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
 
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const [tableBodyHeight, setTableBodyHeight] = useState(0);
+  useEffect(() => {
+    const container = tableScrollRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const header = container.querySelector('thead');
+      const headerHeight = header instanceof HTMLElement ? header.getBoundingClientRect().height : 0;
+      const available = container.clientHeight - headerHeight - 2;
+      setTableBodyHeight(available > 0 ? Math.floor(available) : 0);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
+
   const columns: TableColumnsType<ConsumptionDay> = [
     {
       title: t('trend.day'),
       dataIndex: 'day',
-      width: 110,
+      width: 96,
       render: (value: string) => (
         <Tooltip title={t('trend.pickDay')}>
-          <Button type="link" size="small" onClick={() => onPickDay(value)}>
+          <time className="mh-dp-time" dateTime={value}>
             {formatDayKey(value)}
-          </Button>
+          </time>
         </Tooltip>
       ),
     },
     {
       title: t('trend.state'),
       dataIndex: 'state',
-      width: 100,
+      width: 110,
       render: (value: string) => (
-        <Tag color={DAY_STATE_COLORS[value] ?? 'default'}>{labelOrRaw(DAY_STATE_KEYS, value, 'cost')}</Tag>
+        <span className="mh-dp-status">
+          <i className={`mh-dp-dot is-${DAY_STATE_DOTS[value] ?? 'default'}`} />
+          {labelOrRaw(DAY_STATE_KEYS, value, 'cost')}
+        </span>
       ),
     },
     {
       title: t('trend.combined'),
       dataIndex: 'combinedActualUsd',
-      width: 150,
+      width: 140,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('trend.actual'),
       dataIndex: 'actualUsd',
-      width: 130,
+      width: 120,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('trend.probe'),
       key: 'probe',
       width: 110,
       align: 'right',
-      render: (_, row) => formatUsd(row.probe.actualUsd, locale),
+      render: (_, row) => <span className="mh-dp-numeric">{formatUsd(row.probe.actualUsd, locale)}</span>,
     },
     {
       title: t('trend.listed'),
       dataIndex: 'combinedListedUsd',
       width: 120,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('trend.requests'),
       dataIndex: 'requests',
       width: 90,
       align: 'right',
-      render: (value: number) => formatNumber(value, locale),
+      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
     },
     {
       title: t('trend.pendingUnknown'),
       key: 'pendingUnknown',
-      width: 130,
+      width: 120,
       align: 'right',
       render: (_, row) => (
-        <Typography.Text>
+        <span className="mh-dp-numeric">
           {formatNumber(row.pending, locale)} / {formatNumber(row.unknown, locale)}
-        </Typography.Text>
+        </span>
       ),
     },
     {
@@ -115,12 +153,16 @@ export default function CostTrend({
       key: 'coverage',
       width: 90,
       align: 'right',
-      render: (_, row) => formatCoverage({ matched: row.matched, pending: row.pending, unknown: row.unknown }, locale),
+      render: (_, row) => (
+        <span className="mh-dp-numeric">
+          {formatCoverage({ matched: row.matched, pending: row.pending, unknown: row.unknown }, locale)}
+        </span>
+      ),
     },
     {
       title: t('trend.bar'),
       key: 'bar',
-      width: 130,
+      width: 120,
       render: (_, row) => {
         if (row.combinedActualUsd === null) return DASH;
         const percent = decimalSharePercentValue(row.combinedActualUsd, windowCombined);
@@ -153,7 +195,7 @@ export default function CostTrend({
       image={Empty.PRESENTED_IMAGE_SIMPLE}
       description={
         <Flex vertical gap={4}>
-          <Typography.Text strong>{hasFilters ? t('common:state.noMatchTitle') : t('trend.empty')}</Typography.Text>
+          <span>{hasFilters ? t('common:state.noMatchTitle') : t('trend.empty')}</span>
           {hasFilters ? (
             <Button size="small" onClick={onClearFilters}>
               {t('common:action.clearFilters')}
@@ -165,60 +207,85 @@ export default function CostTrend({
   );
 
   return (
-    <Card size="small" title={t('trend.title')}>
-      <Flex vertical gap="small">
-        {error ? (
-          <ReportError
-            title={t('trend.error')}
-            error={error}
-            onRetry={onRetry}
-            retrying={retrying}
-            triage={<Link to="/requests">{t('error.triage')}</Link>}
-          />
-        ) : null}
-        <Typography.Text type="secondary">{t('trend.hint')}</Typography.Text>
-        {allEmpty && !error ? <Alert type="info" showIcon message={t('trend.empty')} /> : null}
-        {/* FR-UX-013: more than eight columns, so visibility is configurable.
-            CostTrend qualifies for the picker by column count like every other
-            table, and its backend-total row only renders when every column is
-            visible (the summary row is positional). */}
-        {trendColumns.control ? <Flex justify="end">{trendColumns.control}</Flex> : null}
+    <>
+      {error ? (
+        <ReportError
+          title={t('trend.error')}
+          error={error}
+          onRetry={onRetry}
+          retrying={retrying}
+          triage={<Link to="/requests">{t('error.triage')}</Link>}
+        />
+      ) : null}
+      {allEmpty && !error ? <Alert type="info" showIcon message={t('trend.empty')} /> : null}
+      <div className="mh-dp-quickfilters">
+        <div className="mh-dp-quickgroup">
+          <Tooltip title={t('trend.hint')}>
+            <span className="mh-dp-quicklabel">{t('trend.title')}</span>
+          </Tooltip>
+        </div>
+      </div>
+      <div className="mh-dp-table-scroll" ref={tableScrollRef}>
         <Table<ConsumptionDay>
+          className="mh-dp-table"
           rowKey={(row) => row.day}
           size="small"
+          tableLayout="fixed"
           loading={loading}
           columns={trendColumns.columns}
           dataSource={days}
           pagination={false}
-          sticky
-          scroll={{ x: 1160 }}
+          scroll={{ x: 1116, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+          rowClassName="mh-dp-row"
           locale={{ emptyText }}
+          onRow={(row) => ({
+            tabIndex: 0,
+            role: 'button',
+            'aria-label': t('trend.pickDay'),
+            onClick: () => onPickDay(row.day),
+            onKeyDown: (event) => {
+              // FR-UX-020: the row shortcut never hijacks Enter/Space from a control inside the row.
+              if (event.target !== event.currentTarget) return;
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onPickDay(row.day);
+              }
+            },
+          })}
           summary={() =>
             allColumnsVisible ? (
-            // FR-UX-013: the window total is the backend window amount, not a client-side sum
-            // of the visible rows; every column the backend does not total stays "—".
-            <Table.Summary fixed="bottom">
-              <Table.Summary.Row>
-                <Table.Summary.Cell index={0}>
-                  <Typography.Text strong>{t('trend.totalRow')}</Typography.Text>
-                </Table.Summary.Cell>
-                <Table.Summary.Cell index={1}>{DASH}</Table.Summary.Cell>
-                <Table.Summary.Cell index={2} align="right">
-                  {formatUsd(windowCombined, locale)}
-                </Table.Summary.Cell>
-                <Table.Summary.Cell index={3} align="right">{DASH}</Table.Summary.Cell>
-                <Table.Summary.Cell index={4} align="right">{DASH}</Table.Summary.Cell>
-                <Table.Summary.Cell index={5} align="right">{DASH}</Table.Summary.Cell>
-                <Table.Summary.Cell index={6} align="right">{DASH}</Table.Summary.Cell>
-                <Table.Summary.Cell index={7} align="right">{DASH}</Table.Summary.Cell>
-                <Table.Summary.Cell index={8} align="right">{DASH}</Table.Summary.Cell>
-                <Table.Summary.Cell index={9}>{DASH}</Table.Summary.Cell>
-              </Table.Summary.Row>
-            </Table.Summary>
+              // FR-UX-013: the window total is the backend window amount, not a client-side sum
+              // of the visible rows; every column the backend does not total stays "—".
+              <Table.Summary fixed="bottom">
+                <Table.Summary.Row>
+                  <Table.Summary.Cell index={0}>{t('trend.totalRow')}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={1}>{DASH}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={2} align="right">
+                    <span className="mh-dp-numeric">{formatUsd(windowCombined, locale)}</span>
+                  </Table.Summary.Cell>
+                  <Table.Summary.Cell index={3} align="right">{DASH}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={4} align="right">{DASH}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={5} align="right">{DASH}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={6} align="right">{DASH}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={7} align="right">{DASH}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={8} align="right">{DASH}</Table.Summary.Cell>
+                  <Table.Summary.Cell index={9}>{DASH}</Table.Summary.Cell>
+                </Table.Summary.Row>
+              </Table.Summary>
             ) : null
           }
         />
-      </Flex>
-    </Card>
+      </div>
+      <div className="mh-dp-table-footer">
+        <span className="mh-dp-secondary">{t('trend.hint')}</span>
+        <div className="mh-dp-table-footer-controls">
+          <span className="mh-dp-table-footer-summary">
+            {t('common:table.total', { total: formatNumber(days.length, locale) })}
+          </span>
+          {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
+          {trendColumns.control}
+        </div>
+      </div>
+    </>
   );
 }

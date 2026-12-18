@@ -1,30 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import {
-  Alert,
-  App,
-  Button,
-  Col,
-  Drawer,
-  Flex,
-  Progress,
-  Row,
-  Space,
-  Tabs,
-  Tag,
-  Tooltip,
-  Typography,
-} from 'antd';
-import { InfoCircleOutlined, ReloadOutlined } from '@ant-design/icons';
+import { Alert, App, Button, DatePicker, Flex, Input, Popover, Select, Tooltip } from 'antd';
+import { FilterOutlined, ReloadOutlined } from '@ant-design/icons';
+import dayjs, { type Dayjs } from 'dayjs';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
+import { PageToolbar } from '@/app/page-toolbar';
+import { errorText } from '@/lib/errors';
 import {
   DASH,
   coverageParts,
   decimalSharePercent,
-  decimalSharePercentValue,
   formatCoverage,
   formatNumber,
   formatShortTime,
@@ -35,14 +23,21 @@ import CostFresh from './CostFresh';
 import CostMix from './CostMix';
 import CostRecords from './CostRecords';
 import CostTrend from './CostTrend';
-import ReportFilterBar from './report-filter-bar';
 import { codeLabel } from './report-labels';
-import { MetricCard, ReportError } from './report-parts';
+import { ReportError } from './report-parts';
+import {
+  DEFAULT_REPORT_PRESET,
+  REPORT_PRESETS,
+  shiftDay,
+  type RangeViolation,
+  type ReportPreset,
+} from './report-range';
 import { useReportFilters } from './use-report-filters';
 
-// FR-UI-016 / MH-SPEC-07 §5.1: amounts & consumption. Window + conclusion cards stay on
-// top; the functional areas live in five tabs written to costTab; ledger health is always
-// in the header and switches to the reconciliation tab when clicked.
+// FR-UI-016 / MH-SPEC-07 §5.1: amounts & consumption. FR-UX-019: the page is a full-screen
+// data page: filter card -> table panel (stat bar + view chips + scrolling table + footer).
+// The window, the view and the dimension live in the URL; the shell breadcrumb already names
+// the page, so the content area starts with the filters.
 const COST_TABS = ['trend', 'mix', 'fresh', 'dims', 'records'] as const;
 type CostTab = (typeof COST_TABS)[number];
 
@@ -52,6 +47,24 @@ const TAB_KEYS: Record<CostTab, string> = {
   fresh: 'tab.fresh',
   dims: 'tab.dims',
   records: 'tab.records',
+};
+
+// Views that own a table panel (stat bar + scrolling table + footer).
+const TABLE_TABS: readonly CostTab[] = ['trend', 'dims', 'records'];
+
+const PRESET_KEYS: Record<ReportPreset, string> = {
+  today: 'common:filter.presetToday',
+  yesterday: 'common:filter.presetYesterday',
+  '7d': 'common:filter.preset7d',
+  '30d': 'common:filter.preset30d',
+  custom: 'common:filter.presetCustom',
+};
+
+const VIOLATION_KEYS: Record<RangeViolation, string> = {
+  order: 'common:filter.violationOrder',
+  future: 'common:filter.violationFuture',
+  too_old: 'common:filter.violationTooOld',
+  too_long: 'common:filter.violationTooLong',
 };
 
 const NOTE_KEYS = [
@@ -68,6 +81,11 @@ const NOTE_KEYS = [
   'notes.tiny',
 ] as const;
 
+interface Option {
+  value: number;
+  label: string;
+}
+
 function isCostTab(value: string | null): value is CostTab {
   return value !== null && (COST_TABS as readonly string[]).includes(value);
 }
@@ -80,7 +98,11 @@ export default function CostPage() {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const controller = useReportFilters('cost', { includeKey: true });
-  const [notesOpen, setNotesOpen] = useState(false);
+  const [modelDraft, setModelDraft] = useState(controller.filters.model ?? '');
+
+  useEffect(() => {
+    setModelDraft(controller.filters.model ?? '');
+  }, [controller.filters.model]);
 
   const rawTab = controller.getExtra('Tab');
   const tab: CostTab = isCostTab(rawTab) ? rawTab : 'trend';
@@ -90,12 +112,17 @@ export default function CostPage() {
     queryKey: ['consumption', 'report', controller.query],
     queryFn: () => api.consumption(controller.query),
   });
+  // FR-UX-001: the filter options come from the same shared queries the other report pages
+  // use, so switching pages never refetches them twice.
+  const sourcesQuery = useQuery({ queryKey: ['key-sources'], queryFn: api.keySources });
+  const keysQuery = useQuery({ queryKey: ['downstream-keys'], queryFn: api.listKeys });
 
   const report = reportQuery.data;
   const totals = report?.totals;
   const freshness = report?.freshness;
+  const { range, filters, today } = controller;
 
-  const busy = reportQuery.isFetching;
+  const busy = reportQuery.isFetching || sourcesQuery.isFetching || keysQuery.isFetching;
   // FR-UX-004: a failed refresh is reported by the page error banner only; the toast is
   // reserved for the success case so one event never shows on two feedback levels.
   const refresh = async () => {
@@ -125,8 +152,14 @@ export default function CostPage() {
         : ledgerState === 'normal'
           ? t('status.normal')
           : t('status.unknown');
-  const ledgerColor =
-    ledgerState === 'paused' ? 'red' : ledgerState === 'pending' ? 'orange' : ledgerState === 'normal' ? 'green' : 'default';
+  const ledgerDot =
+    ledgerState === 'paused'
+      ? 'error'
+      : ledgerState === 'pending'
+        ? 'warning'
+        : ledgerState === 'normal'
+          ? 'success'
+          : 'default';
   const pauseText = freshness?.paused
     ? freshness.pauseReasons.length > 0
       ? freshness.pauseReasons.map((reason) => codeLabel(reason)).join(', ')
@@ -140,24 +173,21 @@ export default function CostPage() {
         })
       : null;
 
-  const probeShareValue = totals ? decimalSharePercentValue(totals.probe.actualUsd, totals.combinedActualUsd) : null;
-  const probeShareText = totals ? decimalSharePercent(totals.probe.actualUsd, totals.combinedActualUsd, locale) : DASH;
-  const actualBar =
-    probeShareValue !== null && probeShareText !== DASH ? (
-      <Progress
-        percent={probeShareValue}
-        size="small"
-        strokeColor="var(--mh-chart-2)"
-        format={() => t('card.probeShare', { percent: probeShareText })}
-        aria-label={t('card.probe')}
-      />
-    ) : null;
+  const windowSummary = t('common:filter.windowSummary', {
+    start: range.start,
+    end: range.end,
+    days: formatNumber(range.days, locale),
+    timeZone,
+  });
 
+  const probeShareText = totals ? decimalSharePercent(totals.probe.actualUsd, totals.combinedActualUsd, locale) : DASH;
   const coverage = totals
     ? coverageParts({ matched: totals.matched, pending: totals.pending, unknown: totals.unknown })
     : null;
 
-  const cards = [
+  // FR-UX-019: one compact stat bar replaces the conclusion-card stack; every number keeps
+  // its own tooltip so the exact basis stays one hover away.
+  const stats = [
     {
       key: 'actual',
       label: t('card.actual'),
@@ -175,7 +205,6 @@ export default function CostPage() {
               probe: formatUsd(totals.probe.actualUsd, locale),
             })
         : undefined,
-      extra: actualBar,
     },
     {
       key: 'probe',
@@ -248,31 +277,392 @@ export default function CostPage() {
     totals.notApplicable === 0 &&
     totals.probe.calls === 0;
 
-  return (
+  const sources = useMemo(() => sourcesQuery.data?.sites ?? [], [sourcesQuery.data]);
+  const allAccounts = useMemo(
+    () => sources.flatMap((site) => site.accounts.map((account) => ({ site, account }))),
+    [sources],
+  );
+  const allTokens = useMemo(
+    () =>
+      sources.flatMap((site) =>
+        site.accounts.flatMap((account) => account.tokens.map((token) => ({ site, account, token }))),
+      ),
+    [sources],
+  );
+
+  const siteOptions = useMemo<Option[]>(
+    () =>
+      sources.map((site) => ({
+        value: site.id,
+        label: site.name || t('common:filter.siteFallback', { id: site.id }),
+      })),
+    [sources, t, i18n.resolvedLanguage],
+  );
+
+  const accountOptions = useMemo<Option[]>(() => {
+    const options: Option[] = allAccounts
+      .filter(({ site }) => filters.siteId === undefined || site.id === filters.siteId)
+      .map(({ site, account }) => ({
+        value: account.id,
+        label:
+          [site.name, account.name].filter(Boolean).join(' / ') ||
+          t('common:filter.accountFallback', { id: account.id }),
+      }));
+    if (filters.accountId !== undefined && !options.some((option) => option.value === filters.accountId)) {
+      const found = allAccounts.find(({ account }) => account.id === filters.accountId);
+      options.unshift({
+        value: filters.accountId,
+        label: found
+          ? [found.site.name, found.account.name].filter(Boolean).join(' / ')
+          : t('common:filter.accountFallback', { id: filters.accountId }),
+      });
+    }
+    return options;
+  }, [allAccounts, filters.siteId, filters.accountId, t, i18n.resolvedLanguage]);
+
+  const tokenOptions = useMemo<Option[]>(() => {
+    const options: Option[] = allTokens
+      .filter(
+        ({ site, account }) =>
+          (filters.siteId === undefined || site.id === filters.siteId) &&
+          (filters.accountId === undefined || account.id === filters.accountId),
+      )
+      .map(({ site, account, token }) => ({
+        value: token.id,
+        label:
+          [site.name, account.name, token.name].filter(Boolean).join(' / ') ||
+          t('common:filter.tokenFallback', { id: token.id }),
+      }));
+    if (filters.tokenId !== undefined && !options.some((option) => option.value === filters.tokenId)) {
+      const found = allTokens.find(({ token }) => token.id === filters.tokenId);
+      options.unshift({
+        value: filters.tokenId,
+        label: found
+          ? [found.site.name, found.account.name, found.token.name].filter(Boolean).join(' / ')
+          : t('common:filter.tokenFallback', { id: filters.tokenId }),
+      });
+    }
+    return options;
+  }, [allTokens, filters.siteId, filters.accountId, filters.tokenId, t, i18n.resolvedLanguage]);
+
+  const keyOptions = useMemo<Option[]>(() => {
+    const options: Option[] = (keysQuery.data ?? [])
+      .filter((key): key is typeof key & { id: number } => key.id !== undefined)
+      .map((key) => ({
+        value: key.id,
+        label: key.name || t('common:filter.keyFallback', { id: key.id }),
+      }));
+    if (filters.keyId !== undefined && !options.some((option) => option.value === filters.keyId)) {
+      const found = (keysQuery.data ?? []).find((key) => key.id === filters.keyId);
+      options.unshift({
+        value: filters.keyId,
+        label: found?.name || t('common:filter.keyFallback', { id: filters.keyId }),
+      });
+    }
+    return options;
+  }, [keysQuery.data, filters.keyId, t, i18n.resolvedLanguage]);
+
+  const optionsError = sourcesQuery.error ?? keysQuery.error;
+  const violationText = range.violations.map((violation) => t(VIOLATION_KEYS[violation])).join(', ');
+
+  const rangeValue: [Dayjs, Dayjs] = [dayjs(range.start), dayjs(range.end)];
+  const disabledDate = (current: Dayjs | null): boolean => {
+    if (!current) return false;
+    const day = current.format('YYYY-MM-DD');
+    return day > today || day < shiftDay(today, -30);
+  };
+
+  const applyModelDraft = () => {
+    const next = modelDraft.trim();
+    if (next !== (filters.model ?? '')) controller.setModel(next || undefined);
+  };
+
+  const advancedFilterCount =
+    (filters.siteId !== undefined ? 1 : 0) +
+    (filters.accountId !== undefined ? 1 : 0) +
+    (filters.tokenId !== undefined ? 1 : 0) +
+    (filters.keyId !== undefined ? 1 : 0);
+
+  const advancedFilters = (
+    <Flex vertical gap="middle" className="mh-dp-popover">
+      <label className="mh-dp-pop-field">
+        <span>{t('common:filter.site')}</span>
+        <Select<number>
+          size="small"
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          value={filters.siteId}
+          loading={sourcesQuery.isLoading}
+          placeholder={t('common:filter.allSites')}
+          aria-label={t('common:filter.site')}
+          options={siteOptions}
+          onChange={(value?: number) => controller.selectSite(value)}
+        />
+      </label>
+      <label className="mh-dp-pop-field">
+        <span>{t('common:filter.account')}</span>
+        <Select<number>
+          size="small"
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          value={filters.accountId}
+          loading={sourcesQuery.isLoading}
+          placeholder={t('common:filter.allAccounts')}
+          aria-label={t('common:filter.account')}
+          options={accountOptions}
+          onChange={(value?: number) => controller.selectAccount(value)}
+        />
+      </label>
+      <label className="mh-dp-pop-field">
+        <span>{t('common:filter.token')}</span>
+        <Select<number>
+          size="small"
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          value={filters.tokenId}
+          loading={sourcesQuery.isLoading}
+          placeholder={t('common:filter.allTokens')}
+          aria-label={t('common:filter.token')}
+          options={tokenOptions}
+          onChange={(value?: number) => controller.selectToken(value)}
+        />
+      </label>
+      <label className="mh-dp-pop-field">
+        <span>{t('common:filter.key')}</span>
+        <Select<number>
+          size="small"
+          allowClear
+          showSearch
+          optionFilterProp="label"
+          value={filters.keyId}
+          loading={keysQuery.isLoading}
+          placeholder={t('common:filter.allKeys')}
+          aria-label={t('common:filter.key')}
+          options={keyOptions}
+          onChange={(value?: number) => controller.selectKey(value)}
+        />
+      </label>
+    </Flex>
+  );
+
+  const filterTags: Array<{ key: string; label: string; onClose: () => void }> = [];
+  if (controller.hasWindowFilter) {
+    filterTags.push({
+      key: 'window',
+      label: `${t('common:filter.preset')}: ${t(PRESET_KEYS[range.preset])} (${range.start} ~ ${range.end})`,
+      onClose: () => controller.setPreset(DEFAULT_REPORT_PRESET),
+    });
+  }
+  if (filters.siteId !== undefined) {
+    filterTags.push({
+      key: 'site',
+      label: `${t('common:filter.site')}: ${
+        siteOptions.find((option) => option.value === filters.siteId)?.label ??
+        t('common:filter.siteFallback', { id: filters.siteId })
+      }`,
+      onClose: () => controller.selectSite(undefined),
+    });
+  }
+  if (filters.accountId !== undefined) {
+    filterTags.push({
+      key: 'account',
+      label: `${t('common:filter.account')}: ${
+        accountOptions.find((option) => option.value === filters.accountId)?.label ??
+        t('common:filter.accountFallback', { id: filters.accountId })
+      }`,
+      onClose: () => controller.selectAccount(undefined),
+    });
+  }
+  if (filters.tokenId !== undefined) {
+    filterTags.push({
+      key: 'token',
+      label: `${t('common:filter.token')}: ${
+        tokenOptions.find((option) => option.value === filters.tokenId)?.label ??
+        t('common:filter.tokenFallback', { id: filters.tokenId })
+      }`,
+      onClose: () => controller.selectToken(undefined),
+    });
+  }
+  if (filters.keyId !== undefined) {
+    filterTags.push({
+      key: 'key',
+      label: `${t('common:filter.key')}: ${
+        keyOptions.find((option) => option.value === filters.keyId)?.label ??
+        t('common:filter.keyFallback', { id: filters.keyId })
+      }`,
+      onClose: () => controller.selectKey(undefined),
+    });
+  }
+  if (filters.model) {
+    filterTags.push({
+      key: 'model',
+      label: `${t('common:filter.model')}: ${filters.model}`,
+      onClose: () => {
+        setModelDraft('');
+        controller.setModel(undefined);
+      },
+    });
+  }
+
+  const resultCountLabel =
+    totals === undefined
+      ? DASH
+      : t('toolbar.count', { count: formatNumber(totals.requests, locale) });
+
+  const statBar = (
+    <div className={`mh-dp-statbar${reportQuery.isLoading && !report ? ' is-loading' : ''}`}>
+      {stats.map((stat) => (
+        <Tooltip key={stat.key} title={stat.hint}>
+          <span className="mh-dp-stat">
+            <span>{stat.label}</span>
+            <b className="mh-dp-stat-value">{stat.value}</b>
+            {stat.note ? <span className="mh-dp-stat-note">{stat.note}</span> : null}
+          </span>
+        </Tooltip>
+      ))}
+      {probeShareText !== DASH ? (
+        <Tooltip title={t('card.probeHint')}>
+          <span className="mh-dp-stat">
+            <span>{t('card.probeShare', { percent: probeShareText })}</span>
+          </span>
+        </Tooltip>
+      ) : null}
+      <span className="mh-dp-statbar-meta">
+        {windowSummary}
+        {updatedLabel ? ` · ${updatedLabel}` : ''}
+      </span>
+    </div>
+  );
+
+  const viewChips = (
+    <div className="mh-dp-quickfilters">
+      <div className="mh-dp-quickgroup">
+        <span className="mh-dp-quicklabel">{t('tab.label')}</span>
+        {COST_TABS.map((key) => (
+          <button
+            key={key}
+            type="button"
+            className={`mh-dp-chip${tab === key ? ' is-active' : ''}`}
+            aria-pressed={tab === key}
+            onClick={() => setTab(key)}
+          >
+            <span>{t(TAB_KEYS[key])}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  const tabContent = (
     <>
-      <Flex vertical gap="middle">
-        <Flex justify="space-between" align="flex-start" wrap gap="small">
-          <Space direction="vertical" size={4}>
-            <Typography.Title level={2}>{t('common:nav.cost')}</Typography.Title>
-            <Typography.Text type="secondary">{t('subtitle')}</Typography.Text>
-          </Space>
-          <Space wrap>
-            <Tooltip title={t('status.clickHint')}>
-              <Button
-                size="small"
-                type="text"
-                onClick={() => setTab('fresh')}
-                aria-label={t('status.clickHint')}
-              >
-                <Tag color={ledgerColor}>{ledgerLabel}</Tag>
-              </Button>
-            </Tooltip>
-            {updatedLabel ? <Typography.Text type="secondary">{updatedLabel}</Typography.Text> : null}
-            <Button icon={<InfoCircleOutlined />} onClick={() => setNotesOpen(true)}>
-              {t('actions.notes')}
+      {tab === 'trend' ? (
+        <CostTrend
+          days={report?.days ?? []}
+          windowCombined={totals?.combinedActualUsd ?? null}
+          loading={reportQuery.isLoading}
+          error={reportQuery.error}
+          retrying={reportQuery.isFetching}
+          onRetry={() => {
+            void reportQuery.refetch();
+          }}
+          onPickDay={(day) => controller.setCustomRange(day, day)}
+          onClearFilters={controller.clearFilters}
+          hasFilters={controller.hasFilters}
+        />
+      ) : null}
+      {tab === 'mix' ? <CostMix totals={totals} loading={reportQuery.isLoading} /> : null}
+      {tab === 'fresh' ? <CostFresh freshness={freshness} controller={controller} /> : null}
+      {tab === 'dims' ? (
+        <CostDims
+          report={report}
+          loading={reportQuery.isLoading}
+          hasFilters={controller.hasFilters}
+          controller={controller}
+        />
+      ) : null}
+      {tab === 'records' ? <CostRecords controller={controller} /> : null}
+    </>
+  );
+
+  return (
+    <Flex vertical gap="middle" className="mh-dp-page">
+      {/* FR-UX-001: the ledger state tag lives in the shell utility bar; the content area
+          starts with the filter card. */}
+      <PageToolbar>
+        <Tooltip title={t('status.clickHint')}>
+          <Button
+            size="small"
+            type="text"
+            onClick={() => setTab('fresh')}
+            aria-label={t('status.clickHint')}
+          >
+            <span className="mh-dp-status">
+              <i className={`mh-dp-dot is-${ledgerDot}`} />
+              {ledgerLabel}
+            </span>
+          </Button>
+        </Tooltip>
+        {updatedLabel ? <span className="mh-dp-secondary">{updatedLabel}</span> : null}
+      </PageToolbar>
+
+      <section className="mh-dp-filters">
+        <div className="mh-dp-toolbar">
+          <Select<ReportPreset>
+            size="small"
+            value={range.preset}
+            aria-label={t('common:filter.preset')}
+            options={REPORT_PRESETS.map((preset) => ({ value: preset, label: t(PRESET_KEYS[preset]) }))}
+            onChange={(value) => controller.setPreset(value)}
+          />
+          {range.preset === 'custom' ? (
+            <DatePicker.RangePicker
+              size="small"
+              allowClear={false}
+              value={rangeValue}
+              format="YYYY-MM-DD"
+              disabledDate={disabledDate}
+              placeholder={[t('common:filter.fromDate'), t('common:filter.toDate')]}
+              aria-label={t('common:filter.customRange')}
+              onChange={(values) => {
+                if (values && values[0] && values[1]) {
+                  controller.setCustomRange(values[0].format('YYYY-MM-DD'), values[1].format('YYYY-MM-DD'));
+                }
+              }}
+            />
+          ) : null}
+          <Input.Search
+            size="small"
+            allowClear
+            value={modelDraft}
+            placeholder={t('common:filter.modelPlaceholder')}
+            aria-label={t('common:filter.model')}
+            enterButton={t('common:action.search')}
+            onChange={(event) => {
+              setModelDraft(event.target.value);
+              if (event.target.value === '') controller.setModel(undefined);
+            }}
+            onSearch={(value) => {
+              const next = value.trim();
+              if (next !== (filters.model ?? '')) controller.setModel(next || undefined);
+            }}
+            onBlur={applyModelDraft}
+          />
+          <Popover trigger="click" placement="bottomLeft" arrow={false} content={advancedFilters}>
+            <Button size="small" icon={<FilterOutlined />}>
+              {advancedFilterCount > 0
+                ? t('filters.moreActive', { count: advancedFilterCount })
+                : t('filters.more')}
             </Button>
+          </Popover>
+          <div className="mh-dp-toolbar-right">
+            <Tooltip title={t('toolbar.countHint')}>
+              <span className="mh-dp-count-pill">{resultCountLabel}</span>
+            </Tooltip>
             <Button
-              type="primary"
+              size="small"
               icon={<ReloadOutlined />}
               loading={busy}
               disabled={busy}
@@ -280,71 +670,114 @@ export default function CostPage() {
             >
               {t('common:action.refresh')}
             </Button>
-          </Space>
-        </Flex>
+          </div>
+        </div>
 
-        <ReportFilterBar controller={controller} />
+        <div className="mh-dp-chips">
+          <div className="mh-dp-filter-tags">
+            {filterTags.length > 0 ? (
+              filterTags.map((tag) => (
+                <button
+                  key={tag.key}
+                  type="button"
+                  className="mh-dp-chip"
+                  aria-label={tag.label}
+                  onClick={tag.onClose}
+                >
+                  <span>{tag.label}</span>
+                  <span className="mh-dp-chip-count">×</span>
+                </button>
+              ))
+            ) : (
+              <span className="mh-dp-secondary">{windowSummary}</span>
+            )}
+          </div>
+          <Button
+            type="link"
+            size="small"
+            disabled={!controller.hasFilters || busy}
+            onClick={controller.clearFilters}
+          >
+            {t('common:action.clearFilters')}
+          </Button>
+        </div>
 
-        {freshness?.paused && tab !== 'fresh' ? (
-          <Alert
-            type="error"
-            showIcon
-            message={t('status.pausedTitle')}
-            description={t('status.pausedDescription', { reasons: pauseText || t('status.pausedFallback') })}
-            action={
-              <Button size="small" onClick={() => setTab('fresh')}>
-                {t('status.openFresh')}
-              </Button>
-            }
-          />
-        ) : null}
-
-        {reportQuery.isError ? (
-          <ReportError
-            title={t('error.report')}
-            error={reportQuery.error}
-            onRetry={() => {
-              void reportQuery.refetch();
-            }}
-            retrying={reportQuery.isFetching}
-            triage={<Link to="/requests">{t('error.triage')}</Link>}
-          />
-        ) : null}
-
-        <Row gutter={[12, 12]}>
-          <Col xs={24} sm={12} xl={8}>
-            <MetricCard
-              label={cards[0].label}
-              hint={cards[0].hint}
-              value={cards[0].value}
-              note={cards[0].note}
-              extra={cards[0].extra}
-              loading={reportQuery.isLoading}
-            />
-          </Col>
-          {cards.slice(1).map((card) => (
-            <Col key={card.key} xs={12} sm={6} xl={4}>
-              <MetricCard
-                label={card.label}
-                hint={card.hint}
-                value={card.value}
-                note={card.note}
-                loading={reportQuery.isLoading}
+        {range.violations.length > 0 || optionsError || reportQuery.isError ? (
+          <Flex vertical gap="small" className="mh-dp-toolbar-errors">
+            {range.violations.length > 0 ? (
+              <Alert
+                type="warning"
+                showIcon
+                message={t('common:filter.rangeInvalid', { reasons: violationText })}
+                action={
+                  <Button size="small" onClick={() => controller.setPreset(DEFAULT_REPORT_PRESET)}>
+                    {t('empty.restoreWindow')}
+                  </Button>
+                }
               />
-            </Col>
-          ))}
-        </Row>
+            ) : null}
+            {optionsError ? (
+              <Alert
+                type="warning"
+                showIcon
+                message={t('common:filter.optionsError')}
+                description={errorText(optionsError)}
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => {
+                      void sourcesQuery.refetch();
+                      void keysQuery.refetch();
+                    }}
+                  >
+                    {t('common:action.retry')}
+                  </Button>
+                }
+              />
+            ) : null}
+            {reportQuery.isError ? (
+              <ReportError
+                title={t('error.report')}
+                error={reportQuery.error}
+                onRetry={() => {
+                  void reportQuery.refetch();
+                }}
+                retrying={reportQuery.isFetching}
+                triage={<Link to="/requests">{t('error.triage')}</Link>}
+              />
+            ) : null}
+          </Flex>
+        ) : null}
+      </section>
 
-        {noData ? (
-          <Alert
-            type="info"
-            showIcon
-            message={controller.hasFilters ? t('common:state.noMatchTitle') : t('empty.title')}
-            description={
-              controller.hasFilters ? t('common:state.noMatchDescription') : t('empty.description')
-            }
-            action={
-              controller.hasFilters ? (
+      {freshness?.paused && tab !== 'fresh' ? (
+        <Alert
+          type="error"
+          showIcon
+          message={t('status.pausedTitle')}
+          description={t('status.pausedDescription', { reasons: pauseText || t('status.pausedFallback') })}
+          action={
+            <Button size="small" onClick={() => setTab('fresh')}>
+              {t('status.openFresh')}
+            </Button>
+          }
+        />
+      ) : null}
+
+      {noData ? (
+        <Alert
+          type="info"
+          showIcon
+          message={controller.hasFilters ? t('common:state.noMatchTitle') : t('empty.title')}
+          description={controller.hasFilters ? t('common:state.noMatchDescription') : t('empty.description')}
+          action={
+            <Flex vertical gap={4} align="flex-end">
+              {controller.hasWindowFilter ? (
+                <Button size="small" onClick={() => controller.setPreset(DEFAULT_REPORT_PRESET)}>
+                  {t('empty.restoreWindow')}
+                </Button>
+              ) : null}
+              {controller.hasFilters ? (
                 <Button size="small" onClick={controller.clearFilters}>
                   {t('common:action.clearFilters')}
                 </Button>
@@ -352,82 +785,37 @@ export default function CostPage() {
                 <Button size="small" onClick={() => navigate('/upstream')}>
                   {t('empty.openUpstream')}
                 </Button>
-              )
-            }
-          />
-        ) : null}
-
-        <Tabs
-          activeKey={tab}
-          onChange={(key) => setTab(key as CostTab)}
-          items={[
-            {
-              key: 'trend',
-              label: t(TAB_KEYS.trend),
-              children: (
-                <CostTrend
-                  days={report?.days ?? []}
-                  windowCombined={totals?.combinedActualUsd ?? null}
-                  loading={reportQuery.isLoading}
-                  error={reportQuery.error}
-                  retrying={reportQuery.isFetching}
-                  onRetry={() => {
-                    void reportQuery.refetch();
-                  }}
-                  onPickDay={(day) => controller.setCustomRange(day, day)}
-                  onClearFilters={controller.clearFilters}
-                  hasFilters={controller.hasFilters}
-                />
-              ),
-            },
-            {
-              key: 'mix',
-              label: t(TAB_KEYS.mix),
-              children: <CostMix totals={totals} loading={reportQuery.isLoading} />,
-            },
-            {
-              key: 'fresh',
-              label: t(TAB_KEYS.fresh),
-              children: <CostFresh freshness={freshness} controller={controller} />,
-            },
-            {
-              key: 'dims',
-              label: t(TAB_KEYS.dims),
-              children: (
-                <CostDims
-                  report={report}
-                  loading={reportQuery.isLoading}
-                  hasFilters={controller.hasFilters}
-                  controller={controller}
-                />
-              ),
-            },
-            {
-              key: 'records',
-              label: t(TAB_KEYS.records),
-              children: <CostRecords controller={controller} />,
-            },
-          ]}
+              )}
+            </Flex>
+          }
         />
-      </Flex>
+      ) : null}
 
-      <Drawer
-        open={notesOpen}
-        onClose={() => setNotesOpen(false)}
-        title={t('notes.title')}
-        width={560}
-        extra={
-          <Button size="small" onClick={() => setNotesOpen(false)}>
-            {t('common:action.close')}
-          </Button>
-        }
-      >
-        <Flex vertical gap="middle">
+      {TABLE_TABS.includes(tab) ? (
+        <section className="mh-dp-panel">
+          {statBar}
+          {viewChips}
+          {tabContent}
+        </section>
+      ) : (
+        <>
+          <section className="mh-dp-card">
+            {statBar}
+            {viewChips}
+          </section>
+          {tabContent}
+        </>
+      )}
+
+      <details className="mh-dp-notes" aria-label={t('actions.notes')}>
+        <summary>{t('notes.title')}</summary>
+        <span className="mh-dp-secondary">{t('subtitle')}</span>
+        <ul>
           {NOTE_KEYS.map((key) => (
-            <Typography.Paragraph key={key}>{t(key)}</Typography.Paragraph>
+            <li key={key}>{t(key)}</li>
           ))}
-        </Flex>
-      </Drawer>
-    </>
+        </ul>
+      </details>
+    </Flex>
   );
 }

@@ -1,18 +1,36 @@
 {
   "page": {
-    "title": "Probing and observation",
     "subtitle": "Inspect local probe records, the model × protocol matrix and timeline, and maintain probe settings per upstream key.",
     "readOnlyHint": "This page reads local admin API records only and never contacts an upstream service from the browser. Only the probe reset triggers a new backend scheduling pass.",
     "readOnlyTag": "Read-only",
     "refreshed": "Page data refreshed"
   },
   "tab": {
+    "label": "View",
     "matrix": "Model matrix",
     "timeline": "Timeline",
     "config": "Probe configuration"
   },
   "token": {
     "optionLabel": "{{site}} / {{account}} / {{token}}"
+  },
+  "notes": {
+    "title": "How to read this page",
+    "evidence": "Availability conclusions come only from successful probes or real traffic evidence; configuration and documentation are not evidence, and failure attribution stays in the account / model / transport classes.",
+    "unknown": "Unknown values show — and are never filled in as 0; the page never shows a raw upstream error."
+  },
+  "footer": {
+    "summary": "{{total}} rows · showing {{start}}–{{end}}",
+    "empty": "{{total}} rows",
+    "pageSizePrefix": "Rows per page",
+    "pageSizeSuffix": "",
+    "pageSizeAria": "Rows per page",
+    "jumpPrefix": "Go to",
+    "jumpSuffix": "page",
+    "jumpAria": "Jump to page",
+    "prev": "Previous",
+    "next": "Next",
+    "pageIndicator": "Page {{page}} / {{pages}}"
   },
   "overview": {
     "title": "Probe overview",
@@ -24,7 +42,6 @@
     "evidenceTotal": "Evidence total",
     "evidenceTitle": "Protocol evidence",
     "failureClasses": "Failure classes",
-    "failureClassCount": "{{label}}: {{count}}",
     "lastEventAt": "Last event time",
     "decisionsAvailable": "Decision records",
     "decisionsReadable": "Readable",
@@ -38,6 +55,8 @@
   "matrix": {
     "searchPlaceholder": "Search by model or protocol",
     "searchLabel": "Filter by model or protocol",
+    "countHint": "Matrix rows under the current filters",
+    "rowCount": "Matrix rows",
     "total": "Probe total",
     "emptyTitle": "No matrix rows to show yet",
     "emptyDescription": "After probe records exist, model × protocol totals appear here in backend order. Enable probing for an upstream key, or reset probing once.",
@@ -49,6 +68,9 @@
     "tokenFilter": "Filter by upstream key",
     "tokenPlaceholder": "All upstream keys",
     "limitFilter": "Row limit (1–200)",
+    "countHint": "Rows under the current filters",
+    "rowCount": "Rows",
+    "rowLabel": "{{type}} · {{at}}",
     "filtersHint": "Filters are written to the address bar, so refreshing or sharing the link restores this view.",
     "tokenOptionsErrorTitle": "Failed to load upstream key options",
     "invalidToken": "The tokenId in the address is not a valid positive integer; unfiltered results are shown.",

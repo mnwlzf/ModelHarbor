@@ -1,7 +1,11 @@
 {
   "page": {
     "title": "Global settings",
-    "description": "Gateway policy, background tasks, model name mappings, appearance and about information. Theme and language are stored only in this browser."
+    "description": "Gateway policy, background tasks, model name mappings, appearance and about information. Theme and language are stored only in this browser.",
+    "stats": {
+      "mappings": "Name mappings",
+      "issues": "Open issues"
+    }
   },
   "tabs": {
     "general": "General",

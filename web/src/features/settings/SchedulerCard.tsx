@@ -1,14 +1,11 @@
 import {
   Alert,
   Button,
-  Card,
   Empty,
   Flex,
   Skeleton,
   Table,
-  Tag,
   Tooltip,
-  Typography,
   type TableProps,
 } from 'antd';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -16,9 +13,10 @@ import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { SchedulerTask } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
-import { DASH, formatDateTime, formatNumber } from '@/lib/format';
-import { enumLabel } from '@/lib/status';
+import { DASH, formatNumber } from '@/lib/format';
+import { enumLabel, toggleBusinessState } from '@/lib/status';
 import { codeText } from '@/lib/errors';
+import { SettingsCard, SettingsEllipsis, SettingsStatus, SettingsTime } from './SettingsCard';
 import { SettingsErrorAlert } from './SettingsErrorAlert';
 
 function dataLocale(language: string | undefined): string {
@@ -27,6 +25,7 @@ function dataLocale(language: string | undefined): string {
 }
 
 // FR-UI-020 / NFR-OBS-005: the five M0 tasks are static; available=false means there are no metrics.
+// FR-UX-019: same density and containers as the /requests data pages.
 export function SchedulerCard() {
   const { t, i18n } = useTranslation(['settings', 'common']);
   const { timeZone } = useRuntime();
@@ -58,6 +57,19 @@ export function SchedulerCard() {
     }
   };
 
+  const stateTone = (state: string): string => {
+    switch (state) {
+      case 'running':
+        return 'success';
+      case 'error':
+        return 'error';
+      case 'disabled':
+        return 'default';
+      default:
+        return 'warning';
+    }
+  };
+
   const columns: TableProps<SchedulerTask>['columns'] = [
     {
       title: t('scheduler.columns.task'),
@@ -69,16 +81,25 @@ export function SchedulerCard() {
       title: t('scheduler.columns.state'),
       dataIndex: 'state',
       key: 'state',
-      render: (state: string) => stateLabel(state),
+      render: (state: string) => (
+        <span className="mh-dp-status">
+          <span className={`mh-dp-dot is-${stateTone(state)}`} aria-hidden="true" />
+          {stateLabel(state)}
+        </span>
+      ),
     },
     {
       title: t('scheduler.columns.available'),
       dataIndex: 'available',
       key: 'available',
       render: (available: boolean) => (
-        <Tag color={available ? 'success' : 'default'}>
+        <span className="mh-dp-status">
+          <span
+            className={`mh-dp-dot is-${available ? 'success' : 'default'}`}
+            aria-hidden="true"
+          />
           {available ? t('scheduler.available') : t('scheduler.unavailable')}
-        </Tag>
+        </span>
       ),
     },
     {
@@ -90,22 +111,29 @@ export function SchedulerCard() {
       dataIndex: 'runs',
       key: 'runs',
       align: 'right',
-      render: (runs: number, task) => (task.available ? formatNumber(runs, locale) : DASH),
+      render: (runs: number, task) => (
+        <span className="mh-dp-numeric">
+          {task.available ? formatNumber(runs, locale) : DASH}
+        </span>
+      ),
     },
     {
       title: t('scheduler.columns.lastRunAt'),
       dataIndex: 'lastRunAt',
       key: 'lastRunAt',
       render: (value: string | null, task) =>
-        task.available ? formatDateTime(value, locale, timeZone) : DASH,
+        task.available ? <SettingsTime value={value} timeZone={timeZone} /> : DASH,
     },
     {
       title: t('scheduler.columns.lastDurationMs'),
       dataIndex: 'lastDurationMs',
       key: 'lastDurationMs',
       align: 'right',
-      render: (value: number, task) =>
-        task.available ? `${formatNumber(value, locale)} ${t('common:unit.ms')}` : DASH,
+      render: (value: number, task) => (
+        <span className="mh-dp-numeric">
+          {task.available ? `${formatNumber(value, locale)} ${t('common:unit.ms')}` : DASH}
+        </span>
+      ),
     },
     {
       title: t('scheduler.columns.lastError'),
@@ -113,7 +141,7 @@ export function SchedulerCard() {
       key: 'lastError',
       // FR-UI-007: show the stable reason code through the shared error dictionary;
       // never replace a concrete reason with a generic "failed" label.
-      render: (value: string) => (value ? codeText(value) : DASH),
+      render: (value: string) => (value ? <SettingsEllipsis text={codeText(value)} /> : DASH),
     },
     {
       title: (
@@ -124,7 +152,7 @@ export function SchedulerCard() {
       dataIndex: 'nextRunAt',
       key: 'nextRunAt',
       render: (value: string | null, task) =>
-        task.available ? formatDateTime(value, locale, timeZone) : DASH,
+        task.available ? <SettingsTime value={value} timeZone={timeZone} /> : DASH,
     },
     {
       title: t('scheduler.columns.note'),
@@ -139,8 +167,9 @@ export function SchedulerCard() {
   const hasUnavailable = data ? data.tasks.some((task) => !task.available) : false;
 
   return (
-    <Card
+    <SettingsCard
       title={t('scheduler.title')}
+      description={t('scheduler.description')}
       extra={
         <Button
           size="small"
@@ -152,8 +181,7 @@ export function SchedulerCard() {
         </Button>
       }
     >
-      <Flex vertical gap="middle">
-        <Typography.Text type="secondary">{t('scheduler.description')}</Typography.Text>
+      <Flex vertical gap="small">
         {schedulerQuery.isLoading ? (
           <Skeleton active paragraph={{ rows: 6 }} />
         ) : schedulerQuery.isError && !data ? (
@@ -165,12 +193,18 @@ export function SchedulerCard() {
         ) : data ? (
           <>
             <Flex wrap gap="small" align="center">
-              <Typography.Text strong>{t('scheduler.workers')}</Typography.Text>
-              <Tag color={data.workersEnabled ? 'success' : 'default'}>
-                {data.workersEnabled
-                  ? t('common:m0.workersEnabled')
-                  : t('common:m0.workersDisabled')}
-              </Tag>
+              <span className="mh-dp-stat">{t('scheduler.workers')}</span>
+              <Tooltip
+                title={
+                  data.workersEnabled
+                    ? t('common:m0.workersEnabled')
+                    : t('common:m0.workersDisabled')
+                }
+              >
+                <span>
+                  <SettingsStatus state={toggleBusinessState(data.workersEnabled)} />
+                </span>
+              </Tooltip>
             </Flex>
             {hasUnavailable ? (
               <Alert
@@ -183,20 +217,22 @@ export function SchedulerCard() {
             {data.tasks.length === 0 ? (
               <Empty description={t('scheduler.empty')} />
             ) : (
-              <Table<SchedulerTask>
-                rowKey="name"
-                size="small"
-                columns={columns}
-                dataSource={data.tasks}
-                pagination={false}
-                scroll={{ x: 'max-content' }}
-              />
+              <div className="mh-dp-table">
+                <Table<SchedulerTask>
+                  rowKey="name"
+                  size="small"
+                  columns={columns}
+                  dataSource={data.tasks}
+                  pagination={false}
+                  scroll={{ x: 'max-content' }}
+                />
+              </div>
             )}
           </>
         ) : (
           <Empty description={t('common:state.emptyTitle')} />
         )}
       </Flex>
-    </Card>
+    </SettingsCard>
   );
 }

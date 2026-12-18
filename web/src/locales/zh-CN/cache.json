@@ -102,5 +102,33 @@
     "empty": "该维度没有记录。",
     "emptyFiltered": "当前筛选下没有匹配的维度记录。",
     "filterHint": "按 {{name}} 筛选"
+  },
+  "view": {
+    "dims": "维度拆分",
+    "trend": "每日趋势"
+  },
+  "toolbar": {
+    "count": "{{count}} 行"
+  },
+  "header": {
+    "stateOk": "缓存已对账",
+    "statePending": "待补账",
+    "stateEmpty": "窗口内无记录"
+  },
+  "notes": {
+    "title": "口径说明"
+  },
+  "footer": {
+    "summary": "第 {{start}}–{{end}} 条 / 共 {{total}} 条",
+    "empty": "共 {{total}} 条",
+    "pageSizePrefix": "每页",
+    "pageSizeSuffix": "条",
+    "pageSizeAria": "每页条数",
+    "jumpPrefix": "跳至",
+    "jumpSuffix": "页",
+    "jumpAria": "跳转页码",
+    "prev": "上一页",
+    "next": "下一页",
+    "pageIndicator": "第 {{page}} / {{pages}} 页"
   }
 }

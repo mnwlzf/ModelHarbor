@@ -1,10 +1,10 @@
 import { useTranslation } from 'react-i18next';
-import { Button, Card, Empty, Flex, Table, Tag, Typography } from 'antd';
+import { Button, Empty, Table, Tag, Tooltip } from 'antd';
 import type { TableColumnsType } from 'antd';
 import type { PricingChange } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { DASH, formatDateTime, formatNumber, formatPercentChange, formatUsd } from '@/lib/format';
-import { PRICE_DIRECTION_COLORS, labelOrRaw, upstreamLabel } from '../cost/report-labels';
+import { labelOrRaw, upstreamLabel } from '../cost/report-labels';
 import type { PricingSeriesFocus } from './PricingSeriesDrawer';
 import { useColumnSettings } from '@/components/useColumnSettings';
 
@@ -23,18 +23,7 @@ const DIRECTION_KEYS: Record<string, string> = {
   mixed: 'direction.mixed',
 };
 
-interface PricingChangesProps {
-  changes: PricingChange[];
-  totalCount: number;
-  flagActive: boolean;
-  loading: boolean;
-  error: unknown;
-  onOpenSeries: (focus: PricingSeriesFocus) => void;
-}
-
-// FR-BILL-024 / FR-UI-017: only "old price basically stopped, new price took over" moves are
-// listed here; raises come first and the list is sorted by exact ratio descending.
-export default function PricingChanges({ changes, totalCount, flagActive, loading, error, onOpenSeries }: PricingChangesProps) {
+export function usePricingChangesColumns(onOpenSeries: (focus: PricingSeriesFocus) => void) {
   const { t, i18n } = useTranslation(['pricing', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
   const { timeZone } = useRuntime();
@@ -43,33 +32,41 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
     {
       title: t('changes.model'),
       dataIndex: 'model',
-      width: 170,
-      ellipsis: true,
-      render: (value: string) => value || DASH,
+      width: 150,
+      render: (value: string) =>
+        value ? (
+          <Tooltip title={value}>
+            <span className="mh-dp-wrap">{value}</span>
+          </Tooltip>
+        ) : (
+          <span className="mh-dp-secondary">{DASH}</span>
+        ),
     },
     {
       title: t('changes.upstream'),
       key: 'upstream',
-      width: 240,
-      ellipsis: true,
-      render: (_, change) => (
-        <Typography.Text>
-          {upstreamLabel({
-            siteName: change.siteName,
-            siteId: change.siteId,
-            accountName: change.accountName,
-            accountId: change.accountId,
-            tokenName: change.tokenName,
-            tokenId: change.tokenId,
-          })}
-        </Typography.Text>
-      ),
+      width: 220,
+      render: (_, change) => {
+        const label = upstreamLabel({
+          siteName: change.siteName,
+          siteId: change.siteId,
+          accountName: change.accountName,
+          accountId: change.accountId,
+          tokenName: change.tokenName,
+          tokenId: change.tokenId,
+        });
+        return (
+          <Tooltip title={label}>
+            <span className="mh-dp-wrap">{label}</span>
+          </Tooltip>
+        );
+      },
     },
     {
       title: t('changes.class'),
       dataIndex: 'class',
-      width: 100,
-      render: (value: string) => <Tag>{labelOrRaw(CLASS_KEYS, value, 'pricing')}</Tag>,
+      width: 90,
+      render: (value: string) => <Tag className="mh-dp-filter-tag">{labelOrRaw(CLASS_KEYS, value, 'pricing')}</Tag>,
     },
     {
       title: t('changes.direction'),
@@ -82,76 +79,80 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
             : value === 'down'
               ? t('changes.directionDown')
               : labelOrRaw(DIRECTION_KEYS, value, 'pricing');
-        return <Tag color={PRICE_DIRECTION_COLORS[value] ?? 'default'}>{label}</Tag>;
+        const dot = value === 'up' ? 'is-error' : value === 'down' ? 'is-success' : 'is-default';
+        return (
+          <span className="mh-dp-status">
+            <i className={`mh-dp-dot ${dot}`} />
+            {label}
+          </span>
+        );
       },
     },
     {
       title: t('changes.fromTo'),
       key: 'fromTo',
-      width: 220,
+      width: 180,
       align: 'right',
-      render: (_, change) =>
-        t('changes.fromToValue', {
-          from: formatUsd(change.from, locale),
-          to: formatUsd(change.to, locale),
-        }),
+      render: (_, change) => (
+        <span className="mh-dp-numeric">
+          {t('changes.fromToValue', {
+            from: formatUsd(change.from, locale),
+            to: formatUsd(change.to, locale),
+          })}
+        </span>
+      ),
     },
     {
       title: t('changes.ratio'),
       dataIndex: 'ratio',
-      width: 100,
+      width: 90,
       align: 'right',
-      render: (value: string | null, change) => (
-        <Typography.Text type={change.direction === 'up' ? 'danger' : 'success'}>
-          {formatPercentChange(value, locale)}
-        </Typography.Text>
-      ),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatPercentChange(value, locale)}</span>,
     },
     {
       title: t('changes.times'),
       key: 'times',
-      width: 210,
+      width: 170,
       render: (_, change) => (
-        <Flex vertical gap={2}>
-          <Typography.Text>{formatDateTime(change.oldLastAt, locale, timeZone)}</Typography.Text>
-          <Typography.Text type="secondary">
-            {formatDateTime(change.newFirstAt, locale, timeZone)}
-          </Typography.Text>
-        </Flex>
+        <>
+          <time className="mh-dp-time" dateTime={change.oldLastAt ?? undefined}>
+            {formatDateTime(change.oldLastAt, locale, timeZone)}
+          </time>
+          <span className="mh-dp-time-date">{formatDateTime(change.newFirstAt, locale, timeZone)}</span>
+        </>
       ),
     },
     {
       title: t('changes.rows'),
       key: 'rows',
-      width: 190,
+      width: 180,
       render: (_, change) => (
-        <Flex vertical gap={2}>
-          <Typography.Text>
+        <>
+          <span className="mh-dp-numeric">
             {t('changes.rowsNote', {
               oldRows: formatNumber(change.oldRows, locale),
               newRows: formatNumber(change.newRows, locale),
             })}
-          </Typography.Text>
-          <Typography.Text type="secondary">
+          </span>
+          <span className="mh-dp-secondary">
             {t('changes.tokensNote', { tokens: formatNumber(change.newTokens, locale) })}
-          </Typography.Text>
-          {change.longContextRows > 0 ? (
-            <Typography.Text type="secondary">
-              {t('changes.longContextNote', { count: formatNumber(change.longContextRows, locale) })}
-            </Typography.Text>
-          ) : null}
-        </Flex>
+            {change.longContextRows > 0
+              ? ` · ${t('changes.longContextNote', { count: formatNumber(change.longContextRows, locale) })}`
+              : ''}
+          </span>
+        </>
       ),
     },
     {
       title: t('changes.action'),
       key: 'action',
-      width: 90,
+      width: 70,
       render: (_, change) => (
         <Button
           type="link"
           size="small"
-          onClick={() =>
+          onClick={(event) => {
+            event.stopPropagation();
             onOpenSeries({
               model: change.model,
               siteId: change.siteId,
@@ -165,8 +166,8 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
                 tokenName: change.tokenName,
                 tokenId: change.tokenId,
               }),
-            })
-          }
+            });
+          }}
         >
           {t('changes.trend')}
         </Button>
@@ -174,7 +175,35 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
     },
   ];
 
-  const changeColumns = useColumnSettings<PricingChange>('pricing-changes', columns);
+  // FR-UX-013: more than eight columns, so visibility is configurable.
+  return useColumnSettings<PricingChange>('pricing-changes', columns);
+}
+
+interface PricingChangesProps {
+  changes: PricingChange[];
+  totalCount: number;
+  flagActive: boolean;
+  loading: boolean;
+  error: unknown;
+  columns: TableColumnsType<PricingChange>;
+  bodyHeight: number;
+  onOpenSeries: (focus: PricingSeriesFocus) => void;
+}
+
+// FR-BILL-024 / FR-UI-017: only "old price basically stopped, new price took over" moves are
+// listed here; raises come first and the list is sorted by exact ratio descending.
+// FR-UX-019: the table body is the only scroll container; paging lives in the panel footer.
+export default function PricingChanges({
+  changes,
+  totalCount,
+  flagActive,
+  loading,
+  error,
+  columns,
+  bodyHeight,
+  onOpenSeries,
+}: PricingChangesProps) {
+  const { t } = useTranslation(['pricing', 'common']);
 
   const emptyText = error ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
@@ -185,41 +214,48 @@ export default function PricingChanges({ changes, totalCount, flagActive, loadin
   );
 
   return (
-    <Card
-      size="small"
-      title={t('changes.title')}
-      extra={
-        <Typography.Text type="secondary">
-          {t('changes.count', { count: formatNumber(changes.length, locale) })}
-        </Typography.Text>
+    <Table<PricingChange>
+      className="mh-dp-table"
+      rowKey={(change) =>
+        `${change.model}|${change.siteId}|${change.accountId}|${change.tokenId}|${change.class}|${change.direction}`
       }
-    >
-      <Flex vertical gap="small">
-        <Typography.Text type="secondary">{t('changes.hint')}</Typography.Text>
-        {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
-        {changeColumns.control ? <Flex justify="end">{changeColumns.control}</Flex> : null}
-        <Table<PricingChange>
-          rowKey={(change) =>
-            `${change.model}|${change.siteId}|${change.accountId}|${change.tokenId}|${change.class}|${change.direction}`
+      size="small"
+      tableLayout="fixed"
+      loading={loading}
+      columns={columns}
+      dataSource={changes}
+      scroll={{ x: 1250, y: bodyHeight > 0 ? bodyHeight : undefined }}
+      locale={{ emptyText }}
+      rowClassName={() => 'mh-dp-row'}
+      onRow={(change) => ({
+        tabIndex: 0,
+        role: 'button',
+        'aria-label': change.model || DASH,
+        onClick: () =>
+          onOpenSeries({
+            model: change.model,
+            siteId: change.siteId,
+            accountId: change.accountId,
+            tokenId: change.tokenId,
+            label: upstreamLabel({
+              siteName: change.siteName,
+              siteId: change.siteId,
+              accountName: change.accountName,
+              accountId: change.accountId,
+              tokenName: change.tokenName,
+              tokenId: change.tokenId,
+            }),
+          }),
+        onKeyDown: (event) => {
+          // FR-UX-020: keyboard reachable without hijacking Enter/Space from a control in the row.
+          if (event.target !== event.currentTarget) return;
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onOpenSeries({ model: change.model, siteId: change.siteId, accountId: change.accountId, tokenId: change.tokenId });
           }
-          size="small"
-          loading={loading}
-          columns={changeColumns.columns}
-          dataSource={changes}
-          sticky
-          scroll={{ x: 1450 }}
-          locale={{ emptyText }}
-          pagination={
-            changes.length > 20
-              ? {
-                  pageSize: 20,
-                  showSizeChanger: false,
-                  showTotal: (count) => t('common:table.total', { total: formatNumber(count, locale) }),
-                }
-              : false
-          }
-        />
-      </Flex>
-    </Card>
+        },
+      })}
+      pagination={false}
+    />
   );
 }

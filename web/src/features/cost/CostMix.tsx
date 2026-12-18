@@ -1,14 +1,8 @@
 import { useTranslation } from 'react-i18next';
-import { Card, Descriptions, Empty, Flex, Table, Typography } from 'antd';
+import { Empty, Flex, Table } from 'antd';
 import type { TableColumnsType } from 'antd';
 import type { ConsumptionTotals } from '@/api/types';
-import {
-  DASH,
-  decimalSharePercent,
-  formatMicro,
-  formatNumber,
-  formatUsd,
-} from '@/lib/format';
+import { DASH, decimalSharePercent, formatMicro, formatNumber, formatUsd } from '@/lib/format';
 
 interface CostMixProps {
   totals: ConsumptionTotals | undefined;
@@ -25,6 +19,7 @@ interface SegmentRow {
 // FR-BILL-013 / FR-BILL-016: the four cost segments only cover business rows (probe spend
 // is folded into combined totals, never into the segment split). A missing segment stays
 // "—"; shares are only shown when all four segments and the listed total are known.
+// FR-UX-019: the breakdown is a compact card, not a conclusion-card stack.
 export default function CostMix({ totals, loading }: CostMixProps) {
   const { t, i18n } = useTranslation(['cost', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
@@ -59,30 +54,34 @@ export default function CostMix({ totals, loading }: CostMixProps) {
       dataIndex: 'tokens',
       width: 150,
       align: 'right',
-      render: (value: number) => formatNumber(value, locale),
+      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
     },
     {
       title: t('mix.cost'),
       dataIndex: 'cost',
       width: 160,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('mix.share'),
       key: 'share',
       width: 160,
       align: 'right',
-      render: (_, row) =>
-        allPartsKnown && totals ? decimalSharePercent(row.cost, totals.listedUsd, locale, 1) : DASH,
+      render: (_, row) => (
+        <span className="mh-dp-numeric">
+          {allPartsKnown && totals ? decimalSharePercent(row.cost, totals.listedUsd, locale, 1) : DASH}
+        </span>
+      ),
     },
   ];
 
   if (!totals) {
     return (
-      <Card size="small" title={t('mix.title')}>
+      <section className="mh-dp-card">
+        <h3 className="mh-dp-section-title">{t('mix.title')}</h3>
         <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('mix.empty')} />
-      </Card>
+      </section>
     );
   }
 
@@ -96,98 +95,77 @@ export default function CostMix({ totals, loading }: CostMixProps) {
 
   const totalTokens = totals.input + totals.output + totals.cacheRead + totals.cacheCreation;
 
+  const metrics = [
+    { key: 'businessActual', label: t('mix.businessActual'), value: formatUsd(totals.actualUsd, locale) },
+    { key: 'businessListed', label: t('mix.businessListed'), value: formatUsd(totals.listedUsd, locale) },
+    { key: 'probeActual', label: t('mix.probeActual'), value: formatUsd(totals.probe.actualUsd, locale) },
+    { key: 'probeListed', label: t('mix.probeListed'), value: formatUsd(totals.probe.listedUsd, locale) },
+    {
+      key: 'combinedActual',
+      label: t('mix.combinedActual'),
+      value: formatUsd(totals.combinedActualUsd, locale),
+    },
+    {
+      key: 'combinedListed',
+      label: t('mix.combinedListed'),
+      value: formatUsd(totals.combinedListedUsd, locale),
+    },
+    { key: 'quotaUnits', label: t('mix.quotaUnits'), value: formatMicro(totals.quotaUnits, locale) },
+    { key: 'quotaDerived', label: t('mix.quotaDerived'), value: formatNumber(totals.quotaDerived, locale) },
+    { key: 'notApplicable', label: t('mix.notApplicable'), value: formatNumber(totals.notApplicable, locale) },
+  ];
+
   return (
-    <Card size="small" title={t('mix.title')} loading={loading}>
+    <section className="mh-dp-card">
       <Flex vertical gap="middle">
-        <Typography.Text type="secondary">{t('mix.hint')}</Typography.Text>
+        <h3 className="mh-dp-section-title">{t('mix.title')}</h3>
+        <span className="mh-dp-secondary">{t('mix.hint')}</span>
         {noData ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('mix.empty')} />
         ) : (
           <>
             <Table<SegmentRow>
+              className="mh-dp-table"
               rowKey="key"
               size="small"
+              tableLayout="fixed"
+              loading={loading}
               columns={columns}
               dataSource={segments}
               pagination={false}
-              sticky
               summary={() => (
                 <Table.Summary fixed="bottom">
                   <Table.Summary.Row>
-                    <Table.Summary.Cell index={0}>
-                      <Typography.Text strong>{t('mix.totalRow')}</Typography.Text>
-                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={0}>{t('mix.totalRow')}</Table.Summary.Cell>
                     <Table.Summary.Cell index={1} align="right">
-                      {formatNumber(totalTokens, locale)}
+                      <span className="mh-dp-numeric">{formatNumber(totalTokens, locale)}</span>
                     </Table.Summary.Cell>
                     <Table.Summary.Cell index={2} align="right">
-                      {formatUsd(totals.listedUsd, locale)}
+                      <span className="mh-dp-numeric">{formatUsd(totals.listedUsd, locale)}</span>
                     </Table.Summary.Cell>
                     <Table.Summary.Cell index={3} align="right">
-                      {allPartsKnown ? decimalSharePercent(totals.listedUsd, totals.listedUsd, locale, 1) : DASH}
+                      <span className="mh-dp-numeric">
+                        {allPartsKnown ? decimalSharePercent(totals.listedUsd, totals.listedUsd, locale, 1) : DASH}
+                      </span>
                     </Table.Summary.Cell>
                   </Table.Summary.Row>
                 </Table.Summary>
               )}
             />
-            <Typography.Text type="secondary">{t('mix.shareUnknown')}</Typography.Text>
-            <Typography.Text type="secondary">{t('mix.probeNote')}</Typography.Text>
-            <Descriptions
-              size="small"
-              bordered
-              column={{ xs: 1, sm: 2, md: 3 }}
-              items={[
-                {
-                  key: 'businessActual',
-                  label: t('mix.businessActual'),
-                  children: formatUsd(totals.actualUsd, locale),
-                },
-                {
-                  key: 'businessListed',
-                  label: t('mix.businessListed'),
-                  children: formatUsd(totals.listedUsd, locale),
-                },
-                {
-                  key: 'probeActual',
-                  label: t('mix.probeActual'),
-                  children: formatUsd(totals.probe.actualUsd, locale),
-                },
-                {
-                  key: 'probeListed',
-                  label: t('mix.probeListed'),
-                  children: formatUsd(totals.probe.listedUsd, locale),
-                },
-                {
-                  key: 'combinedActual',
-                  label: t('mix.combinedActual'),
-                  children: formatUsd(totals.combinedActualUsd, locale),
-                },
-                {
-                  key: 'combinedListed',
-                  label: t('mix.combinedListed'),
-                  children: formatUsd(totals.combinedListedUsd, locale),
-                },
-                {
-                  key: 'quotaUnits',
-                  label: t('mix.quotaUnits'),
-                  children: formatMicro(totals.quotaUnits, locale),
-                },
-                {
-                  key: 'quotaDerived',
-                  label: t('mix.quotaDerived'),
-                  children: formatNumber(totals.quotaDerived, locale),
-                },
-                {
-                  key: 'notApplicable',
-                  label: t('mix.notApplicable'),
-                  children: formatNumber(totals.notApplicable, locale),
-                },
-              ]}
-            />
-            <Typography.Text type="secondary">{t('mix.quotaHint')}</Typography.Text>
+            <span className="mh-dp-secondary">{t('mix.shareUnknown')}</span>
+            <span className="mh-dp-secondary">{t('mix.probeNote')}</span>
+            <div className="mh-dp-detail-summary">
+              {metrics.map((metric) => (
+                <div key={metric.key} className="mh-dp-detail-metric">
+                  <span className="mh-dp-detail-label">{metric.label}</span>
+                  <span className="mh-dp-detail-value">{metric.value}</span>
+                </div>
+              ))}
+            </div>
+            <span className="mh-dp-secondary">{t('mix.quotaHint')}</span>
           </>
         )}
       </Flex>
-    </Card>
+    </section>
   );
 }

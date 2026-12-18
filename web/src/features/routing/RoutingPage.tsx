@@ -1,24 +1,22 @@
-// FR-UI-013, FR-UI-004, FR-POOL-035: model pool and route management page.
-import { useCallback, useEffect, useState } from 'react';
+// FR-UI-013, FR-UI-004, FR-POOL-035, FR-UX-019: model pool and route management page,
+// laid out as a full-screen data page (filter card, stat bar, self-scrolling table,
+// always-visible footer).
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Alert,
   App,
   Button,
-  Card,
-  Col,
   Empty,
   Flex,
   Input,
-  Pagination,
-  Row,
+  InputNumber,
   Segmented,
   Select,
   Skeleton,
   Space,
-  Statistic,
   Table,
-  Tabs,
+  Tag,
   Tooltip,
   Typography,
 } from 'antd';
@@ -29,11 +27,13 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
 import type { PoolModel, Route } from '@/api/types';
-import { DASH, formatNumber } from '@/lib/format';
+import { PageToolbar } from '@/app/page-toolbar';
+import { useRuntime } from '@/app/runtime';
+import { DASH, formatDate, formatDateTime, formatNumber, formatShortTime } from '@/lib/format';
 import { errorText } from '@/lib/errors';
 import { enumLabel, toggleBusinessState } from '@/lib/status';
+import { useColumnSettings } from '@/components/useColumnSettings';
 import { RequestErrorAlert, RequestErrorResult } from './RequestError';
-import { MetricCard } from '../cost/report-parts';
 import { BusinessStateTag, ChannelStateTag } from './StatusTags';
 import { ModelPoolDrawer } from './ModelPoolDrawer';
 import { PoolCards, PoolMatrix } from './PoolViews';
@@ -57,12 +57,21 @@ type BatchReport = {
   failed: { name: string; reason: string }[];
 };
 
+interface StatItem {
+  key: string;
+  label: string;
+  hint: string;
+  value: string;
+  note?: string;
+}
+
 export default function RoutingPage() {
   const { t, i18n } = useTranslation(['routing', 'common']);
   const locale = formatLocale(i18n.language);
   const navigate = useNavigate();
   const { modal } = App.useApp();
   const queryClient = useQueryClient();
+  const { timeZone } = useRuntime();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const page = positiveIntParam(searchParams.get('page')) ?? 1;
@@ -80,10 +89,35 @@ export default function RoutingPage() {
   const [selectedRouteIds, setSelectedRouteIds] = useState<number[]>([]);
   const [batchPending, setBatchPending] = useState(false);
   const [batchReport, setBatchReport] = useState<BatchReport | null>(null);
+  const [jumpDraft, setJumpDraft] = useState('');
+
+  // FR-UX-019: the table body is the only scroll container of this page; its height is
+  // measured from the flex box that owns the remaining vertical space.
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const [tableBodyHeight, setTableBodyHeight] = useState(0);
 
   useEffect(() => {
     setSearchDraft(search);
   }, [search]);
+
+  useEffect(() => {
+    setJumpDraft('');
+  }, [page, pageSize, tab]);
+
+  useEffect(() => {
+    const container = tableScrollRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const header = container.querySelector('thead');
+      const headerHeight = header instanceof HTMLElement ? header.getBoundingClientRect().height : 0;
+      const available = container.clientHeight - headerHeight - 2;
+      setTableBodyHeight(available > 0 ? Math.floor(available) : 0);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [tab, view]);
 
   const updateParams = useCallback(
     (
@@ -259,7 +293,30 @@ export default function RoutingPage() {
     });
   };
 
-  const routeSummaryCards = [
+  const poolData = poolsQuery.data;
+
+  const poolStats: StatItem[] = [
+    {
+      key: 'total',
+      label: t('routing:pool.summary.total'),
+      hint: t('routing:pool.summary.totalHint'),
+      value: poolData ? formatNumber(poolData.total, locale) : DASH,
+    },
+    {
+      key: 'reachable',
+      label: t('routing:pool.summary.reachable'),
+      hint: t('routing:pool.summary.reachableHint'),
+      value: poolData ? formatNumber(poolData.reachable, locale) : DASH,
+    },
+    {
+      key: 'unreachable',
+      label: t('routing:pool.summary.unreachable'),
+      hint: t('routing:pool.summary.unreachableHint'),
+      value: poolData ? formatNumber(poolData.unreachable, locale) : DASH,
+    },
+  ];
+
+  const routeStats: StatItem[] = [
     {
       key: 'total',
       label: t('routing:routes.summary.total'),
@@ -281,27 +338,25 @@ export default function RoutingPage() {
   ];
 
   const renderRouteHealth = (route: Route) => {
-    if (!route.health) return DASH;
+    if (!route.health) return <span className="mh-dp-secondary">{DASH}</span>;
     const counts = new Map<string, number>();
     for (const state of route.health.channelStates) {
       counts.set(state.state, (counts.get(state.state) ?? 0) + 1);
     }
-    const tags = CHANNEL_STATES.flatMap((state) => {
+    const items = CHANNEL_STATES.flatMap((state) => {
       const count = counts.get(state) ?? 0;
       if (count === 0) return [];
       return [
-        <Space key={state} size={4}>
+        <span key={state} className="mh-dp-status">
           <ChannelStateTag state={state} />
-          <Typography.Text type="secondary">{formatNumber(count, locale)}</Typography.Text>
-        </Space>,
+          <span className="mh-dp-numeric">{formatNumber(count, locale)}</span>
+        </span>,
       ];
     });
-    return tags.length > 0 ? (
-      <Space wrap size={[4, 4]}>
-        {tags}
-      </Space>
+    return items.length > 0 ? (
+      <Flex wrap gap="small">{items}</Flex>
     ) : (
-      DASH
+      <span className="mh-dp-secondary">{DASH}</span>
     );
   };
 
@@ -310,15 +365,16 @@ export default function RoutingPage() {
       title: t('routing:routes.table.name'),
       dataIndex: 'name',
       key: 'name',
-      width: 260,
+      width: 240,
       render: (_value, route) => (
-        <Flex vertical gap={2}>
-          <Button type="link" onClick={() => openRoute(route.id)}>
-            {route.name}
-          </Button>
+        <span className="mh-dp-wrap">
+          <Tooltip title={route.name}>
+            <span>{route.name}</span>
+          </Tooltip>
           {/* FR-UX-013: ids are copyable so they can be pasted into logs or filters. */}
           <Typography.Text
             type="secondary"
+            className="mh-dp-secondary"
             copyable={{
               text: String(route.id),
               tooltips: [t('common:action.copy'), t('common:action.copied')],
@@ -326,12 +382,13 @@ export default function RoutingPage() {
           >
             {t('common:field.id')} {route.id}
           </Typography.Text>
-        </Flex>
+        </span>
       ),
     },
     {
       title: t('routing:routes.drawer.strategy'),
       key: 'strategy',
+      width: 120,
       render: (_value, route) => {
         const strategy = route.settings.strategy || route.strategy;
         return enumLabel('strategy', strategy);
@@ -340,464 +397,614 @@ export default function RoutingPage() {
     {
       title: t('routing:routes.drawer.state'),
       key: 'state',
-      render: (_value, route) => (
-        <BusinessStateTag state={toggleBusinessState(route.enabled)} />
-      ),
+      width: 110,
+      render: (_value, route) => <BusinessStateTag state={toggleBusinessState(route.enabled)} />,
     },
     {
       title: t('routing:routes.table.channels'),
       key: 'channels',
+      width: 96,
       align: 'right',
-      render: (_value, route) =>
-        formatNumber(route.health?.channels ?? route.channels?.length, locale),
+      render: (_value, route) => (
+        <span className="mh-dp-numeric">
+          {formatNumber(route.health?.channels ?? route.channels?.length, locale)}
+        </span>
+      ),
     },
     {
       title: t('routing:routes.table.enabledChannels'),
       key: 'enabledChannels',
+      width: 110,
       align: 'right',
-      render: (_value, route) => formatNumber(route.health?.enabledChannels, locale),
+      render: (_value, route) => (
+        <span className="mh-dp-numeric">{formatNumber(route.health?.enabledChannels, locale)}</span>
+      ),
     },
     {
       title: t('routing:routes.table.coolingChannels'),
       key: 'coolingChannels',
+      width: 110,
       align: 'right',
-      render: (_value, route) => formatNumber(route.health?.coolingChannels, locale),
+      render: (_value, route) => (
+        <span className="mh-dp-numeric">{formatNumber(route.health?.coolingChannels, locale)}</span>
+      ),
     },
     {
       title: t('routing:routes.table.health'),
       key: 'health',
+      width: 220,
       render: (_value, route) => renderRouteHealth(route),
+    },
+    {
+      title: t('routing:routes.table.createdAt'),
+      key: 'createdAt',
+      width: 130,
+      render: (_value, route) => (
+        <Tooltip title={formatDateTime(route.createdAt, locale, timeZone)}>
+          <time className="mh-dp-time" dateTime={route.createdAt}>
+            {formatShortTime(route.createdAt, locale, timeZone)}
+            <span className="mh-dp-time-date">{formatDate(route.createdAt, locale, timeZone)}</span>
+          </time>
+        </Tooltip>
+      ),
     },
     {
       title: t('common:field.actions'),
       key: 'actions',
+      width: 110,
       render: (_value, route) => (
-        <Button type="link" onClick={() => openRoute(route.id)}>
+        <Button type="link" size="small" onClick={() => openRoute(route.id)}>
           {t('routing:routes.table.details')}
         </Button>
       ),
     },
   ];
 
-  const poolData = poolsQuery.data;
+  const routeColumnsSettings = useColumnSettings<Route>('routing-routes', routeColumns);
+
+  // Pools page server-side; the route list is fully loaded, so the same URL paging
+  // slices it client-side and keeps one footer for both tabs.
+  const total = tab === 'pools' ? poolData?.total ?? 0 : routeData.length;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const rangeStart = total > 0 ? (safePage - 1) * pageSize + 1 : 0;
+  const rangeEnd = total > 0 ? Math.min(safePage * pageSize, total) : 0;
+  const pagedRoutes = routeData.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  const goToPage = (target: number) => {
+    const parsed = Number.isFinite(target) ? Math.trunc(target) : 1;
+    handlePagination(Math.min(Math.max(1, parsed), pageCount), pageSize);
+  };
+  const submitJump = () => {
+    const parsed = Number.parseInt(jumpDraft, 10);
+    if (Number.isFinite(parsed)) goToPage(parsed);
+    else setJumpDraft('');
+  };
+
+  const resultCount = tab === 'pools' ? poolData?.total : routeData.length;
+  const resultCountLabel =
+    resultCount === undefined
+      ? DASH
+      : t('routing:toolbar.count', { count: formatNumber(resultCount, locale) });
+
+  const filterTags: Array<{ key: string; label: string; onClose: () => void }> = [];
+  if (tab === 'pools') {
+    if (search) {
+      filterTags.push({
+        key: 'search',
+        label: `${t('common:field.model')}: ${search}`,
+        onClose: () => {
+          setSearchDraft('');
+          updateParams({ search: null, page: '1' }, { replace: true });
+        },
+      });
+    }
+    if (reach) {
+      filterTags.push({
+        key: 'reach',
+        label: `${t('routing:pool.quick.reach')}: ${
+          reach === 'reachable'
+            ? t('routing:pool.filters.reachReachable')
+            : t('routing:pool.filters.reachUnreachable')
+        }`,
+        onClose: () => changeFilter({ reach: null }),
+      });
+    }
+    if (siteId !== undefined) {
+      const siteName = sitesQuery.data?.sites.find((site) => site.id === siteId)?.name;
+      filterTags.push({
+        key: 'siteId',
+        label: `${t('common:filter.site')}: ${siteName ?? `#${siteId}`}`,
+        onClose: () => changeFilter({ siteId: null }),
+      });
+    }
+  }
+
+  const stats = tab === 'pools' ? poolStats : routeStats;
+  const statsLoading =
+    tab === 'pools' ? poolsQuery.isPending : routesQuery.isPending;
+
+  const poolBody = () => {
+    if (poolsQuery.isPending) return <Skeleton active paragraph={{ rows: 6 }} />;
+    if (poolsQuery.isError && !poolData) {
+      return (
+        <RequestErrorResult
+          error={poolsQuery.error}
+          onRetry={() => void poolsQuery.refetch()}
+          retrying={poolsQuery.isFetching}
+        />
+      );
+    }
+    if (!poolData) return null;
+    if (poolData.models.length === 0 && poolData.total > 0) {
+      return <Skeleton active paragraph={{ rows: 4 }} />;
+    }
+    if (poolData.models.length === 0 && filtersActive) {
+      return renderEmptyState(
+        t('routing:state.noMatchTitle'),
+        t('routing:state.noMatchDescription'),
+        <Button size="small" onClick={clearFilters}>{t('common:action.clearFilters')}</Button>,
+      );
+    }
+    if (poolData.models.length === 0) {
+      return renderEmptyState(
+        t('routing:state.emptyTitle'),
+        t('routing:state.emptyDescription'),
+        <Space wrap>
+          <Button type="primary" size="small" onClick={() => navigate('/upstream')}>
+            {t('routing:state.emptyUpstreamAction')}
+          </Button>
+          <Button size="small" onClick={() => navigate('/runtime')}>
+            {t('routing:state.emptyRuntimeAction')}
+          </Button>
+        </Space>,
+      );
+    }
+    if (view === 'cards') {
+      // The shared table scroll box hides its own scrollbar; the card grid needs a real
+      // scroll container of its own so long pools stay reachable.
+      return (
+        <div className="flex-1 min-h-0 overflow-y-auto p-2">
+          <PoolCards models={poolData.models} onOpen={setSelectedModel} />
+        </div>
+      );
+    }
+    return (
+      <PoolMatrix
+        models={poolData.models}
+        onOpen={setSelectedModel}
+        bodyHeight={tableBodyHeight}
+      />
+    );
+  };
+
+  const routeBody = () => {
+    if (routesQuery.isPending) return <Skeleton active paragraph={{ rows: 6 }} />;
+    if (routesQuery.isError && !routesQuery.data) {
+      return (
+        <RequestErrorResult
+          error={routesQuery.error}
+          onRetry={() => void routesQuery.refetch()}
+          retrying={routesQuery.isFetching}
+        />
+      );
+    }
+    if (routeData.length === 0) {
+      return renderEmptyState(
+        t('routing:state.routesEmptyTitle'),
+        t('routing:state.routesEmptyDescription'),
+        <Space wrap>
+          <Button type="primary" size="small" onClick={() => navigate('/upstream')}>
+            {t('routing:state.emptyUpstreamAction')}
+          </Button>
+          <Button size="small" onClick={() => navigate('/runtime')}>
+            {t('routing:state.emptyRuntimeAction')}
+          </Button>
+        </Space>,
+      );
+    }
+    return (
+      <Table<Route>
+        className="mh-dp-table"
+        rowKey="id"
+        columns={routeColumnsSettings.columns}
+        dataSource={pagedRoutes}
+        size="small"
+        tableLayout="fixed"
+        scroll={{ x: 1256, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+        pagination={false}
+        rowSelection={{
+          selectedRowKeys: selectedRouteIds,
+          onChange: (keys) => setSelectedRouteIds(keys.map((key) => Number(key))),
+          getCheckboxProps: (route) => ({
+            title: t('routing:routes.batch.selectRow', { name: route.name }),
+          }),
+        }}
+        rowClassName={(route) =>
+          `mh-dp-row${selectedRouteIds.includes(route.id) ? ' is-checked' : ''}${
+            route.id === routeId ? ' is-detail' : ''
+          }`
+        }
+        locale={{ emptyText: t('common:table.empty') }}
+        onRow={(route) => ({
+          tabIndex: 0,
+          role: 'button',
+          'aria-label': t('routing:routes.table.openLabel', { name: route.name }),
+          onClick: (event) => {
+            // FR-UX-020: the row shortcut never hijacks a control inside the row.
+            const target = event.target as HTMLElement | null;
+            if (target?.closest('button, a, input, label')) return;
+            openRoute(route.id);
+          },
+          onKeyDown: (event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              openRoute(route.id);
+            }
+          },
+        })}
+      />
+    );
+  };
 
   return (
-    <Flex vertical gap="middle">
-      <Flex justify="space-between" align="flex-start" gap="middle" wrap="wrap">
-        <Flex vertical gap="small">
-          <Space size="small" align="center">
-            <Typography.Title level={2}>{t('routing:title')}</Typography.Title>
-            {/* FR-UX-001: the header carries the page-level state next to the title. */}
-            {pageState ? <BusinessStateTag state={pageState} /> : null}
-          </Space>
-          <Typography.Text type="secondary">{t('routing:subtitle')}</Typography.Text>
-        </Flex>
-        <Button
-          type="primary"
-          icon={<ReloadOutlined />}
-          onClick={refreshAll}
-          loading={refreshing}
-          disabled={refreshing}
-        >
-          {t('common:action.refresh')}
-        </Button>
-      </Flex>
+    <Flex vertical gap="middle" className="mh-dp-page">
+      {/* FR-UX-001: the shell breadcrumb already names the page, so the content area starts
+          with the filters and the page-level state tag lives in the shell utility bar. */}
+      <PageToolbar>
+        {pageState ? <BusinessStateTag state={pageState} /> : null}
+      </PageToolbar>
 
-      {partialFailure ? (
-        <Alert
-          type="warning"
-          showIcon
-          message={t('routing:state.partialTitle')}
-          description={t('routing:state.partialDescription')}
-          action={
-            <Flex vertical gap="small">
-              <Button size="small" onClick={refreshAll} loading={refreshing} disabled={refreshing}>
-                {t('common:action.retry')}
-              </Button>
-              {/* FR-UX-008: a failed block also says where to look next. */}
-              <Button size="small" onClick={() => navigate('/runtime')}>
-                {t('routing:state.troubleshoot')}
-              </Button>
-            </Flex>
-          }
-        />
-      ) : null}
+      <section className="mh-dp-filters">
+        <div className="mh-dp-toolbar">
+          <Segmented<RoutingTab>
+            size="small"
+            value={tab}
+            aria-label={t('routing:toolbar.tabsAria')}
+            options={[
+              { value: 'pools', label: t('routing:tabs.pools') },
+              { value: 'routes', label: t('routing:tabs.routes') },
+            ]}
+            onChange={(value) =>
+              updateParams({ tab: value === 'pools' ? null : value, page: '1' }, { replace: true })
+            }
+          />
+          {tab === 'pools' ? (
+            <>
+              <Input.Search
+                size="small"
+                className="w-56"
+                aria-label={t('routing:pool.filters.searchAria')}
+                allowClear
+                value={searchDraft}
+                placeholder={t('routing:pool.filters.searchPlaceholder')}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setSearchDraft(value);
+                  if (value === '') applySearch('');
+                }}
+                onSearch={applySearch}
+              />
+              <Select
+                size="small"
+                className="w-36"
+                aria-label={t('routing:pool.filters.reachPlaceholder')}
+                allowClear
+                value={reach || undefined}
+                placeholder={t('routing:pool.filters.reachPlaceholder')}
+                options={[
+                  { value: 'reachable', label: t('routing:pool.filters.reachReachable') },
+                  { value: 'unreachable', label: t('routing:pool.filters.reachUnreachable') },
+                ]}
+                onChange={(value: string | undefined) => changeFilter({ reach: value ?? null })}
+              />
+              <Select
+                size="small"
+                className="w-40"
+                aria-label={t('routing:pool.filters.siteAria')}
+                allowClear
+                loading={sitesQuery.isFetching}
+                value={siteId}
+                placeholder={t('routing:pool.filters.sitePlaceholder')}
+                options={(sitesQuery.data?.sites ?? []).map((site) => ({
+                  value: site.id,
+                  label: site.name,
+                }))}
+                onChange={(value: number | undefined) =>
+                  changeFilter({ siteId: value ? String(value) : null })
+                }
+              />
+              <Segmented<PoolView>
+                size="small"
+                aria-label={t('routing:pool.views.aria')}
+                value={view}
+                options={[
+                  { value: 'cards', label: t('routing:pool.views.cards') },
+                  { value: 'matrix', label: t('routing:pool.views.matrix') },
+                ]}
+                onChange={(value) =>
+                  updateParams({ view: value === 'cards' ? null : String(value) }, { replace: true })
+                }
+              />
+            </>
+          ) : null}
+          <div className="mh-dp-toolbar-right">
+            <Tooltip title={t('routing:toolbar.countHint')}>
+              <span className="mh-dp-count-pill">{resultCountLabel}</span>
+            </Tooltip>
+            {tab === 'routes' ? routeColumnsSettings.control : null}
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              onClick={refreshAll}
+              loading={refreshing}
+              disabled={refreshing}
+            >
+              {t('common:action.refresh')}
+            </Button>
+          </div>
+        </div>
 
-      <Tabs
-        activeKey={tab}
-        onChange={(key) =>
-          updateParams({ tab: key === 'pools' ? null : key }, { replace: true })
-        }
-        items={[
-          {
-            key: 'pools',
-            label: t('routing:tabs.pools'),
-            children: (
-              <Flex vertical gap="middle">
-                {poolData ? (
-                  <Row gutter={[12, 12]}>
-                    {[
-                      {
-                        key: 'total',
-                        label: t('routing:pool.summary.total'),
-                        hint: t('routing:pool.summary.totalHint'),
-                        value: poolData.total,
-                      },
-                      {
-                        key: 'reachable',
-                        label: t('routing:pool.summary.reachable'),
-                        hint: t('routing:pool.summary.reachableHint'),
-                        value: poolData.reachable,
-                      },
-                      {
-                        key: 'unreachable',
-                        label: t('routing:pool.summary.unreachable'),
-                        hint: t('routing:pool.summary.unreachableHint'),
-                        value: poolData.unreachable,
-                      },
-                    ].map((item) => (
-                      <Col key={item.key} xs={24} sm={8}>
-                        <MetricCard
-                          label={item.label}
-                          hint={item.hint}
-                          value={formatNumber(item.value, locale)}
-                        />
-                      </Col>
-                    ))}
-                  </Row>
-                ) : null}
+        {filterTags.length > 0 ? (
+          <div className="mh-dp-chips">
+            <div className="mh-dp-filter-tags">
+              {filterTags.map((tag) => (
+                <Tag key={tag.key} closable className="mh-dp-filter-tag" onClose={tag.onClose}>
+                  {tag.label}
+                </Tag>
+              ))}
+            </div>
+            <Button
+              type="link"
+              size="small"
+              disabled={!filtersActive || refreshing}
+              onClick={clearFilters}
+            >
+              {t('common:action.clearFilters')}
+            </Button>
+          </div>
+        ) : null}
 
-                <Flex vertical gap="small">
-                  <Row gutter={[8, 8]} align="middle">
-                    <Col xs={24} md={8}>
-                      <Input.Search
-                        aria-label={t('routing:pool.filters.searchAria')}
-                        allowClear
-                        value={searchDraft}
-                        placeholder={t('routing:pool.filters.searchPlaceholder')}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          setSearchDraft(value);
-                          if (value === '') applySearch('');
-                        }}
-                        onSearch={applySearch}
-                      />
-                    </Col>
-                    <Col xs={12} md={5}>
-                      <Select
-                        aria-label={t('routing:pool.filters.reachPlaceholder')}
-                        allowClear
-                        value={reach || undefined}
-                        placeholder={t('routing:pool.filters.reachPlaceholder')}
-                        options={[
-                          {
-                            value: 'reachable',
-                            label: t('routing:pool.filters.reachReachable'),
-                          },
-                          {
-                            value: 'unreachable',
-                            label: t('routing:pool.filters.reachUnreachable'),
-                          },
-                        ]}
-                        onChange={(value: string | undefined) =>
-                          changeFilter({ reach: value ?? null })
-                        }
-                      />
-                    </Col>
-                    <Col xs={12} md={5}>
-                      <Select
-                        aria-label={t('routing:pool.filters.siteAria')}
-                        allowClear
-                        loading={sitesQuery.isFetching}
-                        value={siteId}
-                        placeholder={t('routing:pool.filters.sitePlaceholder')}
-                        options={(sitesQuery.data?.sites ?? []).map((site) => ({
-                          value: site.id,
-                          label: site.name,
-                        }))}
-                        onChange={(value: number | undefined) =>
-                          changeFilter({ siteId: value ? String(value) : null })
-                        }
-                      />
-                    </Col>
-                    <Col xs={12} md={3}>
-                      <Button onClick={clearFilters} disabled={!filtersActive}>
-                        {t('common:action.clearFilters')}
-                      </Button>
-                    </Col>
-                    <Col xs={24} md={3}>
-                      <Flex justify="flex-end">
-                        <Segmented
-                          aria-label={t('routing:pool.views.aria')}
-                          value={view}
-                          options={[
-                            { value: 'cards', label: t('routing:pool.views.cards') },
-                            { value: 'matrix', label: t('routing:pool.views.matrix') },
-                          ]}
-                          onChange={(value) =>
-                            updateParams(
-                              { view: value === 'cards' ? null : String(value) },
-                              { replace: true },
-                            )
-                          }
-                        />
-                      </Flex>
-                    </Col>
-                  </Row>
-
-                  {sitesQuery.isError ? (
-                    <RequestErrorAlert
-                      error={sitesQuery.error}
-                      action={
-                        <Button
-                          size="small"
-                          onClick={() => void sitesQuery.refetch()}
-                          loading={sitesQuery.isFetching}
-                          disabled={sitesQuery.isFetching}
-                        >
-                          {t('common:action.retry')}
-                        </Button>
-                      }
-                    />
-                  ) : null}
-                </Flex>
-
-                {poolsQuery.isPending ? (
-                  <Skeleton active paragraph={{ rows: 6 }} />
-                ) : poolsQuery.isError && !poolData ? (
-                  <RequestErrorResult
-                    error={poolsQuery.error}
-                    onRetry={() => void poolsQuery.refetch()}
-                    retrying={poolsQuery.isFetching}
-                  />
-                ) : poolData ? (
-                  <Flex vertical gap="middle">
-                    {poolsQuery.isError ? (
-                      <RequestErrorAlert
-                        error={poolsQuery.error}
-                        action={
-                          <Button
-                            size="small"
-                            onClick={() => void poolsQuery.refetch()}
-                            loading={poolsQuery.isFetching}
-                            disabled={poolsQuery.isFetching}
-                          >
-                            {t('common:action.retry')}
-                          </Button>
-                        }
-                      />
-                    ) : null}
-
-                    {poolData.models.length === 0 && poolData.total > 0 ? (
-                      <Skeleton active paragraph={{ rows: 4 }} />
-                    ) : poolData.models.length === 0 && filtersActive ? (
-                      renderEmptyState(
-                        t('routing:state.noMatchTitle'),
-                        t('routing:state.noMatchDescription'),
-                        <Button onClick={clearFilters}>{t('common:action.clearFilters')}</Button>,
-                      )
-                    ) : poolData.models.length === 0 ? (
-                      renderEmptyState(
-                        t('routing:state.emptyTitle'),
-                        t('routing:state.emptyDescription'),
-                        <Space wrap>
-                          <Button
-                            type="primary"
-                            onClick={() => navigate('/upstream')}
-                          >
-                            {t('routing:state.emptyUpstreamAction')}
-                          </Button>
-                          <Button onClick={() => navigate('/runtime')}>
-                            {t('routing:state.emptyRuntimeAction')}
-                          </Button>
-                        </Space>,
-                      )
-                    ) : view === 'cards' ? (
-                      <PoolCards models={poolData.models} onOpen={setSelectedModel} />
-                    ) : (
-                      <PoolMatrix models={poolData.models} onOpen={setSelectedModel} />
-                    )}
-
-                    {poolData.total > 0 ? (
-                      <Flex justify="flex-end">
-                        <Pagination
-                          current={page}
-                          pageSize={pageSize}
-                          total={poolData.total}
-                          showSizeChanger
-                          pageSizeOptions={sizeOptions}
-                          showTotal={(total) =>
-                            t('common:table.total', {
-                              total: formatNumber(total, locale),
-                            })
-                          }
-                          onChange={handlePagination}
-                        />
-                      </Flex>
-                    ) : null}
+        {(partialFailure || sitesQuery.isError || poolsQuery.isError) ? (
+          <Flex vertical gap="small" className="mh-dp-toolbar-errors">
+            {partialFailure ? (
+              <Alert
+                type="warning"
+                showIcon
+                message={t('routing:state.partialTitle')}
+                description={t('routing:state.partialDescription')}
+                action={
+                  <Flex vertical gap="small">
+                    <Button
+                      size="small"
+                      onClick={refreshAll}
+                      loading={refreshing}
+                      disabled={refreshing}
+                    >
+                      {t('common:action.retry')}
+                    </Button>
+                    {/* FR-UX-008: a failed block also says where to look next. */}
+                    <Button size="small" onClick={() => navigate('/runtime')}>
+                      {t('routing:state.troubleshoot')}
+                    </Button>
                   </Flex>
-                ) : null}
-              </Flex>
-            ),
-          },
-          {
-            key: 'routes',
-            label: t('routing:tabs.routes'),
-            children: (
-              <Flex vertical gap="middle">
-                <Alert
-                  type="info"
-                  showIcon
-                  message={t('routing:routes.autoOnlyTitle')}
-                  description={
-                    <Flex vertical gap={4}>
-                      <Typography.Text>{t('routing:routes.autoOnlyDescription')}</Typography.Text>
-                      <Typography.Text type="secondary">
-                        {t('routing:routes.createRejected')}
-                      </Typography.Text>
-                    </Flex>
-                  }
-                />
-                <Alert type="warning" showIcon message={t('routing:routes.priorityGap')} />
+                }
+              />
+            ) : null}
+            {sitesQuery.isError ? (
+              <RequestErrorAlert
+                error={sitesQuery.error}
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => void sitesQuery.refetch()}
+                    loading={sitesQuery.isFetching}
+                    disabled={sitesQuery.isFetching}
+                  >
+                    {t('common:action.retry')}
+                  </Button>
+                }
+              />
+            ) : null}
+            {poolsQuery.isError && poolData ? (
+              <RequestErrorAlert
+                error={poolsQuery.error}
+                action={
+                  <Button
+                    size="small"
+                    onClick={() => void poolsQuery.refetch()}
+                    loading={poolsQuery.isFetching}
+                    disabled={poolsQuery.isFetching}
+                  >
+                    {t('common:action.retry')}
+                  </Button>
+                }
+              />
+            ) : null}
+          </Flex>
+        ) : null}
+      </section>
 
-                <Row gutter={[12, 12]}>
-                  {routeSummaryCards.map((card) => (
-                    <Col key={card.key} xs={24} sm={8}>
-                      <MetricCard
-                        label={card.label}
-                        hint={card.hint}
-                        value={card.value}
-                        loading={routesQuery.isPending}
-                      />
-                    </Col>
-                  ))}
-                </Row>
+      <section className="mh-dp-panel">
+        <div className={`mh-dp-statbar${statsLoading ? ' is-loading' : ''}`}>
+          {stats.map((stat) => (
+            <Tooltip key={stat.key} title={stat.hint}>
+              <span className="mh-dp-stat">
+                <span>{stat.label}</span>
+                <b className="mh-dp-stat-value">{stat.value}</b>
+                {stat.note ? <span className="mh-dp-stat-note">{stat.note}</span> : null}
+              </span>
+            </Tooltip>
+          ))}
+        </div>
 
-                {routesQuery.isPending ? (
-                  <Skeleton active paragraph={{ rows: 6 }} />
-                ) : routesQuery.isError && !routesQuery.data ? (
-                  <RequestErrorResult
-                    error={routesQuery.error}
-                    onRetry={() => void routesQuery.refetch()}
-                    retrying={routesQuery.isFetching}
-                  />
-                ) : (
-                  <Flex vertical gap="middle">
-                    {routesQuery.isError ? (
-                      <RequestErrorAlert
-                        error={routesQuery.error}
-                        action={
-                          <Button
-                            size="small"
-                            onClick={() => void routesQuery.refetch()}
-                            loading={routesQuery.isFetching}
-                            disabled={routesQuery.isFetching}
-                          >
-                            {t('common:action.retry')}
-                          </Button>
-                        }
-                      />
-                    ) : null}
-
-                    {routeData.length === 0 ? (
-                      renderEmptyState(
-                        t('routing:state.routesEmptyTitle'),
-                        t('routing:state.routesEmptyDescription'),
-                        <Space wrap>
-                          <Button
-                            type="primary"
-                            onClick={() => navigate('/upstream')}
-                          >
-                            {t('routing:state.emptyUpstreamAction')}
-                          </Button>
-                          <Button onClick={() => navigate('/runtime')}>
-                            {t('routing:state.emptyRuntimeAction')}
-                          </Button>
-                        </Space>,
-                      )
-                    ) : (
-                      <Flex vertical gap="middle">
-                        {selectedRoutes.length > 0 ? (
-                          <Card size="small">
-                            <Flex justify="space-between" align="center" wrap gap="small">
-                              <Typography.Text strong>
-                                {t('routing:routes.batch.selected', { count: selectedRoutes.length })}
-                              </Typography.Text>
-                              <Space wrap>
-                                <Button
-                                  loading={batchPending}
-                                  onClick={() => void runBatch(true, selectedRoutes)}
-                                >
-                                  {t('common:action.enable')}
-                                </Button>
-                                <Button danger loading={batchPending} onClick={confirmBatchDisable}>
-                                  {t('common:action.disable')}
-                                </Button>
-                                <Button
-                                  disabled={batchPending}
-                                  onClick={() => setSelectedRouteIds([])}
-                                >
-                                  {t('routing:routes.batch.clear')}
-                                </Button>
-                              </Space>
-                            </Flex>
-                          </Card>
-                        ) : null}
-
-                        {batchReport ? (
-                          <Alert
-                            type={batchReport.failed.length > 0 ? 'warning' : 'success'}
-                            showIcon
-                            closable
-                            onClose={() => setBatchReport(null)}
-                            message={t('routing:routes.batch.resultTitle')}
-                            description={
-                              <Flex vertical gap={2}>
-                                <Typography.Text>
-                                  {t('routing:routes.batch.resultSummary', {
-                                    succeeded: batchReport.succeeded,
-                                    failed: batchReport.failed.length,
-                                  })}
-                                </Typography.Text>
-                                {batchReport.failed.map((item, index) => (
-                                  <Typography.Text key={`${item.name}-${index}`}>
-                                    {t('routing:routes.batch.resultItem', {
-                                      name: item.name,
-                                      reason: item.reason,
-                                    })}
-                                  </Typography.Text>
-                                ))}
-                              </Flex>
-                            }
-                          />
-                        ) : null}
-
-                        <Table<Route>
-                          rowKey="id"
-                          columns={routeColumns}
-                          dataSource={routeData}
-                          size="middle"
-                          sticky
-                          scroll={{ x: 1200 }}
-                          pagination={false}
-                          rowSelection={{
-                            selectedRowKeys: selectedRouteIds,
-                            onChange: (keys) => setSelectedRouteIds(keys.map((key) => Number(key))),
-                            getCheckboxProps: (route) => ({
-                              title: t('routing:routes.batch.selectRow', { name: route.name }),
-                            }),
-                          }}
-                          locale={{ emptyText: t('common:table.empty') }}
-                        />
-                      </Flex>
+        {tab === 'pools' && poolData ? (
+          <div className="mh-dp-quickfilters">
+            <div className="mh-dp-quickgroup">
+              <span className="mh-dp-quicklabel">{t('routing:pool.quick.reach')}</span>
+              {(['reachable', 'unreachable'] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={`mh-dp-chip${reach === value ? ' is-active' : ''}`}
+                  aria-pressed={reach === value}
+                  disabled={poolsQuery.isFetching}
+                  onClick={() => changeFilter({ reach: reach === value ? null : value })}
+                >
+                  <span>
+                    {value === 'reachable'
+                      ? t('routing:pool.filters.reachReachable')
+                      : t('routing:pool.filters.reachUnreachable')}
+                  </span>
+                  <span className="mh-dp-chip-count">
+                    {formatNumber(
+                      value === 'reachable' ? poolData.reachable : poolData.unreachable,
+                      locale,
                     )}
-                  </Flex>
-                )}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
+
+        {tab === 'routes' && selectedRoutes.length > 0 ? (
+          <div className="mh-dp-quickfilters">
+            <div className="mh-dp-quickgroup">
+              <span className="mh-dp-quicklabel">
+                {t('routing:routes.batch.selected', { count: selectedRoutes.length })}
+              </span>
+              <Button
+                size="small"
+                loading={batchPending}
+                onClick={() => void runBatch(true, selectedRoutes)}
+              >
+                {t('common:action.enable')}
+              </Button>
+              <Button size="small" danger loading={batchPending} onClick={confirmBatchDisable}>
+                {t('common:action.disable')}
+              </Button>
+              <Button
+                size="small"
+                disabled={batchPending}
+                onClick={() => setSelectedRouteIds([])}
+              >
+                {t('routing:routes.batch.clear')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
+
+        {batchReport ? (
+          <Alert
+            type={batchReport.failed.length > 0 ? 'warning' : 'success'}
+            showIcon
+            closable
+            onClose={() => setBatchReport(null)}
+            message={t('routing:routes.batch.resultTitle')}
+            description={
+              <Flex vertical gap={2}>
+                <Typography.Text>
+                  {t('routing:routes.batch.resultSummary', {
+                    succeeded: batchReport.succeeded,
+                    failed: batchReport.failed.length,
+                  })}
+                </Typography.Text>
+                {batchReport.failed.map((item, index) => (
+                  <Typography.Text key={`${item.name}-${index}`}>
+                    {t('routing:routes.batch.resultItem', {
+                      name: item.name,
+                      reason: item.reason,
+                    })}
+                  </Typography.Text>
+                ))}
               </Flex>
-            ),
-          },
-        ]}
-      />
+            }
+          />
+        ) : null}
+
+        <div className="mh-dp-table-scroll" ref={tableScrollRef}>
+          {tab === 'pools' ? poolBody() : routeBody()}
+        </div>
+
+        <div className="mh-dp-table-footer">
+          <span className="mh-dp-table-footer-summary">
+            {total > 0
+              ? t('routing:footer.summary', {
+                  total: formatNumber(total, locale),
+                  start: formatNumber(rangeStart, locale),
+                  end: formatNumber(rangeEnd, locale),
+                })
+              : t('routing:footer.empty', { total: formatNumber(0, locale) })}
+          </span>
+          <div className="mh-dp-table-footer-controls">
+            <span className="mh-dp-page-size">
+              <span>{t('routing:footer.pageSizePrefix')}</span>
+              <Select<number>
+                size="small"
+                className="mh-dp-page-size-select"
+                value={pageSize}
+                aria-label={t('routing:footer.pageSizeAria')}
+                options={sizeOptions.map((size) => ({ value: size, label: String(size) }))}
+                onChange={(nextSize) => handlePagination(1, nextSize)}
+              />
+              <span>{t('routing:footer.pageSizeSuffix')}</span>
+            </span>
+            <span className="mh-dp-page-jump-wrap">
+              <span>{t('routing:footer.jumpPrefix')}</span>
+              <InputNumber
+                size="small"
+                controls={false}
+                className="mh-dp-page-jump"
+                min={1}
+                max={pageCount}
+                value={jumpDraft === '' ? null : Number(jumpDraft)}
+                aria-label={t('routing:footer.jumpAria')}
+                onChange={(value) =>
+                  setJumpDraft(value === null || value === undefined ? '' : String(value))
+                }
+                onPressEnter={submitJump}
+              />
+              <span>{t('routing:footer.jumpSuffix')}</span>
+            </span>
+            <Button
+              size="small"
+              disabled={safePage <= 1 || refreshing || total === 0}
+              onClick={() => goToPage(safePage - 1)}
+            >
+              {t('routing:footer.prev')}
+            </Button>
+            <Button
+              size="small"
+              disabled={safePage >= pageCount || refreshing || total === 0}
+              onClick={() => goToPage(safePage + 1)}
+            >
+              {t('routing:footer.next')}
+            </Button>
+            <span className="mh-dp-page-indicator">
+              {t('routing:footer.pageIndicator', {
+                page: formatNumber(safePage, locale),
+                pages: formatNumber(pageCount, locale),
+              })}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <details className="mh-dp-notes">
+        <summary>{t('routing:notes.title')}</summary>
+        <ul>
+          <li>
+            {t('routing:routes.autoOnlyTitle')} — {t('routing:routes.autoOnlyDescription')}
+          </li>
+          <li>{t('routing:routes.createRejected')}</li>
+          <li>{t('routing:routes.priorityGap')}</li>
+          <li>{t('routing:pool.matrix.hint')}</li>
+          <li>{t('routing:notes.visibility')}</li>
+          <li>{t('routing:notes.unknown')}</li>
+        </ul>
+      </details>
 
       <ModelPoolDrawer
         model={selectedModel}

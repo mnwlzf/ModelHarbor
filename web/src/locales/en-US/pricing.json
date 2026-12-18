@@ -195,7 +195,8 @@
     "empty": "No reconciled log rows in the selected range.",
     "emptyHint": "Pending and unmatched rows have no unit price, so they do not appear here.",
     "pageEmpty": "This page has no rows left; go back to the first page.",
-    "firstPage": "Back to first page"
+    "firstPage": "Back to first page",
+    "count": "{{count}} rows"
   },
   "series": {
     "title": "Price trend · {{model}}",
@@ -229,5 +230,26 @@
     "levelLongContext": "Long-context rows",
     "levelEmpty": "No price tiers.",
     "error": "Failed to load the price trend"
+  },
+  "header": {
+    "stateOk": "Prices checked",
+    "stateAttention": "Price anomalies found",
+    "stateEmpty": "No ledger rows in window"
+  },
+  "notes": {
+    "title": "How these numbers are computed"
+  },
+  "footer": {
+    "summary": "{{start}}–{{end}} of {{total}}",
+    "empty": "{{total}} rows",
+    "pageSizePrefix": "Rows per page",
+    "pageSizeSuffix": "",
+    "pageSizeAria": "Rows per page",
+    "jumpPrefix": "Go to",
+    "jumpSuffix": "page",
+    "jumpAria": "Page to jump to",
+    "prev": "Previous",
+    "next": "Next",
+    "pageIndicator": "Page {{page}} / {{pages}}"
   }
 }

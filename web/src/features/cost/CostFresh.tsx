@@ -1,42 +1,37 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import {
-  Alert,
-  App,
-  Button,
-  Card,
-  Descriptions,
-  Empty,
-  Flex,
-  Select,
-  Skeleton,
-  Space,
-  Table,
-  Tag,
-  Typography,
-} from 'antd';
+import { Alert, App, Button, Empty, Flex, Select, Skeleton, Table, Tooltip } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { api } from '@/api/endpoints';
 import type { BillingScope, ConsumptionFreshness } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { errorText } from '@/lib/errors';
-import { DASH, formatDateTime, formatDayKey, formatNumber } from '@/lib/format';
+import { DASH, formatDate, formatDateTime, formatDayKey, formatNumber, formatShortTime } from '@/lib/format';
 import { ReportError } from './report-parts';
 import { codeLabel } from './report-labels';
 import type { ReportFilterController } from './use-report-filters';
 import { useColumnSettings } from '@/components/useColumnSettings';
 
 const BILLING_PAGE_SIZES = [20, 50, 100] as const;
+const SCOPES_PAGE_SIZE = 10;
 
 interface CostFreshProps {
   freshness: ConsumptionFreshness | undefined;
   controller: ReportFilterController;
 }
 
+interface DetailMetric {
+  key: string;
+  label: string;
+  value: string;
+  note?: string;
+}
+
 // FR-BILL-018 / FR-BILL-008 / FR-BILL-011 / FR-BILL-012: reconciliation freshness and
 // collection state from /consumption, /billing-sync, /accounts/{id}/billing-scopes,
 // plus the only two operator writes: resume (clears paused only) and page size.
+// FR-UX-019: compact cards with a detail grid; statuses are dots, not tag stacks.
 export default function CostFresh({ freshness, controller }: CostFreshProps) {
   const { t, i18n } = useTranslation(['cost', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
@@ -48,6 +43,7 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
   const [pageSizeDraft, setPageSizeDraft] = useState<number | undefined>(undefined);
   const [resuming, setResuming] = useState(false);
   const [savingPageSize, setSavingPageSize] = useState(false);
+  const [scopePage, setScopePage] = useState(1);
 
   useEffect(() => {
     setSelectedAccountId(controller.filters.accountId);
@@ -143,101 +139,197 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
   const accountData = accountQuery.data;
   const pageSizeUnchanged =
     accountData !== undefined && (pageSizeDraft === undefined || pageSizeDraft === accountData.options.pageSize);
-  const pageSizeInvalid = pageSizeDraft !== undefined && !(BILLING_PAGE_SIZES as readonly number[]).includes(pageSizeDraft);
+  const pageSizeInvalid =
+    pageSizeDraft !== undefined && !(BILLING_PAGE_SIZES as readonly number[]).includes(pageSizeDraft);
+
+  const scopePageCount = Math.max(1, Math.ceil(scopes.length / SCOPES_PAGE_SIZE));
+  const safeScopePage = Math.min(scopePage, scopePageCount);
+  const visibleScopes = scopes.slice((safeScopePage - 1) * SCOPES_PAGE_SIZE, safeScopePage * SCOPES_PAGE_SIZE);
+
+  const timeCell = (value: string | null) => (
+    <Tooltip title={formatDateTime(value, locale, timeZone)}>
+      <time className="mh-dp-time" dateTime={value ?? undefined}>
+        {formatShortTime(value, locale, timeZone)}
+        <span className="mh-dp-time-date">{formatDate(value, locale, timeZone)}</span>
+      </time>
+    </Tooltip>
+  );
 
   const scopeColumns: TableColumnsType<BillingScope> = [
     {
       title: t('fresh.scope.account'),
       key: 'account',
-      width: 210,
+      width: 200,
       render: (_, scope) => {
         const site = scope.siteName || t('common:filter.siteFallback', { id: scope.siteId });
         const account = scope.accountName || t('common:filter.accountFallback', { id: scope.accountId });
-        return `${site} / ${account}`;
+        const text = `${site} / ${account}`;
+        return (
+          <Tooltip title={text}>
+            <span className="mh-dp-wrap">{text}</span>
+          </Tooltip>
+        );
       },
     },
     {
       title: t('fresh.scope.model'),
       dataIndex: 'model',
-      width: 170,
-      ellipsis: true,
-      render: (value: string) => value || DASH,
+      width: 160,
+      render: (value: string) => (value ? <span className="mh-dp-wrap">{value}</span> : DASH),
     },
     {
       title: t('fresh.scope.day'),
       dataIndex: 'day',
-      width: 110,
-      render: (value: string) => formatDayKey(value),
+      width: 96,
+      render: (value: string) => (
+        <time className="mh-dp-time" dateTime={value}>
+          {formatDayKey(value)}
+        </time>
+      ),
     },
     {
       title: t('fresh.scope.page'),
       key: 'page',
       width: 110,
       align: 'right',
-      render: (_, scope) =>
-        t('fresh.scope.pageValue', {
-          page: formatNumber(scope.page, locale),
-          total: scope.total >= 0 ? formatNumber(scope.total, locale) : DASH,
-        }),
+      render: (_, scope) => (
+        <span className="mh-dp-numeric">
+          {t('fresh.scope.pageValue', {
+            page: formatNumber(scope.page, locale),
+            total: scope.total >= 0 ? formatNumber(scope.total, locale) : DASH,
+          })}
+        </span>
+      ),
     },
     {
       title: t('fresh.scope.scanCount'),
       dataIndex: 'scanCount',
       width: 90,
       align: 'right',
-      render: (value: number) => formatNumber(value, locale),
+      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
     },
     {
       title: t('fresh.scope.nextAt'),
       dataIndex: 'nextAt',
-      width: 190,
-      render: (value: string | null) => formatDateTime(value, locale, timeZone),
+      width: 100,
+      render: (value: string | null) => timeCell(value),
     },
     {
       title: t('fresh.scope.lastAt'),
       dataIndex: 'lastAt',
-      width: 190,
-      render: (value: string | null) => formatDateTime(value, locale, timeZone),
+      width: 100,
+      render: (value: string | null) => timeCell(value),
     },
     {
       title: t('fresh.scope.lastError'),
       dataIndex: 'lastError',
-      width: 200,
-      render: (value: string) => codeLabel(value),
+      width: 180,
+      render: (value: string) => <span className="mh-dp-secondary">{codeLabel(value)}</span>,
     },
     {
       title: t('fresh.scope.paused'),
       key: 'paused',
-      width: 170,
+      width: 150,
       render: (_, scope) => (
-        <Flex vertical gap={2}>
-          <Tag color={scope.paused ? 'red' : 'green'}>
+        <span>
+          <span className="mh-dp-status">
+            <i className={`mh-dp-dot is-${scope.paused ? 'error' : 'success'}`} />
             {scope.paused ? t('fresh.scope.pausedYes') : t('fresh.scope.pausedNo')}
-          </Tag>
+          </span>
           {scope.paused && scope.pausedReason ? (
-            <Typography.Text type="secondary">
-              {codeLabel(scope.pausedReason)}
-            </Typography.Text>
+            <span className="mh-dp-secondary">{codeLabel(scope.pausedReason)}</span>
           ) : null}
-        </Flex>
+        </span>
       ),
     },
     {
       title: t('fresh.scope.cooldown'),
       dataIndex: 'cooldownUntil',
-      width: 190,
-      render: (value: string | null) => formatDateTime(value, locale, timeZone),
+      width: 100,
+      render: (value: string | null) => timeCell(value),
     },
   ];
 
   // FR-UX-013: more than eight columns, so visibility is configurable.
   const scopedColumns = useColumnSettings<BillingScope>('cost-fresh-scopes', scopeColumns);
 
+  const syncMetrics: DetailMetric[] = [
+    {
+      key: 'enabled',
+      label: t('fresh.enabled'),
+      value: enabledKnown
+        ? billingQuery.data?.enabled
+          ? t('fresh.enabledYes')
+          : t('fresh.enabledNo')
+        : DASH,
+    },
+    {
+      key: 'paused',
+      label: t('fresh.paused'),
+      value: sync ? (sync.paused ? t('fresh.pausedYes') : t('fresh.pausedNo')) : DASH,
+    },
+    { key: 'pauseReasons', label: t('fresh.pauseReasons'), value: pauseText },
+    {
+      key: 'lastMatchedAt',
+      label: t('fresh.lastMatchedAt'),
+      value: formatDateTime(sync?.lastMatchedAt, locale, timeZone),
+    },
+    {
+      key: 'lastHeartbeatAt',
+      label: t('fresh.lastHeartbeatAt'),
+      value: formatDateTime(sync?.lastHeartbeatAt, locale, timeZone),
+    },
+    {
+      key: 'oldestPendingMinutes',
+      label: t('fresh.oldestPendingMinutes'),
+      value:
+        sync?.oldestPendingMinutes === null || sync?.oldestPendingMinutes === undefined
+          ? DASH
+          : t('fresh.minutesValue', { minutes: formatNumber(sync.oldestPendingMinutes, locale) }),
+    },
+    {
+      key: 'nextQueryAt',
+      label: t('fresh.nextQueryAt'),
+      value: formatDateTime(sync?.nextQueryAt, locale, timeZone),
+    },
+    {
+      key: 'pendingRows',
+      label: t('fresh.pendingRows'),
+      value: sync ? formatNumber(sync.pendingRows, locale) : DASH,
+    },
+    {
+      key: 'targetDelay',
+      label: t('fresh.targetDelay'),
+      value: sync
+        ? t('fresh.targetDelayValue', { seconds: formatNumber(sync.targetDelaySeconds, locale) })
+        : DASH,
+    },
+  ];
+
+  const accountMetrics: DetailMetric[] = accountData
+    ? [
+        {
+          key: 'accountPaused',
+          label: t('fresh.accountPaused'),
+          value: accountData.paused ? t('fresh.pausedYes') : t('fresh.pausedNo'),
+          note:
+            accountData.paused && accountData.pausedReason ? codeLabel(accountData.pausedReason) : undefined,
+        },
+        {
+          key: 'cooldownUntil',
+          label: t('fresh.cooldownUntil'),
+          value: formatDateTime(accountData.cooldownUntil, locale, timeZone),
+        },
+        { key: 'pageSize', label: t('fresh.pageSize'), value: String(accountData.options.pageSize) },
+      ]
+    : [];
+
   return (
     <Flex vertical gap="middle">
-      <Card size="small" title={t('fresh.title')}>
+      <section className="mh-dp-card">
         <Flex vertical gap="middle">
-          <Typography.Text type="secondary">{t('fresh.description')}</Typography.Text>
+          <h3 className="mh-dp-section-title">{t('fresh.title')}</h3>
+          <span className="mh-dp-secondary">{t('fresh.description')}</span>
           {sync?.paused ? (
             <Alert
               type="error"
@@ -262,91 +354,35 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
           {!sync && billingQuery.isLoading ? (
             <Skeleton active paragraph={{ rows: 3 }} />
           ) : (
-            <Descriptions
-              size="small"
-              bordered
-              column={{ xs: 1, sm: 2, md: 3 }}
-              items={[
-                {
-                  key: 'enabled',
-                  label: t('fresh.enabled'),
-                  children: enabledKnown ? (
-                    <Tag color={billingQuery.data?.enabled ? 'green' : 'orange'}>
-                      {billingQuery.data?.enabled ? t('fresh.enabledYes') : t('fresh.enabledNo')}
-                    </Tag>
-                  ) : (
-                    DASH
-                  ),
-                },
-                {
-                  key: 'paused',
-                  label: t('fresh.paused'),
-                  children: sync ? (
-                    <Tag color={sync.paused ? 'red' : 'green'}>
-                      {sync.paused ? t('fresh.pausedYes') : t('fresh.pausedNo')}
-                    </Tag>
-                  ) : (
-                    DASH
-                  ),
-                },
-                { key: 'pauseReasons', label: t('fresh.pauseReasons'), children: pauseText },
-                {
-                  key: 'lastMatchedAt',
-                  label: t('fresh.lastMatchedAt'),
-                  children: formatDateTime(sync?.lastMatchedAt, locale, timeZone),
-                },
-                {
-                  key: 'lastHeartbeatAt',
-                  label: t('fresh.lastHeartbeatAt'),
-                  children: formatDateTime(sync?.lastHeartbeatAt, locale, timeZone),
-                },
-                {
-                  key: 'oldestPendingMinutes',
-                  label: t('fresh.oldestPendingMinutes'),
-                  children:
-                    sync?.oldestPendingMinutes === null || sync?.oldestPendingMinutes === undefined
-                      ? DASH
-                      : t('fresh.minutesValue', { minutes: formatNumber(sync.oldestPendingMinutes, locale) }),
-                },
-                {
-                  key: 'nextQueryAt',
-                  label: t('fresh.nextQueryAt'),
-                  children: formatDateTime(sync?.nextQueryAt, locale, timeZone),
-                },
-                {
-                  key: 'pendingRows',
-                  label: t('fresh.pendingRows'),
-                  children: sync ? formatNumber(sync.pendingRows, locale) : DASH,
-                },
-                {
-                  key: 'targetDelay',
-                  label: t('fresh.targetDelay'),
-                  children: sync
-                    ? t('fresh.targetDelayValue', { seconds: formatNumber(sync.targetDelaySeconds, locale) })
-                    : DASH,
-                },
-              ]}
-            />
+            <div className="mh-dp-detail-summary">
+              {syncMetrics.map((metric) => (
+                <div key={metric.key} className="mh-dp-detail-metric">
+                  <span className="mh-dp-detail-label">{metric.label}</span>
+                  <span className="mh-dp-detail-value">{metric.value}</span>
+                  {metric.note ? <span className="mh-dp-detail-note">{metric.note}</span> : null}
+                </div>
+              ))}
+            </div>
           )}
         </Flex>
-      </Card>
+      </section>
 
-      <Card size="small" title={t('fresh.scopesTitle')}>
+      <section className="mh-dp-card">
         <Flex vertical gap="small">
-          {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
-          {scopedColumns.control ? <Flex justify="end">{scopedColumns.control}</Flex> : null}
+          <h3 className="mh-dp-section-title">{t('fresh.scopesTitle')}</h3>
           {scopes.length === 0 && billingQuery.isSuccess ? (
-            <Typography.Text type="secondary">{t('fresh.emptyDescription')}</Typography.Text>
+            <span className="mh-dp-secondary">{t('fresh.emptyDescription')}</span>
           ) : null}
           <Table<BillingScope>
+            className="mh-dp-table"
             rowKey={(scope) => `${scope.accountId}:${scope.siteId}:${scope.model}:${scope.day}`}
             size="small"
+            tableLayout="fixed"
             loading={billingQuery.isFetching}
             columns={scopedColumns.columns}
-            dataSource={scopes}
-            sticky
-            scroll={{ x: 1550 }}
-            pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true, size: 'small' }}
+            dataSource={visibleScopes}
+            pagination={false}
+            scroll={{ x: 1386 }}
             locale={{
               emptyText: (
                 <Empty
@@ -356,12 +392,42 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
               ),
             }}
           />
+          <div className="mh-dp-table-footer">
+            <span className="mh-dp-table-footer-summary">
+              {t('common:table.total', { total: formatNumber(scopes.length, locale) })}
+            </span>
+            <div className="mh-dp-table-footer-controls">
+              {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
+              {scopedColumns.control}
+              <Button
+                size="small"
+                disabled={safeScopePage <= 1}
+                onClick={() => setScopePage(Math.max(1, safeScopePage - 1))}
+              >
+                {t('footer.prev')}
+              </Button>
+              <Button
+                size="small"
+                disabled={safeScopePage >= scopePageCount}
+                onClick={() => setScopePage(Math.min(scopePageCount, safeScopePage + 1))}
+              >
+                {t('footer.next')}
+              </Button>
+              <span className="mh-dp-page-indicator">
+                {t('footer.pageIndicator', {
+                  page: formatNumber(safeScopePage, locale),
+                  pages: formatNumber(scopePageCount, locale),
+                })}
+              </span>
+            </div>
+          </div>
         </Flex>
-      </Card>
+      </section>
 
-      <Card size="small" title={t('fresh.accountTitle')}>
+      <section className="mh-dp-card">
         <Flex vertical gap="middle">
-          <Typography.Text type="secondary">{t('fresh.accountSelectHint')}</Typography.Text>
+          <h3 className="mh-dp-section-title">{t('fresh.accountTitle')}</h3>
+          <span className="mh-dp-secondary">{t('fresh.accountSelectHint')}</span>
           <Select<number>
             size="small"
             allowClear
@@ -375,7 +441,7 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
             onChange={(value?: number) => setSelectedAccountId(value)}
           />
           {selectedAccountId === undefined ? (
-            <Typography.Text type="secondary">{t('fresh.accountSelectEmpty')}</Typography.Text>
+            <span className="mh-dp-secondary">{t('fresh.accountSelectEmpty')}</span>
           ) : accountQuery.isLoading ? (
             <Skeleton active paragraph={{ rows: 2 }} />
           ) : accountQuery.isError ? (
@@ -389,56 +455,36 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
             />
           ) : accountData ? (
             <>
-              <Descriptions
-                size="small"
-                bordered
-                column={{ xs: 1, sm: 2, md: 3 }}
-                items={[
-                  {
-                    key: 'accountPaused',
-                    label: t('fresh.accountPaused'),
-                    children: (
-                      <Flex vertical gap={2}>
-                        <Tag color={accountData.paused ? 'red' : 'green'}>
-                          {accountData.paused ? t('fresh.pausedYes') : t('fresh.pausedNo')}
-                        </Tag>
-                        {accountData.paused && accountData.pausedReason ? (
-                          <Typography.Text type="secondary">
-                            {codeLabel(accountData.pausedReason)}
-                          </Typography.Text>
-                        ) : null}
-                      </Flex>
-                    ),
-                  },
-                  {
-                    key: 'cooldownUntil',
-                    label: t('fresh.cooldownUntil'),
-                    children: formatDateTime(accountData.cooldownUntil, locale, timeZone),
-                  },
-                  {
-                    key: 'pageSize',
-                    label: t('fresh.pageSize'),
-                    children: (
-                      <Select<number>
-                        size="small"
-                        value={pageSizeDraft}
-                        status={pageSizeInvalid ? 'error' : undefined}
-                        aria-label={t('fresh.pageSize')}
-                        options={BILLING_PAGE_SIZES.map((value) => ({ value, label: String(value) }))}
-                        onChange={(value: number) => setPageSizeDraft(value)}
-                      />
-                    ),
-                  },
-                ]}
-              />
-              <Typography.Text type="secondary">{t('fresh.pageSizeHint')}</Typography.Text>
-              <Typography.Text type="secondary">{t('fresh.resumeHint')}</Typography.Text>
-              <Space wrap>
+              <div className="mh-dp-detail-summary">
+                {accountMetrics.map((metric) => (
+                  <div key={metric.key} className="mh-dp-detail-metric">
+                    <span className="mh-dp-detail-label">{metric.label}</span>
+                    <span className="mh-dp-detail-value">{metric.value}</span>
+                    {metric.note ? <span className="mh-dp-detail-note">{metric.note}</span> : null}
+                  </div>
+                ))}
+              </div>
+              <Flex vertical gap={4}>
+                <span className="mh-dp-secondary">{t('fresh.pageSize')}</span>
+                <Select<number>
+                  size="small"
+                  value={pageSizeDraft}
+                  status={pageSizeInvalid ? 'error' : undefined}
+                  aria-label={t('fresh.pageSize')}
+                  options={BILLING_PAGE_SIZES.map((value) => ({ value, label: String(value) }))}
+                  onChange={(value: number) => setPageSizeDraft(value)}
+                />
+              </Flex>
+              <span className="mh-dp-secondary">{t('fresh.pageSizeHint')}</span>
+              <span className="mh-dp-secondary">{t('fresh.resumeHint')}</span>
+              <Flex wrap gap="small">
                 <Button
                   size="small"
                   type="primary"
                   loading={savingPageSize}
-                  disabled={savingPageSize || resuming || pageSizeUnchanged || pageSizeInvalid || pageSizeDraft === undefined}
+                  disabled={
+                    savingPageSize || resuming || pageSizeUnchanged || pageSizeInvalid || pageSizeDraft === undefined
+                  }
                   onClick={() => {
                     if (pageSizeDraft !== undefined) void savePageSize(accountData.accountId, pageSizeDraft);
                   }}
@@ -455,11 +501,11 @@ export default function CostFresh({ freshness, controller }: CostFreshProps) {
                     {t('fresh.resume')}
                   </Button>
                 ) : null}
-              </Space>
+              </Flex>
             </>
           ) : null}
         </Flex>
-      </Card>
+      </section>
     </Flex>
   );
 }

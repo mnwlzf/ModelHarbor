@@ -1,18 +1,13 @@
 import { Link } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Button, Card, Empty, Flex, Table, Tag, Tooltip, Typography } from 'antd';
+import { Button, Empty, Flex, Table, Tag, Tooltip, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
-import { api } from '@/api/endpoints';
 import type { PricingRecord } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { DASH, formatDateTime, formatNumber, formatRateString, formatUsd } from '@/lib/format';
-import { ReportError } from '../cost/report-parts';
 import { labelOrRaw, upstreamLabel } from '../cost/report-labels';
 import type { ReportFilterController } from '../cost/use-report-filters';
 import { useColumnSettings } from '@/components/useColumnSettings';
-
-const RECORDS_PAGE_SIZE = 20;
 
 const CHECK_KEYS: Record<string, string> = {
   ok: 'records.check.ok',
@@ -29,42 +24,26 @@ const SOURCE_KEYS: Record<string, string> = {
   unknown: 'records.source.unknown',
 };
 
-interface PricingRecordsProps {
-  controller: ReportFilterController;
-}
-
-// FR-BILL-028 / FR-UI-017: per-row unit prices for reconciled rows. The page never
-// auto-refreshes; this table only follows the URL window and entity filters (the "only
-// show" flag is a presentation filter for the price tables above, not a records filter).
-export default function PricingRecords({ controller }: PricingRecordsProps) {
+export function usePricingRecordsColumns() {
   const { t, i18n } = useTranslation(['pricing', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
   const { timeZone } = useRuntime();
-
-  const query = useQuery({
-    queryKey: ['pricing', 'records', controller.query, controller.page],
-    queryFn: () =>
-      api.pricingRecords({
-        ...controller.query,
-        page: controller.page,
-        pageSize: RECORDS_PAGE_SIZE,
-      }),
-  });
-
-  const items = query.data?.items ?? [];
-  const total = query.data?.total ?? 0;
 
   const columns: TableColumnsType<PricingRecord> = [
     {
       title: t('records.startedAt'),
       dataIndex: 'startedAt',
-      width: 190,
-      render: (value: string | null) => formatDateTime(value, locale, timeZone),
+      width: 150,
+      render: (value: string | null) => (
+        <time className="mh-dp-time" dateTime={value ?? undefined}>
+          {formatDateTime(value, locale, timeZone)}
+        </time>
+      ),
     },
     {
       title: t('records.request'),
       key: 'request',
-      width: 100,
+      width: 110,
       render: (_, record) => {
         // Same dual-parameter deep link as the ledger detail (q per plan, request for the
         // current request-log detail drawer).
@@ -72,7 +51,11 @@ export default function PricingRecords({ controller }: PricingRecordsProps) {
         return (
           <Tooltip title={t('records.requestLink', { id: record.requestId })}>
             <Typography.Text copyable={{ text: String(record.requestId) }}>
-              <Link to={`/requests?q=${id}&request=${id}`} aria-label={t('records.requestLink', { id: record.requestId })}>
+              <Link
+                to={`/requests?q=${id}&request=${id}`}
+                aria-label={t('records.requestLink', { id: record.requestId })}
+                onClick={(event) => event.stopPropagation()}
+              >
                 #{record.requestId}
               </Link>
             </Typography.Text>
@@ -83,93 +66,113 @@ export default function PricingRecords({ controller }: PricingRecordsProps) {
     {
       title: t('records.model'),
       dataIndex: 'model',
-      width: 170,
-      ellipsis: true,
-      render: (value: string) => value || DASH,
+      width: 150,
+      render: (value: string) =>
+        value ? (
+          <Tooltip title={value}>
+            <span className="mh-dp-wrap">{value}</span>
+          </Tooltip>
+        ) : (
+          <span className="mh-dp-secondary">{DASH}</span>
+        ),
     },
     {
       title: t('records.upstream'),
       key: 'upstream',
-      width: 230,
-      ellipsis: true,
-      render: (_, record) => (
-        <Typography.Text>
-          {upstreamLabel({
-            siteName: record.siteName,
-            siteId: record.siteId,
-            accountName: record.accountName,
-            accountId: record.accountId,
-            tokenName: record.tokenName,
-            tokenId: record.tokenId,
-          })}
-        </Typography.Text>
-      ),
+      width: 210,
+      render: (_, record) => {
+        const label = upstreamLabel({
+          siteName: record.siteName,
+          siteId: record.siteId,
+          accountName: record.accountName,
+          accountId: record.accountId,
+          tokenName: record.tokenName,
+          tokenId: record.tokenId,
+        });
+        return (
+          <Tooltip title={label}>
+            <span className="mh-dp-wrap">{label}</span>
+          </Tooltip>
+        );
+      },
     },
     {
       title: t('records.inputPrice'),
       dataIndex: 'inputPrice',
-      width: 110,
+      width: 100,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('records.outputPrice'),
       dataIndex: 'outputPrice',
-      width: 110,
+      width: 100,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('records.cachePrice'),
       key: 'cachePrice',
-      width: 160,
+      width: 150,
       align: 'right',
-      render: (_, record) =>
-        t('records.cachePriceValue', {
-          read: formatUsd(record.cacheReadPrice, locale),
-          write: formatUsd(record.cacheCreationPrice, locale),
-        }),
+      render: (_, record) => (
+        <span className="mh-dp-numeric">
+          {t('records.cachePriceValue', {
+            read: formatUsd(record.cacheReadPrice, locale),
+            write: formatUsd(record.cacheCreationPrice, locale),
+          })}
+        </span>
+      ),
     },
     {
       title: t('records.effective'),
       key: 'effective',
-      width: 180,
+      width: 160,
       align: 'right',
-      render: (_, record) =>
-        t('records.effectiveValue', {
-          input: formatUsd(record.effectiveInputPrice, locale),
-          output: formatUsd(record.effectiveOutputPrice, locale),
-        }),
+      render: (_, record) => (
+        <span className="mh-dp-numeric">
+          {t('records.effectiveValue', {
+            input: formatUsd(record.effectiveInputPrice, locale),
+            output: formatUsd(record.effectiveOutputPrice, locale),
+          })}
+        </span>
+      ),
     },
     {
       title: t('records.rate'),
       dataIndex: 'rateMultiplier',
-      width: 80,
+      width: 70,
       align: 'right',
-      render: (value: string | null) => formatRateString(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatRateString(value, locale)}</span>,
     },
     {
       title: t('records.cost'),
       key: 'cost',
-      width: 190,
+      width: 180,
       align: 'right',
-      render: (_, record) =>
-        t('records.costValue', {
-          actual: formatUsd(record.actualCostUsd, locale),
-          listed: formatUsd(record.listedCostUsd, locale),
-        }),
+      render: (_, record) => (
+        <span className="mh-dp-numeric">
+          {t('records.costValue', {
+            actual: formatUsd(record.actualCostUsd, locale),
+            listed: formatUsd(record.listedCostUsd, locale),
+          })}
+        </span>
+      ),
     },
     {
       title: t('records.tokens'),
       key: 'tokens',
-      width: 250,
-      render: (_, record) =>
-        t('records.tokensValue', {
-          input: formatNumber(record.inputTokens, locale),
-          output: formatNumber(record.outputTokens, locale),
-          read: formatNumber(record.cacheReadTokens, locale),
-          write: formatNumber(record.cacheCreationTokens, locale),
-        }),
+      width: 230,
+      render: (_, record) => (
+        <span className="mh-dp-numeric">
+          {t('records.tokensValue', {
+            input: formatNumber(record.inputTokens, locale),
+            output: formatNumber(record.outputTokens, locale),
+            read: formatNumber(record.cacheReadTokens, locale),
+            write: formatNumber(record.cacheCreationTokens, locale),
+          })}
+        </span>
+      ),
     },
     {
       title: t('records.checkColumn'),
@@ -178,25 +181,62 @@ export default function PricingRecords({ controller }: PricingRecordsProps) {
       render: (_, record) => (
         <Flex wrap gap={4} align="center">
           {record.costCheck ? (
-            <Tag color={record.costCheck === 'ok' ? 'green' : 'orange'}>
+            <Tag color={record.costCheck === 'ok' ? 'green' : 'orange'} className="mh-dp-filter-tag">
               {labelOrRaw(CHECK_KEYS, record.costCheck, 'pricing')}
             </Tag>
           ) : null}
-          {record.costSource ? <Tag>{labelOrRaw(SOURCE_KEYS, record.costSource, 'pricing')}</Tag> : null}
+          {record.costSource ? (
+            <Tag className="mh-dp-filter-tag">{labelOrRaw(SOURCE_KEYS, record.costSource, 'pricing')}</Tag>
+          ) : null}
         </Flex>
       ),
     },
     {
       title: t('records.longContext'),
       dataIndex: 'longContext',
-      width: 100,
-      render: (value: boolean) => (value ? <Tag color="orange">{t('records.yes')}</Tag> : DASH),
+      width: 90,
+      render: (value: boolean) =>
+        value ? (
+          <Tag color="orange" className="mh-dp-filter-tag">
+            {t('records.yes')}
+          </Tag>
+        ) : (
+          <span className="mh-dp-secondary">{DASH}</span>
+        ),
     },
   ];
 
-  const recordColumns = useColumnSettings<PricingRecord>('pricing-records', columns);
+  // FR-UX-013: more than eight columns, so visibility is configurable.
+  return useColumnSettings<PricingRecord>('pricing-records', columns);
+}
 
-  const emptyText = query.isError ? (
+interface PricingRecordsProps {
+  items: PricingRecord[];
+  total: number;
+  loading: boolean;
+  error: unknown;
+  controller: ReportFilterController;
+  columns: TableColumnsType<PricingRecord>;
+  bodyHeight: number;
+  onOpenRequest: (requestId: number) => void;
+}
+
+// FR-BILL-028 / FR-UI-017: per-row unit prices for reconciled rows. The page never
+// auto-refreshes; this table only follows the URL window and entity filters (the "only
+// show" flag is a presentation filter for the price tables above, not a records filter).
+export default function PricingRecords({
+  items,
+  total,
+  loading,
+  error,
+  controller,
+  columns,
+  bodyHeight,
+  onOpenRequest,
+}: PricingRecordsProps) {
+  const { t } = useTranslation(['pricing', 'common']);
+
+  const emptyText = error ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
   ) : controller.page > 1 && total > 0 ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('records.pageEmpty')}>
@@ -230,42 +270,31 @@ export default function PricingRecords({ controller }: PricingRecordsProps) {
   );
 
   return (
-    <Card size="small" title={t('records.title')}>
-      <Flex vertical gap="small">
-        <Typography.Text type="secondary">{t('records.hint')}</Typography.Text>
-        <Typography.Text type="secondary">{t('records.flagNote')}</Typography.Text>
-        {/* FR-UX-013: more than eight columns, so visibility is configurable. */}
-        {recordColumns.control ? <Flex justify="end">{recordColumns.control}</Flex> : null}
-        {query.isError ? (
-          <ReportError
-            title={t('error.records')}
-            error={query.error}
-            onRetry={() => {
-              void query.refetch();
-            }}
-            retrying={query.isFetching}
-            triage={<Link to="/requests">{t('error.triage')}</Link>}
-          />
-        ) : null}
-        <Table<PricingRecord>
-          rowKey={(record) => `${record.requestId}:${record.sequence}`}
-          size="small"
-          loading={query.isLoading}
-          columns={recordColumns.columns}
-          dataSource={items}
-          sticky
-          scroll={{ x: 2200 }}
-          locale={{ emptyText }}
-          pagination={{
-            current: controller.page,
-            pageSize: RECORDS_PAGE_SIZE,
-            total,
-            showSizeChanger: false,
-            showTotal: (count) => t('common:table.total', { total: formatNumber(count, locale) }),
-            onChange: (nextPage) => controller.setPage(nextPage),
-          }}
-        />
-      </Flex>
-    </Card>
+    <Table<PricingRecord>
+        className="mh-dp-table"
+        rowKey={(record) => `${record.requestId}:${record.sequence}`}
+        size="small"
+        tableLayout="fixed"
+        loading={loading}
+        columns={columns}
+        dataSource={items}
+        scroll={{ x: 1950, y: bodyHeight > 0 ? bodyHeight : undefined }}
+        locale={{ emptyText }}
+        rowClassName={() => 'mh-dp-row'}
+        onRow={(record) => ({
+          tabIndex: 0,
+          role: 'button',
+          'aria-label': t('records.requestLink', { id: record.requestId }),
+          onClick: () => onOpenRequest(record.requestId),
+          onKeyDown: (event) => {
+            if (event.target !== event.currentTarget) return;
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              onOpenRequest(record.requestId);
+            }
+          },
+        })}
+      pagination={false}
+    />
   );
 }

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Alert, Descriptions, Drawer, Empty, Flex, Skeleton, Table, Typography } from 'antd';
+import { Alert, Drawer, Empty, Flex, Skeleton, Table } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { api } from '@/api/endpoints';
 import type { PricingLevel, PricingSeriesClass, PricingSeriesDay } from '@/api/types';
@@ -69,12 +69,12 @@ export default function PricingSeriesDrawer({ open, focus, range, filters, onClo
   const classCell = (cls: PricingSeriesClass | undefined) => {
     if (!cls || (cls.weighted === null && cls.min === null && cls.max === null)) return DASH;
     return (
-      <Flex vertical gap={2}>
-        <Typography.Text>{t('series.weighted', { price: formatUsd(cls.weighted, locale) })}</Typography.Text>
-        <Typography.Text type="secondary">
+      <>
+        <span className="mh-dp-numeric">{t('series.weighted', { price: formatUsd(cls.weighted, locale) })}</span>
+        <span className="mh-dp-secondary">
           {t('series.range', { min: formatUsd(cls.min, locale), max: formatUsd(cls.max, locale) })}
-        </Typography.Text>
-      </Flex>
+        </span>
+      </>
     );
   };
 
@@ -89,8 +89,8 @@ export default function PricingSeriesDrawer({ open, focus, range, filters, onClo
     {
       title: t('series.day'),
       dataIndex: 'day',
-      width: 110,
-      render: (value: string) => formatDayKey(value),
+      width: 100,
+      render: (value: string) => <span className="mh-dp-time">{formatDayKey(value)}</span>,
     },
     {
       title: t('series.rows'),
@@ -186,14 +186,14 @@ export default function PricingSeriesDrawer({ open, focus, range, filters, onClo
     {
       title: t('series.levelTime'),
       key: 'time',
-      width: 210,
+      width: 180,
       render: (_, level) => (
-        <Flex vertical gap={2}>
-          <Typography.Text>{formatDateTime(level.firstAt, locale, timeZone)}</Typography.Text>
-          <Typography.Text type="secondary">
-            {formatDateTime(level.lastAt, locale, timeZone)}
-          </Typography.Text>
-        </Flex>
+        <>
+          <time className="mh-dp-time" dateTime={level.firstAt ?? undefined}>
+            {formatDateTime(level.firstAt, locale, timeZone)}
+          </time>
+          <span className="mh-dp-time-date">{formatDateTime(level.lastAt, locale, timeZone)}</span>
+        </>
       ),
     },
     {
@@ -239,52 +239,53 @@ export default function PricingSeriesDrawer({ open, focus, range, filters, onClo
           />
         ) : series ? (
           <>
-            <Typography.Text type="secondary">{t('series.hint')}</Typography.Text>
-            <Descriptions
-              size="small"
-              bordered
-              column={{ xs: 1, sm: 2 }}
-              items={[
-                { key: 'model', label: t('series.model'), children: series.model || DASH },
-                {
-                  key: 'upstream',
-                  label: t('series.upstream'),
-                  children: focus?.label || t('series.allUpstreams'),
-                },
-                {
-                  key: 'window',
-                  label: t('series.window'),
-                  children: t('common:filter.windowSummary', {
+            <span className="mh-dp-secondary">{t('series.hint')}</span>
+            {/* FR-UX-019: the drawer summary uses the shared detail metric blocks. */}
+            <div className="mh-dp-detail-summary">
+              <div className="mh-dp-detail-metric">
+                <span className="mh-dp-detail-label">{t('series.model')}</span>
+                <span className="mh-dp-detail-value">{series.model || DASH}</span>
+              </div>
+              <div className="mh-dp-detail-metric">
+                <span className="mh-dp-detail-label">{t('series.upstream')}</span>
+                <span className="mh-dp-detail-value">{focus?.label || t('series.allUpstreams')}</span>
+              </div>
+              <div className="mh-dp-detail-metric">
+                <span className="mh-dp-detail-label">{t('series.window')}</span>
+                <span className="mh-dp-detail-value">
+                  {t('common:filter.windowSummary', {
                     start: series.window.start,
                     end: series.window.end,
                     days: formatNumber(series.window.days, locale),
                     timeZone: series.window.timeZone || timeZone,
-                  }),
-                },
-              ]}
-            />
+                  })}
+                </span>
+              </div>
+            </div>
             {noDayRows ? <Alert type="info" showIcon message={t('series.emptyDays')} /> : null}
-            <Typography.Title level={5}>{t('series.daysTitle')}</Typography.Title>
+            <p className="mh-dp-section-title">{t('series.daysTitle')}</p>
             <Table<PricingSeriesDay>
+              className="mh-dp-table"
               rowKey={(day) => day.day}
               size="small"
+              tableLayout="fixed"
               columns={dayColumns}
               dataSource={series.days}
               pagination={false}
-              sticky
               scroll={{ x: 1250 }}
               locale={{
                 emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('series.emptyDays')} />,
               }}
             />
-            <Typography.Title level={5}>{t('series.levelsTitle')}</Typography.Title>
+            <p className="mh-dp-section-title">{t('series.levelsTitle')}</p>
             <Table<PricingLevel>
+              className="mh-dp-table"
               rowKey={(level) => `${level.class}:${level.price ?? 'unknown'}:${level.firstAt ?? ''}:${level.lastAt ?? ''}`}
               size="small"
+              tableLayout="fixed"
               columns={levelColumns}
               dataSource={series.levels}
               pagination={false}
-              sticky
               scroll={{ x: 1300 }}
               locale={{
                 emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('series.levelEmpty')} />,

@@ -191,30 +191,23 @@ function BillingBody({ token, settings }: BillingBodyProps) {
       <Alert type="info" showIcon message={t('token.billing.routingRule')} />
 
       <Card size="small" title={t('token.billing.upstreamTitle')}>
-        <Descriptions
-          size="small"
-          column={{ xs: 1, sm: 2, md: 3 }}
-          items={[
+        {/* FR-UX-019: drawer metrics use the shared detail-summary grid. */}
+        <div className="mh-dp-detail-summary">
+          {[
             {
               key: 'upstreamId',
               label: t('token.table.upstreamId'),
-              children: bound ? `#${token.upstreamId}` : t('token.table.unbound'),
+              value: bound ? `#${token.upstreamId}` : t('token.table.unbound'),
             },
             {
               key: 'upstreamStatus',
               label: t('token.table.upstreamStatus'),
-              children: token.upstreamStatus ? (
-                <Tag color={token.upstreamStatus === 'active' ? 'success' : 'default'}>
-                  {enumLabel('upstreamStatus', token.upstreamStatus)}
-                </Tag>
-              ) : (
-                DASH
-              ),
+              value: token.upstreamStatus ? enumLabel('upstreamStatus', token.upstreamStatus) : DASH,
             },
             {
               key: 'quota',
               label: t('token.table.quota'),
-              children:
+              value:
                 token.quota === null || token.quota === undefined
                   ? token.quotaUsed === null || token.quotaUsed === undefined
                     ? DASH
@@ -226,40 +219,25 @@ function BillingBody({ token, settings }: BillingBodyProps) {
             {
               key: 'expiresAt',
               label: t('token.table.expiresAt'),
-              children: formatDateTime(token.upstreamExpiresAt, locale, timeZone),
+              value: formatDateTime(token.upstreamExpiresAt, locale, timeZone),
             },
             {
               key: 'syncedAt',
               label: t('token.billing.upstreamSyncedAt'),
-              children: formatDateTime(token.upstreamSyncedAt, locale, timeZone),
+              value: formatDateTime(token.upstreamSyncedAt, locale, timeZone),
             },
-            {
-              key: 'group',
-              label: t('token.table.group'),
-              children: groupText,
-            },
-            {
-              key: 'groupRate',
-              label: t('token.billing.groupRate'),
-              children: formatRate(token.groupRate, locale),
-            },
-            {
-              key: 'snapshotRate',
-              label: t('token.billing.snapshotRate'),
-              children: formatRate(settings.snapshotRate, locale),
-            },
-            {
-              key: 'effectiveRate',
-              label: t('token.billing.effectiveRate'),
-              children: formatRate(settings.effectiveRate, locale),
-            },
-            {
-              key: 'manualRate',
-              label: t('token.billing.manualRate'),
-              children: formatRate(settings.manualRate, locale),
-            },
-          ]}
-        />
+            { key: 'group', label: t('token.table.group'), value: groupText },
+            { key: 'groupRate', label: t('token.billing.groupRate'), value: formatRate(token.groupRate, locale) },
+            { key: 'snapshotRate', label: t('token.billing.snapshotRate'), value: formatRate(settings.snapshotRate, locale) },
+            { key: 'effectiveRate', label: t('token.billing.effectiveRate'), value: formatRate(settings.effectiveRate, locale) },
+            { key: 'manualRate', label: t('token.billing.manualRate'), value: formatRate(settings.manualRate, locale) },
+          ].map((item) => (
+            <div key={item.key} className="mh-dp-detail-metric">
+              <span className="mh-dp-detail-label">{item.label}</span>
+              <span className="mh-dp-detail-value">{item.value}</span>
+            </div>
+          ))}
+        </div>
       </Card>
 
       <Card size="small" title={t('token.billing.rateWindow.title')}>

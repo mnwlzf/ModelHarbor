@@ -369,11 +369,15 @@ export function AccountManagementDrawer({ account, site, onClose }: AccountManag
                   {freshness === 'fresh' ? (
                     <Alert type="success" showIcon message={t('management.snapshotState.fresh')} />
                   ) : null}
-                  <Descriptions
-                    size="small"
-                    column={{ xs: 1, sm: 2, md: 3 }}
-                    items={snapshotItems}
-                  />
+                  {/* FR-UX-019: drawer metrics use the shared detail-summary grid. */}
+                  <div className="mh-dp-detail-summary">
+                    {snapshotItems.map((item) => (
+                      <div key={item.key} className="mh-dp-detail-metric">
+                        <span className="mh-dp-detail-label">{item.label}</span>
+                        <span className="mh-dp-detail-value">{item.children}</span>
+                      </div>
+                    ))}
+                  </div>
                 </Flex>
               </Card>
 

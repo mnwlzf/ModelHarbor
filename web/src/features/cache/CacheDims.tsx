@@ -1,24 +1,10 @@
 import { useTranslation } from 'react-i18next';
-import { Button, Card, Empty, Flex, Table, Tabs, Tooltip, Typography } from 'antd';
+import { Button, Empty, Flex, Table, Tooltip, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
-import type { CacheGroup, CacheReport, ReportGroupKind } from '@/api/types';
+import type { CacheGroup, ReportGroupKind } from '@/api/types';
 import { DASH, formatCacheHitRate, formatCoverage, formatNumber, formatUsd } from '@/lib/format';
 import type { ReportFilterController } from '../cost/use-report-filters';
 import { useColumnSettings } from '@/components/useColumnSettings';
-
-type DimKey = 'models' | 'sites' | 'accounts' | 'tokens' | 'keys';
-
-const DIM_TABS: Array<{ key: DimKey; labelKey: string }> = [
-  { key: 'models', labelKey: 'dims.models' },
-  { key: 'sites', labelKey: 'dims.sites' },
-  { key: 'accounts', labelKey: 'dims.accounts' },
-  { key: 'tokens', labelKey: 'dims.tokens' },
-  { key: 'keys', labelKey: 'dims.keys' },
-];
-
-function isDimKey(value: string | null): value is DimKey {
-  return value !== null && (DIM_TABS as ReadonlyArray<{ key: string }>).some((tab) => tab.key === value);
-}
 
 function groupTargetId(kind: ReportGroupKind, group: CacheGroup): number {
   switch (kind) {
@@ -37,33 +23,29 @@ function groupTargetId(kind: ReportGroupKind, group: CacheGroup): number {
   }
 }
 
-interface CacheDimsProps {
-  report: CacheReport | undefined;
-  loading: boolean;
-  hasFilters: boolean;
-  controller: ReportFilterController;
-}
-
-// FR-UI-018 / FR-BILL-030: five-dimension split. Model, site, account, upstream key and
-// distribution key groups carry the same CacheStats shape as the page totals.
-export default function CacheDims({ report, loading, hasFilters, controller }: CacheDimsProps) {
+export function useCacheDimsColumns(controller: ReportFilterController) {
   const { t, i18n } = useTranslation(['cache', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
-  const rawDim = controller.getExtra('Dim');
-  const activeDim: DimKey = isDimKey(rawDim) ? rawDim : 'models';
 
   const columns: TableColumnsType<CacheGroup> = [
     {
       title: t('dims.name'),
       key: 'name',
-      width: 220,
+      width: 200,
       render: (_, group) => {
         const kind = group.kind;
         const label = group.name || DASH;
-        if (groupTargetId(kind, group) <= 0) return <Typography.Text>{label}</Typography.Text>;
+        if (groupTargetId(kind, group) <= 0) return <span className="mh-dp-wrap">{label}</span>;
         return (
           <Tooltip title={t('dims.filterHint', { name: label })}>
-            <Button type="link" size="small" onClick={() => controller.selectGroup(kind, group)}>
+            <Button
+              type="link"
+              size="small"
+              onClick={(event) => {
+                event.stopPropagation();
+                controller.selectGroup(kind, group);
+              }}
+            >
               {label}
             </Button>
           </Tooltip>
@@ -73,16 +55,22 @@ export default function CacheDims({ report, loading, hasFilters, controller }: C
     {
       title: t('dims.detail'),
       dataIndex: 'detail',
-      width: 200,
-      ellipsis: true,
-      render: (value: string) => value || DASH,
+      width: 180,
+      render: (value: string) =>
+        value ? (
+          <Tooltip title={value}>
+            <span className="mh-dp-wrap">{value}</span>
+          </Tooltip>
+        ) : (
+          <span className="mh-dp-secondary">{DASH}</span>
+        ),
     },
     {
       title: t('dims.hitRate'),
       key: 'hitRate',
-      width: 100,
+      width: 90,
       align: 'right',
-      render: (_, group) => formatCacheHitRate(group, locale),
+      render: (_, group) => <span className="mh-dp-numeric">{formatCacheHitRate(group, locale)}</span>,
     },
     {
       title: t('dims.prompt'),
@@ -90,127 +78,134 @@ export default function CacheDims({ report, loading, hasFilters, controller }: C
       width: 200,
       align: 'right',
       render: (_, group) =>
-        group.matched + group.unpriced > 0
-          ? t('dims.promptValue', {
+        group.matched + group.unpriced > 0 ? (
+          <span className="mh-dp-numeric">
+            {t('dims.promptValue', {
               input: formatNumber(group.input, locale),
               read: formatNumber(group.cacheRead, locale),
               write: formatNumber(group.cacheCreation, locale),
-            })
-          : DASH,
+            })}
+          </span>
+        ) : (
+          <span className="mh-dp-secondary">{DASH}</span>
+        ),
     },
     {
       title: t('dims.cacheCost'),
       dataIndex: 'cacheCostUsd',
-      width: 130,
+      width: 110,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('dims.netSaved'),
       dataIndex: 'netSavedUsd',
-      width: 130,
+      width: 110,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('dims.matched'),
       dataIndex: 'matched',
-      width: 90,
+      width: 80,
       align: 'right',
-      render: (value: number) => formatNumber(value, locale),
+      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
     },
     {
       title: t('dims.unpriced'),
       dataIndex: 'unpriced',
-      width: 90,
+      width: 80,
       align: 'right',
-      render: (value: number) => formatNumber(value, locale),
+      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
     },
     {
       title: t('dims.pending'),
       dataIndex: 'pending',
-      width: 90,
+      width: 80,
       align: 'right',
-      render: (value: number) => formatNumber(value, locale),
+      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
     },
     {
       title: t('dims.unknown'),
       dataIndex: 'unknown',
-      width: 90,
+      width: 80,
       align: 'right',
-      render: (value: number) => formatNumber(value, locale),
+      render: (value: number) => <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>,
     },
     {
       title: t('dims.coverage'),
       key: 'coverage',
-      width: 100,
+      width: 90,
       align: 'right',
-      render: (_, group) =>
-        formatCoverage(
-          {
-            matched: group.matched,
-            unpriced: group.unpriced,
-            pending: group.pending,
-            unknown: group.unknown,
-          },
-          locale,
-        ),
+      render: (_, group) => (
+        <span className="mh-dp-numeric">
+          {formatCoverage(
+            {
+              matched: group.matched,
+              unpriced: group.unpriced,
+              pending: group.pending,
+              unknown: group.unknown,
+            },
+            locale,
+          )}
+        </span>
+      ),
     },
   ];
   // FR-UX-013: more than eight columns, so visibility is configurable.
-  const dimColumns = useColumnSettings<CacheGroup>('cache-dims', columns);
-  const renderTable = (groups: CacheGroup[]) => {
+  return useColumnSettings<CacheGroup>('cache-dims', columns);
+}
 
-    const emptyText = report ? (
-      <Empty
-        image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description={
-          <Flex vertical gap={4}>
-            <Typography.Text strong>
-              {hasFilters ? t('dims.emptyFiltered') : t('dims.empty')}
-            </Typography.Text>
-            {hasFilters ? (
-              <Button size="small" onClick={controller.clearFilters}>
-                {t('common:action.clearFilters')}
-              </Button>
-            ) : null}
-          </Flex>
-        }
-      />
-    ) : (
-      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
-    );
+interface CacheDimsProps {
+  groups: CacheGroup[];
+  loading: boolean;
+  hasFilters: boolean;
+  controller: ReportFilterController;
+  columns: TableColumnsType<CacheGroup>;
+  bodyHeight: number;
+}
 
-    return (
-      <Table<CacheGroup>
-        rowKey={(group) => `${group.kind}:${group.id}:${group.name}`}
-        size="small"
-        loading={loading}
-        columns={dimColumns.columns}
-        dataSource={groups}
-        pagination={false}
-        sticky
-        scroll={{ x: 1550 }}
-        locale={{ emptyText }}
-      />
-    );
-  };
+// FR-UI-018 / FR-BILL-030: five-dimension split. Model, site, account, upstream key and
+// distribution key groups carry the same CacheStats shape as the page totals.
+// FR-UX-019: the table body is the only scroll container; paging lives in the panel footer.
+export default function CacheDims({
+  groups,
+  loading,
+  hasFilters,
+  controller,
+  columns,
+  bodyHeight,
+}: CacheDimsProps) {
+  const { t } = useTranslation(['cache', 'common']);
+
+  const emptyText = (
+    <Empty
+      image={Empty.PRESENTED_IMAGE_SIMPLE}
+      description={
+        <Flex vertical gap={4}>
+          <Typography.Text strong>{hasFilters ? t('dims.emptyFiltered') : t('dims.empty')}</Typography.Text>
+          {hasFilters ? (
+            <Button size="small" onClick={controller.clearFilters}>
+              {t('common:action.clearFilters')}
+            </Button>
+          ) : null}
+        </Flex>
+      }
+    />
+  );
 
   return (
-    <Card size="small" title={t('dims.title')}>
-      <Flex vertical gap="small">
-        <Typography.Text type="secondary">{t('dims.hint')}</Typography.Text>
-        {dimColumns.control ? <Flex justify="end">{dimColumns.control}</Flex> : null}
-        <Tabs
-          activeKey={activeDim}
-          onChange={(key) => controller.setExtra('Dim', key === 'models' ? undefined : key, true)}
-          items={DIM_TABS.map((tab) => ({
-            key: tab.key,
-            label: t(tab.labelKey),
-            children: renderTable(report ? report[tab.key] : []),
-          }))}
-        />
-      </Flex>
-    </Card>
+    <Table<CacheGroup>
+      className="mh-dp-table"
+      rowKey={(group) => `${group.kind}:${group.id}:${group.name}`}
+      size="small"
+      tableLayout="fixed"
+      loading={loading}
+      columns={columns}
+      dataSource={groups}
+      scroll={{ x: 1300, y: bodyHeight > 0 ? bodyHeight : undefined }}
+      locale={{ emptyText }}
+      pagination={false}
+    />
   );
 }

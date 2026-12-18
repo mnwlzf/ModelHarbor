@@ -1,28 +1,17 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import {
-  Alert,
-  Button,
-  Card,
-  Col,
-  Descriptions,
-  Divider,
-  Flex,
-  Row,
-  Space,
-  Tag,
-  Typography,
-} from 'antd';
+import { Alert, Button, Tooltip } from 'antd';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
 import { DASH, formatDateTime, formatNumber } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
-import { MetricCard } from '../cost/report-parts';
 import { ErrorNotice, LoadingBlock } from './RuntimeStateBlocks';
 import { conversionCountCells } from './probe-display';
 import { useFormatLocale } from './runtimeFormat';
 
 // FR-UI-019: probe overview is a read-only view of local probe records (FR-POOL-035).
+// FR-UX-019: the overview is a compact band of stat bars instead of a stack of cards, so the
+// matrix/timeline panel below keeps the remaining height for its own scrolling table body.
 const PROBE_STATUSES = ['passed', 'pending', 'failed', 'retry'] as const;
 
 interface ProbeOverviewProps {
@@ -40,15 +29,15 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
 
   if (query.isLoading) {
     return (
-      <Card title={t('runtime:overview.title')}>
-        <LoadingBlock rows={4} />
-      </Card>
+      <section className="mh-dp-card">
+        <LoadingBlock rows={3} />
+      </section>
     );
   }
 
   if (query.isError) {
     return (
-      <Card title={t('runtime:overview.title')}>
+      <section className="mh-dp-card">
         <ErrorNotice
           error={query.error}
           onRetry={() => {
@@ -56,7 +45,7 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
           }}
           retrying={query.isFetching}
         />
-      </Card>
+      </section>
     );
   }
 
@@ -67,9 +56,11 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
   // FR-POOL-024: hide the conversion block when an older backend omits overview.conversion;
   // omitted individual counts render as "—" instead of a fabricated 0.
   const conversionCells = conversionCountCells(data.conversion);
+  const countText = (value: number | null | undefined) =>
+    value === null || value === undefined ? DASH : formatNumber(value, locale);
 
   return (
-    <Flex vertical gap="middle">
+    <>
       {!data.decisionsAvailable ? (
         // GAP-M0-10: the M0 backend has no probe decision reader; never fabricate decision rows.
         <Alert
@@ -85,123 +76,109 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
           showIcon
           message={t('runtime:overview.emptyTitle')}
           description={t('runtime:overview.emptyDescription')}
-          action={<Button onClick={onOpenConfig}>{t('runtime:overview.openConfig')}</Button>}
+          action={
+            <Button size="small" onClick={onOpenConfig}>
+              {t('runtime:overview.openConfig')}
+            </Button>
+          }
         />
       ) : null}
-      <Card
-        title={t('runtime:overview.title')}
-        extra={
-          <Tag>
+
+      <section className="mh-dp-card">
+        <div className={`mh-dp-statbar${query.isFetching ? ' is-loading' : ''}`}>
+          <span className="mh-dp-quicklabel">{t('runtime:overview.title')}</span>
+          <span className="mh-dp-stat">
+            <span>{t('runtime:overview.tokens')}</span>
+            <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.tokens)}</b>
+          </span>
+          <span className="mh-dp-stat">
+            <span>{t('runtime:overview.probesTotal')}</span>
+            <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.probes.total)}</b>
+          </span>
+          {PROBE_STATUSES.map((status) => (
+            <span key={status} className="mh-dp-stat">
+              <span>{enumLabel('probe', status)}</span>
+              <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.probes[status])}</b>
+            </span>
+          ))}
+          <span className="mh-dp-statbar-meta">
             {t('runtime:overview.generatedAt', {
               at: formatDateTime(data.generatedAt, locale, timeZone),
             })}
-          </Tag>
-        }
-      >
-        <Flex vertical gap="middle">
-          <Row gutter={[16, 16]}>
-            <Col xs={12} sm={8} md={4}>
-              <MetricCard label={t('runtime:overview.tokens')} value={formatNumber(data.tokens, locale)} />
-            </Col>
-            <Col xs={12} sm={8} md={4}>
-              <MetricCard
-                label={t('runtime:overview.probesTotal')}
-                value={formatNumber(data.probes.total, locale)}
-              />
-            </Col>
-            {PROBE_STATUSES.map((status) => (
-              <Col key={status} xs={12} sm={8} md={4}>
-                <MetricCard
-                  label={enumLabel('probe', status)}
-                  value={formatNumber(data.probes[status], locale)}
-                />
-              </Col>
+          </span>
+        </div>
+
+        {conversionCells ? (
+          <div className="mh-dp-statbar">
+            <span className="mh-dp-quicklabel">{t('runtime:overview.conversionTitle')}</span>
+            {conversionCells.map((cell) => (
+              <span key={cell.field} className="mh-dp-stat">
+                <span>
+                  {cell.field === 'total'
+                    ? t('runtime:overview.conversionTotal')
+                    : enumLabel('probe', cell.field)}
+                </span>
+                <b className="mh-dp-stat-value mh-dp-numeric">{countText(cell.count)}</b>
+              </span>
             ))}
-          </Row>
-          {conversionCells ? (
-            <>
-              <Divider>{t('runtime:overview.conversionTitle')}</Divider>
-              <Row gutter={[16, 16]}>
-                {conversionCells.map((cell) => (
-                  <Col key={cell.field} xs={12} sm={8} md={4}>
-                    <MetricCard
-                      label={
-                        cell.field === 'total'
-                          ? t('runtime:overview.conversionTotal')
-                          : enumLabel('probe', cell.field)
-                      }
-                      value={formatNumber(cell.count, locale)}
-                    />
-                  </Col>
-                ))}
-              </Row>
-            </>
-          ) : null}
-          <Divider>{t('runtime:overview.evidenceTitle')}</Divider>
-          <Row gutter={[16, 16]}>
-            <Col xs={12} md={8}>
-              <MetricCard
-                label={t('runtime:overview.evidenceTotal')}
-                value={formatNumber(data.evidence.total, locale)}
-              />
-            </Col>
-            <Col xs={12} md={8}>
-              <MetricCard
-                label={enumLabel('support', 'supported')}
-                value={formatNumber(data.evidence.supported, locale)}
-              />
-            </Col>
-            <Col xs={12} md={8}>
-              <MetricCard
-                label={enumLabel('support', 'unsupported')}
-                value={formatNumber(data.evidence.unsupported, locale)}
-              />
-            </Col>
-          </Row>
-          <Descriptions
-            bordered
-            size="small"
-            column={{ xs: 1, md: 2 }}
-            items={[
-              {
-                key: 'failureClasses',
-                label: t('runtime:overview.failureClasses'),
-                children:
-                  failureEntries.length > 0 ? (
-                    <Space size={[4, 4]} wrap>
-                      {failureEntries.map(([failureClass, count]) => (
-                        <Tag key={failureClass}>
-                          {t('runtime:overview.failureClassCount', {
-                            label: enumLabel('failureClass', failureClass),
-                            count: formatNumber(count, locale),
-                          })}
-                        </Tag>
-                      ))}
-                    </Space>
-                  ) : (
-                    <Typography.Text type="secondary">{DASH}</Typography.Text>
-                  ),
-              },
-              {
-                key: 'lastEventAt',
-                label: t('runtime:overview.lastEventAt'),
-                children: formatDateTime(data.lastEventAt, locale, timeZone),
-              },
-              {
-                key: 'decisionsAvailable',
-                label: t('runtime:overview.decisionsAvailable'),
-                children: (
-                  <Tag color={data.decisionsAvailable ? 'success' : 'warning'}>
-                    {data.decisionsAvailable
-                      ? t('runtime:overview.decisionsReadable')
-                      : t('runtime:overview.decisionsUnreadable')}
-                  </Tag>
-                ),
-              },
-            ]}
-          />
-        </Flex>
-      </Card>
-    </Flex>
+          </div>
+        ) : null}
+
+        <div className="mh-dp-statbar">
+          <span className="mh-dp-quicklabel">{t('runtime:overview.evidenceTitle')}</span>
+          <span className="mh-dp-stat">
+            <span>{t('runtime:overview.evidenceTotal')}</span>
+            <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.evidence.total)}</b>
+          </span>
+          <span className="mh-dp-stat">
+            <span>{enumLabel('support', 'supported')}</span>
+            <b className="mh-dp-stat-value mh-dp-numeric">{countText(data.evidence.supported)}</b>
+          </span>
+          <span className="mh-dp-stat">
+            <span>{enumLabel('support', 'unsupported')}</span>
+            <b className="mh-dp-stat-value mh-dp-numeric">
+              {countText(data.evidence.unsupported)}
+            </b>
+          </span>
+          {/* FR-POOL-034: failure attribution stays in its three classes; unknown stays "—". */}
+          {failureEntries.length > 0 ? (
+            failureEntries.map(([failureClass, count]) => (
+              <span key={failureClass} className="mh-dp-stat">
+                <span>{enumLabel('failureClass', failureClass)}</span>
+                <b className="mh-dp-stat-value mh-dp-numeric">{countText(count)}</b>
+              </span>
+            ))
+          ) : (
+            <span className="mh-dp-stat">
+              <span>{t('runtime:overview.failureClasses')}</span>
+              <b className="mh-dp-stat-value">{DASH}</b>
+            </span>
+          )}
+          <span className="mh-dp-stat">
+            <span>{t('runtime:overview.lastEventAt')}</span>
+            <b className="mh-dp-stat-value mh-dp-numeric">
+              {formatDateTime(data.lastEventAt, locale, timeZone)}
+            </b>
+          </span>
+          <Tooltip
+            title={
+              data.decisionsAvailable
+                ? t('runtime:overview.decisionsReadable')
+                : t('runtime:overview.decisionsUnreadable')
+            }
+          >
+            <span className="mh-dp-stat">
+              <span>{t('runtime:overview.decisionsAvailable')}</span>
+              <span className="mh-dp-status">
+                <i className={`mh-dp-dot is-${data.decisionsAvailable ? 'success' : 'warning'}`} />
+                {data.decisionsAvailable
+                  ? t('runtime:overview.decisionsReadable')
+                  : t('runtime:overview.decisionsUnreadable')}
+              </span>
+            </span>
+          </Tooltip>
+        </div>
+      </section>
+    </>
   );
 }

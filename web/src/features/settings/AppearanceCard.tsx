@@ -3,20 +3,19 @@ import {
   Alert,
   App,
   Button,
-  Card,
   Divider,
   Flex,
   Form,
   Input,
   Segmented,
   Select,
-  Typography,
 } from 'antd';
 import { CopyOutlined, ImportOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from '@/app/theme';
 import PresetSelect from '@/app/PresetSelect';
 import { changeAppLanguage, isSupportedLanguage, LANGUAGES, type AppLanguage } from '@/i18n';
+import { SettingsCard } from './SettingsCard';
 
 // FR-UI-021~024 / FR-PAL-007/010: theme and language are local-only presentation preferences.
 export function AppearanceCard() {
@@ -81,9 +80,8 @@ export function AppearanceCard() {
   };
 
   return (
-    <Card title={t('appearance.title')}>
-      <Flex vertical gap="middle">
-        <Typography.Text type="secondary">{t('appearance.description')}</Typography.Text>
+    <SettingsCard title={t('appearance.title')} description={t('appearance.description')}>
+      <Flex vertical gap="small">
         <Alert
           type="info"
           showIcon
@@ -120,8 +118,8 @@ export function AppearanceCard() {
         <Divider />
 
         <Flex vertical gap="small">
-          <Typography.Title level={5}>{t('appearance.exportTitle')}</Typography.Title>
-          <Typography.Text type="secondary">{t('appearance.exportDescription')}</Typography.Text>
+          <h3 className="text-xs font-semibold text-foreground">{t('appearance.exportTitle')}</h3>
+          <p className="mh-dp-secondary">{t('appearance.exportDescription')}</p>
           <Input.TextArea
             readOnly
             value={exportPreset()}
@@ -145,8 +143,8 @@ export function AppearanceCard() {
         <Divider />
 
         <Flex vertical gap="small">
-          <Typography.Title level={5}>{t('appearance.importTitle')}</Typography.Title>
-          <Typography.Text type="secondary">{t('appearance.importDescription')}</Typography.Text>
+          <h3 className="text-xs font-semibold text-foreground">{t('appearance.importTitle')}</h3>
+          <p className="mh-dp-secondary">{t('appearance.importDescription')}</p>
           <Input.TextArea
             value={importText}
             onChange={(event) => setImportText(event.target.value)}
@@ -162,7 +160,7 @@ export function AppearanceCard() {
             >
               {t('appearance.importButton')}
             </Button>
-            <Typography.Text type="secondary">{t('appearance.importLocalOnly')}</Typography.Text>
+            <span className="mh-dp-secondary">{t('appearance.importLocalOnly')}</span>
           </Flex>
           {importErrors.length > 0 ? (
             <Alert
@@ -171,12 +169,16 @@ export function AppearanceCard() {
               message={t('appearance.importErrorsTitle')}
               description={
                 <Flex vertical gap="small">
-                  <Typography.Text>{t('appearance.importErrorsDescription')}</Typography.Text>
-                  <Typography.Text strong>{t('appearance.importErrorsTechnical')}</Typography.Text>
+                  <span className="mh-dp-secondary">
+                    {t('appearance.importErrorsDescription')}
+                  </span>
+                  <span className="mh-dp-secondary">
+                    {t('appearance.importErrorsTechnical')}
+                  </span>
                   <ul>
                     {importErrors.map((error, index) => (
                       <li key={`${index}-${error}`}>
-                        <Typography.Text code>{error}</Typography.Text>
+                        <span className="mh-dp-secondary">{error}</span>
                       </li>
                     ))}
                   </ul>
@@ -186,7 +188,6 @@ export function AppearanceCard() {
           ) : null}
         </Flex>
       </Flex>
-    </Card>
+    </SettingsCard>
   );
 }
-

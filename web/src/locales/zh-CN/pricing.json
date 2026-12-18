@@ -195,7 +195,8 @@
     "empty": "所选范围内没有已对账的日志行。",
     "emptyHint": "待补账与无法对账的行没有单价，因此不会出现在这里。",
     "pageEmpty": "这一页没有记录了，请回到第一页。",
-    "firstPage": "回到第一页"
+    "firstPage": "回到第一页",
+    "count": "共 {{count}} 条"
   },
   "series": {
     "title": "价格趋势 · {{model}}",
@@ -229,5 +230,26 @@
     "levelLongContext": "长上下文行数",
     "levelEmpty": "没有价格档位。",
     "error": "价格趋势加载失败"
+  },
+  "header": {
+    "stateOk": "价格已核对",
+    "stateAttention": "存在价格异常",
+    "stateEmpty": "窗口内无账单"
+  },
+  "notes": {
+    "title": "口径说明"
+  },
+  "footer": {
+    "summary": "第 {{start}}–{{end}} 条 / 共 {{total}} 条",
+    "empty": "共 {{total}} 条",
+    "pageSizePrefix": "每页",
+    "pageSizeSuffix": "条",
+    "pageSizeAria": "每页条数",
+    "jumpPrefix": "跳至",
+    "jumpSuffix": "页",
+    "jumpAria": "跳转页码",
+    "prev": "上一页",
+    "next": "下一页",
+    "pageIndicator": "第 {{page}} / {{pages}} 页"
   }
 }

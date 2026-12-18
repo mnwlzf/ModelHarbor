@@ -167,27 +167,46 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
       title: t('routing:preview.candidateModel'),
       dataIndex: 'model',
       key: 'model',
+      width: 160,
+      render: (value: string) => (
+        <Tooltip title={value}>
+          <span className="mh-dp-wrap">{value || DASH}</span>
+        </Tooltip>
+      ),
     },
     {
       title: t('routing:preview.source'),
       key: 'source',
+      width: 260,
       render: (_value, candidate) => {
         const channel = routeChannels.find((item) => item.id === candidate.channelId);
-        return t('routing:preview.candidateSource', {
+        const source = t('routing:preview.candidateSource', {
           site: nameOrId(channel?.siteName, candidate.siteId),
           account: nameOrId(channel?.accountName, candidate.accountId),
           token: nameOrId(channel?.tokenName, candidate.tokenId),
         });
+        return (
+          <Tooltip title={source}>
+            <span className="mh-dp-wrap">{source}</span>
+          </Tooltip>
+        );
       },
     },
     {
       title: t('routing:preview.upstreamModel'),
       dataIndex: 'upstreamModel',
       key: 'upstreamModel',
+      width: 160,
+      render: (value: string) => (
+        <Tooltip title={value}>
+          <span className="mh-dp-wrap">{value || DASH}</span>
+        </Tooltip>
+      ),
     },
     {
       title: t('common:field.protocol'),
       key: 'protocol',
+      width: 180,
       render: (_value, candidate) => (
         <Space size={4} wrap>
           <Typography.Text>
@@ -207,16 +226,23 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
       dataIndex: 'priority',
       key: 'priority',
       align: 'right',
-      render: (value: number) => formatNumber(value, locale),
+      width: 88,
+      render: (value: number) => (
+        <span className="mh-dp-numeric">{formatNumber(value, locale)}</span>
+      ),
     },
     {
       title: t('routing:preview.reason'),
       key: 'reason',
+      width: 180,
       render: (_value, candidate) => (
         <Tooltip title={candidate.reason}>
-          <Tag color={candidate.reason === 'eligible' ? 'success' : 'default'}>
+          <span className="mh-dp-status">
+            <i
+              className={`mh-dp-dot is-${candidate.reason === 'eligible' ? 'success' : 'default'}`}
+            />
             {enumLabel('reason', candidate.reason)}
-          </Tag>
+          </span>
         </Tooltip>
       ),
     },
@@ -224,13 +250,19 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
       title: t('routing:preview.estimated'),
       key: 'estimated',
       align: 'right',
-      render: (_value, candidate) => formatMicro(candidate.estimatedMicro, locale),
+      width: 130,
+      render: (_value, candidate) => (
+        <span className="mh-dp-numeric">{formatMicro(candidate.estimatedMicro, locale)}</span>
+      ),
     },
     {
       title: t('routing:preview.score'),
       key: 'score',
       align: 'right',
-      render: (_value, candidate) => formatRate(candidate.score, locale),
+      width: 100,
+      render: (_value, candidate) => (
+        <span className="mh-dp-numeric">{formatRate(candidate.score, locale)}</span>
+      ),
     },
     ...(showSuccessRate
       ? [
@@ -240,7 +272,8 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
             align: 'right' as const,
             render: (_value: unknown, candidate: Candidate) => {
               const rate = candidateRate(candidate);
-              if (!rate) return DASH;
+              // FR-RT-011/014: an absent rate is unknown, never 0.
+              if (!rate) return <span className="mh-dp-secondary">{DASH}</span>;
               return (
                 <Tooltip
                   title={t('routing:preview.successRateHint', {
@@ -248,7 +281,7 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
                     samples: rate.samples === null ? DASH : formatNumber(rate.samples, locale),
                   })}
                 >
-                  <Typography.Text>{formatRate(rate.successRate, locale)}</Typography.Text>
+                  <span className="mh-dp-numeric">{formatRate(rate.successRate, locale)}</span>
                 </Tooltip>
               );
             },
@@ -377,13 +410,15 @@ export function RouteEligibilityPreview({ route }: RouteEligibilityPreviewProps)
           <Typography.Title level={5}>{t('routing:preview.candidatesTitle')}</Typography.Title>
           {result.candidates.length > 0 ? (
             <Table<Candidate>
+              className="mh-dp-table"
               rowKey={(candidate, index) =>
                 `${candidate.channelId}:${candidate.clientProtocol}:${candidate.upstreamProtocol}:${index ?? 0}`
               }
               columns={candidateColumns}
               dataSource={result.candidates}
               size="small"
-              scroll={{ x: 1380 }}
+              tableLayout="fixed"
+              scroll={{ x: 1476 }}
               pagination={false}
               locale={{ emptyText: t('common:table.empty') }}
             />

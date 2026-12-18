@@ -7,16 +7,11 @@ import {
   App,
   Button,
   Col,
-  Descriptions,
-  Divider,
-  Flex,
   Form,
   InputNumber,
   Row,
   Select,
-  Space,
   Switch,
-  Tag,
   Typography,
 } from 'antd';
 import { api } from '@/api/endpoints';
@@ -30,6 +25,8 @@ import { parsePositiveInt, useFormatLocale } from './runtimeFormat';
 import type { TokenOption } from './types';
 
 // FR-UI-019 / FR-POOL-033: token probe configuration and the explicit probe reset.
+// FR-UX-019: the view keeps the shared data-page skeleton: a compact filter card that selects
+// the upstream key, a stat bar for usage, and one card that owns the form.
 const PROTOCOLS = ['chat', 'messages', 'responses', 'gemini'] as const;
 const STRATEGIES = [
   'priority',
@@ -296,362 +293,417 @@ export function TokenProbeConfig({
   const busy = saveMutation.isPending || resetMutation.isPending;
 
   return (
-    <Flex vertical gap="middle">
-      <Flex vertical gap="small">
-        <Typography.Text strong>{t('runtime:config.tokenSelect')}</Typography.Text>
-        <Select
-          allowClear
-          showSearch
-          optionFilterProp="label"
-          loading={tokensLoading}
-          disabled={busy}
-          options={tokens}
-          value={tokenId ?? undefined}
-          placeholder={t('runtime:config.tokenPlaceholder')}
-          notFoundContent={tokensLoading ? t('common:state.loading') : t('common:table.empty')}
-          aria-label={t('runtime:config.tokenSelect')}
-          onChange={(value: number | undefined) => setTokenParam(value ?? null)}
-        />
-      </Flex>
+    <>
+      <section className="mh-dp-filters">
+        <div className="mh-dp-toolbar">
+          <span className="mh-dp-quicklabel">{t('runtime:config.tokenSelect')}</span>
+          <Select
+            allowClear
+            showSearch
+            size="small"
+            className="w-64"
+            optionFilterProp="label"
+            loading={tokensLoading}
+            disabled={busy}
+            options={tokens}
+            value={tokenId ?? undefined}
+            placeholder={t('runtime:config.tokenPlaceholder')}
+            notFoundContent={tokensLoading ? t('common:state.loading') : t('common:table.empty')}
+            aria-label={t('runtime:config.tokenSelect')}
+            onChange={(value: number | undefined) => setTokenParam(value ?? null)}
+          />
+          {tokenId !== null ? (
+            <div className="mh-dp-toolbar-right">
+              <Button size="small" onClick={() => setTokenParam(null)}>
+                {t('runtime:config.clearToken')}
+              </Button>
+            </div>
+          ) : null}
+        </div>
 
-      {tokensError ? (
-        <ErrorNotice
-          title={t('runtime:config.tokenOptionsErrorTitle')}
-          error={tokensError}
-          onRetry={onRetryTokens}
-          retrying={tokensLoading}
-        />
-      ) : null}
+        {tokensError || tokenIdInvalid ? (
+          <div className="mh-dp-toolbar-errors">
+            {tokensError ? (
+              <ErrorNotice
+                title={t('runtime:config.tokenOptionsErrorTitle')}
+                error={tokensError}
+                onRetry={onRetryTokens}
+                retrying={tokensLoading}
+              />
+            ) : null}
 
-      {tokensLoading && tokens.length === 0 ? <LoadingBlock rows={3} /> : null}
+            {tokenIdInvalid ? (
+              <Alert
+                type="warning"
+                showIcon
+                message={t('runtime:config.invalidToken')}
+                action={
+                  <Button size="small" onClick={() => setTokenParam(null)}>
+                    {t('runtime:config.clearToken')}
+                  </Button>
+                }
+              />
+            ) : null}
+          </div>
+        ) : null}
+      </section>
 
-      {tokenIdInvalid ? (
-        <Alert
-          type="warning"
-          showIcon
-          message={t('runtime:config.invalidToken')}
-          action={
-            <Button size="small" onClick={() => setTokenParam(null)}>
-              {t('runtime:config.clearToken')}
-            </Button>
-          }
-        />
+      {tokensLoading && tokens.length === 0 ? (
+        <section className="mh-dp-card">
+          <LoadingBlock rows={3} />
+        </section>
       ) : null}
 
       {!tokensLoading && !tokensError && tokens.length === 0 ? (
-        <EmptyGuidance
-          title={t('runtime:config.tokensEmptyTitle')}
-          description={t('runtime:config.tokensEmptyDescription')}
-          action={<Button onClick={() => navigate('/upstream')}>{t('runtime:config.goToUpstream')}</Button>}
-        />
+        <section className="mh-dp-card">
+          <EmptyGuidance
+            title={t('runtime:config.tokensEmptyTitle')}
+            description={t('runtime:config.tokensEmptyDescription')}
+            action={
+              <Button size="small" onClick={() => navigate('/upstream')}>
+                {t('runtime:config.goToUpstream')}
+              </Button>
+            }
+          />
+        </section>
       ) : null}
 
       {!tokensLoading && tokens.length > 0 && tokenId === null && !tokenIdInvalid ? (
-        <EmptyGuidance
-          title={t('runtime:config.noTokenTitle')}
-          description={t('runtime:config.noTokenDescription')}
-        />
+        <section className="mh-dp-card">
+          <EmptyGuidance
+            title={t('runtime:config.noTokenTitle')}
+            description={t('runtime:config.noTokenDescription')}
+          />
+        </section>
       ) : null}
 
       {!tokensLoading && tokens.length > 0 && tokenId !== null && !tokenKnown ? (
-        <EmptyGuidance
-          title={t('runtime:config.tokenNotFoundTitle')}
-          description={t('runtime:config.tokenNotFoundDescription')}
-          action={
-            <Button onClick={() => setTokenParam(null)}>{t('runtime:config.clearToken')}</Button>
-          }
-        />
+        <section className="mh-dp-card">
+          <EmptyGuidance
+            title={t('runtime:config.tokenNotFoundTitle')}
+            description={t('runtime:config.tokenNotFoundDescription')}
+            action={
+              <Button size="small" onClick={() => setTokenParam(null)}>
+                {t('runtime:config.clearToken')}
+              </Button>
+            }
+          />
+        </section>
       ) : null}
 
-      {tokenKnown && poolQuery.isLoading ? <LoadingBlock rows={5} /> : null}
+      {tokenKnown && poolQuery.isLoading ? (
+        <section className="mh-dp-card">
+          <LoadingBlock rows={5} />
+        </section>
+      ) : null}
 
       {tokenKnown && poolQuery.isError ? (
-        <ErrorNotice
-          error={poolQuery.error}
-          onRetry={() => {
-            void poolQuery.refetch();
-          }}
-          retrying={poolQuery.isFetching}
-        />
+        <section className="mh-dp-card">
+          <ErrorNotice
+            error={poolQuery.error}
+            onRetry={() => {
+              void poolQuery.refetch();
+            }}
+            retrying={poolQuery.isFetching}
+          />
+        </section>
       ) : null}
 
       {tokenKnown && pool ? (
-        <Flex vertical gap="middle">
-          <Descriptions
-            title={t('runtime:config.usageTitle')}
-            bordered
-            size="small"
-            column={{ xs: 1, md: 2 }}
-            items={[
-              {
-                key: 'discovery',
-                label: t('runtime:config.discovery'),
-                children: t('runtime:config.discoveryValue', {
-                  used: formatNumber(pool.usage.discoveryToday, locale),
-                  limit: formatNumber(pool.usage.discoveryLimit, locale),
-                }),
-              },
-              {
-                key: 'probes',
-                label: t('runtime:config.probeUsage'),
-                children: t('runtime:config.probeValue', {
-                  passed: formatNumber(pool.usage.passed, locale),
-                  probes: formatNumber(pool.usage.probes, locale),
-                }),
-              },
-              {
-                key: 'lastRefresh',
-                label: t('runtime:config.lastRefresh'),
-                children: formatDateTime(pool.lastRefresh, locale, timeZone),
-              },
-              {
-                key: 'nextRefresh',
-                label: t('runtime:config.nextRefresh'),
-                children: formatDateTime(pool.nextRefresh, locale, timeZone),
-              },
-              {
-                key: 'lastError',
-                label: t('runtime:config.lastError'),
-                children: <ErrorCodeValue code={pool.lastError} />,
-              },
-            ]}
-          />
+        <>
+          <section className="mh-dp-card">
+            <div className={`mh-dp-statbar${poolQuery.isFetching ? ' is-loading' : ''}`}>
+              <span className="mh-dp-quicklabel">{t('runtime:config.usageTitle')}</span>
+              <span className="mh-dp-stat">
+                <span>{t('runtime:config.discovery')}</span>
+                <b className="mh-dp-stat-value mh-dp-numeric">
+                  {t('runtime:config.discoveryValue', {
+                    used: formatNumber(pool.usage.discoveryToday, locale),
+                    limit: formatNumber(pool.usage.discoveryLimit, locale),
+                  })}
+                </b>
+              </span>
+              <span className="mh-dp-stat">
+                <span>{t('runtime:config.probeUsage')}</span>
+                <b className="mh-dp-stat-value mh-dp-numeric">
+                  {t('runtime:config.probeValue', {
+                    passed: formatNumber(pool.usage.passed, locale),
+                    probes: formatNumber(pool.usage.probes, locale),
+                  })}
+                </b>
+              </span>
+              <span className="mh-dp-stat">
+                <span>{t('runtime:config.lastRefresh')}</span>
+                <b className="mh-dp-stat-value mh-dp-numeric">
+                  {formatDateTime(pool.lastRefresh, locale, timeZone)}
+                </b>
+              </span>
+              <span className="mh-dp-stat">
+                <span>{t('runtime:config.nextRefresh')}</span>
+                <b className="mh-dp-stat-value mh-dp-numeric">
+                  {formatDateTime(pool.nextRefresh, locale, timeZone)}
+                </b>
+              </span>
+              <span className="mh-dp-stat">
+                <span>{t('runtime:config.lastError')}</span>
+                <b className="mh-dp-stat-value">
+                  <ErrorCodeValue code={pool.lastError} />
+                </b>
+              </span>
+              <span className="mh-dp-statbar-meta">
+                {t('runtime:config.versionTag', { version: pool.version })}
+              </span>
+            </div>
 
-          <Space wrap align="center">
-            <Tag>{t('runtime:config.versionTag', { version: pool.version })}</Tag>
-            <Button
-              onClick={() => {
-                void reloadConfig();
-              }}
-              loading={poolQuery.isFetching}
-              disabled={busy}
-            >
-              {t('runtime:config.reload')}
-            </Button>
-            <Button danger onClick={confirmReset} loading={resetMutation.isPending} disabled={busy}>
-              {t('runtime:config.reset')}
-            </Button>
-          </Space>
+            <div className="mh-dp-toolbar">
+              <div className="mh-dp-toolbar-right">
+                <Button
+                  size="small"
+                  onClick={() => {
+                    void reloadConfig();
+                  }}
+                  loading={poolQuery.isFetching}
+                  disabled={busy}
+                >
+                  {t('runtime:config.reload')}
+                </Button>
+                <Button
+                  size="small"
+                  danger
+                  onClick={confirmReset}
+                  loading={resetMutation.isPending}
+                  disabled={busy}
+                >
+                  {t('runtime:config.reset')}
+                </Button>
+              </div>
+            </div>
 
-          {saveError ? (
-            <ErrorNotice
-              error={saveError}
-              title={
-                isPoolVersionConflict(saveError)
-                  ? t('runtime:config.versionConflictTitle')
-                  : t('runtime:config.saveFailedTitle')
-              }
-              action={
-                isPoolVersionConflict(saveError) ? (
-                  <Button
-                    onClick={() => {
-                      void reloadConfig();
-                    }}
-                    loading={poolQuery.isFetching}
-                    disabled={busy}
-                  >
-                    {t('runtime:config.reload')}
-                  </Button>
-                ) : undefined
-              }
-            />
-          ) : null}
+            {saveError || resetError ? (
+              <div className="mh-dp-toolbar-errors">
+                {saveError ? (
+                  <ErrorNotice
+                    error={saveError}
+                    title={
+                      isPoolVersionConflict(saveError)
+                        ? t('runtime:config.versionConflictTitle')
+                        : t('runtime:config.saveFailedTitle')
+                    }
+                    action={
+                      isPoolVersionConflict(saveError) ? (
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            void reloadConfig();
+                          }}
+                          loading={poolQuery.isFetching}
+                          disabled={busy}
+                        >
+                          {t('runtime:config.reload')}
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                ) : null}
 
-          {resetError ? (
-            <ErrorNotice error={resetError} title={t('runtime:config.resetFailedTitle')} />
-          ) : null}
+                {resetError ? (
+                  <ErrorNotice error={resetError} title={t('runtime:config.resetFailedTitle')} />
+                ) : null}
+              </div>
+            ) : null}
+          </section>
 
-          <Divider />
-
-          <Flex vertical gap="small">
-            <Typography.Title level={5}>{t('runtime:config.formTitle')}</Typography.Title>
+          <section className="mh-dp-card">
+            <p className="mh-dp-section-title">{t('runtime:config.formTitle')}</p>
             <Typography.Text type="secondary">{t('runtime:config.formHint')}</Typography.Text>
-          </Flex>
 
-          <Form<ProbeConfigFormValues>
-            form={form}
-            layout="vertical"
-            disabled={busy}
-            onFinish={handleSave}
-          >
-            <Row gutter={[16, 0]}>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.enabled')}
-                  name="enabled"
-                  valuePropName="checked"
+            <Form<ProbeConfigFormValues>
+              form={form}
+              layout="vertical"
+              size="small"
+              disabled={busy}
+              onFinish={handleSave}
+            >
+              <Row gutter={[16, 0]}>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.enabled')}
+                    name="enabled"
+                    valuePropName="checked"
+                  >
+                    <Switch size="small" />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.autoProbe')}
+                    name="autoProbe"
+                    valuePropName="checked"
+                  >
+                    <Switch size="small" />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.probeProfile')}
+                    name="probeProfile"
+                    rules={[{ required: true, message: t('common:validation.required') }]}
+                  >
+                    <Select options={profileOptions} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.probeReasoning')}
+                    name="probeReasoning"
+                    valuePropName="checked"
+                  >
+                    <Switch size="small" />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.probeContinuation')}
+                    name="probeContinuation"
+                    valuePropName="checked"
+                  >
+                    <Switch size="small" />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.probeClientProtocols')}
+                    name="probeClientProtocols"
+                    extra={t('runtime:config.help.probeClientProtocols')}
+                  >
+                    <Select mode="multiple" options={protocolOptions} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.protocols')}
+                    name="protocols"
+                    extra={t('runtime:config.help.protocols')}
+                  >
+                    <Select mode="multiple" options={protocolOptions} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.refreshMinutes')}
+                    name="refreshMinutes"
+                    rules={[
+                      { required: true, message: t('common:validation.required') },
+                      { validator: validateRangeOrZero(5, 1440) },
+                    ]}
+                    extra={t('runtime:config.help.refreshMinutes')}
+                  >
+                    <InputNumber min={0} max={1440} step={1} precision={0} changeOnWheel={false} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.probeDailyLimit')}
+                    name="probeDailyLimit"
+                    rules={[
+                      { required: true, message: t('common:validation.required') },
+                      { validator: validateNonNegativeInteger },
+                    ]}
+                    extra={t('runtime:config.help.probeDailyLimit')}
+                  >
+                    <InputNumber min={0} step={1} precision={0} changeOnWheel={false} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.probeValidityHours')}
+                    name="probeValidityHours"
+                    rules={[
+                      { required: true, message: t('common:validation.required') },
+                      { validator: validateRangeOrZero(1, 168) },
+                    ]}
+                    extra={t('runtime:config.help.probeValidityHours')}
+                  >
+                    <InputNumber min={0} max={168} step={1} precision={0} changeOnWheel={false} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.probeRatePerMinute')}
+                    name="probeRatePerMinute"
+                    rules={[
+                      { required: true, message: t('common:validation.required') },
+                      { validator: validateRangeOrZero(1, 60) },
+                    ]}
+                    extra={t('runtime:config.help.probeRatePerMinute')}
+                  >
+                    <InputNumber min={0} max={60} step={1} precision={0} changeOnWheel={false} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.discoveryDailyLimit')}
+                    name="discoveryDailyLimit"
+                    rules={[
+                      { required: true, message: t('common:validation.required') },
+                      { validator: validateRangeOrZero(1, 1000) },
+                    ]}
+                    extra={t('runtime:config.help.discoveryDailyLimit')}
+                  >
+                    <InputNumber min={0} max={1000} step={1} precision={0} changeOnWheel={false} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.revalidateBeforeHours')}
+                    name="revalidateBeforeHours"
+                    rules={[
+                      { required: true, message: t('common:validation.required') },
+                      { validator: validateNonNegativeInteger },
+                    ]}
+                    extra={t('runtime:config.help.revalidateBeforeHours')}
+                  >
+                    <InputNumber min={0} step={1} precision={0} changeOnWheel={false} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.trafficFreshMinutes')}
+                    name="trafficFreshMinutes"
+                    rules={[
+                      { required: true, message: t('common:validation.required') },
+                      { validator: validateIntegerInRange(-1, 1440) },
+                    ]}
+                    extra={t('runtime:config.help.trafficFreshMinutes')}
+                  >
+                    <InputNumber min={-1} max={1440} step={1} precision={0} changeOnWheel={false} />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={12}>
+                  <Form.Item
+                    label={t('runtime:config.fields.strategy')}
+                    name="strategy"
+                    extra={t('runtime:config.help.strategy')}
+                  >
+                    <Select allowClear options={strategyOptions} />
+                  </Form.Item>
+                </Col>
+              </Row>
+              <Form.Item>
+                <Button
+                  type="primary"
+                  size="small"
+                  htmlType="submit"
+                  loading={saveMutation.isPending}
+                  disabled={resetMutation.isPending}
                 >
-                  <Switch />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.autoProbe')}
-                  name="autoProbe"
-                  valuePropName="checked"
-                >
-                  <Switch />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.probeProfile')}
-                  name="probeProfile"
-                  rules={[{ required: true, message: t('common:validation.required') }]}
-                >
-                  <Select options={profileOptions} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.probeReasoning')}
-                  name="probeReasoning"
-                  valuePropName="checked"
-                >
-                  <Switch />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.probeContinuation')}
-                  name="probeContinuation"
-                  valuePropName="checked"
-                >
-                  <Switch />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.probeClientProtocols')}
-                  name="probeClientProtocols"
-                  extra={t('runtime:config.help.probeClientProtocols')}
-                >
-                  <Select mode="multiple" options={protocolOptions} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.protocols')}
-                  name="protocols"
-                  extra={t('runtime:config.help.protocols')}
-                >
-                  <Select mode="multiple" options={protocolOptions} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.refreshMinutes')}
-                  name="refreshMinutes"
-                  rules={[
-                    { required: true, message: t('common:validation.required') },
-                    { validator: validateRangeOrZero(5, 1440) },
-                  ]}
-                  extra={t('runtime:config.help.refreshMinutes')}
-                >
-                  <InputNumber min={0} max={1440} step={1} precision={0} changeOnWheel={false} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.probeDailyLimit')}
-                  name="probeDailyLimit"
-                  rules={[
-                    { required: true, message: t('common:validation.required') },
-                    { validator: validateNonNegativeInteger },
-                  ]}
-                  extra={t('runtime:config.help.probeDailyLimit')}
-                >
-                  <InputNumber min={0} step={1} precision={0} changeOnWheel={false} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.probeValidityHours')}
-                  name="probeValidityHours"
-                  rules={[
-                    { required: true, message: t('common:validation.required') },
-                    { validator: validateRangeOrZero(1, 168) },
-                  ]}
-                  extra={t('runtime:config.help.probeValidityHours')}
-                >
-                  <InputNumber min={0} max={168} step={1} precision={0} changeOnWheel={false} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.probeRatePerMinute')}
-                  name="probeRatePerMinute"
-                  rules={[
-                    { required: true, message: t('common:validation.required') },
-                    { validator: validateRangeOrZero(1, 60) },
-                  ]}
-                  extra={t('runtime:config.help.probeRatePerMinute')}
-                >
-                  <InputNumber min={0} max={60} step={1} precision={0} changeOnWheel={false} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.discoveryDailyLimit')}
-                  name="discoveryDailyLimit"
-                  rules={[
-                    { required: true, message: t('common:validation.required') },
-                    { validator: validateRangeOrZero(1, 1000) },
-                  ]}
-                  extra={t('runtime:config.help.discoveryDailyLimit')}
-                >
-                  <InputNumber min={0} max={1000} step={1} precision={0} changeOnWheel={false} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.revalidateBeforeHours')}
-                  name="revalidateBeforeHours"
-                  rules={[
-                    { required: true, message: t('common:validation.required') },
-                    { validator: validateNonNegativeInteger },
-                  ]}
-                  extra={t('runtime:config.help.revalidateBeforeHours')}
-                >
-                  <InputNumber min={0} step={1} precision={0} changeOnWheel={false} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.trafficFreshMinutes')}
-                  name="trafficFreshMinutes"
-                  rules={[
-                    { required: true, message: t('common:validation.required') },
-                    { validator: validateIntegerInRange(-1, 1440) },
-                  ]}
-                  extra={t('runtime:config.help.trafficFreshMinutes')}
-                >
-                  <InputNumber min={-1} max={1440} step={1} precision={0} changeOnWheel={false} />
-                </Form.Item>
-              </Col>
-              <Col xs={24} md={12}>
-                <Form.Item
-                  label={t('runtime:config.fields.strategy')}
-                  name="strategy"
-                  extra={t('runtime:config.help.strategy')}
-                >
-                  <Select allowClear options={strategyOptions} />
-                </Form.Item>
-              </Col>
-            </Row>
-            <Form.Item>
-              <Button
-                type="primary"
-                htmlType="submit"
-                loading={saveMutation.isPending}
-                disabled={resetMutation.isPending}
-              >
-                {t('common:action.saveChanges')}
-              </Button>
-            </Form.Item>
-          </Form>
-        </Flex>
+                  {t('common:action.saveChanges')}
+                </Button>
+              </Form.Item>
+            </Form>
+          </section>
+        </>
       ) : null}
-    </Flex>
+    </>
   );
 }

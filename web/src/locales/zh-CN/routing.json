@@ -1,9 +1,30 @@
 {
-  "title": "模型池与路由",
-  "subtitle": "按模型查看可达性、协议证据与来源，再进入路由调整网关设置、渠道健康与资格预演。",
   "tabs": {
     "pools": "模型池",
     "routes": "路由"
+  },
+  "toolbar": {
+    "count": "{{count}} 条",
+    "countHint": "当前筛选条件下的结果数",
+    "tabsAria": "模型池与路由视图"
+  },
+  "footer": {
+    "summary": "共 {{total}} 条 · 当前第 {{start}}–{{end}} 条",
+    "empty": "共 {{total}} 条",
+    "pageSizePrefix": "每页",
+    "pageSizeSuffix": "条",
+    "pageSizeAria": "每页显示条数",
+    "jumpPrefix": "跳至",
+    "jumpSuffix": "页",
+    "jumpAria": "跳转到页码",
+    "prev": "上一页",
+    "next": "下一页",
+    "pageIndicator": "第 {{page}} / {{pages}} 页"
+  },
+  "notes": {
+    "title": "读表说明",
+    "visibility": "模型列表与资格预演只计算静态条件；冷却与探测失败不参与过滤，冷却不会让模型从列表中消失。",
+    "unknown": "价格、成功率与倍率取不到时显示 —，只有真实为 0 才显示 0。"
   },
   "state": {
     "partialTitle": "部分数据加载失败",
@@ -43,11 +64,14 @@
       "cards": "模型卡片",
       "matrix": "协议矩阵"
     },
+    "quick": {
+      "reach": "可达性"
+    },
     "card": {
       "health": "健康 {{healthy}} / {{total}}",
       "protocols": "协议支持",
       "sources": "{{sites}} 站点 · {{accounts}} 账号 · {{tokens}} 上游 Key（共 {{total}} 条证据）",
-      "details": "查看详情"
+      "openLabel": "打开模型 {{model}} 的详情"
     },
     "matrix": {
       "hint": "单元格为该模型在该协议上通过且仍在有效期内的证据数，仅来自后端 protocols 汇总；未返回的协议按 0 计。",
@@ -96,6 +120,8 @@
       "channels": "渠道数",
       "enabledChannels": "启用渠道",
       "coolingChannels": "冷却渠道",
+      "createdAt": "创建时间",
+      "openLabel": "打开路由“{{name}}”的详情",
       "details": "查看详情"
     },
     "drawer": {

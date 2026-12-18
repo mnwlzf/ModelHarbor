@@ -153,6 +153,7 @@
     "available": "有执行数据",
     "unavailable": "无执行数据",
     "taskDetail": "已运行 {{runs}} 次 · 最近运行 {{at}}",
+    "runsValue": "已运行 {{count}} 次",
     "staticTitle": "执行状态不可用",
     "staticDescription": "当前里程碑仅返回静态任务清单；available=false 表示没有运行时指标，0 次执行不代表故障。",
     "empty": "没有任务记录。",

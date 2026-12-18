@@ -1,17 +1,9 @@
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Card, Empty, Flex, Progress, Table, Tag, Typography } from 'antd';
+import { Button, Empty, Flex, Table, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import type { CacheDay } from '@/api/types';
-import {
-  DASH,
-  formatCacheHitRate,
-  formatDayKey,
-  formatNumber,
-  formatUsd,
-  sharePercentValue,
-} from '@/lib/format';
-import { ReportError } from '../cost/report-parts';
-import { DAY_STATE_COLORS, labelOrRaw } from '../cost/report-labels';
+import { DASH, formatCacheHitRate, formatDayKey, formatNumber, formatUsd } from '@/lib/format';
+import { labelOrRaw } from '../cost/report-labels';
 import { hasCacheTrendData } from './cache-calc';
 
 const DAY_STATE_KEYS: Record<string, string> = {
@@ -25,22 +17,21 @@ interface CacheTrendProps {
   days: CacheDay[];
   loading: boolean;
   error: unknown;
-  retrying: boolean;
-  onRetry: () => void;
   hasFilters: boolean;
   onClearFilters: () => void;
+  bodyHeight: number;
 }
 
 // FR-BILL-029/030: daily cache trend. A day without settled rows or without reported
-// prompt-side tokens shows "—" and draws no zero-height bar.
+// prompt-side tokens shows "—" and never draws a zero-height bar.
+// FR-UX-019: the table body is the only scroll container of the panel.
 export default function CacheTrend({
   days,
   loading,
   error,
-  retrying,
-  onRetry,
   hasFilters,
   onClearFilters,
+  bodyHeight,
 }: CacheTrendProps) {
   const { t, i18n } = useTranslation(['cache', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
@@ -49,86 +40,83 @@ export default function CacheTrend({
     {
       title: t('trend.day'),
       dataIndex: 'day',
-      width: 110,
-      render: (value: string) => formatDayKey(value),
+      width: 100,
+      render: (value: string) => <span className="mh-dp-time">{formatDayKey(value)}</span>,
     },
     {
       title: t('trend.state'),
       dataIndex: 'state',
       width: 120,
       render: (value: string) => (
-        <Tag color={DAY_STATE_COLORS[value] ?? 'default'}>{labelOrRaw(DAY_STATE_KEYS, value, 'cache')}</Tag>
+        <span className="mh-dp-status">
+          <i className={`mh-dp-dot ${value === 'settled' ? 'is-success' : value === 'partial' ? 'is-warning' : 'is-default'}`} />
+          {labelOrRaw(DAY_STATE_KEYS, value, 'cache')}
+        </span>
       ),
     },
     {
       title: t('trend.hitRate'),
       key: 'hitRate',
-      width: 180,
-      render: (_, day) => {
-        if (!hasCacheTrendData(day)) return DASH;
-        const percent = sharePercentValue(day.cacheRead, day.prompt);
-        const text = formatCacheHitRate({ cacheRead: day.cacheRead, prompt: day.prompt }, locale);
-        if (percent === null || text === DASH) return DASH;
-        return (
-          <Progress
-            percent={percent}
-            size="small"
-            strokeColor="var(--mh-chart-1)"
-            format={() => text}
-            aria-label={t('trend.hitRate')}
-          />
-        );
-      },
+      width: 110,
+      align: 'right',
+      render: (_, day) => (
+        <span className="mh-dp-numeric">
+          {hasCacheTrendData(day) ? formatCacheHitRate({ cacheRead: day.cacheRead, prompt: day.prompt }, locale) : DASH}
+        </span>
+      ),
     },
     {
       title: t('trend.prompt'),
       dataIndex: 'prompt',
-      width: 130,
+      width: 120,
       align: 'right',
-      render: (value: number, day) => (hasCacheTrendData(day) ? formatNumber(value, locale) : DASH),
+      render: (value: number, day) => (
+        <span className="mh-dp-numeric">{hasCacheTrendData(day) ? formatNumber(value, locale) : DASH}</span>
+      ),
     },
     {
       title: t('trend.breakdown'),
       key: 'breakdown',
-      width: 260,
+      width: 240,
       render: (_, day) =>
-        hasCacheTrendData(day)
-          ? t('trend.breakdownValue', {
+        hasCacheTrendData(day) ? (
+          <span className="mh-dp-numeric">
+            {t('trend.breakdownValue', {
               read: formatNumber(day.cacheRead, locale),
               write: formatNumber(day.cacheCreation, locale),
               miss: formatNumber(day.input, locale),
-            })
-          : DASH,
+            })}
+          </span>
+        ) : (
+          <span className="mh-dp-secondary">{DASH}</span>
+        ),
     },
     {
       title: t('trend.netSaved'),
       dataIndex: 'netSavedUsd',
-      width: 130,
+      width: 120,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('trend.cacheCost'),
       dataIndex: 'cacheCostUsd',
-      width: 130,
+      width: 120,
       align: 'right',
-      render: (value: string | null) => formatUsd(value, locale),
+      render: (value: string | null) => <span className="mh-dp-numeric">{formatUsd(value, locale)}</span>,
     },
     {
       title: t('trend.counts'),
       key: 'counts',
-      width: 160,
+      width: 150,
       align: 'right',
       render: (_, day) => (
-        <Typography.Text>
-          {formatNumber(day.matched, locale)} / {formatNumber(day.pending, locale)} /{' '}
-          {formatNumber(day.unknown, locale)}
-        </Typography.Text>
+        <span className="mh-dp-numeric">
+          {formatNumber(day.matched, locale)} / {formatNumber(day.pending, locale)} / {formatNumber(day.unknown, locale)}
+        </span>
       ),
     },
   ];
-
-  const allEmpty = days.length > 0 && days.every((day) => !hasCacheTrendData(day));
 
   const emptyText = error ? (
     <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('common:state.errorTitle')} />
@@ -149,38 +137,17 @@ export default function CacheTrend({
   );
 
   return (
-    <Card size="small" title={t('trend.title')}>
-      <Flex vertical gap="small">
-        <Typography.Text type="secondary">{t('trend.hint')}</Typography.Text>
-        {error ? (
-          <ReportError title={t('trend.error')} error={error} onRetry={onRetry} retrying={retrying} />
-        ) : null}
-        {allEmpty && !error ? (
-          <Alert
-            type="info"
-            showIcon
-            message={hasFilters ? t('common:state.noMatchTitle') : t('trend.empty')}
-            action={
-              hasFilters ? (
-                <Button size="small" onClick={onClearFilters}>
-                  {t('common:action.clearFilters')}
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : null}
-        <Table<CacheDay>
-          rowKey={(day) => day.day}
-          size="small"
-          loading={loading}
-          columns={columns}
-          dataSource={days}
-          pagination={false}
-          sticky
-          scroll={{ x: 1250 }}
-          locale={{ emptyText }}
-        />
-      </Flex>
-    </Card>
+    <Table<CacheDay>
+      className="mh-dp-table"
+      rowKey={(day) => day.day}
+      size="small"
+      tableLayout="fixed"
+      loading={loading}
+      columns={columns}
+      dataSource={days}
+      scroll={{ x: 1080, y: bodyHeight > 0 ? bodyHeight : undefined }}
+      locale={{ emptyText }}
+      pagination={false}
+    />
   );
 }

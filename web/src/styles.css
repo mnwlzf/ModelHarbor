@@ -818,3 +818,562 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* FR-UX-019 shared data-page layout.
+   /requests is the reference page; these classes carry the same skeleton for every other
+   data page so they can be reused without editing this shared file:
+   page root -> filter card -> table panel (stat bar + quick filters + scrolling table +
+   always-visible footer). Every colour comes from the semantic theme tokens. */
+.mh-dp-page {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 8px;
+  /* No top padding: the page starts at the first pixel of the render area. */
+  padding: 0 8px;
+  font-size: 12px;
+  /* Fallback only: the table body is the real scroll container, but an extreme short
+     viewport must never clip the footer, so the page may scroll without showing a bar. */
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.mh-dp-page::-webkit-scrollbar {
+  display: none;
+}
+
+.mh-dp-page > * {
+  flex: none;
+}
+
+/* The table panel is the one child that grows. Stated explicitly with the child
+   selector so it does not depend on the source order of `.mh-dp-page > *`. */
+.mh-dp-page > .mh-dp-panel {
+  flex: 1 1 auto;
+}
+
+.mh-dp-card {
+  padding: 8px 12px;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+}
+
+/* A card that only wraps a stat bar or a table: the child owns the padding. */
+.mh-dp-card.is-flush {
+  padding: 0;
+}
+
+/* Compact card heading (12px) for dense pages; `.mh-dp-section-title` stays the 14px
+   heading for drawers and detail blocks. */
+.mh-dp-card-title {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mh-text);
+}
+
+.mh-dp-filters {
+  padding: 8px 12px;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+}
+
+.mh-dp-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.mh-dp-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+.mh-dp-toolbar-right > button {
+  height: 26px;
+  padding-inline: 8px;
+  border-radius: 8px;
+}
+
+.mh-dp-count-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--mh-border);
+  border-radius: 999px;
+  background: var(--mh-bg-container);
+  color: var(--mh-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mh-dp-chips {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--mh-border-subtle);
+}
+
+.mh-dp-filter-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+
+.mh-dp-filter-tag {
+  margin: 0;
+}
+
+.mh-dp-toolbar-errors {
+  margin-top: 6px;
+}
+
+.mh-dp-popover {
+  width: 300px;
+  max-width: min(300px, calc(100vw - 48px));
+}
+
+.mh-dp-pop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-dp-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 180px;
+  overflow: hidden;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+}
+
+.mh-dp-statbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  flex: none;
+  gap: 4px 18px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--mh-border-subtle);
+  background: var(--mh-bg-sunken);
+}
+
+.mh-dp-statbar.is-loading {
+  opacity: 0.6;
+}
+
+.mh-dp-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-dp-stat-value {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--mh-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-dp-stat-note {
+  font-size: 10.5px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-dp-statbar-meta {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--mh-text-tertiary);
+  white-space: nowrap;
+}
+
+.mh-dp-quickfilters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  flex: none;
+  gap: 5px 14px;
+  padding: 5px 12px;
+  border-bottom: 1px solid var(--mh-border-subtle);
+  background: var(--mh-bg-container);
+}
+
+.mh-dp-quickgroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mh-dp-quicklabel {
+  font-size: 10.5px;
+  color: var(--mh-text-tertiary);
+  white-space: nowrap;
+}
+
+.mh-dp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 1px solid var(--mh-border);
+  border-radius: 999px;
+  background: var(--mh-bg-container);
+  color: var(--mh-text-secondary);
+  font-size: 10.5px;
+  line-height: 17px;
+  cursor: pointer;
+}
+
+.mh-dp-chip:hover {
+  border-color: var(--mh-brand);
+  color: var(--mh-brand);
+}
+
+.mh-dp-chip.is-active {
+  border-color: var(--mh-brand);
+  background: color-mix(in srgb, var(--mh-brand) 14%, var(--mh-bg-container));
+  color: var(--mh-brand);
+}
+
+.mh-dp-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.mh-dp-chip-count {
+  color: var(--mh-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-dp-table-scroll {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* The table body scrolls, but no scrollbar is ever painted for it. */
+.mh-dp-table-scroll,
+.mh-dp-table-scroll * {
+  scrollbar-width: none;
+}
+
+.mh-dp-table-scroll::-webkit-scrollbar,
+.mh-dp-table-scroll *::-webkit-scrollbar {
+  display: none;
+}
+
+/* Opt-in real scroll container for non-table content (card grids, matrices) that lives
+   inside a panel: the base rule is unlayered and would otherwise beat a Tailwind
+   `overflow-y-auto` utility on the same element. */
+.mh-dp-table-scroll.is-scrollable {
+  overflow-y: auto;
+}
+
+.mh-dp-table-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: 6px 14px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--mh-border-subtle);
+  background: var(--mh-bg-container);
+  color: var(--mh-text-tertiary);
+  font-size: 11px;
+}
+
+.mh-dp-table-footer-summary {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-dp-table-footer-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px 8px;
+  margin-left: auto;
+}
+
+.mh-dp-page-size,
+.mh-dp-page-jump-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.mh-dp-page-size-select {
+  width: 72px;
+}
+
+.mh-dp-page-jump {
+  width: 56px;
+}
+
+.mh-dp-page-indicator {
+  color: var(--mh-text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.mh-dp-table table {
+  font-size: 11px;
+}
+
+.mh-dp-table thead > tr > th {
+  white-space: nowrap;
+  font-size: 10.5px;
+  font-weight: 550;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-dp-table tbody > tr > td {
+  line-height: 1.5;
+  vertical-align: middle;
+}
+
+.mh-dp-row {
+  cursor: pointer;
+}
+
+.mh-dp-row.is-selected > td {
+  background: color-mix(in srgb, var(--mh-brand) 10%, var(--mh-bg-container));
+}
+
+.mh-dp-row.is-checked > td {
+  background: color-mix(in srgb, var(--mh-brand) 7%, var(--mh-bg-container));
+}
+
+.mh-dp-row.is-detail > td {
+  background: color-mix(in srgb, var(--mh-brand) 10%, var(--mh-bg-container));
+}
+
+.mh-dp-row.is-detail > td:first-child {
+  box-shadow: inset 3px 0 0 var(--mh-brand);
+}
+
+.mh-dp-secondary {
+  display: block;
+  margin-top: 2px;
+  font-size: 10px;
+  line-height: 1.35;
+  color: var(--mh-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+/* Secondary text inside a flex row: no block offset. */
+.mh-dp-secondary.is-inline {
+  display: inline;
+  margin-top: 0;
+}
+
+.mh-dp-wrap {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.mh-dp-time {
+  display: block;
+  white-space: nowrap;
+  font-size: 10.5px;
+  color: var(--mh-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-dp-time-date {
+  display: block;
+  margin-top: 2px;
+  font-size: 9.5px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-dp-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  font-size: 11px;
+  color: var(--mh-text);
+}
+
+.mh-dp-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.mh-dp-dot.is-success {
+  background: var(--mh-status-success);
+}
+
+.mh-dp-dot.is-warning {
+  background: var(--mh-status-warning);
+}
+
+.mh-dp-dot.is-error {
+  background: var(--mh-status-error);
+}
+
+.mh-dp-dot.is-default {
+  background: var(--mh-text-tertiary);
+}
+
+.mh-dp-numeric {
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-dp-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border: 1px solid color-mix(in srgb, var(--mh-brand) 22%, var(--mh-border-subtle));
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--mh-brand) 12%, var(--mh-bg-container));
+  color: var(--mh-brand);
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1;
+}
+
+.mh-dp-notes {
+  padding: 8px 12px;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-dp-notes > summary {
+  cursor: pointer;
+  font-weight: 550;
+  color: var(--mh-text-secondary);
+}
+
+.mh-dp-notes ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  line-height: 1.6;
+}
+
+.mh-dp-notes li + li {
+  margin-top: 2px;
+}
+
+.mh-dp-detail-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.mh-dp-detail-metric {
+  min-width: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--mh-border);
+  border-radius: var(--mh-radius-lg);
+  background: var(--mh-bg-container);
+}
+
+.mh-dp-detail-label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+}
+
+.mh-dp-detail-value {
+  display: block;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--mh-text);
+  overflow-wrap: anywhere;
+}
+
+.mh-dp-detail-note {
+  display: block;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--mh-text-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.mh-dp-section-title {
+  margin: 0 0 12px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mh-text);
+}
+
+@media (max-width: 700px) {
+  .mh-dp-filters {
+    padding: 12px;
+  }
+
+  .mh-dp-toolbar {
+    gap: 8px;
+  }
+
+  .mh-dp-toolbar-right {
+    justify-content: flex-end;
+    width: 100%;
+    margin-left: 0;
+  }
+
+  .mh-dp-table-footer {
+    align-items: flex-start;
+  }
+
+  .mh-dp-table-footer-controls {
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+
+  .mh-dp-statbar {
+    gap: 4px 14px;
+  }
+
+  .mh-dp-statbar-meta {
+    margin-left: 0;
+  }
+
+  .mh-dp-detail-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

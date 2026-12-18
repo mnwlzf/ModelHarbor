@@ -4,7 +4,6 @@ import {
   Alert,
   App,
   Button,
-  Descriptions,
   Drawer,
   Flex,
   Popconfirm,
@@ -294,42 +293,39 @@ export function RouteDrawer({
           />
         ) : null}
 
-        <Descriptions
-          size="small"
-          column={{ xs: 1, sm: 2, md: 3 }}
-          items={[
-            {
-              key: 'strategy',
-              label: t('routing:routes.drawer.strategy'),
-              children: enumLabel('strategy', strategy),
-            },
-            {
-              key: 'state',
-              label: t('routing:routes.drawer.state'),
-              children: <BusinessStateTag state={toggleBusinessState(route.enabled)} />,
-            },
-            {
-              key: 'version',
-              label: t('routing:routes.drawer.version'),
-              children: formatNumber(
-                gatewayQuery.data?.version ?? route.settings.version,
-                locale,
-              ),
-            },
-            {
-              key: 'channels',
-              label: t('routing:routes.drawer.channels'),
-              children: health
+        {/* FR-UX-019: the drawer header uses the shared data-page detail metrics. */}
+        <div className="mh-dp-detail-summary">
+          <div className="mh-dp-detail-metric">
+            <span className="mh-dp-detail-label">{t('routing:routes.drawer.strategy')}</span>
+            <span className="mh-dp-detail-value">{enumLabel('strategy', strategy)}</span>
+          </div>
+          <div className="mh-dp-detail-metric">
+            <span className="mh-dp-detail-label">{t('routing:routes.drawer.state')}</span>
+            <span className="mh-dp-detail-value">
+              <BusinessStateTag state={toggleBusinessState(route.enabled)} />
+            </span>
+          </div>
+          <div className="mh-dp-detail-metric">
+            <span className="mh-dp-detail-label">{t('routing:routes.drawer.version')}</span>
+            <span className="mh-dp-detail-value mh-dp-numeric">
+              {formatNumber(gatewayQuery.data?.version ?? route.settings.version, locale)}
+            </span>
+          </div>
+          <div className="mh-dp-detail-metric">
+            <span className="mh-dp-detail-label">{t('routing:routes.drawer.channels')}</span>
+            <span className="mh-dp-detail-value mh-dp-numeric">
+              {health
                 ? `${formatNumber(health.enabledChannels, locale)} / ${formatNumber(health.channels, locale)}`
-                : DASH,
-            },
-            {
-              key: 'cooling',
-              label: t('routing:routes.drawer.cooling'),
-              children: health ? formatNumber(health.coolingChannels, locale) : DASH,
-            },
-          ]}
-        />
+                : DASH}
+            </span>
+          </div>
+          <div className="mh-dp-detail-metric">
+            <span className="mh-dp-detail-label">{t('routing:routes.drawer.cooling')}</span>
+            <span className="mh-dp-detail-value mh-dp-numeric">
+              {health ? formatNumber(health.coolingChannels, locale) : DASH}
+            </span>
+          </div>
+        </div>
 
         <Flex gap="small" wrap="wrap" align="center">
           <Popconfirm

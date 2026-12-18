@@ -1,11 +1,23 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Alert, App, Button, Col, Flex, Row, Space, Tag, Tooltip, Typography } from 'antd';
+import {
+  Alert,
+  App,
+  Button,
+  ConfigProvider,
+  Flex,
+  InputNumber,
+  Select,
+  Tag,
+  Tooltip,
+} from 'antd';
 import { DollarOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
+import { useTheme } from '@/app/theme';
+import { PageToolbar } from '@/app/page-toolbar';
 import {
   DASH,
   coverageParts,
@@ -16,25 +28,71 @@ import {
   formatUsd,
 } from '@/lib/format';
 import { buildCostComparisonLink } from '../cost/report-range';
-import ReportFilterBar from '../cost/report-filter-bar';
-import { MetricCard, ReportError } from '../cost/report-parts';
+import { ReportError } from '../cost/report-parts';
 import { useReportFilters } from '../cost/use-report-filters';
+import ReportFilterToolbar from '../pricing/ReportFilterToolbar';
 import { cacheSavingsParts } from './cache-calc';
 import CacheCompose from './CacheCompose';
-import CacheDims from './CacheDims';
+import CacheDims, { useCacheDimsColumns } from './CacheDims';
 import CacheTrend from './CacheTrend';
 
-// FR-UI-018 / MH-SPEC-07 §5.3: cache & reuse. Five conclusion cards carry the numerator and
-// denominator; direction composition, daily trend and five-dimension split follow. The
-// header "compare with cost" link carries the same window and filters to /cost.
+// FR-UI-018 / MH-SPEC-07 §5.3: cache & reuse. The stat bar carries the numerator and
+// denominator of every conclusion; the dimension split and the daily trend share the single
+// scrolling table body of the panel. The "compare with cost" link carries the same window and
+// filters to /cost.
+// FR-UX-019: full-screen data page; the table body is the only scroll container.
+const DIM_TABS = ['models', 'sites', 'accounts', 'tokens', 'keys'] as const;
+type DimKey = (typeof DIM_TABS)[number];
+const VIEWS = ['dims', 'trend'] as const;
+type ViewKey = (typeof VIEWS)[number];
+
+const DIM_LABEL_KEYS: Record<DimKey, string> = {
+  models: 'dims.models',
+  sites: 'dims.sites',
+  accounts: 'dims.accounts',
+  tokens: 'dims.tokens',
+  keys: 'dims.keys',
+};
+
+const PAGE_SIZES = [10, 20, 50, 100] as const;
+
+function isDimKey(value: string | null): value is DimKey {
+  return value !== null && (DIM_TABS as readonly string[]).includes(value);
+}
+
+function isViewKey(value: string | null): value is ViewKey {
+  return value !== null && (VIEWS as readonly string[]).includes(value);
+}
+
 export default function CachePage() {
   const { t, i18n } = useTranslation(['cache', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
   const navigate = useNavigate();
   const { timeZone } = useRuntime();
+  const { tokens } = useTheme();
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const controller = useReportFilters('cache', { includeKey: true });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState<number>(20);
+  const [jumpDraft, setJumpDraft] = useState('');
+
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
+  const [tableBodyHeight, setTableBodyHeight] = useState(0);
+  useEffect(() => {
+    const container = tableScrollRef.current;
+    if (!container || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const header = container.querySelector('thead');
+      const headerHeight = header instanceof HTMLElement ? header.getBoundingClientRect().height : 0;
+      const available = container.clientHeight - headerHeight - 2;
+      setTableBodyHeight(available > 0 ? Math.floor(available) : 0);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, []);
 
   const reportQuery = useQuery({
     queryKey: ['cache', 'report', controller.query],
@@ -54,7 +112,7 @@ export default function CachePage() {
   const report = reportQuery.data;
   const totals = report?.totals;
 
-  const busy = reportQuery.isFetching;
+  const busy = reportQuery.isFetching || trendQuery.isFetching;
   // FR-UX-004: a failed refresh is reported by the error banner only; the toast confirms
   // success so one event never shows on two feedback levels.
   const refresh = async () => {
@@ -88,7 +146,7 @@ export default function CachePage() {
       })
     : null;
 
-  const cards = [
+  const stats = [
     {
       key: 'hitRate',
       label: t('card.hitRate'),
@@ -103,11 +161,9 @@ export default function CachePage() {
           : t('card.hitRateUnknown')
         : undefined,
       extra:
-        totals && totals.unreported > 0 ? (
-          <Typography.Text type="secondary">
-            {t('card.unreported', { count: formatNumber(totals.unreported, locale) })}
-          </Typography.Text>
-        ) : undefined,
+        totals && totals.unreported > 0
+          ? t('card.unreported', { count: formatNumber(totals.unreported, locale) })
+          : undefined,
     },
     {
       key: 'prompt',
@@ -188,44 +244,69 @@ export default function CachePage() {
     totals.notApplicable === 0;
   const noMatched = Boolean(report) && totals !== undefined && totals.matched + totals.unpriced === 0;
 
+  const rawView = controller.getExtra('View');
+  const view: ViewKey = isViewKey(rawView) ? rawView : 'dims';
+  const rawDim = controller.getExtra('Dim');
+  const activeDim: DimKey = isDimKey(rawDim) ? rawDim : 'models';
+  const dimColumns = useCacheDimsColumns(controller);
+
+  const dimsRows = report ? report[activeDim] : [];
+  const trendRows = trendQuery.data?.days ?? [];
+  const rows = view === 'dims' ? dimsRows : trendRows;
+  const total = rows.length;
+  const pageCount = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(page, pageCount);
+  const rangeStart = total > 0 ? (safePage - 1) * pageSize + 1 : 0;
+  const rangeEnd = total > 0 ? Math.min(safePage * pageSize, total) : 0;
+  const visibleRows = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  useEffect(() => {
+    setPage(1);
+    setJumpDraft('');
+  }, [view, activeDim, controller.query, pageSize]);
+
+  const goToPage = (target: number) => {
+    const parsed = Number.isFinite(target) ? Math.trunc(target) : 1;
+    setPage(Math.min(Math.max(1, parsed), pageCount));
+  };
+  const submitJump = () => {
+    const parsed = Number.parseInt(jumpDraft, 10);
+    if (Number.isFinite(parsed)) goToPage(parsed);
+    else setJumpDraft('');
+  };
+
+  const headerState: { key: string; color: string } | null = totals
+    ? noSettled
+      ? { key: 'header.stateEmpty', color: 'default' }
+      : noMatched
+        ? { key: 'header.statePending', color: 'warning' }
+        : { key: 'header.stateOk', color: 'success' }
+    : null;
+
+  const tableTheme = useMemo(
+    () => ({
+      components: {
+        Table: {
+          headerBg: tokens.bgSunken,
+          headerColor: tokens.textTertiary,
+          borderColor: tokens.borderSubtle,
+          rowHoverBg: tokens.bgSunken,
+          cellPaddingBlockSM: 5,
+          cellPaddingInlineSM: 6,
+          cellFontSizeSM: 11,
+          headerSplitColor: tokens.borderSubtle,
+          headerBorderRadius: 0,
+        },
+      },
+    }),
+    [tokens],
+  );
+
   return (
-    <Flex vertical gap="middle">
-      <Flex justify="space-between" align="flex-start" wrap gap="small">
-        <Space direction="vertical" size={4}>
-          <Typography.Title level={2}>{t('common:nav.cache')}</Typography.Title>
-          <Typography.Text type="secondary">{t('subtitle')}</Typography.Text>
-        </Space>
-        <Space wrap>
-          {updatedLabel ? <Typography.Text type="secondary">{updatedLabel}</Typography.Text> : null}
-          <Tooltip title={t('compareCostHint')}>
-            <Button
-              href={compareLink}
-              icon={<DollarOutlined />}
-              onClick={(event) => {
-                // FR-UX-021: keep the semantic link (copy/open in new tab) while
-                // navigating inside the SPA instead of reloading every report query.
-                event.preventDefault();
-                navigate(compareLink);
-              }}
-            >
-              {t('compareCost')}
-            </Button>
-          </Tooltip>
-          <Button
-            type="primary"
-            icon={<ReloadOutlined />}
-            loading={busy}
-            disabled={busy}
-            onClick={() => void refresh()}
-          >
-            {t('common:action.refresh')}
-          </Button>
-        </Space>
-      </Flex>
-
-      <Alert type="info" showIcon message={t('docHint')} />
-
-      <ReportFilterBar controller={controller} />
+    <Flex vertical gap="middle" className="mh-dp-page">
+      <PageToolbar>
+        {headerState ? <Tag color={headerState.color}>{t(headerState.key)}</Tag> : null}
+      </PageToolbar>
 
       {reportQuery.isError ? (
         <ReportError
@@ -239,20 +320,53 @@ export default function CachePage() {
         />
       ) : null}
 
-      <Row gutter={[12, 12]}>
-        {cards.map((card) => (
-          <Col key={card.key} xs={24} sm={12} xl={4}>
-            <MetricCard
-              label={card.label}
-              hint={card.hint}
-              value={card.value}
-              note={card.note}
-              extra={card.extra}
-              loading={reportQuery.isLoading}
-            />
-          </Col>
-        ))}
-      </Row>
+      {trendQuery.isError ? (
+        <ReportError
+          title={t('trend.error')}
+          error={trendQuery.error}
+          onRetry={() => {
+            void trendQuery.refetch();
+          }}
+          retrying={trendQuery.isFetching}
+        />
+      ) : null}
+
+      <ReportFilterToolbar
+        controller={controller}
+        onClearAll={controller.clearFilters}
+        clearDisabled={!controller.hasFilters || busy}
+        right={
+          <>
+            <Tooltip title={updatedLabel ?? t('docHint')}>
+              <span className="mh-dp-count-pill">{t('toolbar.count', { count: formatNumber(total, locale) })}</span>
+            </Tooltip>
+            <Tooltip title={t('compareCostHint')}>
+              <Button
+                size="small"
+                href={compareLink}
+                icon={<DollarOutlined />}
+                onClick={(event) => {
+                  // FR-UX-021: keep the semantic link (copy/open in new tab) while
+                  // navigating inside the SPA instead of reloading every report query.
+                  event.preventDefault();
+                  navigate(compareLink);
+                }}
+              >
+                {t('compareCost')}
+              </Button>
+            </Tooltip>
+            <Button
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={busy}
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
+              {t('common:action.refresh')}
+            </Button>
+          </>
+        }
+      />
 
       {noSettled ? (
         <Alert
@@ -276,26 +390,162 @@ export default function CachePage() {
         <Alert type="info" showIcon message={t('empty.pending')} />
       ) : null}
 
-      <CacheCompose totals={totals} loading={reportQuery.isLoading} />
+      <CacheCompose totals={totals} />
 
-      <CacheTrend
-        days={trendQuery.data?.days ?? []}
-        loading={trendQuery.isLoading}
-        error={trendQuery.error}
-        retrying={trendQuery.isFetching}
-        onRetry={() => {
-          void trendQuery.refetch();
-        }}
-        hasFilters={controller.hasFilters}
-        onClearFilters={controller.clearFilters}
-      />
+      <section className="mh-dp-panel">
+        <div className={`mh-dp-statbar${reportQuery.isLoading && !report ? ' is-loading' : ''}`}>
+          {stats.map((stat) => (
+            <Tooltip key={stat.key} title={stat.hint}>
+              <span className="mh-dp-stat">
+                <span>{stat.label}</span>
+                <b className="mh-dp-stat-value">{stat.value}</b>
+                {stat.note ? <span className="mh-dp-stat-note">{stat.note}</span> : null}
+                {stat.extra ? <span className="mh-dp-stat-note">{stat.extra}</span> : null}
+              </span>
+            </Tooltip>
+          ))}
+          {updatedLabel ? <span className="mh-dp-statbar-meta">{updatedLabel}</span> : null}
+        </div>
 
-      <CacheDims
-        report={report}
-        loading={reportQuery.isLoading}
-        hasFilters={controller.hasFilters}
-        controller={controller}
-      />
+        <div className="mh-dp-quickfilters">
+          <div className="mh-dp-quickgroup">
+            {VIEWS.map((key) => (
+              <button
+                key={key}
+                type="button"
+                className={`mh-dp-chip${view === key ? ' is-active' : ''}`}
+                aria-pressed={view === key}
+                disabled={busy}
+                onClick={() => controller.setExtra('View', key === 'dims' ? undefined : key, true)}
+              >
+                <span>{t(key === 'dims' ? 'view.dims' : 'view.trend')}</span>
+              </button>
+            ))}
+          </div>
+          {view === 'dims' ? (
+            <div className="mh-dp-quickgroup">
+              <Tooltip title={t('dims.hint')}>
+                <span className="mh-dp-quicklabel">{t('dims.title')}</span>
+              </Tooltip>
+              {DIM_TABS.map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  className={`mh-dp-chip${activeDim === key ? ' is-active' : ''}`}
+                  aria-pressed={activeDim === key}
+                  disabled={busy}
+                  onClick={() => controller.setExtra('Dim', key === 'models' ? undefined : key, true)}
+                >
+                  <span>{t(DIM_LABEL_KEYS[key])}</span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <div className="mh-dp-quickgroup">
+              <Tooltip title={t('trend.hint')}>
+                <span className="mh-dp-quicklabel">{t('trend.title')}</span>
+              </Tooltip>
+            </div>
+          )}
+          {view === 'dims' ? dimColumns.control : null}
+        </div>
+
+        <div className="mh-dp-table-scroll" ref={tableScrollRef}>
+          <ConfigProvider theme={tableTheme}>
+            {view === 'dims' ? (
+              <CacheDims
+                groups={visibleRows as typeof dimsRows}
+                loading={reportQuery.isLoading}
+                hasFilters={controller.hasFilters}
+                controller={controller}
+                columns={dimColumns.columns}
+                bodyHeight={tableBodyHeight}
+              />
+            ) : (
+              <CacheTrend
+                days={visibleRows as typeof trendRows}
+                loading={trendQuery.isLoading}
+                error={trendQuery.error}
+                hasFilters={controller.hasFilters}
+                onClearFilters={controller.clearFilters}
+                bodyHeight={tableBodyHeight}
+              />
+            )}
+          </ConfigProvider>
+        </div>
+
+        <div className="mh-dp-table-footer">
+          <span className="mh-dp-table-footer-summary">
+            {total > 0
+              ? t('footer.summary', {
+                  total: formatNumber(total, locale),
+                  start: formatNumber(rangeStart, locale),
+                  end: formatNumber(rangeEnd, locale),
+                })
+              : t('footer.empty', { total: formatNumber(0, locale) })}
+          </span>
+          <div className="mh-dp-table-footer-controls">
+            <span className="mh-dp-page-size">
+              <span>{t('footer.pageSizePrefix')}</span>
+              <Select<number>
+                size="small"
+                className="mh-dp-page-size-select"
+                value={pageSize}
+                aria-label={t('footer.pageSizeAria')}
+                options={PAGE_SIZES.map((size) => ({ value: size, label: String(size) }))}
+                onChange={(nextSize) => {
+                  setPageSize(nextSize);
+                  setPage(1);
+                }}
+              />
+              <span>{t('footer.pageSizeSuffix')}</span>
+            </span>
+            <span className="mh-dp-page-jump-wrap">
+              <span>{t('footer.jumpPrefix')}</span>
+              <InputNumber
+                size="small"
+                controls={false}
+                className="mh-dp-page-jump"
+                min={1}
+                max={pageCount}
+                value={jumpDraft === '' ? null : Number(jumpDraft)}
+                aria-label={t('footer.jumpAria')}
+                onChange={(value) => setJumpDraft(value === null || value === undefined ? '' : String(value))}
+                onPressEnter={submitJump}
+              />
+              <span>{t('footer.jumpSuffix')}</span>
+            </span>
+            <Button size="small" disabled={safePage <= 1 || busy || total === 0} onClick={() => goToPage(safePage - 1)}>
+              {t('footer.prev')}
+            </Button>
+            <Button
+              size="small"
+              disabled={safePage >= pageCount || busy || total === 0}
+              onClick={() => goToPage(safePage + 1)}
+            >
+              {t('footer.next')}
+            </Button>
+            <span className="mh-dp-page-indicator">
+              {t('footer.pageIndicator', {
+                page: formatNumber(safePage, locale),
+                pages: formatNumber(pageCount, locale),
+              })}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <details className="mh-dp-notes">
+        <summary>{t('notes.title')}</summary>
+        <ul>
+          <li>{t('subtitle')}</li>
+          <li>{t('docHint')}</li>
+          <li>{`${t('compose.title')}: ${t('compose.hint')}`}</li>
+          <li>{`${t('compose.costNote')}`}</li>
+          <li>{`${t('trend.title')}: ${t('trend.hint')}`}</li>
+          <li>{`${t('dims.title')}: ${t('dims.hint')}`}</li>
+        </ul>
+      </details>
     </Flex>
   );
 }

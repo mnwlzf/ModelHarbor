@@ -9,11 +9,10 @@ import {
   Flex,
   Space,
   Table,
-  Tag,
   Typography,
 } from 'antd';
 import type { TableColumnsType } from 'antd';
-import { CheckCircleOutlined, MinusCircleOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ReloadOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
@@ -94,25 +93,38 @@ export function TokenModelsDrawer({ token, onClose }: TokenModelsDrawerProps) {
     {
       title: t('common:field.enabled'),
       key: 'enabled',
+      width: 110,
       render: (_, model) => {
         const state = toggleBusinessState(model.enabled);
-        return <Tag color={businessColor(state)}>{businessLabel(state)}</Tag>;
+        return (
+          <span className="mh-dp-status">
+            <i className={`mh-dp-dot is-${businessColor(state)}`} />
+            {businessLabel(state)}
+          </span>
+        );
       },
     },
     {
       title: t('token.models.availableColumn'),
       key: 'available',
+      width: 130,
       render: (_, model) => (
-        <Tag icon={model.available ? <CheckCircleOutlined /> : <MinusCircleOutlined />}>
+        <span className="mh-dp-status">
+          <i className={`mh-dp-dot is-${model.available ? 'success' : 'default'}`} />
           {model.available ? t('token.models.availableYes') : t('token.models.availableNo')}
-        </Tag>
+        </span>
       ),
     },
     {
       title: t('common:field.updatedAt'),
       dataIndex: 'updatedAt',
       key: 'updatedAt',
-      render: (value: string) => formatDateTime(value, locale, timeZone),
+      width: 148,
+      render: (value: string) => (
+        <time className="mh-dp-time" dateTime={value}>
+          {formatDateTime(value, locale, timeZone)}
+        </time>
+      ),
     },
   ];
 
@@ -172,8 +184,10 @@ export function TokenModelsDrawer({ token, onClose }: TokenModelsDrawerProps) {
         ) : null}
         {modelsQuery.isError && !modelsQuery.data ? null : (
           <Table<TokenModel>
+            className="mh-dp-table"
             rowKey="name"
             size="small"
+            tableLayout="fixed"
             columns={columns}
             dataSource={modelsQuery.data?.models ?? []}
             loading={modelsQuery.isFetching}

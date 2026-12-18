@@ -1,5 +1,6 @@
-// FR-UI-013, FR-POOL-035: model summary cards and the model x protocol matrix.
-import { Button, Card, Col, Flex, Row, Space, Table, Tag, Typography } from 'antd';
+// FR-UI-013, FR-POOL-035, FR-UX-019: model summary cards and the model x protocol matrix,
+// rendered with the shared data-page density (status dots, numeric cells, secondary lines).
+import { Flex, Table, Tooltip } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { useTranslation } from 'react-i18next';
 import type { PoolModel } from '@/api/types';
@@ -23,79 +24,79 @@ export function PoolCards({ models, onOpen }: PoolCardsProps) {
   const locale = formatLocale(i18n.language);
 
   return (
-    <Row gutter={[16, 16]}>
+    <div className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
       {models.map((model) => {
         const sources = model.sources ?? [];
-        const protocolTags = PROTOCOLS.map((protocol) => ({
+        const protocolItems = PROTOCOLS.map((protocol) => ({
           protocol,
           count: model.protocols?.[protocol] ?? 0,
-        }))
-          .filter((item) => item.count > 0)
-          .map((item) => (
-            <Tag key={item.protocol}>
-              {enumLabel('protocol', item.protocol)}: {formatNumber(item.count, locale)}
-            </Tag>
-          ));
+        })).filter((item) => item.count > 0);
+        const open = () => onOpen(model);
         return (
-          <Col key={model.model} xs={24} md={12} xl={8}>
-            <Card
-              title={
-                <Typography.Text strong ellipsis={{ tooltip: model.model }}>
-                  {model.model}
-                </Typography.Text>
+          <div
+            key={model.model}
+            className="mh-dp-card mh-dp-row"
+            role="button"
+            tabIndex={0}
+            aria-label={t('routing:pool.card.openLabel', { model: model.model })}
+            onClick={open}
+            onKeyDown={(event) => {
+              // FR-UX-020: the card shortcut never hijacks a control inside the card.
+              if (event.target !== event.currentTarget) return;
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                open();
               }
-              extra={<BusinessStateTag state={businessStateOf(model.state)} raw={model.state} />}
-              actions={[
-                <Button key="details" type="link" onClick={() => onOpen(model)}>
-                  {t('routing:pool.card.details')}
-                </Button>,
-              ]}
-            >
-              <Flex vertical gap="small">
-                <Typography.Text type="secondary">
-                  {t('routing:pool.card.health', {
-                    healthy: formatNumber(model.healthy, locale),
-                    total: formatNumber(model.total, locale),
-                  })}
-                </Typography.Text>
-                <Flex vertical gap={4}>
-                  <Typography.Text type="secondary">
-                    {t('routing:pool.card.protocols')}
-                  </Typography.Text>
-                  {protocolTags.length > 0 ? (
-                    <Space wrap size={[4, 4]}>
-                      {protocolTags}
-                    </Space>
-                  ) : (
-                    <Typography.Text>{DASH}</Typography.Text>
-                  )}
-                </Flex>
-                <Typography.Text type="secondary">
-                  {t('routing:pool.card.sources', {
-                    sites: formatNumber(countDistinct(sources, (source) => source.siteId), locale),
-                    accounts: formatNumber(
-                      countDistinct(sources, (source) => source.accountId),
-                      locale,
-                    ),
-                    tokens: formatNumber(countDistinct(sources, (source) => source.tokenId), locale),
-                    total: formatNumber(sources.length, locale),
-                  })}
-                </Typography.Text>
-              </Flex>
-            </Card>
-          </Col>
+            }}
+          >
+            <Flex align="center" justify="space-between" gap="small">
+              <Tooltip title={model.model}>
+                <span className="mh-dp-wrap font-semibold">{model.model}</span>
+              </Tooltip>
+              <BusinessStateTag state={businessStateOf(model.state)} raw={model.state} />
+            </Flex>
+            <span className="mh-dp-secondary">
+              {t('routing:pool.card.health', {
+                healthy: formatNumber(model.healthy, locale),
+                total: formatNumber(model.total, locale),
+              })}
+            </span>
+            <span className="mh-dp-secondary">
+              {t('routing:pool.card.protocols')}:{' '}
+              {protocolItems.length > 0
+                ? protocolItems
+                    .map(
+                      (item) =>
+                        `${enumLabel('protocol', item.protocol)} ${formatNumber(item.count, locale)}`,
+                    )
+                    .join(' · ')
+                : DASH}
+            </span>
+            <span className="mh-dp-secondary">
+              {t('routing:pool.card.sources', {
+                sites: formatNumber(countDistinct(sources, (source) => source.siteId), locale),
+                accounts: formatNumber(
+                  countDistinct(sources, (source) => source.accountId),
+                  locale,
+                ),
+                tokens: formatNumber(countDistinct(sources, (source) => source.tokenId), locale),
+                total: formatNumber(sources.length, locale),
+              })}
+            </span>
+          </div>
         );
       })}
-    </Row>
+    </div>
   );
 }
 
 interface PoolMatrixProps {
   models: PoolModel[];
   onOpen: (model: PoolModel) => void;
+  bodyHeight?: number;
 }
 
-export function PoolMatrix({ models, onOpen }: PoolMatrixProps) {
+export function PoolMatrix({ models, onOpen, bodyHeight }: PoolMatrixProps) {
   const { t, i18n } = useTranslation(['routing', 'common']);
   const locale = formatLocale(i18n.language);
 
@@ -104,16 +105,17 @@ export function PoolMatrix({ models, onOpen }: PoolMatrixProps) {
       title: t('common:field.model'),
       dataIndex: 'model',
       key: 'model',
-      fixed: 'left',
+      width: 220,
       render: (_value, model) => (
-        <Button type="link" onClick={() => onOpen(model)}>
-          {model.model}
-        </Button>
+        <Tooltip title={model.model}>
+          <span className="mh-dp-wrap">{model.model}</span>
+        </Tooltip>
       ),
     },
     {
       title: t('routing:pool.detail.businessState'),
       key: 'state',
+      width: 120,
       render: (_value, model) => (
         <BusinessStateTag state={businessStateOf(model.state)} raw={model.state} />
       ),
@@ -121,31 +123,52 @@ export function PoolMatrix({ models, onOpen }: PoolMatrixProps) {
     ...PROTOCOLS.map((protocol) => ({
       title: enumLabel('protocol', protocol),
       key: protocol,
+      width: 96,
       align: 'right' as const,
-      render: (_value: unknown, model: PoolModel) =>
-        formatNumber(model.protocols?.[protocol] ?? 0, locale),
+      render: (_value: unknown, model: PoolModel) => (
+        <span className="mh-dp-numeric">
+          {formatNumber(model.protocols?.[protocol] ?? 0, locale)}
+        </span>
+      ),
     })),
     {
       title: t('routing:pool.matrix.health'),
       key: 'health',
+      width: 120,
       align: 'right',
-      render: (_value, model) =>
-        `${formatNumber(model.healthy, locale)} / ${formatNumber(model.total, locale)}`,
+      render: (_value, model) => (
+        <span className="mh-dp-numeric">
+          {`${formatNumber(model.healthy, locale)} / ${formatNumber(model.total, locale)}`}
+        </span>
+      ),
     },
   ];
 
   return (
-    <Flex vertical gap="small">
-      <Typography.Text type="secondary">{t('routing:pool.matrix.hint')}</Typography.Text>
-      <Table<PoolModel>
-        rowKey="model"
-        columns={columns}
-        dataSource={models}
-        size="small"
-        scroll={{ x: 900 }}
-        pagination={false}
-        locale={{ emptyText: t('common:table.empty') }}
-      />
-    </Flex>
+    <Table<PoolModel>
+      className="mh-dp-table"
+      rowKey="model"
+      columns={columns}
+      dataSource={models}
+      size="small"
+      tableLayout="fixed"
+      scroll={{ x: 724, y: bodyHeight && bodyHeight > 0 ? bodyHeight : undefined }}
+      pagination={false}
+      rowClassName={() => 'mh-dp-row'}
+      locale={{ emptyText: t('common:table.empty') }}
+      onRow={(model) => ({
+        tabIndex: 0,
+        role: 'button',
+        'aria-label': t('routing:pool.card.openLabel', { model: model.model }),
+        onClick: () => onOpen(model),
+        onKeyDown: (event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            onOpen(model);
+          }
+        },
+      })}
+    />
   );
 }

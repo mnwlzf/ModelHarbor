@@ -37,11 +37,33 @@
     "coverageEmpty": "Nothing to reconcile yet"
   },
   "tab": {
+    "label": "View",
     "trend": "Daily trend",
     "mix": "Cost breakdown",
     "fresh": "Reconciliation & collection",
     "dims": "By dimension",
     "records": "Ledger detail"
+  },
+  "toolbar": {
+    "count": "Requests {{count}}",
+    "countHint": "Downstream requests in this window: distinct requests behind the reconciled business rows, probes excluded."
+  },
+  "filters": {
+    "more": "More filters",
+    "moreActive": "More filters ({{count}})"
+  },
+  "footer": {
+    "summary": "Rows {{start}}–{{end}} of {{total}}",
+    "empty": "{{total}} rows",
+    "pageSizePrefix": "Rows per page",
+    "pageSizeSuffix": "rows",
+    "pageSizeAria": "Rows per page",
+    "jumpPrefix": "Go to",
+    "jumpSuffix": "page",
+    "jumpAria": "Go to page",
+    "prev": "Previous",
+    "next": "Next",
+    "pageIndicator": "Page {{page}} / {{pages}}"
   },
   "actions": {
     "notes": "Methodology"
@@ -224,7 +246,8 @@
   "empty": {
     "title": "No ledger or probe records in this window",
     "description": "Pending rows are backfilled automatically in the background; if no site is connected yet, configure sites, accounts and a distribution key and send a request first.",
-    "openUpstream": "Go to sites & accounts"
+    "openUpstream": "Go to sites & accounts",
+    "restoreWindow": "Restore default window"
   },
   "notes": {
     "title": "Methodology",

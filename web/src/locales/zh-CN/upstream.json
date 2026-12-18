@@ -1,11 +1,14 @@
 {
   "page": {
     "title": "站点与账号",
-    "subtitle": "管理上游站点、账号与调用 Key；按需查看模型目录、计费设置和同步游标。",
     "createSite": "新增站点",
     "syncAll": "同步全部",
     "searchLabel": "搜索站点",
     "searchPlaceholder": "按名称、ID、平台或根地址搜索站点",
+    "toolbar": {
+      "count": "{{count}} 个站点",
+      "countHint": "当前筛选条件下的站点数"
+    },
     "summary": {
       "total": "站点总数",
       "totalHint": "口径：当前列表接口返回的全部站点数（分子），与下方表格同一份查询；未加载时显示 —。",
@@ -14,7 +17,12 @@
       "accounts": "账号总数",
       "accountsHint": "口径：各站点账号数之和；只要有一个站点未返回账号数，整项显示 —，不按 0 计入。",
       "syncFailed": "同步异常",
-      "syncFailedHint": "口径：最近一次目录刷新失败的上游 Key 数，来自同步任务快照（/sync-jobs），不是站点行推导；未加载时显示 —。"
+      "syncFailedHint": "口径：最近一次目录刷新失败的上游 Key 数，来自同步任务快照（/sync-jobs），不是站点行推导；未加载时显示 —。",
+      "updated": "更新于 {{time}}"
+    },
+    "quick": {
+      "platformHint": "按平台筛选；再次点击取消。",
+      "stateHint": "按启用状态筛选；再次点击取消。"
     },
     "error": {
       "troubleshoot": "查看探测与观测"
@@ -37,6 +45,26 @@
     "noMatch": {
       "title": "没有匹配的站点",
       "description": "调整搜索条件，或清除搜索查看全部站点。"
+    },
+    "footer": {
+      "summary": "共 {{total}} 个站点 · 当前第 {{start}}–{{end}} 个",
+      "empty": "共 {{total}} 个站点",
+      "pageSizePrefix": "每页",
+      "pageSizeSuffix": "个",
+      "pageSizeAria": "每页显示站点数",
+      "jumpPrefix": "跳至",
+      "jumpSuffix": "页",
+      "jumpAria": "跳转到页码",
+      "prev": "上一页",
+      "next": "下一页",
+      "pageIndicator": "第 {{page}} / {{pages}} 页"
+    },
+    "notes": {
+      "title": "读表说明",
+      "click": "点击任意一行打开站点详情；名称链接进入该站点的上游 Key 页。",
+      "status": "状态列显示业务状态与启用开关；停用会立即停止该站点参与同步与选路。",
+      "amounts": "账号数、余额与今日消耗取不到时显示 —，不按 0 计入。",
+      "filters": "搜索与筛选条件全部写入 URL，刷新或分享链接会保留当前现场。"
     }
   },
   "site": {
@@ -49,7 +77,8 @@
       "todayCost": "今日消耗",
       "todayCostHint": "口径：站点下所有账号的上游快照今日实际消费之和（USD，上游服务器口径，不是本地日账）；只要有一个账号未知，整站显示 —。",
       "moreActions": "站点“{{name}}”的更多操作",
-      "toggleAria": "切换站点“{{name}}”的启用状态"
+      "toggleAria": "切换站点“{{name}}”的启用状态",
+      "rowLabel": "打开站点“{{name}}”的详情"
     },
     "disable": {
       "title": "停用站点“{{name}}”？",
@@ -81,6 +110,8 @@
     "detail": {
       "title": "站点详情",
       "notFound": "未找到该站点",
+      "accountsNote": "口径：站点下的账号数；列表未返回时显示 —，不按 0 计入。",
+      "snapshotNote": "上游快照时间：{{time}}",
       "tabs": {
         "accounts": "账号管理",
         "sync": "同步与设置"
@@ -101,7 +132,40 @@
     },
     "filter": {
       "account": "账号",
-      "allAccounts": "全部账号"
+      "allAccounts": "全部账号",
+      "namePlaceholder": "按名称搜索上游 Key"
+    },
+    "toolbar": {
+      "count": "共 {{count}} 个"
+    },
+    "quick": {
+      "enabled": "已启用",
+      "disabled": "已停用",
+      "binding": "上游绑定",
+      "bound": "已绑定",
+      "unbound": "未绑定"
+    },
+    "footer": {
+      "summary": "共 {{total}} 个，当前显示 {{start}}–{{end}}",
+      "empty": "共 {{total}} 个",
+      "pageSizePrefix": "每页",
+      "pageSizeSuffix": "条",
+      "pageSizeAria": "每页条数",
+      "jumpPrefix": "跳至",
+      "jumpSuffix": "页",
+      "jumpAria": "跳转页码",
+      "prev": "上一页",
+      "next": "下一页",
+      "pageIndicator": "第 {{page}} / {{pages}} 页"
+    },
+    "row": {
+      "label": "打开上游 Key“{{name}}”的模型目录"
+    },
+    "notes": {
+      "title": "页面说明",
+      "click": "点击任意一行打开该 Key 的模型目录；行内按钮与开关保持各自操作。",
+      "unknown": "配额、倍率、余额等取不到时显示 —，未知不等于 0。",
+      "pagination": "分页、每页条数与账号筛选都写在地址栏，可直接分享当前视图。"
     },
     "keys": {
       "account": "账号",
@@ -123,6 +187,9 @@
       "toggleAria": "切换账号“{{name}}”的启用状态",
       "credential": "管理凭证",
       "epoch": "管理代次"
+    },
+    "row": {
+      "label": "打开账号“{{name}}”的同步与设置"
     },
     "empty": {
       "title": "还没有账号",
