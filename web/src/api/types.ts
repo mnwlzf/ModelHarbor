@@ -969,6 +969,32 @@ export interface ReportPageQuery extends ReportQuery {
   pageSize?: number;
 }
 
+export interface ProfitSettingsInput {
+  dsn?: string;
+  groupIds: string[];
+  excludedGroupIds: string[];
+  excludedUsers: { groupId: string; userId: string }[];
+}
+
+export interface ProfitSettings extends Omit<ProfitSettingsInput, 'dsn'> {
+  configured: boolean;
+}
+
+export interface ProfitAmounts {
+  revenueUsd: string | null;
+  costUsd: string | null;
+  profitUsd: string | null;
+}
+
+export interface ProfitReport extends ProfitAmounts {
+  status: 'unconfigured' | 'scope_required' | 'unavailable' | 'ok';
+  window: { start: string; end: string; timeZone: string };
+  excludedByGroupUsd: string | null;
+  excludedByUserUsd: string | null;
+  days: (ProfitAmounts & { day: string })[];
+  groups: { groupId: string; groupName: string; revenueUsd: string | null; excluded: boolean }[];
+}
+
 export interface ConsumptionFreshness {
   lastMatchedAt: string | null;
   lastHeartbeatAt: string | null;

@@ -27,6 +27,7 @@ export const ROUTE_KITS: UiKitEntry[] = [
   { route: '/requests', file: 'features/requests/RequestsPage', kit: 'antd', reason: 'Server-paginated request log with filters.' },
   { route: '/cost', file: 'features/cost/CostPage', kit: 'antd', reason: 'Billing ledger report: conclusion cards, tabs, server-paginated detail.' },
   { route: '/reports', file: 'features/reports/ReportsPage', kit: 'antd', reason: 'Usage overview, rankings and report drill-downs.' },
+  { route: '/profit', file: 'features/profit/ProfitPage', kit: 'antd', reason: 'Profit report: date filters, conclusion cards and breakdown tables.' },
   { route: '/pricing', file: 'features/pricing/PricingPage', kit: 'antd', reason: 'Price audit tables, clickable stat filters and trend drawer.' },
   { route: '/cache', file: 'features/cache/CachePage', kit: 'antd', reason: 'Cache reuse report: cards, composition bars, trend and dimension tabs.' },
   { route: '/runtime', file: 'features/runtime/RuntimePage', kit: 'antd', reason: 'Probe overview, matrix and timeline tables.' },

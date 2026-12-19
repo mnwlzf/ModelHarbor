@@ -41,6 +41,9 @@ import type {
   ProbeSettings,
   ProbeTargetsResponse,
   ProbeTimeline,
+  ProfitReport,
+  ProfitSettings,
+  ProfitSettingsInput,
   ReportPageQuery,
   ReportQuery,
   RequestFilters,
@@ -83,6 +86,11 @@ export const api = {
   probeSettings: () => get<ProbeSettings>(`${ADMIN}/settings/probe`),
   updateProbeSettings: (input: Partial<ProbeSettings>) =>
     put<ProbeSettings>(`${ADMIN}/settings/probe`, input),
+  profitReport: (input: { start: string; end: string }) =>
+    get<ProfitReport>(withQuery(`${ADMIN}/profit`, input)),
+  profitSettings: () => get<ProfitSettings>(`${ADMIN}/profit/settings`),
+  updateProfitSettings: (input: ProfitSettingsInput) =>
+    put<ProfitSettings>(`${ADMIN}/profit/settings`, input),
   scheduler: () => get<SchedulerResponse>(`${ADMIN}/scheduler`),
   // FR-POOL-036/037: alias -> canonical model name mappings. Every write merges existing
   // routes on the backend and increments the catalog version.

@@ -19,6 +19,7 @@
     "requests": "请求日志",
     "cost": "金额与消费",
     "reports": "报表",
+    "profit": "盈亏分析",
     "pricing": "价格核查",
     "cache": "缓存与复用",
     "runtime": "探测与观测",
