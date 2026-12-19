@@ -73,6 +73,9 @@ func Mount(mux *http.ServeMux, d Deps) {
 	}
 
 	mux.HandleFunc("GET /api/v1/admin/consumption", h.handleConsumption)
+	mux.HandleFunc("GET /api/v1/admin/profit", h.handleProfit)
+	mux.HandleFunc("GET /api/v1/admin/profit/settings", h.handleProfitSettings)
+	mux.HandleFunc("PUT /api/v1/admin/profit/settings", h.handlePutProfitSettings)
 	mux.HandleFunc("GET /api/v1/admin/consumption/records", h.handleConsumptionRecords)
 	mux.HandleFunc("GET /api/v1/admin/pricing", h.handlePricing)
 	mux.HandleFunc("GET /api/v1/admin/pricing/records", h.handlePricingRecords)
