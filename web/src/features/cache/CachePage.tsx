@@ -6,15 +6,21 @@ import {
   Alert,
   App,
   Button,
+  ConfigProvider,
+  Drawer,
   Flex,
+  Input,
   InputNumber,
   Select,
   Tag,
   Tooltip,
+  Typography,
 } from 'antd';
-import { DollarOutlined, ReloadOutlined } from '@ant-design/icons';
+import { ApartmentOutlined, BarChartOutlined, DollarOutlined, FilterOutlined, PieChartOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
+import type { CacheGroup } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
+import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import {
   DASH,
@@ -29,9 +35,9 @@ import { buildCostComparisonLink } from '../cost/report-range';
 import { ConclusionBand, ReportError } from '../cost/report-parts';
 import { useReportFilters } from '../cost/use-report-filters';
 import ReportFilterToolbar from '../pricing/ReportFilterToolbar';
-import { cacheSavingsParts } from './cache-calc';
+import { cacheGroupRef, cacheSavingsParts, matchesCacheGroup, reportedPromptValue } from './cache-calc';
 import CacheCompose from './CacheCompose';
-import CacheDims, { useCacheDimsColumns } from './CacheDims';
+import CacheDims, { groupTargetId, useCacheDimsColumns } from './CacheDims';
 import CacheTrend from './CacheTrend';
 
 // FR-UI-018 / MH-SPEC-07 §5.3: cache & reuse. The stat bar carries the numerator and
@@ -39,9 +45,11 @@ import CacheTrend from './CacheTrend';
 // scrolling table body of the panel. The "compare with cost" link carries the same window and
 // filters to /cost.
 // FR-UX-019: full-screen data page; the table body is the only scroll container.
-const DIM_TABS = ['models', 'sites', 'accounts', 'tokens', 'keys'] as const;
+const DIM_TABS = ['sites', 'accounts', 'tokens', 'models', 'keys'] as const;
 type DimKey = (typeof DIM_TABS)[number];
-const VIEWS = ['dims', 'trend'] as const;
+const VIEWS = ['dims', 'trend', 'compose'] as const;
+const VIEW_ICONS = { dims: ApartmentOutlined, trend: BarChartOutlined, compose: PieChartOutlined };
+const VIEW_LABEL_KEYS = { dims: 'view.dims', trend: 'view.trend', compose: 'view.compose' } as const;
 type ViewKey = (typeof VIEWS)[number];
 
 const DIM_LABEL_KEYS: Record<DimKey, string> = {
@@ -67,12 +75,19 @@ export default function CachePage() {
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
   const navigate = useNavigate();
   const { timeZone } = useRuntime();
+  const { tokens } = useTheme();
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const controller = useReportFilters('cache', { includeKey: true });
-  const [page, setPage] = useState(1);
+  const page = controller.page;
   const [pageSize, setPageSize] = useState<number>(20);
   const [jumpDraft, setJumpDraft] = useState('');
+  const rawView = controller.getExtra('View');
+  const view: ViewKey = isViewKey(rawView) ? rawView : 'dims';
+  const rawDim = controller.getExtra('Dim');
+  const activeDim: DimKey = isDimKey(rawDim) ? rawDim : 'models';
+  const groupSearch = controller.getExtra('Search') ?? '';
+  const detailRef = controller.getExtra('Detail');
 
   const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const [tableBodyHeight, setTableBodyHeight] = useState(0);
@@ -104,6 +119,7 @@ export default function CachePage() {
   const trendQuery = useQuery({
     queryKey: ['cache', 'trend', trendInput],
     queryFn: () => api.cacheTrend(trendInput),
+    enabled: view === 'trend',
   });
 
   const report = reportQuery.data;
@@ -127,10 +143,9 @@ export default function CachePage() {
 
   const compareLink = buildCostComparisonLink(controller.range, controller.filters);
 
-  const settled = totals ? totals.matched + totals.unpriced : 0;
   // A prompt-side total of 0 is only a real zero when no settled row was flagged as having
   // incomplete prompt-side tokens; otherwise it is unknown and shows "—".
-  const promptKnown = Boolean(totals) && settled > 0 && ((totals?.prompt ?? 0) > 0 || (totals?.unreported ?? 0) === 0);
+  const promptKnown = totals ? reportedPromptValue(totals, totals.prompt) !== null : false;
   const savings = totals
     ? cacheSavingsParts({ matched: totals.matched, unpriced: totals.unpriced, savingsRows: totals.savingsRows })
     : null;
@@ -152,7 +167,7 @@ export default function CachePage() {
       note: totals
         ? totals.prompt > 0
           ? t('card.hitRateNote', {
-              cacheRead: formatNumber(totals.cacheRead, locale),
+              cacheRead: formatNumber(reportedPromptValue(totals, totals.cacheRead), locale),
               prompt: formatNumber(totals.prompt, locale),
             })
           : t('card.hitRateUnknown')
@@ -170,9 +185,9 @@ export default function CachePage() {
       note: totals
         ? promptKnown
           ? t('card.promptNote', {
-              input: formatNumber(totals.input, locale),
-              cacheRead: formatNumber(totals.cacheRead, locale),
-              cacheCreation: formatNumber(totals.cacheCreation, locale),
+              input: formatNumber(reportedPromptValue(totals, totals.input), locale),
+              cacheRead: formatNumber(reportedPromptValue(totals, totals.cacheRead), locale),
+              cacheCreation: formatNumber(reportedPromptValue(totals, totals.cacheCreation), locale),
             })
           : t('card.promptUnknown')
         : undefined,
@@ -241,15 +256,11 @@ export default function CachePage() {
     totals.notApplicable === 0;
   const noMatched = Boolean(report) && totals !== undefined && totals.matched + totals.unpriced === 0;
 
-  const rawView = controller.getExtra('View');
-  const view: ViewKey = isViewKey(rawView) ? rawView : 'dims';
-  const rawDim = controller.getExtra('Dim');
-  const activeDim: DimKey = isDimKey(rawDim) ? rawDim : 'models';
-  const dimColumns = useCacheDimsColumns(controller);
-
-  const dimsRows = report ? report[activeDim] : [];
+  const dimColumns = useCacheDimsColumns((group) => controller.setExtra('Detail', cacheGroupRef(group), true));
+  const dimsRows = (report?.[activeDim] ?? []).filter((group) => matchesCacheGroup(group, groupSearch));
   const trendRows = trendQuery.data?.days ?? [];
-  const rows = view === 'dims' ? dimsRows : trendRows;
+  const detail = detailRef && report ? DIM_TABS.flatMap((key) => report[key]).find((group) => cacheGroupRef(group) === detailRef) : undefined;
+  const rows = view === 'dims' ? dimsRows : view === 'trend' ? trendRows : [];
   const total = rows.length;
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const safePage = Math.min(page, pageCount);
@@ -258,19 +269,23 @@ export default function CachePage() {
   const visibleRows = rows.slice((safePage - 1) * pageSize, safePage * pageSize);
 
   useEffect(() => {
-    setPage(1);
     setJumpDraft('');
-  }, [view, activeDim, controller.query, pageSize]);
+  }, [view, activeDim, page, pageSize]);
 
   const goToPage = (target: number) => {
     const parsed = Number.isFinite(target) ? Math.trunc(target) : 1;
-    setPage(Math.min(Math.max(1, parsed), pageCount));
+    controller.setPage(Math.min(Math.max(1, parsed), pageCount));
   };
   const submitJump = () => {
     const parsed = Number.parseInt(jumpDraft, 10);
     if (Number.isFinite(parsed)) goToPage(parsed);
     else setJumpDraft('');
   };
+
+  const tableTheme = useMemo(
+    () => ({ components: { Table: { headerBg: tokens.bgSunken, headerColor: tokens.textTertiary, borderColor: tokens.borderSubtle, rowHoverBg: tokens.bgSunken, cellPaddingBlockSM: 5, cellPaddingInlineSM: 6, cellFontSizeSM: 11, headerSplitColor: tokens.borderSubtle, headerBorderRadius: 0 } } }),
+    [tokens],
+  );
 
   const headerState: { key: string; color: string } | null = totals
     ? noSettled
@@ -298,25 +313,18 @@ export default function CachePage() {
         />
       ) : null}
 
-      {trendQuery.isError ? (
-        <ReportError
-          title={t('trend.error')}
-          error={trendQuery.error}
-          onRetry={() => {
-            void trendQuery.refetch();
-          }}
-          retrying={trendQuery.isFetching}
-        />
-      ) : null}
+      {trendQuery.isError ? <ReportError title={t('error.report')} error={trendQuery.error} onRetry={() => { void trendQuery.refetch(); }} retrying={trendQuery.isFetching} /> : null}
+
+      <ConclusionBand items={stats.map((stat) => ({ ...stat, note: [stat.note, stat.extra].filter(Boolean).join(' · ') || undefined }))} loading={reportQuery.isLoading && !report} meta={updatedLabel ?? undefined} />
 
       <ReportFilterToolbar
         controller={controller}
-        onClearAll={controller.clearFilters}
+        onClearAll={() => controller.clearFiltersWith({ Detail: undefined, Search: undefined })}
         clearDisabled={!controller.hasFilters || busy}
         right={
           <>
             <Tooltip title={updatedLabel ?? t('docHint')}>
-              <span className="mh-dp-count-pill">{t('toolbar.count', { count: formatNumber(total, locale) })}</span>
+              <span className="mh-dp-count-pill">{formatNumber(total, locale)}</span>
             </Tooltip>
             <Tooltip title={t('compareCostHint')}>
               <Button
@@ -354,7 +362,7 @@ export default function CachePage() {
           description={controller.hasFilters ? t('common:state.noMatchDescription') : undefined}
           action={
             controller.hasFilters ? (
-              <Button size="small" onClick={controller.clearFilters}>
+              <Button size="small" onClick={() => controller.clearFiltersWith({ Detail: undefined, Search: undefined })}>
                 {t('common:action.clearFilters')}
               </Button>
             ) : (
@@ -368,38 +376,18 @@ export default function CachePage() {
         <Alert type="info" showIcon message={t('empty.pending')} />
       ) : null}
 
-      <CacheCompose totals={totals} />
-
       <section className="mh-dp-panel">
-        {/* DEC-017: the conclusion area is the shared card band; the unreported-token note
-            of the hit-rate card stays under the value as part of its annotation. */}
-        <ConclusionBand
-          items={stats.map((stat) => ({
-            key: stat.key,
-            label: stat.label,
-            hint: stat.hint,
-            value: stat.value,
-            note: [stat.note, stat.extra].filter(Boolean).join(' · ') || undefined,
-          }))}
-          loading={reportQuery.isLoading && !report}
-          meta={updatedLabel ?? undefined}
-        />
-
-        <div className="mh-dp-quickfilters">
-          <div className="mh-dp-quickgroup">
-            {VIEWS.map((key) => (
-              <button
-                key={key}
-                type="button"
-                className={`mh-dp-chip${view === key ? ' is-active' : ''}`}
-                aria-pressed={view === key}
-                disabled={busy}
-                onClick={() => controller.setExtra('View', key === 'dims' ? undefined : key, true)}
-              >
-                <span>{t(key === 'dims' ? 'view.dims' : 'view.trend')}</span>
-              </button>
-            ))}
+        <div className="mh-dp-quickfilters mh-cache-viewbar">
+          <div className="mh-dp-quickgroup mh-cache-dimensiongroup">
+            {VIEWS.map((key) => {
+              const Icon = VIEW_ICONS[key];
+              return <button key={key} type="button" className={`mh-dp-chip${view === key ? ' is-active' : ''}`} aria-pressed={view === key} disabled={busy} onClick={() => controller.setMany({ View: key === 'dims' ? undefined : key, Detail: undefined })}>
+                <Icon /> <span>{t(VIEW_LABEL_KEYS[key])}</span>
+              </button>;
+            })}
           </div>
+        </div>
+        <div className="mh-dp-quickfilters mh-cache-dimensionbar">
           {view === 'dims' ? (
             <div className="mh-dp-quickgroup">
               <Tooltip title={t('dims.hint')}>
@@ -411,28 +399,27 @@ export default function CachePage() {
                   type="button"
                   className={`mh-dp-chip${activeDim === key ? ' is-active' : ''}`}
                   aria-pressed={activeDim === key}
+                  aria-label={t(DIM_LABEL_KEYS[key])}
                   disabled={busy}
-                  onClick={() => controller.setExtra('Dim', key === 'models' ? undefined : key, true)}
+                  onClick={() => controller.setMany({ Dim: key === 'models' ? undefined : key, Search: undefined, Detail: undefined })}
                 >
-                  <span>{t(DIM_LABEL_KEYS[key])}</span>
+                  <span>{t(DIM_LABEL_KEYS[key])}</span>{report ? <span className="mh-cache-count">{formatNumber(report[key].length, locale)}</span> : null}
                 </button>
               ))}
             </div>
-          ) : (
-            <div className="mh-dp-quickgroup">
-              <Tooltip title={t('trend.hint')}>
-                <span className="mh-dp-quicklabel">{t('trend.title')}</span>
-              </Tooltip>
-            </div>
-          )}
-          {view === 'dims' ? dimColumns.control : null}
+          ) : view === 'trend' ? (
+            <div className="mh-dp-quickgroup"><Tooltip title={t('trend.hint')}><span className="mh-dp-quicklabel">{t('trend.title')}</span></Tooltip></div>
+          ) : <span className="mh-dp-quicklabel">{t('compose.costNote')}</span>}
+          {view === 'dims' ? <Flex gap="small" align="center" wrap className="mh-cache-tools"><Input className="mh-cache-search" size="small" allowClear prefix={<SearchOutlined />} placeholder={t('dims.search')} aria-label={t('dims.search')} value={groupSearch} onChange={(event) => controller.setExtra('Search', event.target.value || undefined)} />{dimColumns.control}</Flex> : null}
         </div>
 
-        <div className="mh-dp-table-scroll" ref={tableScrollRef}>
+        {view === 'compose' ? <div className="mh-cache-compose-scroll"><CacheCompose totals={totals} loading={reportQuery.isLoading} /></div> : <div className="mh-dp-table-scroll" ref={tableScrollRef}>
+          <ConfigProvider theme={tableTheme}>
           {view === 'dims' ? (
-            <CacheDims
-              groups={visibleRows as typeof dimsRows}
-              loading={reportQuery.isLoading}
+              <CacheDims
+                groups={visibleRows as typeof dimsRows}
+                loading={reportQuery.isLoading}
+                searching={Boolean(groupSearch.trim())}
               hasFilters={controller.hasFilters}
               controller={controller}
               columns={dimColumns.columns}
@@ -448,9 +435,10 @@ export default function CachePage() {
               bodyHeight={tableBodyHeight}
             />
           )}
-        </div>
+          </ConfigProvider>
+        </div>}
 
-        <div className="mh-dp-table-footer">
+        {view !== 'compose' ? <div className="mh-dp-table-footer">
           <span className="mh-dp-table-footer-summary">
             {total > 0
               ? t('footer.summary', {
@@ -471,7 +459,7 @@ export default function CachePage() {
                 options={PAGE_SIZES.map((size) => ({ value: size, label: String(size) }))}
                 onChange={(nextSize) => {
                   setPageSize(nextSize);
-                  setPage(1);
+                  controller.setPage(1);
                 }}
               />
               <span>{t('footer.pageSizeSuffix')}</span>
@@ -508,8 +496,11 @@ export default function CachePage() {
               })}
             </span>
           </div>
-        </div>
+        </div> : null}
       </section>
+      <Drawer width={680} open={view === 'dims' && Boolean(detailRef)} onClose={() => controller.setExtra('Detail', undefined, true)} title={detail?.name || t('detail.title')} extra={detail && groupTargetId(detail.kind, detail) > 0 ? <Button type="primary" icon={<FilterOutlined />} onClick={() => controller.selectGroup(detail.kind, detail, { Detail: undefined, Search: undefined })}>{t('detail.apply')}</Button> : null}>
+        {detail ? <><Typography.Paragraph type="secondary">{detail.detail || t(DIM_LABEL_KEYS[DIM_TABS.find((key) => report?.[key].includes(detail)) ?? activeDim])}</Typography.Paragraph><CacheCompose totals={detail} expanded /></> : reportQuery.isLoading ? <CacheCompose totals={undefined} loading /> : <Alert type={reportQuery.isError ? 'error' : 'info'} showIcon message={reportQuery.isError ? t('error.report') : t('detail.missing')} action={reportQuery.isError ? <Button size="small" onClick={() => void reportQuery.refetch()}>{t('common:action.refresh')}</Button> : undefined} />}
+      </Drawer>
 
       <details className="mh-dp-notes">
         <summary>{t('notes.title')}</summary>

@@ -1,18 +1,20 @@
 import { useTranslation } from 'react-i18next';
-import { Alert, Empty, Flex, Progress, Table, Typography } from 'antd';
+import { Alert, Descriptions, Empty, Flex, Progress, Skeleton, Table, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import type { CacheStats } from '@/api/types';
-import { DASH, formatNumber, formatPercentFloor, formatUsd } from '@/lib/format';
-import { cacheComposition } from './cache-calc';
+import { DASH, formatCacheHitRate, formatCoverage, formatNumber, formatPercentFloor, formatUsd } from '@/lib/format';
+import { cacheComposition, cacheSavingsParts, reportedPromptValue } from './cache-calc';
 
 interface CacheComposeProps {
   totals: CacheStats | undefined;
+  loading?: boolean;
+  expanded?: boolean;
 }
 
 interface DirectionRow {
   key: 'miss' | 'read' | 'write' | 'output';
   label: string;
-  tokens: number;
+  tokens: number | null;
   cost: string | null;
   share: string;
   inPrompt: boolean;
@@ -27,7 +29,7 @@ const BAR_KEYS: Array<{ key: 'miss' | 'read' | 'write'; color: string; labelKey:
 // FR-BILL-029/030: direction composition. The prompt side is input + cacheRead +
 // cacheCreation (output never enters the denominator). Bars are only drawn when the
 // denominator is known; a zero denominator is "—", not 0%.
-export default function CacheCompose({ totals }: CacheComposeProps) {
+export default function CacheCompose({ totals, loading, expanded }: CacheComposeProps) {
   const { t, i18n } = useTranslation(['cache', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
 
@@ -52,7 +54,8 @@ export default function CacheCompose({ totals }: CacheComposeProps) {
   const barShare = (key: 'miss' | 'read' | 'write'): string => {
     if (!totals || prompt <= 0) return DASH;
     const value = key === 'miss' ? totals.input : key === 'read' ? totals.cacheRead : totals.cacheCreation;
-    return formatPercentFloor(value, prompt, locale);
+    const reported = reportedPromptValue(totals, value);
+    return reported === null ? DASH : formatPercentFloor(reported, prompt, locale);
   };
 
   const rows: DirectionRow[] = totals
@@ -60,31 +63,31 @@ export default function CacheCompose({ totals }: CacheComposeProps) {
         {
           key: 'miss',
           label: t('compose.miss'),
-          tokens: totals.input,
+          tokens: reportedPromptValue(totals, totals.input),
           cost: totals.inputCostUsd,
-          share: prompt > 0 ? formatPercentFloor(totals.input, prompt, locale) : DASH,
+          share: barShare('miss'),
           inPrompt: true,
         },
         {
           key: 'read',
           label: t('compose.hit'),
-          tokens: totals.cacheRead,
+          tokens: reportedPromptValue(totals, totals.cacheRead),
           cost: totals.cacheReadCostUsd,
-          share: prompt > 0 ? formatPercentFloor(totals.cacheRead, prompt, locale) : DASH,
+          share: barShare('read'),
           inPrompt: true,
         },
         {
           key: 'write',
           label: t('compose.write'),
-          tokens: totals.cacheCreation,
+          tokens: reportedPromptValue(totals, totals.cacheCreation),
           cost: totals.cacheCreationCostUsd,
-          share: prompt > 0 ? formatPercentFloor(totals.cacheCreation, prompt, locale) : DASH,
+          share: barShare('write'),
           inPrompt: true,
         },
         {
           key: 'output',
           label: t('compose.output'),
-          tokens: totals.output,
+          tokens: settled > 0 ? totals.output : null,
           cost: totals.outputCostUsd,
           share: DASH,
           inPrompt: false,
@@ -93,25 +96,25 @@ export default function CacheCompose({ totals }: CacheComposeProps) {
     : [];
 
   const columns: TableColumnsType<DirectionRow> = [
-    { title: t('compose.direction'), dataIndex: 'label', width: 170 },
+    { title: t('compose.direction'), dataIndex: 'label' },
     {
       title: t('compose.tokens'),
       dataIndex: 'tokens',
-      width: 150,
+      width: 110,
       align: 'right',
-      render: (value: number) => formatNumber(value, locale),
+      render: (value: number | null) => formatNumber(value, locale),
     },
     {
       title: t('compose.cost'),
       dataIndex: 'cost',
-      width: 150,
+      width: 125,
       align: 'right',
       render: (value: string | null) => formatUsd(value, locale),
     },
     {
       title: t('compose.share'),
       key: 'share',
-      width: 190,
+      width: 120,
       align: 'right',
       render: (_, row) =>
         row.inPrompt ? (
@@ -122,6 +125,7 @@ export default function CacheCompose({ totals }: CacheComposeProps) {
     },
   ];
 
+  if (loading) return <div className="mh-cache-compose"><Skeleton active /></div>;
   if (!totals) {
     return (
       <section className="mh-dp-card">
@@ -131,12 +135,26 @@ export default function CacheCompose({ totals }: CacheComposeProps) {
     );
   }
 
+  const savings = cacheSavingsParts(totals);
+
   return (
-    <section className="mh-dp-card">
+    <section className="mh-cache-compose">
+      {expanded ? <Descriptions size="small" bordered title={t('detail.coverage')} column={{ xs: 1, sm: 2, md: 2, lg: 2, xl: 2, xxl: 2 }} items={[
+        { key: 'hitRate', label: t('card.hitRate'), children: formatCacheHitRate(totals, locale) },
+        { key: 'coverage', label: t('card.coverage'), children: formatCoverage(totals, locale) },
+        { key: 'matched', label: t('detail.matched'), children: formatNumber(totals.matched, locale) },
+        { key: 'unpriced', label: t('dims.unpriced'), children: formatNumber(totals.unpriced, locale) },
+        { key: 'pending', label: t('dims.pending'), children: formatNumber(totals.pending, locale) },
+        { key: 'unknown', label: t('dims.unknown'), children: formatNumber(totals.unknown, locale) },
+        { key: 'notApplicable', label: t('detail.notApplicable'), children: formatNumber(totals.notApplicable, locale) },
+        { key: 'unreported', label: t('detail.unreported'), children: formatNumber(totals.unreported, locale) },
+        { key: 'savingsRows', label: t('detail.savingsRows'), children: formatNumber(savings.savingsRows, locale) },
+        { key: 'excluded', label: t('detail.excluded'), children: formatNumber(savings.unincluded, locale) },
+      ]} /> : null}
       <p className="mh-dp-section-title">{t('compose.title')}</p>
       <Flex vertical gap="middle">
         <Typography.Text type="secondary">{t('compose.hint')}</Typography.Text>
-        {settled === 0 ? (
+        {settled === 0 && !expanded ? (
           <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('compose.empty')} />
         ) : (
           <>
@@ -146,7 +164,7 @@ export default function CacheCompose({ totals }: CacheComposeProps) {
                   <Typography.Text strong>
                     {t('compose.promptTotal', { tokens: formatNumber(totals.prompt, locale) })}
                   </Typography.Text>
-                  <Typography.Text type="secondary">{t('compose.barHint')}</Typography.Text>
+                  {totals.unreported > 0 ? <Typography.Text type="secondary">{t('card.unreported', { count: formatNumber(totals.unreported, locale) })}</Typography.Text> : null}
                 </Flex>
                 {BAR_KEYS.map((item) => {
                   const shareText = barShare(item.key);
@@ -158,13 +176,13 @@ export default function CacheCompose({ totals }: CacheComposeProps) {
                           {t('compose.shareOfPrompt', { percent: shareText })}
                         </Typography.Text>
                       </Flex>
-                      <Progress
+                      {shareText !== DASH ? <Progress
                         percent={barValue(item.key)}
                         size="small"
                         showInfo={false}
                         strokeColor={item.color}
                         aria-label={t(item.labelKey)}
-                      />
+                      /> : null}
                     </Flex>
                   );
                 })}
@@ -180,7 +198,7 @@ export default function CacheCompose({ totals }: CacheComposeProps) {
               columns={columns}
               dataSource={rows}
               pagination={false}
-              scroll={{ x: 700 }}
+              scroll={{ x: 500 }}
             />
             {/* FR-UX-019: the saved/premium/net trio reads as one detail metric band. */}
             <div className="mh-dp-detail-summary">
@@ -197,8 +215,13 @@ export default function CacheCompose({ totals }: CacheComposeProps) {
                 <span className="mh-dp-detail-value">{formatUsd(totals.netSavedUsd, locale)}</span>
               </div>
             </div>
+            <Descriptions size="small" bordered column={1} items={[
+              { key: 'prompt', label: t('card.prompt'), children: formatNumber(reportedPromptValue(totals, totals.prompt), locale) },
+              { key: 'listed', label: t('detail.listed'), children: formatUsd(totals.listedCostUsd, locale) },
+              { key: 'cache', label: t('dims.cacheCost'), children: formatUsd(totals.cacheCostUsd, locale) },
+            ]} />
             <Typography.Text type="secondary">
-              {totals.cacheCreation > 0
+              {totals.cacheCreation > 0 && reportedPromptValue(totals, totals.cacheRead) !== null
                 ? t('compose.readWriteValue', {
                     value: formatNumber(totals.cacheRead / totals.cacheCreation, locale, 2),
                   })

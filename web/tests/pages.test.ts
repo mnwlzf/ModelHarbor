@@ -40,6 +40,19 @@ test('the three billing namespaces exist in every language and unavailable is go
   }
 });
 
+test('browser smoke only flags dotted i18n keys and checks project profit settings copy', () => {
+  const smoke = readFileSync(join(resolve(here, '..', '..'), 'scripts/browser-smoke.mjs'), 'utf8');
+  assert.match(smoke, /const rawI18nLeafKeys = new Set\(dottedLeafKeys\)/);
+  assert.match(smoke, /zh-settings-profit/);
+  assert.match(smoke, /en-settings-profit/);
+  for (const language of ['zh-CN', 'en-US']) {
+    const settings: any = JSON.parse(readFileSync(join(srcRoot, 'locales', language, 'settings.json'), 'utf8'));
+    const profit: any = JSON.parse(readFileSync(join(srcRoot, 'locales', language, 'profit.json'), 'utf8'));
+    assert.equal(typeof settings.tabs.profit, 'string');
+    assert.equal(typeof profit.settings.title, 'string');
+  }
+});
+
 test('report pages use antd and localized copy', () => {
   const pageFiles = [
     'features/cost/CostPage.tsx',

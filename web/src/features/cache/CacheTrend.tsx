@@ -1,10 +1,10 @@
 import { useTranslation } from 'react-i18next';
-import { Button, Empty, Flex, Table, Typography } from 'antd';
+import { Button, Empty, Flex, Progress, Table, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import type { CacheDay } from '@/api/types';
 import { DASH, formatCacheHitRate, formatDayKey, formatNumber, formatUsd } from '@/lib/format';
 import { labelOrRaw } from '../cost/report-labels';
-import { hasCacheTrendData } from './cache-calc';
+import { cacheComposition, hasCacheTrendData, reportedPromptValue } from './cache-calc';
 
 const DAY_STATE_KEYS: Record<string, string> = {
   settled: 'trend.dayState.settled',
@@ -57,13 +57,16 @@ export default function CacheTrend({
     {
       title: t('trend.hitRate'),
       key: 'hitRate',
-      width: 110,
+      width: 155,
       align: 'right',
-      render: (_, day) => (
-        <span className="mh-dp-numeric">
-          {hasCacheTrendData(day) ? formatCacheHitRate({ cacheRead: day.cacheRead, prompt: day.prompt }, locale) : DASH}
-        </span>
-      ),
+      render: (_, day) => {
+        const percent = cacheComposition(day).readPercent;
+        const label = hasCacheTrendData(day) ? formatCacheHitRate(day, locale) : DASH;
+        return <div className="mh-cache-trend-rate">
+          {percent !== null && label !== DASH ? <Progress percent={percent} showInfo={false} size="small" strokeColor="var(--mh-chart-1)" aria-hidden /> : null}
+          <span className="mh-dp-numeric">{label}</span>
+        </div>;
+      },
     },
     {
       title: t('trend.prompt'),
@@ -71,7 +74,7 @@ export default function CacheTrend({
       width: 120,
       align: 'right',
       render: (value: number, day) => (
-        <span className="mh-dp-numeric">{hasCacheTrendData(day) ? formatNumber(value, locale) : DASH}</span>
+        <span className="mh-dp-numeric">{formatNumber(reportedPromptValue(day, value), locale)}</span>
       ),
     },
     {
@@ -82,9 +85,9 @@ export default function CacheTrend({
         hasCacheTrendData(day) ? (
           <span className="mh-dp-numeric">
             {t('trend.breakdownValue', {
-              read: formatNumber(day.cacheRead, locale),
-              write: formatNumber(day.cacheCreation, locale),
-              miss: formatNumber(day.input, locale),
+              read: formatNumber(reportedPromptValue(day, day.cacheRead), locale),
+              write: formatNumber(reportedPromptValue(day, day.cacheCreation), locale),
+              miss: formatNumber(reportedPromptValue(day, day.input), locale),
             })}
           </span>
         ) : (
@@ -145,7 +148,7 @@ export default function CacheTrend({
       loading={loading}
       columns={columns}
       dataSource={days}
-      scroll={{ x: 1080, y: bodyHeight > 0 ? bodyHeight : undefined }}
+      scroll={{ x: 1160, y: bodyHeight > 0 ? bodyHeight : undefined }}
       locale={{ emptyText }}
       pagination={false}
     />

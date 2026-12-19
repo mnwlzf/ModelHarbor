@@ -38,7 +38,6 @@
   "compose": {
     "title": "Direction composition",
     "hint": "The three prompt-side classes are mutually exclusive and sum to prompt-side tokens; output never enters the hit-rate denominator. Bars truncate to the prompt side.",
-    "barHint": "All bars truncate against prompt-side tokens",
     "empty": "No prompt-side tokens to show in this window.",
     "hit": "Hit (cache read)",
     "write": "Write (cache write)",
@@ -62,7 +61,6 @@
     "title": "Daily trend",
     "hint": "Days without reconciled data or with zero prompt-side tokens show — and never draw a zero-height bar.",
     "empty": "No cache records in this window.",
-    "error": "Failed to load the daily trend",
     "day": "Day",
     "state": "State",
     "hitRate": "Hit rate",
@@ -81,17 +79,16 @@
   },
   "dims": {
     "title": "By dimension",
-    "hint": "Click a name to keep filtering by that dimension; the distribution-key dimension never includes probe calls.",
+    "hint": "Open a name for details, then filter the report by that item.",
+    "search": "Search names or parent groups",
     "models": "Model",
     "sites": "Site",
     "accounts": "Account",
     "tokens": "Upstream key",
     "keys": "Distribution key",
     "name": "Name",
-    "detail": "Detail",
     "hitRate": "Hit rate",
-    "prompt": "Prompt-side tokens (input / read / write)",
-    "promptValue": "input {{input}} · read {{read}} · write {{write}}",
+    "prompt": "Prompt-side tokens",
     "cacheCost": "Cache cost (USD)",
     "netSaved": "Net savings (USD)",
     "matched": "Reconciled",
@@ -100,15 +97,24 @@
     "unknown": "Unmatched",
     "coverage": "Coverage",
     "empty": "No records for this dimension.",
-    "emptyFiltered": "No matching dimension records under the current filters.",
-    "filterHint": "Filter by {{name}}"
+    "emptyFiltered": "No matching dimension records under the current filters."
   },
   "view": {
     "dims": "By dimension",
-    "trend": "Daily trend"
+    "trend": "Daily trend",
+    "compose": "Mix and costs"
   },
-  "toolbar": {
-    "count": "{{count}} rows"
+  "detail": {
+    "title": "Cache details",
+    "apply": "Filter by this item",
+    "missing": "This item is unavailable in the current date range and filters.",
+    "coverage": "Reconciliation and data coverage",
+    "matched": "Reconciled with amount",
+    "notApplicable": "Not applicable",
+    "unreported": "Incomplete prompt-side tokens",
+    "savingsRows": "Included in net savings",
+    "excluded": "Excluded from net savings",
+    "listed": "Total listed cost (USD)"
   },
   "header": {
     "stateOk": "Cache reconciled",

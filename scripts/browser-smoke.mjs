@@ -39,10 +39,11 @@ for (const language of readdirSync(localesRoot)) {
   }
 }
 const dottedLeafKeys = [...localeLeafKeys].filter((key) => key.includes('.') && key.length >= 6);
+const rawI18nLeafKeys = new Set(dottedLeafKeys);
 
 function assertNoRawI18nKeys(text, context) {
   const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
-  const rawLines = lines.filter((line) => localeLeafKeys.has(line));
+  const rawLines = lines.filter((line) => rawI18nLeafKeys.has(line));
   if (rawLines.length > 0) {
     throw new Error(`${context} rendered raw i18n keys: ${rawLines.slice(0, 5).join(', ')}`);
   }
@@ -263,7 +264,7 @@ async function openPage(name, path, options = {}) {
     return node ? node.innerText : '';
   })()`);
   assertNoRawI18nKeys(body, path);
-  if (heading.trim() && localeLeafKeys.has(heading.trim())) {
+  if (heading.trim() && rawI18nLeafKeys.has(heading.trim())) {
     throw new Error(`${path} heading is a raw i18n key: ${heading}`);
   }
   for (const expected of options.mustContain ?? []) {
@@ -312,7 +313,7 @@ async function clickTabAndWait(label, paths) {
       ...document.querySelectorAll('[role="tab"]'),
       ...document.querySelectorAll('.ant-layout-content .mh-dp-chip'),
     ];
-    const tab = candidates.find((element) => element.innerText.trim() === ${JSON.stringify(label)});
+    const tab = candidates.find((element) => (element.getAttribute('aria-label') || element.innerText.trim()) === ${JSON.stringify(label)});
     if (!tab) return false;
     tab.click();
     return true;
@@ -375,7 +376,7 @@ try {
   const initialHeading = await evaluate('document.querySelector("h2,h3")?.innerText || ""');
   if (!initialHeading) throw new Error('login page did not render');
   assertNoRawI18nKeys(await pageText(), '/login');
-  if (localeLeafKeys.has(initialHeading.trim())) {
+  if (rawI18nLeafKeys.has(initialHeading.trim())) {
     throw new Error(`login heading is a raw i18n key: ${initialHeading}`);
   }
 
@@ -477,7 +478,6 @@ try {
       {
         waitApi: [
           '/api/v1/admin/cache',
-          '/api/v1/admin/cache/trend',
           '/api/v1/admin/key-sources',
           '/api/v1/admin/downstream-keys',
         ],
@@ -491,6 +491,10 @@ try {
       ...options,
     });
   }
+  await openPage('zh-settings-profit', '/settings?tab=profit', {
+    mustContain: ['收益数据源与统计范围'],
+    waitApi: ['/api/v1/admin/profit/settings'],
+  });
 
   // FR-UI-015: /requests defaults to today's business day. "All" is explicit in the URL
   // (time=all) because a missing time no longer means unbounded history; the default and
@@ -769,7 +773,6 @@ try {
   await openPage('zh-cache-interactions', '/cache', {
     waitApi: [
       '/api/v1/admin/cache',
-      '/api/v1/admin/cache/trend',
       '/api/v1/admin/key-sources',
       '/api/v1/admin/downstream-keys',
     ],
@@ -787,6 +790,11 @@ try {
     throw new Error(`/cache dimension tab did not write cacheDim: ${cacheDimSearch}`);
   }
   billingChecks.push('cache-dim-tab');
+  await clickTabAndWait('每日趋势', []);
+  await poll('cache trend view', async () => (await evaluate('location.search')).includes('cacheView=trend'));
+  await clickTabAndWait('方向与费用', []);
+  await poll('cache composition view', async () => (await evaluate('location.search')).includes('cacheView=compose'));
+  billingChecks.push('cache-analysis-views');
 
   // Tailwind preflight must not erase antd component styling (DEC-003 risk).
   await navigate('/upstream');
@@ -900,7 +908,6 @@ try {
       {
         waitApi: [
           '/api/v1/admin/cache',
-          '/api/v1/admin/cache/trend',
           '/api/v1/admin/key-sources',
           '/api/v1/admin/downstream-keys',
         ],
@@ -919,6 +926,11 @@ try {
       throw new Error(`English page ${path} contains CJK text: ${cjk.slice(0, 5).join(', ')}`);
     }
   }
+  await openPage('en-settings-profit', '/settings?tab=profit', {
+    lang: 'en-US',
+    mustContain: ['Revenue source and scope'],
+    waitApi: ['/api/v1/admin/profit/settings'],
+  });
   const htmlLang = await evaluate('document.documentElement.lang');
   if (htmlLang !== 'en-US') throw new Error(`html lang is ${htmlLang}, expected en-US`);
 

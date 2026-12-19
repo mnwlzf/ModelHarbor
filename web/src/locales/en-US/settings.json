@@ -9,7 +9,8 @@
   },
   "tabs": {
     "general": "General",
-    "probe": "Probe strategy"
+    "probe": "Probe strategy",
+    "profit": "Project profit"
   },
   "probe": {
     "active": {

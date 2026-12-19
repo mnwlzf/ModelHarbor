@@ -132,8 +132,9 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
     setValues({ Model: model?.trim() || undefined });
   };
 
-  const clearFilters = () => {
+  const clearFiltersWith = (extra?: Record<string, string | undefined>) => {
     setValues({
+      ...extra,
       Preset: undefined,
       Start: undefined,
       End: undefined,
@@ -144,19 +145,21 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
       Model: undefined,
     });
   };
+  const clearFilters = () => clearFiltersWith();
 
   // Dimension tables drill down into the same filters; entity ids of 0 mean "not set".
-  const selectGroup = (kind: ReportGroupKind, group: ReportGroupFields) => {
+  const selectGroup = (kind: ReportGroupKind, group: ReportGroupFields, extra: Record<string, string | undefined> = {}) => {
     switch (kind) {
       case 'model':
-        if (group.name) setValues({ Model: group.name });
+        if (group.name) setValues({ ...extra, Model: group.name });
         break;
       case 'site':
-        if (group.siteId > 0) setValues({ SiteId: String(group.siteId), AccountId: undefined, TokenId: undefined });
+        if (group.siteId > 0) setValues({ ...extra, SiteId: String(group.siteId), AccountId: undefined, TokenId: undefined });
         break;
       case 'account':
         if (group.accountId > 0) {
           setValues({
+            ...extra,
             SiteId: group.siteId > 0 ? String(group.siteId) : undefined,
             AccountId: String(group.accountId),
             TokenId: undefined,
@@ -164,10 +167,10 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
         }
         break;
       case 'token':
-        if (group.tokenId > 0) setValues({ TokenId: String(group.tokenId) });
+        if (group.tokenId > 0) setValues({ ...extra, TokenId: String(group.tokenId) });
         break;
       case 'key':
-        if (group.keyId > 0) setValues({ KeyId: String(group.keyId) });
+        if (group.keyId > 0) setValues({ ...extra, KeyId: String(group.keyId) });
         break;
       default:
         break;
@@ -211,6 +214,7 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
     selectKey,
     setModel,
     clearFilters,
+    clearFiltersWith,
     selectGroup,
     setPage,
     getExtra,

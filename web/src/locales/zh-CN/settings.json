@@ -9,7 +9,8 @@
   },
   "tabs": {
     "general": "通用",
-    "probe": "探测策略"
+    "probe": "探测策略",
+    "profit": "盈亏分析"
   },
   "probe": {
     "active": {

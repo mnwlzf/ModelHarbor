@@ -37,9 +37,28 @@ import {
 } from '../src/features/pricing/pricing-utils.ts';
 import {
   cacheComposition,
+  cacheGroupRef,
   cacheSavingsParts,
   hasCacheTrendData,
+  matchesCacheGroup,
+  reportedPromptValue,
 } from '../src/features/cache/cache-calc.ts';
+
+test('cache drilldown identifies overlapping group IDs and searches parent labels', () => {
+  assert.notEqual(cacheGroupRef({ kind: 'token', id: 7, name: 'Primary' }), cacheGroupRef({ kind: 'key', id: 7, name: 'Primary' }));
+  const model = { kind: 'model', id: 0, name: 'vendor/model:v2' };
+  const params = new URLSearchParams({ cacheDetail: cacheGroupRef(model) });
+  assert.equal(new URLSearchParams(params.toString()).get('cacheDetail'), 'model:vendor/model:v2');
+  assert.equal(matchesCacheGroup({ name: 'Primary', detail: 'North / Production' }, ' production '), true);
+  assert.equal(matchesCacheGroup({ name: 'Primary', detail: 'North / Production' }, 'south'), false);
+});
+
+test('cache token detail preserves genuine zero and does not invent missing prompt tokens', () => {
+  assert.equal(reportedPromptValue({ matched: 0, unpriced: 0, unreported: 0 }, 0), null);
+  assert.equal(reportedPromptValue({ matched: 0, unpriced: 2, unreported: 0 }, 0), 0);
+  assert.equal(reportedPromptValue({ matched: 1, unpriced: 1, unreported: 1 }, 0), null);
+  assert.equal(reportedPromptValue({ matched: 1, unpriced: 1, unreported: 1 }, 150), 150);
+});
 
 test('formatUsd keeps decimal precision, bounds tiny amounts and preserves the minus sign', () => {
   assert.equal(formatUsd(null, 'en-US'), DASH);
