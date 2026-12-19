@@ -92,3 +92,22 @@ export function hasCacheTrendData(day: CacheTrendInput): boolean {
     (typeof day.unpriced === 'number' && day.unpriced > 0 ? day.unpriced : 0);
   return settled > 0 && toBig(day.prompt) > 0n;
 }
+
+// FR-BILL-032: a partial bucket can still contribute known positive tokens.
+// The aggregate does not say which prompt segment was missing, so a zero
+// in any prompt segment is only conclusive when all settled rows reported it.
+export function reportedPromptValue(
+  stats: { matched: number; unpriced: number; unreported: number },
+  value: number,
+): number | null {
+  return stats.matched + stats.unpriced > 0 && (value > 0 || stats.unreported === 0) ? value : null;
+}
+
+export function cacheGroupRef(group: { kind: string; id: number; name: string }): string {
+  return `${group.kind}:${group.kind === 'model' ? group.name : group.id}`;
+}
+
+export function matchesCacheGroup(group: { name: string; detail: string }, search: string): boolean {
+  const term = search.trim().toLowerCase();
+  return !term || [group.name, group.detail].some((value) => value.toLowerCase().includes(term));
+}

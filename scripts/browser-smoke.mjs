@@ -311,7 +311,7 @@ async function clickTabAndWait(label, paths) {
       ...document.querySelectorAll('[role="tab"]'),
       ...document.querySelectorAll('.ant-layout-content .mh-dp-chip'),
     ];
-    const tab = candidates.find((element) => element.innerText.trim() === ${JSON.stringify(label)});
+    const tab = candidates.find((element) => (element.getAttribute('aria-label') || element.innerText.trim()) === ${JSON.stringify(label)});
     if (!tab) return false;
     tab.click();
     return true;
@@ -473,7 +473,6 @@ try {
       {
         waitApi: [
           '/api/v1/admin/cache',
-          '/api/v1/admin/cache/trend',
           '/api/v1/admin/key-sources',
           '/api/v1/admin/downstream-keys',
         ],
@@ -574,7 +573,6 @@ try {
   await openPage('zh-cache-interactions', '/cache', {
     waitApi: [
       '/api/v1/admin/cache',
-      '/api/v1/admin/cache/trend',
       '/api/v1/admin/key-sources',
       '/api/v1/admin/downstream-keys',
     ],
@@ -592,6 +590,11 @@ try {
     throw new Error(`/cache dimension tab did not write cacheDim: ${cacheDimSearch}`);
   }
   billingChecks.push('cache-dim-tab');
+  await clickTabAndWait('每日趋势', []);
+  await poll('cache trend view', async () => (await evaluate('location.search')).includes('cacheView=trend'));
+  await clickTabAndWait('方向与费用', []);
+  await poll('cache composition view', async () => (await evaluate('location.search')).includes('cacheView=compose'));
+  billingChecks.push('cache-analysis-views');
 
   // Tailwind preflight must not erase antd component styling (DEC-003 risk).
   await navigate('/upstream');
@@ -703,7 +706,6 @@ try {
       {
         waitApi: [
           '/api/v1/admin/cache',
-          '/api/v1/admin/cache/trend',
           '/api/v1/admin/key-sources',
           '/api/v1/admin/downstream-keys',
         ],

@@ -5,8 +5,9 @@ import type { CacheGroup, ReportGroupKind } from '@/api/types';
 import { DASH, formatCacheHitRate, formatCoverage, formatNumber, formatUsd } from '@/lib/format';
 import type { ReportFilterController } from '../cost/use-report-filters';
 import { useColumnSettings } from '@/components/useColumnSettings';
+import { cacheGroupRef, reportedPromptValue } from './cache-calc';
 
-function groupTargetId(kind: ReportGroupKind, group: CacheGroup): number {
+export function groupTargetId(kind: ReportGroupKind, group: CacheGroup): number {
   switch (kind) {
     case 'model':
       return group.name ? 1 : 0;
@@ -23,7 +24,7 @@ function groupTargetId(kind: ReportGroupKind, group: CacheGroup): number {
   }
 }
 
-export function useCacheDimsColumns(controller: ReportFilterController) {
+export function useCacheDimsColumns(onDetail: (group: CacheGroup) => void) {
   const { t, i18n } = useTranslation(['cache', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
 
@@ -31,39 +32,17 @@ export function useCacheDimsColumns(controller: ReportFilterController) {
     {
       title: t('dims.name'),
       key: 'name',
-      width: 200,
       render: (_, group) => {
-        const kind = group.kind;
         const label = group.name || DASH;
-        if (groupTargetId(kind, group) <= 0) return <span className="mh-dp-wrap">{label}</span>;
         return (
-          <Tooltip title={t('dims.filterHint', { name: label })}>
-            <Button
-              type="link"
-              size="small"
-              onClick={(event) => {
-                event.stopPropagation();
-                controller.selectGroup(kind, group);
-              }}
-            >
-              {label}
-            </Button>
-          </Tooltip>
+          <div className="mh-cache-entity">
+            <Tooltip title={label}>
+              <Button className="mh-cache-entity-button" type="link" size="small" onClick={() => onDetail(group)}>{label}</Button>
+            </Tooltip>
+            {group.detail ? <Typography.Text type="secondary" ellipsis={{ tooltip: group.detail }}>{group.detail}</Typography.Text> : null}
+          </div>
         );
       },
-    },
-    {
-      title: t('dims.detail'),
-      dataIndex: 'detail',
-      width: 180,
-      render: (value: string) =>
-        value ? (
-          <Tooltip title={value}>
-            <span className="mh-dp-wrap">{value}</span>
-          </Tooltip>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
     },
     {
       title: t('dims.hitRate'),
@@ -75,20 +54,9 @@ export function useCacheDimsColumns(controller: ReportFilterController) {
     {
       title: t('dims.prompt'),
       key: 'prompt',
-      width: 200,
+      width: 140,
       align: 'right',
-      render: (_, group) =>
-        group.matched + group.unpriced > 0 ? (
-          <span className="mh-dp-numeric">
-            {t('dims.promptValue', {
-              input: formatNumber(group.input, locale),
-              read: formatNumber(group.cacheRead, locale),
-              write: formatNumber(group.cacheCreation, locale),
-            })}
-          </span>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
+      render: (_, group) => <span className="mh-dp-numeric">{formatNumber(reportedPromptValue(group, group.prompt), locale)}</span>,
     },
     {
       title: t('dims.cacheCost'),
@@ -163,6 +131,7 @@ interface CacheDimsProps {
   controller: ReportFilterController;
   columns: TableColumnsType<CacheGroup>;
   bodyHeight: number;
+  searching: boolean;
 }
 
 // FR-UI-018 / FR-BILL-030: five-dimension split. Model, site, account, upstream key and
@@ -175,6 +144,7 @@ export default function CacheDims({
   controller,
   columns,
   bodyHeight,
+  searching,
 }: CacheDimsProps) {
   const { t } = useTranslation(['cache', 'common']);
 
@@ -183,8 +153,8 @@ export default function CacheDims({
       image={Empty.PRESENTED_IMAGE_SIMPLE}
       description={
         <Flex vertical gap={4}>
-          <Typography.Text strong>{hasFilters ? t('dims.emptyFiltered') : t('dims.empty')}</Typography.Text>
-          {hasFilters ? (
+          <Typography.Text strong>{searching || hasFilters ? t('dims.emptyFiltered') : t('dims.empty')}</Typography.Text>
+          {hasFilters && !searching ? (
             <Button size="small" onClick={controller.clearFilters}>
               {t('common:action.clearFilters')}
             </Button>
@@ -197,13 +167,13 @@ export default function CacheDims({
   return (
     <Table<CacheGroup>
       className="mh-dp-table"
-      rowKey={(group) => `${group.kind}:${group.id}:${group.name}`}
+      rowKey={cacheGroupRef}
       size="small"
       tableLayout="fixed"
       loading={loading}
       columns={columns}
       dataSource={groups}
-      scroll={{ x: 1300, y: bodyHeight > 0 ? bodyHeight : undefined }}
+      scroll={{ x: 210 + columns.reduce((width, column) => width + (Number(column.width) || 0), 0), y: bodyHeight > 0 ? bodyHeight : undefined }}
       locale={{ emptyText }}
       pagination={false}
     />
