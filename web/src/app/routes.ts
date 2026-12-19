@@ -13,6 +13,7 @@ const routeLoaders = {
   '/requests': () => import('@/features/requests/RequestsPage'),
   '/cost': () => import('@/features/cost/CostPage'),
   '/reports': () => import('@/features/reports/ReportsPage'),
+  '/profit': () => import('@/features/profit/ProfitPage'),
   '/pricing': () => import('@/features/pricing/PricingPage'),
   '/cache': () => import('@/features/cache/CachePage'),
   '/runtime': () => import('@/features/runtime/RuntimePage'),
