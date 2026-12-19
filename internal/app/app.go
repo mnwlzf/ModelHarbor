@@ -128,10 +128,12 @@ func Build(cfg config.Config, version string, logger *slog.Logger) (*App, error)
 		Decisions: store,
 	})
 	requestapi.Mount(adminMux, requestapi.Deps{Store: store, Clock: clock, Logger: logger})
-	// 金额/价格/缓存三类报表与采集状态端点（docs/plan-m2.md §4；全部只读本地库）。
+	// 金额/价格/缓存三类报表及账单采集管理端点。
+	billingSchedule := cfg.BillingSchedule()
 	billingapi.Mount(adminMux, billingapi.Deps{
 		Store: store, Clock: clock, Logger: logger,
-		WorkersEnabled: !cfg.DisableWorkers,
+		WorkersEnabled:   !cfg.DisableWorkers,
+		ScheduleFallback: &billingSchedule,
 	})
 
 	return &App{

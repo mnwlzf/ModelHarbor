@@ -11,7 +11,7 @@
       "stateFailed": "有失败请求",
       "stateUnknown": "存在结果未知",
       "stateOk": "已结束请求全部成功",
-      "stateEmpty": "暂无请求"
+      "stateEmpty": "当前筛选下暂无请求"
     },
     "value": {
       "http": "HTTP {{status}}",
@@ -50,7 +50,7 @@
       "timeCustom": "自定义",
       "timeHint": "按业务时区 {{timeZone}} 的自然日筛选，结束日包含在内。",
       "timeInvalid": "开始日期晚于结束日期，已忽略这个时间范围。",
-      "timeInvalidClear": "清除时间范围",
+      "timeInvalidClear": "恢复默认时间范围",
       "statusInvalidTitle": "状态筛选无效",
       "statusInvalidDescription": "链接包含不支持的状态值：{{values}}。为避免静默展示全量数据，列表与概览已停止查询；请清除筛选后重新选择。",
       "platformInvalidTitle": "平台筛选无效",
@@ -145,6 +145,9 @@
       "attemptsHint": "记录未返回尝试列表时显示 —，不假定为 0。",
       "openDetail": "打开请求 {{id}} 的详情",
       "emptyDescription": "先配置上游、模型路由与分发 Key 再发起调用；请求会出现在这里。",
+      "emptyTodayTitle": "今日暂无请求",
+      "emptyTodayDescription": "当前按业务时区今日筛选；可查看全部时间，或先配置上游、模型路由与分发 Key 后发起调用。",
+      "viewAll": "查看全部时间",
       "pageEmpty": "这一页没有记录。",
       "firstPage": "返回第一页",
       "attemptCount": "{{count}} 次尝试",
@@ -154,6 +157,14 @@
       "speed": "速度/方式",
       "speedLabel": "生成速度：{{value}} tok/s",
       "speedHint": "生成速度 = 输出 token ÷ 流式段用时（总耗时 − 首字）；流式段不足总耗时一半时按总耗时计。颜色：绿 ≥60、蓝 ≥30、橙 ≥15、红 <15 tok/s；仅成功请求计算。",
+      "groupRate": "倍率",
+      "groupRateHint": "最后一次实际发送使用的上游分组基础倍率，与请求当时的分发 Key 限制比较；不代表路由准入使用的有效倍率。",
+      "groupRateBelow": "低于下限",
+      "groupRateAbove": "超过上限",
+      "groupRateWithin": "未超限",
+      "groupRateUnlimited": "未设限制",
+      "groupRateUnknown": "限制未知",
+      "groupRateLimits": "请求时的倍率限制：下限 {{min}}，上限 {{max}}",
       "localQuota": "上游实际消耗",
       "localQuotaHint": "显示后台对账获取的上游实际美元费用；尚未匹配或上游未提供实际金额时显示 —。次行显示本地结算与预占额度。",
       "localQuotaShort": "本地结算 {{value}} · 预占 {{reserved}}",
@@ -167,6 +178,7 @@
       "platform": "平台按公开模型名归类（如 DeepSeek、Kimi、Gemini、OpenAI 等），未知模型归入「其他」；仅用于日志筛选，不改变路由与账本口径。",
       "usage": "Token 用量只统计上游实报值；未报告显示 —，不按 0 补齐。",
       "quota": "本地额度为整数微单位，预占与结算互不换算。",
+      "defaultWindow": "默认显示业务时区今日的请求；切换到其他时间预设会写入链接，选「全部」可查看历史请求。",
       "filters": "筛选条件全部写入 URL，刷新或分享链接会保留当前现场。"
     },
     "costSource": {

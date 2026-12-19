@@ -17,6 +17,8 @@ const RoutingPage = lazy(routeChunks['/routing']);
 const KeysPage = lazy(routeChunks['/keys']);
 const RequestsPage = lazy(routeChunks['/requests']);
 const CostPage = lazy(routeChunks['/cost']);
+const ReportsPage = lazy(routeChunks['/reports']);
+const ProfitPage = lazy(routeChunks['/profit']);
 const PricingPage = lazy(routeChunks['/pricing']);
 const CachePage = lazy(routeChunks['/cache']);
 const RuntimePage = lazy(routeChunks['/runtime']);
@@ -68,6 +70,8 @@ export default function App() {
                       <Route path="/keys" element={<KeysPage />} />
                       <Route path="/requests" element={<RequestsPage />} />
                       <Route path="/cost" element={<CostPage />} />
+                      <Route path="/reports" element={<ReportsPage />} />
+                      <Route path="/profit" element={<ProfitPage />} />
                       <Route path="/pricing" element={<PricingPage />} />
                       <Route path="/cache" element={<CachePage />} />
                       <Route path="/runtime" element={<RuntimePage />} />

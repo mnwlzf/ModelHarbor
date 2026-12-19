@@ -6,13 +6,13 @@
 //   - GET  /pricing、/pricing/records、/pricing/series   价格核查（FR-BILL-021~028）
 //   - GET  /cache、/cache/trend                          缓存与复用（FR-BILL-029~034）
 //   - GET  /billing-sync                                采集状态（FR-BILL-012/018）
+//   - GET/PUT /billing/schedule                          全局采集设置（FR-BILL-003）
 //   - GET  /accounts/{id}/billing-scopes                作用域进度
 //   - POST /accounts/{id}/billing-resume                恢复（只清 paused，FR-BILL-008）
 //   - PUT  /accounts/{id}/billing-options               页大小 20/50/100（FR-BILL-011）
 //
 // 只读约束（FR-BILL-020）：全部报表/状态读取只查本地库，不调用上游、不写
-// billing_reads、不修改账本或任务。写端点只做运维操作（清暂停/改页大小），
-// 不联网。
+// billing_reads、不修改账本或任务。写端点只做运维操作，不联网。
 //
 // 错误码：日期窗口非法 → 400 invalid_range；ID 非正整数 → 400 invalid_filter；
 // 分页非法 → 400 invalid_pagination；limit 非法 → 400 invalid_limit；页大小非法
@@ -53,11 +53,18 @@ type Deps struct {
 	Logger *slog.Logger
 	// WorkersEnabled 对应 MODELHARBOR_DISABLE_WORKERS 取反；/billing-sync.enabled 使用。
 	WorkersEnabled bool
+	// ScheduleFallback is the startup configuration used before the first save.
+	// Nil uses the service defaults.
+	ScheduleFallback *domain.BillingSchedule
 }
 
 // Mount 在管理面子 mux 上注册全部报表/采集状态端点（路径写全，便于外层按前缀鉴权）。
 func Mount(mux *http.ServeMux, d Deps) {
 	h := &handlers{store: d.Store, logger: d.Logger, workersEnabled: d.WorkersEnabled}
+	h.scheduleFallback = domain.DefaultBillingSchedule()
+	if d.ScheduleFallback != nil {
+		h.scheduleFallback = *d.ScheduleFallback
+	}
 	if d.Clock != nil {
 		h.clock = d.Clock
 	} else {
@@ -66,6 +73,9 @@ func Mount(mux *http.ServeMux, d Deps) {
 	}
 
 	mux.HandleFunc("GET /api/v1/admin/consumption", h.handleConsumption)
+	mux.HandleFunc("GET /api/v1/admin/profit", h.handleProfit)
+	mux.HandleFunc("GET /api/v1/admin/profit/settings", h.handleProfitSettings)
+	mux.HandleFunc("PUT /api/v1/admin/profit/settings", h.handlePutProfitSettings)
 	mux.HandleFunc("GET /api/v1/admin/consumption/records", h.handleConsumptionRecords)
 	mux.HandleFunc("GET /api/v1/admin/pricing", h.handlePricing)
 	mux.HandleFunc("GET /api/v1/admin/pricing/records", h.handlePricingRecords)
@@ -73,16 +83,19 @@ func Mount(mux *http.ServeMux, d Deps) {
 	mux.HandleFunc("GET /api/v1/admin/cache", h.handleCache)
 	mux.HandleFunc("GET /api/v1/admin/cache/trend", h.handleCacheTrend)
 	mux.HandleFunc("GET /api/v1/admin/billing-sync", h.handleBillingSync)
+	mux.HandleFunc("GET /api/v1/admin/billing/schedule", h.handleGetBillingSchedule)
+	mux.HandleFunc("PUT /api/v1/admin/billing/schedule", h.handlePutBillingSchedule)
 	mux.HandleFunc("GET /api/v1/admin/accounts/{id}/billing-scopes", h.handleBillingScopes)
 	mux.HandleFunc("POST /api/v1/admin/accounts/{id}/billing-resume", h.handleBillingResume)
 	mux.HandleFunc("PUT /api/v1/admin/accounts/{id}/billing-options", h.handleBillingOptions)
 }
 
 type handlers struct {
-	store          *persistence.Store
-	clock          *bizclock.Clock
-	logger         *slog.Logger
-	workersEnabled bool
+	store            *persistence.Store
+	clock            *bizclock.Clock
+	logger           *slog.Logger
+	workersEnabled   bool
+	scheduleFallback domain.BillingSchedule
 }
 
 // ----------------------------- 只读报表端点 -----------------------------

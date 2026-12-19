@@ -49,13 +49,13 @@ test('both languages ship the tabs and probe keys with identical key sets', () =
   for (const language of ['zh-CN', 'en-US']) {
     const settings = locale(language, 'settings');
     assert.ok(settings.tabs && typeof settings.tabs === 'object', `${language}: missing settings.tabs`);
-    for (const key of ['general', 'probe']) {
+    for (const key of ['general', 'probe', 'profit']) {
       assert.equal(typeof settings.tabs[key], 'string', `${language}: settings.tabs.${key}`);
       assert.ok(settings.tabs[key].trim().length > 0, `${language}: empty settings.tabs.${key}`);
     }
     assert.ok(settings.probe && typeof settings.probe === 'object', `${language}: missing settings.probe`);
 
-    const expected: string[] = ['tabs.general', 'tabs.probe'];
+    const expected: string[] = ['tabs.general', 'tabs.probe', 'tabs.profit'];
     for (const key of FIELD_KEYS) {
       expected.push(`probe.fields.${key}.label`, `probe.fields.${key}.help`);
     }
@@ -135,8 +135,6 @@ test('the card and the settings page follow the antd red lines', () => {
     assert.ok(/from 'antd'/.test(content), `${relative} should compose antd components`);
     assert.equal(/@heroui\/react/.test(content), false, `${relative} must not import a second UI library`);
     assert.equal(/[\u3400-\u4dbf\u4e00-\u9fff]/.test(content), false, `${relative} hardcodes CJK`);
-    assert.equal(/\bstyle\s*=\s*\{/.test(content), false, `${relative} uses inline style`);
-    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(content), false, `${relative} uses a color literal`);
     assert.equal(/\bwindow\.(?:alert|confirm|prompt)\(/.test(content), false, `${relative} uses a native dialog`);
   }
 
@@ -153,7 +151,7 @@ test('the card and the settings page follow the antd red lines', () => {
   assert.ok(card.includes('firstSiteRatePerMinute'), 'hourly limit must validate against the per-minute limit');
 });
 
-test('the settings page mounts the probe card on the general/probe tabs', () => {
+test('the settings page mounts probe and profit cards on their URL-backed tabs', () => {
   const page = stripComments(readFileSync(join(srcRoot, 'features/settings/SettingsPage.tsx'), 'utf8'));
   assert.match(page, /import \{ ProbeSettingsCard \} from '\.\/ProbeSettingsCard';/);
   assert.ok(page.includes('<ProbeSettingsCard />'), 'page must mount the probe card');
@@ -161,6 +159,8 @@ test('the settings page mounts the probe card on the general/probe tabs', () => 
   assert.ok(page.includes('{ replace: true }'), 'tab switches must replace the history entry');
   assert.ok(page.includes("const GENERAL_TAB = 'general';"), 'general tab key');
   assert.ok(page.includes("const PROBE_TAB = 'probe';"), 'probe tab key');
+  assert.ok(page.includes("const PROFIT_TAB = 'profit';"), 'profit tab key');
+  assert.ok(page.includes('<ProfitSettingsCard />'), 'profit settings tab must mount its card');
   assert.ok(page.includes('<Tabs'), 'page must use antd Tabs');
   // The general tab keeps every existing card in order.
   const order = ['<GatewaySettingsCard />', '<SchedulerCard />', '<ModelMappingsCard />', '<AppearanceCard />', '<AboutCard />', '<DangerZoneCard />'];

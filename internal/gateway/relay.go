@@ -1173,6 +1173,7 @@ func (g *Gateway) recordAttempt(parent context.Context, reqID int64, seq int, me
 	// 本地失败（缺站点/凭证、并发已满、候选耗尽）不带，upstreamSent=false 不入账单队。
 	if ex := attemptExchangeFrom(parent); ex != nil {
 		data.UpstreamSent = true
+		data.GroupRate = cand.GroupRate
 		if data.StartedAt == nil && !ex.startedAt.IsZero() {
 			started := ex.startedAt
 			data.StartedAt = &started

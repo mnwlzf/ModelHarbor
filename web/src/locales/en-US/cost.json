@@ -1,6 +1,30 @@
 {
   "subtitle": "Upstream-ledger actual spend: business and probe spend are reported separately, pending rows are never counted as 0, and unknown values show —.",
   "updatedAt": "Updated at {{time}}",
+  "sources": {
+    "tab": "Upstream sources",
+    "scope": "Scope",
+    "allSites": "All sites",
+    "gaps": "Pending / unknown amounts",
+    "keyScope": "This scope is limited to the selected upstream key. Open its business reconciliation records.",
+    "empty": "No upstream sources in this scope."
+  },
+  "schedule": {
+    "title": "Billing collection settings",
+    "scope": "These settings apply to all upstream billing collection tasks. Existing schedules stay unchanged.",
+    "timing": "Each first read, next page, and new round independently adds a random wait of 0 seconds up to the jitter limit.",
+    "firstRead": "First read delay",
+    "pageInterval": "Page interval",
+    "jitter": "Jitter limit",
+    "roundInterval": "Round interval",
+    "accountBudget": "Per-account read budget",
+    "originBudget": "Per-origin read budget",
+    "readsPerHour": "reads/hour",
+    "integerRange": "Enter an integer between {{min}} and {{max}}",
+    "loadFailed": "Failed to load billing collection settings",
+    "saveFailed": "Failed to save billing collection settings",
+    "saved": "Billing collection settings saved"
+  },
   "error": {
     "report": "Failed to load amounts & consumption",
     "triage": "Open the request log"
@@ -25,11 +49,11 @@
     "probeHint": "Amount actually charged for probe calls. Probes with tokens but no amount are not counted as 0 and the unpriced count is shown on the card.",
     "probeNote": "{{calls}} calls · {{unpriced}} unpriced; input {{input}} · output {{output}} · cache read {{cacheRead}} · cache write {{cacheCreation}}",
     "probeShareLabel": "Probe share",
-    "listed": "Listed cost",
-    "listedHint": "Business listed + probe listed (combinedListedUsd); pre-rate amounts for comparison only.",
-    "listedNote": "Business {{business}} + probe {{probe}}",
-    "requests": "Downstream requests",
-    "requestsHint": "Distinct downstream requests behind the reconciled business rows; one upstream attempt is one row and probes are excluded.",
+    "listed": "Upstream listed cost",
+    "listedHint": "Business pre-rate cost from upstream billing. No estimated local quota or price is used. Probes have no listed cost source.",
+    "listedNote": "Business only · before upstream multiplier {{business}}",
+    "requests": "Covered requests",
+    "requestsHint": "Distinct downstream requests linked to a known business amount. Each upstream attempt is a row; probes are excluded.",
     "requestsNote": "Reconciled {{matched}} rows · pending {{pending}} · unmatched {{unknown}} · not applicable {{notApplicable}} · quota-derived {{quotaDerived}}",
     "coverage": "Data coverage",
     "coverageHint": "Reconciled rows ÷ (reconciled + pending + unmatched), truncated down; not-applicable rows stay out of the denominator; a zero denominator shows —.",

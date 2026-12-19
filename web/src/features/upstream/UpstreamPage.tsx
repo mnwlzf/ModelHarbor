@@ -5,7 +5,6 @@ import {
   App,
   Button,
   Col,
-  ConfigProvider,
   Divider,
   Dropdown,
   Empty,
@@ -38,7 +37,6 @@ import {
 } from '@/lib/format';
 import { businessColor, businessLabel, toggleBusinessState } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
-import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import { useColumnSettings } from '@/components/useColumnSettings';
 import { MetricCard } from '../cost/report-parts';
@@ -107,7 +105,6 @@ export default function UpstreamPage() {
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
   const { timeZone } = useRuntime();
-  const { tokens } = useTheme();
   const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -858,25 +855,6 @@ export default function UpstreamPage() {
     else setJumpDraft('');
   };
 
-  const tableTheme = useMemo(
-    () => ({
-      components: {
-        Table: {
-          headerBg: tokens.bgSunken,
-          headerColor: tokens.textTertiary,
-          borderColor: tokens.borderSubtle,
-          rowHoverBg: tokens.bgSunken,
-          cellPaddingBlockSM: 5,
-          cellPaddingInlineSM: 6,
-          cellFontSizeSM: 11,
-          headerSplitColor: tokens.borderSubtle,
-          headerBorderRadius: 0,
-        },
-      },
-    }),
-    [tokens],
-  );
-
   return (
     <Flex vertical gap="middle" className="mh-dp-page">
       {/* FR-UX-001: the shell breadcrumb already names the page, so the content area starts
@@ -1056,70 +1034,68 @@ export default function UpstreamPage() {
 
       <section className="mh-dp-panel">
         <div className="mh-dp-table-scroll" ref={tableScrollRef}>
-          <ConfigProvider theme={tableTheme}>
-            <Table<Site>
-              className="mh-dp-table"
-              rowKey="id"
-              size="small"
-              // FR-FE-009: a fixed layout makes the declared widths authoritative and
-              // lets the table stretch to the full panel width instead of stopping at
-              // the sum of its columns.
-              // FR-UX-019: scroll.x is the floor under the fixed layout — below it the
-              // width-less name and base URL columns collapse to 0px instead of the
-              // table scrolling.
-              tableLayout="fixed"
-              scroll={{ x: 1200, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
-              columns={siteColumns.columns}
-              dataSource={pageSites}
-              loading={sitesQuery.isFetching && sitesQuery.data !== undefined}
-              rowSelection={{
-                selectedRowKeys: selectedIds,
-                onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),
-                getCheckboxProps: (site) => ({
-                  title: t('page.batch.selectRow', { name: site.name }),
-                }),
-              }}
-              rowClassName={(site) =>
-                `mh-dp-row${selectedIds.includes(site.id) ? ' is-checked' : ''}`
-              }
-              locale={{ emptyText: tableEmpty }}
-              onRow={(site) => ({
-                tabIndex: 0,
-                role: 'button',
-                'aria-label': t('site.table.rowLabel', { name: site.name }),
-                onClick: (event) => {
-                  // FR-UX-020: the row shortcut never hijacks a click that belongs to an
-                  // explicit control inside the row (link, switch, checkbox, menu).
-                  const target = event.target;
-                  if (
-                    target instanceof HTMLElement &&
-                    target !== event.currentTarget &&
-                    target.closest('a,button,input,label,select,textarea')
-                  ) {
-                    return;
-                  }
+          <Table<Site>
+            className="mh-dp-table"
+            rowKey="id"
+            size="small"
+            // FR-FE-009: a fixed layout makes the declared widths authoritative and
+            // lets the table stretch to the full panel width instead of stopping at
+            // the sum of its columns.
+            // FR-UX-019: scroll.x is the floor under the fixed layout — below it the
+            // width-less name and base URL columns collapse to 0px instead of the
+            // table scrolling.
+            tableLayout="fixed"
+            scroll={{ x: 1200, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+            columns={siteColumns.columns}
+            dataSource={pageSites}
+            loading={sitesQuery.isFetching && sitesQuery.data !== undefined}
+            rowSelection={{
+              selectedRowKeys: selectedIds,
+              onChange: (keys) => setSelectedIds(keys.map((key) => Number(key))),
+              getCheckboxProps: (site) => ({
+                title: t('page.batch.selectRow', { name: site.name }),
+              }),
+            }}
+            rowClassName={(site) =>
+              `mh-dp-row${selectedIds.includes(site.id) ? ' is-checked' : ''}`
+            }
+            locale={{ emptyText: tableEmpty }}
+            onRow={(site) => ({
+              tabIndex: 0,
+              role: 'button',
+              'aria-label': t('site.table.rowLabel', { name: site.name }),
+              onClick: (event) => {
+                // FR-UX-020: the row shortcut never hijacks a click that belongs to an
+                // explicit control inside the row (link, switch, checkbox, menu).
+                const target = event.target;
+                if (
+                  target instanceof HTMLElement &&
+                  target !== event.currentTarget &&
+                  target.closest('a,button,input,label,select,textarea')
+                ) {
+                  return;
+                }
+                openSite(site.id);
+              },
+              onKeyDown: (event) => {
+                // FR-UX-020: the row shortcut is keyboard reachable without
+                // hijacking Enter/Space from an explicit control inside the row.
+                if (event.target !== event.currentTarget) return;
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
                   openSite(site.id);
-                },
-                onKeyDown: (event) => {
-                  // FR-UX-020: the row shortcut is keyboard reachable without
-                  // hijacking Enter/Space from an explicit control inside the row.
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    openSite(site.id);
-                  }
-                },
-              })}
-              onChange={(_, __, sorter) => {
-                const single = Array.isArray(sorter) ? sorter[0] : sorter;
-                setSort({
-                  columnKey: single?.columnKey === undefined ? undefined : String(single.columnKey),
-                  order: single?.order ?? undefined,
-                });
-              }}
-              pagination={false}
-            />
-          </ConfigProvider>
+                }
+              },
+            })}
+            onChange={(_, __, sorter) => {
+              const single = Array.isArray(sorter) ? sorter[0] : sorter;
+              setSort({
+                columnKey: single?.columnKey === undefined ? undefined : String(single.columnKey),
+                order: single?.order ?? undefined,
+              });
+            }}
+            pagination={false}
+          />
           {/* FR-UX-008: an explicit end-of-list marker, so a short list reads as "this is all
               of it" instead of as a table that failed to load more rows. */}
           {pageSites.length > 0 && !sitesQuery.isLoading ? (

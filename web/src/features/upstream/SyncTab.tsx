@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Alert, Button, ConfigProvider, Empty, Flex, Space, Table, Tooltip, Typography } from 'antd';
+import { Alert, Button, Empty, Flex, Space, Table, Tooltip, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { ReloadOutlined, SyncOutlined } from '@ant-design/icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -10,7 +10,6 @@ import { formatDateTime, formatNumber } from '@/lib/format';
 import { codeText } from '@/lib/errors';
 import { businessColor, businessLabel, toggleBusinessState } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
-import { useTheme } from '@/app/theme';
 import { managementJobState } from './management-display';
 import { ErrorAlert, invalidateUpstreamSurface, upstreamLocale, upstreamQueryKeys } from './shared';
 import { SyncResultAlert } from './SyncResultAlert';
@@ -31,7 +30,6 @@ export function SyncTab({ site, active, flush = false }: SyncTabProps) {
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
   const { timeZone } = useRuntime();
-  const { tokens } = useTheme();
   const queryClient = useQueryClient();
   const [lastResult, setLastResult] = useState<SyncResponse | null>(null);
 
@@ -192,22 +190,6 @@ export function SyncTab({ site, active, flush = false }: SyncTabProps) {
   const catalogJobs = jobsQuery.data?.jobs ?? [];
   const failedManagement = managementJobs.filter((job) => managementJobState(job) === 'failed').length;
 
-  const tableTheme = {
-    components: {
-      Table: {
-        headerBg: tokens.bgSunken,
-        headerColor: tokens.textTertiary,
-        borderColor: tokens.borderSubtle,
-        rowHoverBg: tokens.bgSunken,
-        cellPaddingBlockSM: 5,
-        cellPaddingInlineSM: 6,
-        cellFontSizeSM: 11,
-        headerSplitColor: tokens.borderSubtle,
-        headerBorderRadius: 0,
-      },
-    },
-  };
-
   // FR-FE-006: the tab body must fill the card width, so it uses the Flex layout
   // primitive; an inline-flex Space would shrink-wrap the cards.
   return (
@@ -278,90 +260,88 @@ export function SyncTab({ site, active, flush = false }: SyncTabProps) {
         </div>
 
         <div className="flex-1 min-h-0 overflow-auto px-3 pb-3">
-          <ConfigProvider theme={tableTheme}>
-            <Flex vertical gap="middle">
-              <div>
-                <h3 className="mh-dp-section-title">{t('sync.tab.settingsTitle')}</h3>
-                <Space direction="vertical" size={2}>
-                  <Typography.Text type="secondary">
-                    {t('site.table.baseUrl')}: {site.baseUrl}
-                  </Typography.Text>
-                  <Typography.Text type="secondary">
-                    {t('common:field.createdAt')}: {formatDateTime(site.createdAt, locale, timeZone)}
-                  </Typography.Text>
-                </Space>
-              </div>
+          <Flex vertical gap="middle">
+            <div>
+              <h3 className="mh-dp-section-title">{t('sync.tab.settingsTitle')}</h3>
+              <Space direction="vertical" size={2}>
+                <Typography.Text type="secondary">
+                  {t('site.table.baseUrl')}: {site.baseUrl}
+                </Typography.Text>
+                <Typography.Text type="secondary">
+                  {t('common:field.createdAt')}: {formatDateTime(site.createdAt, locale, timeZone)}
+                </Typography.Text>
+              </Space>
+            </div>
 
-              <div>
-                <h3 className="mh-dp-section-title">{t('sync.tab.managementTitle')}</h3>
-                {jobsQuery.isError && !jobsQuery.data ? null : (
-                  <Table<ManagementSyncJob>
-                    className="mh-dp-table"
-                    rowKey="accountId"
-                    size="small"
-                    tableLayout="fixed"
-                    columns={managementColumns}
-                    dataSource={managementJobs}
-                    loading={jobsQuery.isFetching}
-                    pagination={false}
-                    scroll={{ x: 1040 }}
-                    locale={{
-                      emptyText: jobsQuery.isLoading ? (
-                        <Typography.Text type="secondary">{t('common:state.loading')}</Typography.Text>
-                      ) : (
-                        <Empty
-                          image={Empty.PRESENTED_IMAGE_SIMPLE}
-                          description={t('sync.management.empty')}
+            <div>
+              <h3 className="mh-dp-section-title">{t('sync.tab.managementTitle')}</h3>
+              {jobsQuery.isError && !jobsQuery.data ? null : (
+                <Table<ManagementSyncJob>
+                  className="mh-dp-table"
+                  rowKey="accountId"
+                  size="small"
+                  tableLayout="fixed"
+                  columns={managementColumns}
+                  dataSource={managementJobs}
+                  loading={jobsQuery.isFetching}
+                  pagination={false}
+                  scroll={{ x: 1040 }}
+                  locale={{
+                    emptyText: jobsQuery.isLoading ? (
+                      <Typography.Text type="secondary">{t('common:state.loading')}</Typography.Text>
+                    ) : (
+                      <Empty
+                        image={Empty.PRESENTED_IMAGE_SIMPLE}
+                        description={t('sync.management.empty')}
+                      >
+                        <Button
+                          icon={<SyncOutlined />}
+                          loading={syncMutation.isPending}
+                          disabled={syncMutation.isPending}
+                          onClick={runSync}
                         >
-                          <Button
-                            icon={<SyncOutlined />}
-                            loading={syncMutation.isPending}
-                            disabled={syncMutation.isPending}
-                            onClick={runSync}
-                          >
-                            {t('sync.tab.syncAction')}
-                          </Button>
-                        </Empty>
-                      ),
-                    }}
-                  />
-                )}
-              </div>
+                          {t('sync.tab.syncAction')}
+                        </Button>
+                      </Empty>
+                    ),
+                  }}
+                />
+              )}
+            </div>
 
-              <div>
-                <h3 className="mh-dp-section-title">{t('sync.tab.jobsTitle')}</h3>
-                {jobsQuery.isError && !jobsQuery.data ? null : (
-                  <Table<SyncJob>
-                    className="mh-dp-table"
-                    rowKey="tokenId"
-                    size="small"
-                    tableLayout="fixed"
-                    columns={columns}
-                    dataSource={catalogJobs}
-                    loading={jobsQuery.isFetching}
-                    pagination={false}
-                    scroll={{ x: 720 }}
-                    locale={{
-                      emptyText: jobsQuery.isLoading ? (
-                        <Typography.Text type="secondary">{t('common:state.loading')}</Typography.Text>
-                      ) : (
-                        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('sync.jobs.empty')}>
-                          <Button
-                            icon={<SyncOutlined />}
-                            loading={syncMutation.isPending}
-                            disabled={syncMutation.isPending}
-                            onClick={runSync}
-                          >
-                            {t('sync.tab.syncAction')}
-                          </Button>
-                        </Empty>
-                      ),
-                    }}
-                  />
-                )}
-              </div>
-            </Flex>
-          </ConfigProvider>
+            <div>
+              <h3 className="mh-dp-section-title">{t('sync.tab.jobsTitle')}</h3>
+              {jobsQuery.isError && !jobsQuery.data ? null : (
+                <Table<SyncJob>
+                  className="mh-dp-table"
+                  rowKey="tokenId"
+                  size="small"
+                  tableLayout="fixed"
+                  columns={columns}
+                  dataSource={catalogJobs}
+                  loading={jobsQuery.isFetching}
+                  pagination={false}
+                  scroll={{ x: 720 }}
+                  locale={{
+                    emptyText: jobsQuery.isLoading ? (
+                      <Typography.Text type="secondary">{t('common:state.loading')}</Typography.Text>
+                    ) : (
+                      <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('sync.jobs.empty')}>
+                        <Button
+                          icon={<SyncOutlined />}
+                          loading={syncMutation.isPending}
+                          disabled={syncMutation.isPending}
+                          onClick={runSync}
+                        >
+                          {t('sync.tab.syncAction')}
+                        </Button>
+                      </Empty>
+                    ),
+                  }}
+                />
+              )}
+            </div>
+          </Flex>
         </div>
       </section>
     </>

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	_ "time/tzdata" // 保证最小镜像也能解析 IANA 时区
+
+	"modelharbor/internal/domain"
 )
 
 type Config struct {
@@ -42,6 +44,19 @@ type Config struct {
 	BillingOriginBudgetPerHour  int
 }
 
+// BillingSchedule returns the environment-backed startup settings; a persisted
+// override is resolved separately by the caller.
+func (cfg Config) BillingSchedule() domain.BillingSchedule {
+	return domain.BillingSchedule{
+		FirstReadDelaySeconds: int(cfg.BillingFirstReadDelay / time.Second),
+		PageIntervalSeconds:   int(cfg.BillingPageInterval / time.Second),
+		JitterSeconds:         int(cfg.BillingPageJitter / time.Second),
+		RoundIntervalSeconds:  int(cfg.BillingRoundInterval / time.Second),
+		AccountBudgetPerHour:  cfg.BillingAccountBudgetPerHour,
+		OriginBudgetPerHour:   cfg.BillingOriginBudgetPerHour,
+	}
+}
+
 const (
 	MaxRequestBodyBytes = 32 << 20  // 32 MiB（FR-PROTO-005 / FR-RT-029）
 	MaxResponseBytes    = 64 << 20  // 64 MiB
@@ -49,6 +64,7 @@ const (
 )
 
 func Load() (Config, error) {
+	schedule := domain.DefaultBillingSchedule()
 	cfg := Config{
 		Address:                     envOr("MODELHARBOR_ADDRESS", "127.0.0.1:18080"),
 		DataDir:                     envOr("MODELHARBOR_DATA_DIR", "./data"),
@@ -62,12 +78,12 @@ func Load() (Config, error) {
 		ProbeDecisionRetentionHours: 168,
 		ProbePruneIntervalMinutes:   60,
 		BillingTickInterval:         10 * time.Second,
-		BillingFirstReadDelay:       90 * time.Second,
-		BillingPageInterval:         60 * time.Second,
-		BillingPageJitter:           20 * time.Second,
-		BillingRoundInterval:        300 * time.Second,
-		BillingAccountBudgetPerHour: 12,
-		BillingOriginBudgetPerHour:  30,
+		BillingFirstReadDelay:       time.Duration(schedule.FirstReadDelaySeconds) * time.Second,
+		BillingPageInterval:         time.Duration(schedule.PageIntervalSeconds) * time.Second,
+		BillingPageJitter:           time.Duration(schedule.JitterSeconds) * time.Second,
+		BillingRoundInterval:        time.Duration(schedule.RoundIntervalSeconds) * time.Second,
+		BillingAccountBudgetPerHour: schedule.AccountBudgetPerHour,
+		BillingOriginBudgetPerHour:  schedule.OriginBudgetPerHour,
 	}
 	if _, _, err := net.SplitHostPort(cfg.Address); err != nil {
 		return cfg, fmt.Errorf("MODELHARBOR_ADDRESS must be host:port: %w", err)

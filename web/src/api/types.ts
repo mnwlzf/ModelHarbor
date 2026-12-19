@@ -770,6 +770,8 @@ export interface Decision {
 
 export interface AttemptData {
   siteId?: number;
+  upstreamSent?: boolean;
+  groupRate?: number | null;
   accountId?: number;
   upstreamModel?: string;
   clientProtocol?: string;
@@ -965,6 +967,32 @@ export interface ReportQuery {
 export interface ReportPageQuery extends ReportQuery {
   page?: number;
   pageSize?: number;
+}
+
+export interface ProfitSettingsInput {
+  dsn?: string;
+  groupIds: string[];
+  excludedGroupIds: string[];
+  excludedUsers: { groupId: string; userId: string }[];
+}
+
+export interface ProfitSettings extends Omit<ProfitSettingsInput, 'dsn'> {
+  configured: boolean;
+}
+
+export interface ProfitAmounts {
+  revenueUsd: string | null;
+  costUsd: string | null;
+  profitUsd: string | null;
+}
+
+export interface ProfitReport extends ProfitAmounts {
+  status: 'unconfigured' | 'scope_required' | 'unavailable' | 'ok';
+  window: { start: string; end: string; timeZone: string };
+  excludedByGroupUsd: string | null;
+  excludedByUserUsd: string | null;
+  days: (ProfitAmounts & { day: string })[];
+  groups: { groupId: string; groupName: string; revenueUsd: string | null; excluded: boolean }[];
 }
 
 export interface ConsumptionFreshness {

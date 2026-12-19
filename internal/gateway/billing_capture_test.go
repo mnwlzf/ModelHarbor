@@ -27,6 +27,13 @@ func TestAttemptCapturesUpstreamBillingFacts(t *testing.T) {
 	t.Cleanup(srv.Close)
 	// 下游未带 X-Client-Request-ID；网关只捕获上游响应头里的关联 ID。
 	env := newEnv(t, srv.URL, testGoodUpstreamKey)
+	until := env.clock.Now().Add(time.Hour)
+	group, effective := 1.5, 0.8
+	if err := env.store.PutTokenSettings(env.ctx, env.tokens[0].ID, domain.TokenGatewaySettings{
+		BillingMode: domain.BillingBalance, BillingValidUntil: &until, GroupRate: &group, EffectiveRate: &effective,
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	rec := env.post(t, "/v1/chat/completions", validChatBody)
 	if rec.Code != http.StatusOK {
@@ -41,6 +48,9 @@ func TestAttemptCapturesUpstreamBillingFacts(t *testing.T) {
 		t.Fatalf("attempts = %d, want 1", len(attempts))
 	}
 	data := attempts[0].Data
+	if data.GroupRate == nil || *data.GroupRate != group {
+		t.Fatalf("groupRate = %v, want %v rather than effective rate", data.GroupRate, group)
+	}
 	if !data.UpstreamSent {
 		t.Fatal("successful upstream attempt must be marked upstreamSent=true (FR-BILL-001)")
 	}

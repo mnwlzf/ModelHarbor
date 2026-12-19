@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import { Alert, Button, Flex } from 'antd';
+import { Alert, Button, Card, Col, Flex, Row, Typography } from 'antd';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
 import { DASH, formatDateTime, formatNumber } from '@/lib/format';
@@ -17,9 +17,11 @@ const PROBE_STATUSES = ['passed', 'pending', 'failed', 'retry'] as const;
 
 interface ProbeOverviewProps {
   onOpenConfig: () => void;
+  onOpenMatrix: () => void;
+  onOpenTimeline: () => void;
 }
 
-export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
+export function ProbeOverview({ onOpenConfig, onOpenMatrix, onOpenTimeline }: ProbeOverviewProps) {
   const { t } = useTranslation(['runtime', 'common']);
   const locale = useFormatLocale();
   const { timeZone } = useRuntime();
@@ -62,6 +64,10 @@ export function ProbeOverview({ onOpenConfig }: ProbeOverviewProps) {
 
   return (
     <>
+      <Row gutter={[12, 12]}>
+        <Col xs={24} md={12}><Card size="small" title={t('runtime:tab.matrix')} extra={<Button type="link" onClick={onOpenMatrix}>{t('runtime:workbench.inspectMatrix')}</Button>}><Typography.Text type="secondary">{t('runtime:workbench.matrixHint')}</Typography.Text></Card></Col>
+        <Col xs={24} md={12}><Card size="small" title={t('runtime:tab.timeline')} extra={<Button type="link" onClick={onOpenTimeline}>{t('runtime:workbench.inspectTimeline')}</Button>}><Typography.Text type="secondary">{t('runtime:workbench.timelineHint')}</Typography.Text></Card></Col>
+      </Row>
       {!data.decisionsAvailable ? (
         // GAP-M0-10: the M0 backend has no probe decision reader; never fabricate decision rows.
         <Alert

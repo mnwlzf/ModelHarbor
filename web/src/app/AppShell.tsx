@@ -21,6 +21,7 @@ import {
 } from 'antd';
 import {
   AimOutlined,
+  BarChartOutlined,
   BranchesOutlined,
   BulbOutlined,
   ClockCircleOutlined,
@@ -33,6 +34,7 @@ import {
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   MoonOutlined,
+  RiseOutlined,
   SettingOutlined,
   TagsOutlined,
   ThunderboltOutlined,
@@ -56,6 +58,8 @@ const pageLabelKeys: Record<string, string> = {
   '/keys': 'nav.keys',
   '/requests': 'nav.requests',
   '/cost': 'nav.cost',
+  '/reports': 'nav.reports',
+  '/profit': 'nav.profit',
   '/pricing': 'nav.pricing',
   '/cache': 'nav.cache',
   '/runtime': 'nav.runtime',
@@ -162,7 +166,9 @@ export default function AppShell() {
         label: t('nav.group.usage'),
         children: [
           { key: '/requests', icon: <FileSearchOutlined />, label: menuLabel('/requests', t('nav.requests')) },
+          { key: '/reports', icon: <BarChartOutlined />, label: menuLabel('/reports', t('nav.reports')) },
           { key: '/cost', icon: <DollarOutlined />, label: menuLabel('/cost', t('nav.cost')) },
+          { key: '/profit', icon: <RiseOutlined />, label: menuLabel('/profit', t('nav.profit')) },
           { key: '/pricing', icon: <TagsOutlined />, label: menuLabel('/pricing', t('nav.pricing')) },
           { key: '/cache', icon: <ThunderboltOutlined />, label: menuLabel('/cache', t('nav.cache')) },
         ],
@@ -344,7 +350,11 @@ export default function AppShell() {
         {/* FR-UX-019: the content area is the single scroll container; it starts at the
             page origin so there is no gap between the header and the first conclusion card. */}
         <Layout.Content
-          className={flushContent ? 'mh-content-flush' : 'min-h-0 flex-1 overflow-auto p-4 md:p-6'}
+          className={
+            flushContent
+              ? `mh-content-flush${/^\/upstream\/?$/.test(location.pathname) ? ' mh-sites-content' : ''}`
+              : 'min-h-0 flex-1 overflow-auto p-4 md:p-6'
+          }
         >
           {statusError ? (
             <Alert

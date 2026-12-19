@@ -11,7 +11,7 @@
       "stateFailed": "Failed requests present",
       "stateUnknown": "Outcome-unknown requests present",
       "stateOk": "All finished requests succeeded",
-      "stateEmpty": "No requests yet"
+      "stateEmpty": "No requests under current filters"
     },
     "value": {
       "http": "HTTP {{status}}",
@@ -50,7 +50,7 @@
       "timeCustom": "Custom",
       "timeHint": "Filter by natural days in business time zone {{timeZone}}; the end day is included.",
       "timeInvalid": "The start date is after the end date, so this time range was ignored.",
-      "timeInvalidClear": "Clear time range",
+      "timeInvalidClear": "Restore default range",
       "statusInvalidTitle": "Invalid status filter",
       "statusInvalidDescription": "The link contains unsupported status values: {{values}}. To avoid silently showing unfiltered data, the list and summary have stopped querying; clear the filter and choose again.",
       "platformInvalidTitle": "Invalid platform filter",
@@ -145,6 +145,9 @@
       "attemptsHint": "Shows — when the record did not return an attempt list; zero is never assumed.",
       "openDetail": "Open details for request {{id}}",
       "emptyDescription": "Configure an upstream, model route and distribution key, then make a call; requests will appear here.",
+      "emptyTodayTitle": "No requests today",
+      "emptyTodayDescription": "Showing requests from today in the business time zone. View all time, or configure an upstream, model route and distribution key and make a call.",
+      "viewAll": "View all time",
       "pageEmpty": "There are no records on this page.",
       "firstPage": "Back to first page",
       "attemptCount": "{{count}} attempts",
@@ -154,6 +157,14 @@
       "speed": "Speed / mode",
       "speedLabel": "Generation speed: {{value}} tok/s",
       "speedHint": "Generation speed = output tokens / streaming segment (total - first token); the total duration is used when the streaming segment is shorter than half of it. Colors: green >= 60, blue >= 30, orange >= 15, red < 15 tok/s; computed for succeeded requests only.",
+      "groupRate": "Rate",
+      "groupRateHint": "Base rate of the upstream group used by the last sent attempt, compared with the distribution key limits at request time. This is not the effective rate used for routing.",
+      "groupRateBelow": "Below minimum",
+      "groupRateAbove": "Above maximum",
+      "groupRateWithin": "Within limits",
+      "groupRateUnlimited": "No limits",
+      "groupRateUnknown": "Limits unknown",
+      "groupRateLimits": "Rate limits at request time: minimum {{min}}, maximum {{max}}",
       "localQuota": "Upstream actual cost",
       "localQuotaHint": "Shows the upstream actual USD cost from background reconciliation; unmatched records or missing upstream amounts show —. The secondary line shows local settlement and reservation.",
       "localQuotaShort": "Local settled {{value}} · reserved {{reserved}}",
@@ -167,6 +178,7 @@
       "platform": "Platform is derived from the public model name (DeepSeek, Kimi, Gemini, OpenAI, and others); unrecognized models fall under Other. It is used only for log filtering and does not change routing or billing.",
       "usage": "Token usage only counts values reported by the upstream; unreported values show — and are never filled with zero.",
       "quota": "Local quota uses integer micro-units; reserved and settled values are never converted into each other.",
+      "defaultWindow": "Shows today's requests in the business time zone by default. Other time presets are written to the link; choose All to see historical requests.",
       "filters": "Every filter is stored in the URL, so refreshing or sharing the link keeps the current view."
     },
     "costSource": {

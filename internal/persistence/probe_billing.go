@@ -143,8 +143,12 @@ func (s *Store) AddProbeBillingEvent(ctx context.Context, ev ProbeBillingEvent) 
 			switch {
 			case err == nil && sitePlatform == domain.PlatformSub2API:
 				day := billingDay(at)
+				schedule, scheduleErr := getBillingScheduleTx(ctx, tx)
+				if scheduleErr != nil {
+					return 0, scheduleErr
+				}
 				if err := ensureBillingTaskTx(ctx, tx, ev.AccountID, model, day,
-					at.Add(BillingFirstReadDelay()), at.Add(billingCacheTTL)); err != nil {
+					at.Add(s.billingFirstReadWait(schedule)), at.Add(billingCacheTTL)); err != nil {
 					return 0, err
 				}
 			case err == nil, errors.Is(err, sql.ErrNoRows):

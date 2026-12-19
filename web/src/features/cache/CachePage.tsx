@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   Alert,
@@ -48,9 +48,9 @@ import CacheTrend from './CacheTrend';
 const DIM_TABS = ['sites', 'accounts', 'tokens', 'models', 'keys'] as const;
 type DimKey = (typeof DIM_TABS)[number];
 const VIEWS = ['dims', 'trend', 'compose'] as const;
-type ViewKey = (typeof VIEWS)[number];
 const VIEW_ICONS = { dims: ApartmentOutlined, trend: BarChartOutlined, compose: PieChartOutlined };
 const VIEW_LABEL_KEYS = { dims: 'view.dims', trend: 'view.trend', compose: 'view.compose' } as const;
+type ViewKey = (typeof VIEWS)[number];
 
 const DIM_LABEL_KEYS: Record<DimKey, string> = {
   models: 'dims.models',
@@ -77,6 +77,7 @@ export default function CachePage() {
   const { timeZone } = useRuntime();
   const { tokens } = useTheme();
   const { message } = App.useApp();
+  const queryClient = useQueryClient();
   const controller = useReportFilters('cache', { includeKey: true });
   const page = controller.page;
   const [pageSize, setPageSize] = useState<number>(20);
@@ -103,7 +104,7 @@ export default function CachePage() {
     const observer = new ResizeObserver(measure);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [view]);
+  }, []);
 
   const reportQuery = useQuery({
     queryKey: ['cache', 'report', controller.query],
@@ -111,14 +112,25 @@ export default function CachePage() {
     refetchInterval: false,
   });
 
+  const trendInput = useMemo(
+    () => ({ ...controller.query, limit: Math.min(100, Math.max(1, controller.range.days || 1)) }),
+    [controller.query, controller.range.days],
+  );
+  const trendQuery = useQuery({
+    queryKey: ['cache', 'trend', trendInput],
+    queryFn: () => api.cacheTrend(trendInput),
+    enabled: view === 'trend',
+  });
+
   const report = reportQuery.data;
   const totals = report?.totals;
 
-  const busy = reportQuery.isFetching;
+  const busy = reportQuery.isFetching || trendQuery.isFetching;
   // FR-UX-004: a failed refresh is reported by the error banner only; the toast confirms
   // success so one event never shows on two feedback levels.
   const refresh = async () => {
     const result = await reportQuery.refetch();
+    await queryClient.invalidateQueries({ queryKey: ['cache', 'trend'] });
     if (!result.error) message.success(t('common:message.refreshSuccess'));
   };
 
@@ -155,7 +167,7 @@ export default function CachePage() {
       note: totals
         ? totals.prompt > 0
           ? t('card.hitRateNote', {
-              cacheRead: formatNumber(totals.cacheRead, locale),
+              cacheRead: formatNumber(reportedPromptValue(totals, totals.cacheRead), locale),
               prompt: formatNumber(totals.prompt, locale),
             })
           : t('card.hitRateUnknown')
@@ -246,7 +258,7 @@ export default function CachePage() {
 
   const dimColumns = useCacheDimsColumns((group) => controller.setExtra('Detail', cacheGroupRef(group), true));
   const dimsRows = (report?.[activeDim] ?? []).filter((group) => matchesCacheGroup(group, groupSearch));
-  const trendRows = report?.days ?? [];
+  const trendRows = trendQuery.data?.days ?? [];
   const detail = detailRef && report ? DIM_TABS.flatMap((key) => report[key]).find((group) => cacheGroupRef(group) === detailRef) : undefined;
   const rows = view === 'dims' ? dimsRows : view === 'trend' ? trendRows : [];
   const total = rows.length;
@@ -270,6 +282,11 @@ export default function CachePage() {
     else setJumpDraft('');
   };
 
+  const tableTheme = useMemo(
+    () => ({ components: { Table: { headerBg: tokens.bgSunken, headerColor: tokens.textTertiary, borderColor: tokens.borderSubtle, rowHoverBg: tokens.bgSunken, cellPaddingBlockSM: 5, cellPaddingInlineSM: 6, cellFontSizeSM: 11, headerSplitColor: tokens.borderSubtle, headerBorderRadius: 0 } } }),
+    [tokens],
+  );
+
   const headerState: { key: string; color: string } | null = totals
     ? noSettled
       ? { key: 'header.stateEmpty', color: 'default' }
@@ -278,27 +295,8 @@ export default function CachePage() {
         : { key: 'header.stateOk', color: 'success' }
     : null;
 
-  const tableTheme = useMemo(
-    () => ({
-      components: {
-        Table: {
-          headerBg: tokens.bgSunken,
-          headerColor: tokens.textTertiary,
-          borderColor: tokens.borderSubtle,
-          rowHoverBg: tokens.bgSunken,
-          cellPaddingBlockSM: 5,
-          cellPaddingInlineSM: 6,
-          cellFontSizeSM: 11,
-          headerSplitColor: tokens.borderSubtle,
-          headerBorderRadius: 0,
-        },
-      },
-    }),
-    [tokens],
-  );
-
   return (
-    <Flex vertical gap="small" className="mh-dp-page">
+    <Flex vertical gap="middle" className="mh-dp-page">
       <PageToolbar>
         {headerState ? <Tag color={headerState.color}>{t(headerState.key)}</Tag> : null}
       </PageToolbar>
@@ -315,11 +313,9 @@ export default function CachePage() {
         />
       ) : null}
 
-      <ConclusionBand
-        items={stats.map((stat) => ({ ...stat, note: [stat.note, stat.extra].filter(Boolean).join(' · ') || undefined }))}
-        loading={reportQuery.isLoading && !report}
-        meta={updatedLabel ?? undefined}
-      />
+      {trendQuery.isError ? <ReportError title={t('error.report')} error={trendQuery.error} onRetry={() => { void trendQuery.refetch(); }} retrying={trendQuery.isFetching} /> : null}
+
+      <ConclusionBand items={stats.map((stat) => ({ ...stat, note: [stat.note, stat.extra].filter(Boolean).join(' · ') || undefined }))} loading={reportQuery.isLoading && !report} meta={updatedLabel ?? undefined} />
 
       <ReportFilterToolbar
         controller={controller}
@@ -327,8 +323,23 @@ export default function CachePage() {
         clearDisabled={!controller.hasFilters || busy}
         right={
           <>
+            <Tooltip title={updatedLabel ?? t('docHint')}>
+              <span className="mh-dp-count-pill">{formatNumber(total, locale)}</span>
+            </Tooltip>
             <Tooltip title={t('compareCostHint')}>
-              <Link className="mh-cache-compare" to={compareLink}><DollarOutlined /> {t('compareCost')}</Link>
+              <Button
+                size="small"
+                href={compareLink}
+                icon={<DollarOutlined />}
+                onClick={(event) => {
+                  // FR-UX-021: keep the semantic link (copy/open in new tab) while
+                  // navigating inside the SPA instead of reloading every report query.
+                  event.preventDefault();
+                  navigate(compareLink);
+                }}
+              >
+                {t('compareCost')}
+              </Button>
             </Tooltip>
             <Button
               size="small"
@@ -366,28 +377,19 @@ export default function CachePage() {
       ) : null}
 
       <section className="mh-dp-panel">
-
-        <div className={`mh-dp-quickfilters mh-cache-viewbar`}>
-          <div className="mh-dp-quickgroup">
+        <div className="mh-dp-quickfilters mh-cache-viewbar">
+          <div className="mh-dp-quickgroup mh-cache-dimensiongroup">
             {VIEWS.map((key) => {
               const Icon = VIEW_ICONS[key];
-              return (
-              <button
-                key={key}
-                type="button"
-                className={`mh-dp-chip${view === key ? ' is-active' : ''}`}
-                aria-pressed={view === key}
-                onClick={() => controller.setMany({ View: key === 'dims' ? undefined : key, Detail: undefined })}
-              >
+              return <button key={key} type="button" className={`mh-dp-chip${view === key ? ' is-active' : ''}`} aria-pressed={view === key} disabled={busy} onClick={() => controller.setMany({ View: key === 'dims' ? undefined : key, Detail: undefined })}>
                 <Icon /> <span>{t(VIEW_LABEL_KEYS[key])}</span>
-              </button>
-              );
+              </button>;
             })}
           </div>
         </div>
-        <div className={`mh-dp-quickfilters mh-cache-dimensionbar`}>
+        <div className="mh-dp-quickfilters mh-cache-dimensionbar">
           {view === 'dims' ? (
-            <div className={`mh-dp-quickgroup mh-cache-dimensiongroup`}>
+            <div className="mh-dp-quickgroup">
               <Tooltip title={t('dims.hint')}>
                 <span className="mh-dp-quicklabel">{t('dims.title')}</span>
               </Tooltip>
@@ -398,54 +400,43 @@ export default function CachePage() {
                   className={`mh-dp-chip${activeDim === key ? ' is-active' : ''}`}
                   aria-pressed={activeDim === key}
                   aria-label={t(DIM_LABEL_KEYS[key])}
+                  disabled={busy}
                   onClick={() => controller.setMany({ Dim: key === 'models' ? undefined : key, Search: undefined, Detail: undefined })}
                 >
-                  <span>{t(DIM_LABEL_KEYS[key])}</span>
-                  {report ? <span className="mh-cache-count">{formatNumber(report[key].length, locale)}</span> : null}
+                  <span>{t(DIM_LABEL_KEYS[key])}</span>{report ? <span className="mh-cache-count">{formatNumber(report[key].length, locale)}</span> : null}
                 </button>
               ))}
             </div>
           ) : view === 'trend' ? (
-            <div className="mh-dp-quickgroup">
-              <Tooltip title={t('trend.hint')}>
-                <span className="mh-dp-quicklabel">{t('trend.title')}</span>
-              </Tooltip>
-            </div>
+            <div className="mh-dp-quickgroup"><Tooltip title={t('trend.hint')}><span className="mh-dp-quicklabel">{t('trend.title')}</span></Tooltip></div>
           ) : <span className="mh-dp-quicklabel">{t('compose.costNote')}</span>}
-          {view === 'dims' ? (
-            <Flex gap="small" align="center" wrap className="mh-cache-tools">
-              <Input className="mh-cache-search" size="small" allowClear prefix={<SearchOutlined />} placeholder={t('dims.search')} aria-label={t('dims.search')} value={groupSearch} onChange={(event) => controller.setExtra('Search', event.target.value || undefined)} />
-              {dimColumns.control}
-            </Flex>
-          ) : null}
+          {view === 'dims' ? <Flex gap="small" align="center" wrap className="mh-cache-tools"><Input className="mh-cache-search" size="small" allowClear prefix={<SearchOutlined />} placeholder={t('dims.search')} aria-label={t('dims.search')} value={groupSearch} onChange={(event) => controller.setExtra('Search', event.target.value || undefined)} />{dimColumns.control}</Flex> : null}
         </div>
 
-        {view === 'compose' ? <div className="mh-cache-compose-scroll"><CacheCompose totals={totals} loading={reportQuery.isLoading} /></div> : (
-        <div className="mh-dp-table-scroll" ref={tableScrollRef}>
+        {view === 'compose' ? <div className="mh-cache-compose-scroll"><CacheCompose totals={totals} loading={reportQuery.isLoading} /></div> : <div className="mh-dp-table-scroll" ref={tableScrollRef}>
           <ConfigProvider theme={tableTheme}>
-            {view === 'dims' ? (
+          {view === 'dims' ? (
               <CacheDims
                 groups={visibleRows as typeof dimsRows}
                 loading={reportQuery.isLoading}
                 searching={Boolean(groupSearch.trim())}
-                hasFilters={controller.hasFilters}
-                controller={controller}
-                columns={dimColumns.columns}
-                bodyHeight={tableBodyHeight}
-              />
-            ) : (
-              <CacheTrend
-                days={visibleRows as typeof trendRows}
-                loading={reportQuery.isLoading}
-                error={reportQuery.error}
-                hasFilters={controller.hasFilters}
-                onClearFilters={controller.clearFilters}
-                bodyHeight={tableBodyHeight}
-              />
-            )}
+              hasFilters={controller.hasFilters}
+              controller={controller}
+              columns={dimColumns.columns}
+              bodyHeight={tableBodyHeight}
+            />
+          ) : (
+            <CacheTrend
+              days={visibleRows as typeof trendRows}
+              loading={trendQuery.isLoading}
+              error={trendQuery.error}
+              hasFilters={controller.hasFilters}
+              onClearFilters={controller.clearFilters}
+              bodyHeight={tableBodyHeight}
+            />
+          )}
           </ConfigProvider>
-        </div>
-        )}
+        </div>}
 
         {view !== 'compose' ? <div className="mh-dp-table-footer">
           <span className="mh-dp-table-footer-summary">
@@ -507,22 +498,8 @@ export default function CachePage() {
           </div>
         </div> : null}
       </section>
-
-      <Drawer
-        width={680}
-        open={view === 'dims' && Boolean(detailRef)}
-        onClose={() => controller.setExtra('Detail', undefined, true)}
-        title={detail?.name || t('detail.title')}
-        extra={detail && groupTargetId(detail.kind, detail) > 0 ? (
-          <Button type="primary" icon={<FilterOutlined />} onClick={() => controller.selectGroup(detail.kind, detail, { Detail: undefined, Search: undefined })}>{t('detail.apply')}</Button>
-        ) : null}
-      >
-        {detail ? <>
-          <Typography.Paragraph type="secondary">{detail.detail || t(DIM_LABEL_KEYS[DIM_TABS.find((key) => report?.[key].includes(detail)) ?? activeDim])}</Typography.Paragraph>
-          <CacheCompose totals={detail} expanded />
-        </> : reportQuery.isLoading ? <CacheCompose totals={undefined} loading /> : (
-          <Alert type={reportQuery.isError ? 'error' : 'info'} showIcon message={reportQuery.isError ? t('error.report') : t('detail.missing')} action={reportQuery.isError ? <Button size="small" onClick={() => void reportQuery.refetch()}>{t('common:action.refresh')}</Button> : undefined} />
-        )}
+      <Drawer width={680} open={view === 'dims' && Boolean(detailRef)} onClose={() => controller.setExtra('Detail', undefined, true)} title={detail?.name || t('detail.title')} extra={detail && groupTargetId(detail.kind, detail) > 0 ? <Button type="primary" icon={<FilterOutlined />} onClick={() => controller.selectGroup(detail.kind, detail, { Detail: undefined, Search: undefined })}>{t('detail.apply')}</Button> : null}>
+        {detail ? <><Typography.Paragraph type="secondary">{detail.detail || t(DIM_LABEL_KEYS[DIM_TABS.find((key) => report?.[key].includes(detail)) ?? activeDim])}</Typography.Paragraph><CacheCompose totals={detail} expanded /></> : reportQuery.isLoading ? <CacheCompose totals={undefined} loading /> : <Alert type={reportQuery.isError ? 'error' : 'info'} showIcon message={reportQuery.isError ? t('error.report') : t('detail.missing')} action={reportQuery.isError ? <Button size="small" onClick={() => void reportQuery.refetch()}>{t('common:action.refresh')}</Button> : undefined} />}
       </Drawer>
 
       <details className="mh-dp-notes">

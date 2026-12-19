@@ -8,11 +8,35 @@ import {
   formatCompactTokens,
   formatDurationCompact,
   formatTokensPerSecond,
+  groupRateStatus,
+  requestGroupRate,
   speedTone,
   tokensPerSecond,
   toneClass,
   ttftTone,
 } from '../src/features/requests/metrics.ts';
+
+test('group rate uses the last sent attempt, without filling missing values', () => {
+  const attempts = [
+    { sequence: 1, data: { upstreamSent: true, groupRate: 1.5 } },
+    { sequence: 3, data: { upstreamSent: false, groupRate: 9 } },
+    { sequence: 2, data: { upstreamSent: true, groupRate: 0 } },
+  ];
+  assert.equal(requestGroupRate(attempts), 0);
+  assert.equal(requestGroupRate([...attempts, { sequence: 4, data: { upstreamSent: true } }]), null);
+  assert.equal(requestGroupRate([]), null);
+});
+
+test('group rate compares with the inclusive request-time limits', () => {
+  const bounds = { minRate: 0.5, maxRate: 1 };
+  assert.equal(groupRateStatus(0.4, bounds), 'below');
+  assert.equal(groupRateStatus(0.5, bounds), 'within');
+  assert.equal(groupRateStatus(1, bounds), 'within');
+  assert.equal(groupRateStatus(1.1, bounds), 'above');
+  assert.equal(groupRateStatus(0, { maxRate: 0 }), 'within');
+  assert.equal(groupRateStatus(1, {}), 'unlimited');
+  assert.equal(groupRateStatus(1), 'unknown');
+});
 
 // FR-UI-015 / FR-BILL-035: request log metric tones and reconciled upstream actual cost.
 const here = dirname(fileURLToPath(import.meta.url));
@@ -120,7 +144,8 @@ test('request log renders toned metrics and the speed/mode column', () => {
     'formatCompactTokens(',
     "t('requests.detail.streamTrue')",
     "t('requests.detail.streamFalse')",
-    'scroll={{ x: 1154',
+    'scroll={{ x: 1260',
+    "key: 'groupRate'",
   ]) {
     assert.ok(source.includes(token), `request log missing ${token}`);
   }

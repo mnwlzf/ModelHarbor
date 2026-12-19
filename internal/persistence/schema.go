@@ -235,6 +235,16 @@ CREATE TABLE IF NOT EXISTS probe_settings (
 	updated_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS billing_schedule (
+	id                       INTEGER PRIMARY KEY CHECK (id = 1),
+	first_read_delay_seconds INTEGER NOT NULL CHECK (first_read_delay_seconds BETWEEN 0 AND 86400),
+	page_interval_seconds    INTEGER NOT NULL CHECK (page_interval_seconds BETWEEN 1 AND 86400),
+	jitter_seconds           INTEGER NOT NULL CHECK (jitter_seconds BETWEEN 1 AND 3600),
+	round_interval_seconds   INTEGER NOT NULL CHECK (round_interval_seconds BETWEEN 1 AND 86400),
+	account_budget_per_hour  INTEGER NOT NULL CHECK (account_budget_per_hour BETWEEN 1 AND 3600),
+	origin_budget_per_hour   INTEGER NOT NULL CHECK (origin_budget_per_hour BETWEEN 1 AND 3600)
+);
+
 CREATE TABLE IF NOT EXISTS model_pool_origin_reads (
 	id            INTEGER PRIMARY KEY AUTOINCREMENT,
 	origin        TEXT NOT NULL,

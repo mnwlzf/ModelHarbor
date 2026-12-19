@@ -1,43 +1,21 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
-import {
-  Alert,
-  Button,
-  InputNumber,
-  Modal,
-  Select,
-  Table,
-  Tag,
-  Tooltip,
-} from 'antd';
-import type { TableProps } from 'antd';
+import { Alert, Button, Card, Col, Descriptions, Flex, Grid, List, Row, Segmented, Select, Tag, Typography } from 'antd';
+import { ArrowLeftOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import type { ProbeTimelineItem } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
-import { DASH, formatDate, formatDateTime, formatNumber, formatShortTime } from '@/lib/format';
+import { DASH, formatDateTime, formatNumber, formatShortTime } from '@/lib/format';
 import { businessColor, enumLabel, probeBusinessState } from '@/lib/status';
-import { useColumnSettings } from '@/components/useColumnSettings';
-import {
-  EmptyGuidance,
-  ErrorCodeValue,
-  ErrorNotice,
-  LoadingBlock,
-} from './RuntimeStateBlocks';
-import { parsePositiveInt, useFormatLocale, useTableBodyHeight } from './runtimeFormat';
+import { EmptyGuidance, ErrorCodeValue, ErrorNotice, LoadingBlock } from './RuntimeStateBlocks';
+import { parsePositiveInt, useFormatLocale } from './runtimeFormat';
 import { timelineProtocolPair } from './probe-display';
+import { matchesInvestigation } from './workbench';
 import type { TokenOption } from './types';
-import { ConclusionBand } from '../cost/report-parts';
 
-// FR-UI-019 / FR-POOL-034: timeline merges probe events and decisions; filters stay in the URL.
-// FR-UX-019: one full-height panel whose table body is the only scroll container of the page.
-const TIMELINE_PAGE_SIZE = 20;
-const TIMELINE_PAGE_SIZES = [10, 20, 50, 100] as const;
-const DEFAULT_TIMELINE_LIMIT = 50;
-const TIMELINE_SCROLL_X = 1180;
-
-interface ProbeTimelineProps {
+interface Props {
   tokens: TokenOption[];
   tokensLoading: boolean;
   tokensError: unknown;
@@ -45,713 +23,131 @@ interface ProbeTimelineProps {
   onOpenConfig: () => void;
 }
 
-function parseTimelineLimit(raw: string | null): { value: number; invalid: boolean } {
-  if (raw === null || raw === '') return { value: DEFAULT_TIMELINE_LIMIT, invalid: false };
-  if (!/^\d+$/.test(raw)) return { value: DEFAULT_TIMELINE_LIMIT, invalid: true };
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value < 1 || value > 200) {
-    return { value: DEFAULT_TIMELINE_LIMIT, invalid: true };
-  }
-  return { value, invalid: false };
-}
+const FILTER_KEYS = ['kind', 'tokenId', 'limit', 'timelineModel', 'timelineProtocol', 'timelineOutcome'];
+const rowIdentity = (item: ProbeTimelineItem) => JSON.stringify(item);
 
-export function ProbeTimeline({
-  tokens,
-  tokensLoading,
-  tokensError,
-  onRetryTokens,
-  onOpenConfig,
-}: ProbeTimelineProps) {
+// FR-UI-019 / FR-POOL-034: this queue uses only the bounded local event window.
+export function ProbeTimeline({ tokens, tokensLoading, tokensError, onRetryTokens, onOpenConfig }: Props) {
   const { t } = useTranslation(['runtime', 'common']);
   const locale = useFormatLocale();
   const { timeZone } = useRuntime();
-  const [searchParams, setSearchParams] = useSearchParams();
-  const rawTokenId = searchParams.get('tokenId');
-  const tokenId = parsePositiveInt(rawTokenId);
-  // The backend treats tokenId=0 as "no filter"; keep that URL form without warning.
-  const tokenIdInvalid =
-    rawTokenId !== null && rawTokenId !== '' && rawTokenId !== '0' && tokenId === null;
-  const parsedLimit = parseTimelineLimit(searchParams.get('limit'));
-  const limit = parsedLimit.value;
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState<number>(TIMELINE_PAGE_SIZE);
-  const [kindFilter, setKindFilter] = useState<string | null>(null);
-  const [limitDraft, setLimitDraft] = useState<number | null>(limit);
-  const [jumpDraft, setJumpDraft] = useState('');
-  const [selected, setSelected] = useState<ProbeTimelineItem | null>(null);
-  const { ref: tableScrollRef, height: tableBodyHeight } = useTableBodyHeight();
-
-  useEffect(() => {
-    setLimitDraft(limit);
-  }, [limit]);
-
-  const updateParams = (mutate: (next: URLSearchParams) => void) => {
-    setSearchParams(
-      (previous) => {
-        const next = new URLSearchParams(previous);
-        mutate(next);
-        return next;
-      },
-      { replace: true },
-    );
-  };
-
-  const setTokenFilter = (value: number | null) => {
-    updateParams((next) => {
-      if (value === null) next.delete('tokenId');
-      else next.set('tokenId', String(value));
-    });
-  };
-
-  const setLimitFilter = (value: number | null) => {
-    updateParams((next) => {
-      if (value === null) next.delete('limit');
-      else next.set('limit', String(value));
-    });
-  };
-
-  const clearFilters = () => {
-    updateParams((next) => {
-      next.delete('tokenId');
-      next.delete('limit');
-    });
-  };
-
-  const handleLimitChange = (value: number | null) => {
-    setLimitDraft(value);
-    if (value !== null && Number.isInteger(value) && value >= 1 && value <= 200) {
-      setLimitFilter(value);
+  const { lg } = Grid.useBreakpoint();
+  const [params, setParams] = useSearchParams();
+  const rawToken = params.get('tokenId');
+  const tokenId = parsePositiveInt(rawToken);
+  const rawLimit = params.get('limit');
+  const parsedLimit = parsePositiveInt(rawLimit);
+  const limit = parsedLimit && parsedLimit <= 200 ? parsedLimit : 50;
+  const filters = { kind: params.get('kind') ?? '', model: params.get('timelineModel') ?? '', protocol: params.get('timelineProtocol') ?? '', outcome: params.get('timelineOutcome') ?? '' };
+  const filterKey = JSON.stringify([tokenId, limit, filters]);
+  const [selection, setSelection] = useState<{ filter: string; id: string } | null>(null);
+  const query = useQuery({ queryKey: ['probe-flow', 'timeline', tokenId ?? 0, limit], queryFn: () => api.probeFlowTimeline({ tokenId: tokenId ?? undefined, limit }) });
+  const update = (changes: Record<string, string>, replace = true) => setParams((previous) => {
+    const next = new URLSearchParams(previous);
+    if (!changes.view) next.set('view', 'timeline');
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
     }
+    return next;
+  }, { replace });
+  const clear = () => update(Object.fromEntries(FILTER_KEYS.map((key) => [key, ''])));
+  const records = (query.data?.items ?? []).filter((item) => item.type !== 'decision' || query.data?.decisionsAvailable);
+  const items = records.filter((item) => matchesInvestigation(item, filters));
+  const index = selection?.filter === filterKey ? items.findIndex((item) => rowIdentity(item) === selection.id) : -1;
+  const selected = items[index];
+  const select = (item: ProbeTimelineItem) => setSelection({ filter: filterKey, id: rowIdentity(item) });
+  const tokenMap = useMemo(() => new Map(tokens.map((item) => [item.value, item])), [tokens]);
+  const tokenLabel = (id: number) => tokenMap.get(id)?.name ?? t('runtime:timeline.unknownToken', { id });
+  const protocol = (item: ProbeTimelineItem) => {
+    const pair = timelineProtocolPair(item);
+    return pair ? t('runtime:timeline.protocolChain', { client: enumLabel('protocol', pair.client), upstream: enumLabel('protocol', pair.upstream) }) : enumLabel('protocol', item.protocol || item.clientProtocol);
   };
+  const result = (item: ProbeTimelineItem) => item.type === 'decision' ? enumLabel('decision', item.decision) : enumLabel('probe', item.status);
+  const resultTag = (item: ProbeTimelineItem) => <Tag color={item.status && item.type !== 'decision' ? businessColor(probeBusinessState(item.status)) : undefined}>{result(item)}</Tag>;
+  const count = (value?: number) => value == null ? DASH : formatNumber(value, locale);
+  const hasFilters = FILTER_KEYS.some((key) => params.has(key));
+  const invalidToken = Boolean(rawToken && rawToken !== '0' && tokenId === null);
+  const invalidLimit = Boolean(rawLimit && (!parsedLimit || parsedLimit > 200));
 
-  const handleLimitBlur = () => {
-    if (limitDraft === null) {
-      setLimitFilter(null);
-      setLimitDraft(DEFAULT_TIMELINE_LIMIT);
-      return;
-    }
-    if (!Number.isInteger(limitDraft) || limitDraft < 1 || limitDraft > 200) {
-      setLimitDraft(limit);
-    }
-  };
-
-  const query = useQuery({
-    queryKey: ['probe-flow', 'timeline', tokenId ?? 0, limit],
-    queryFn: () => api.probeFlowTimeline({ limit, tokenId: tokenId ?? undefined }),
-  });
-
-  const tokenById = useMemo(() => new Map(tokens.map((token) => [token.value, token])), [tokens]);
-
-  const tokenLabel = (id: number, includeId: boolean) => {
-    const token = tokenById.get(id);
-    if (!token) return t('runtime:timeline.unknownToken', { id });
-    if (!includeId) return token.name;
-    return t('runtime:timeline.tokenWithId', { name: token.name, id });
-  };
-
-  const data = query.data;
-
-  const items = useMemo(() => {
-    if (!data) return [];
-    if (data.decisionsAvailable) return data.items;
-    return data.items.filter((item) => item.type !== 'decision');
-  }, [data]);
-
-  const kindCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const item of items) counts.set(item.type, (counts.get(item.type) ?? 0) + 1);
-    return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  }, [items]);
-
-  const filteredItems = useMemo(() => {
-    if (!kindFilter) return items;
-    return items.filter((item) => item.type === kindFilter);
-  }, [items, kindFilter]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [tokenId, limit, kindFilter, pageSize]);
-
-  const total = filteredItems.length;
-  const pageCount = Math.max(1, Math.ceil(total / pageSize));
-  const safePage = Math.min(page, pageCount);
-  const rangeStart = total > 0 ? (safePage - 1) * pageSize + 1 : 0;
-  const rangeEnd = total > 0 ? Math.min(safePage * pageSize, total) : 0;
-  const pagedItems = useMemo(
-    () => filteredItems.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [filteredItems, safePage, pageSize],
-  );
-
-  useEffect(() => {
-    setJumpDraft('');
-  }, [safePage, pageSize]);
-
-  const goToPage = (target: number) => {
-    const parsed = Number.isFinite(target) ? Math.trunc(target) : 1;
-    setPage(Math.min(Math.max(1, parsed), pageCount));
-  };
-
-  const submitJump = () => {
-    const parsed = Number.parseInt(jumpDraft, 10);
-    if (Number.isFinite(parsed)) goToPage(parsed);
-    else setJumpDraft('');
-  };
-
-  const hasDecisionRows = items.some((item) => item.type === 'decision');
-
-  // FR-POOL-024: conversion probe events carry clientProtocol and show "client → upstream";
-  // native events leave it empty and keep the single protocol label.
-  const protocolText = (clientProtocol?: string, upstreamProtocol?: string): string => {
-    const pair = timelineProtocolPair({ clientProtocol, protocol: upstreamProtocol });
-    if (pair) {
-      return t('runtime:timeline.protocolChain', {
-        client: enumLabel('protocol', pair.client),
-        upstream: enumLabel('protocol', pair.upstream),
-      });
-    }
-    return enumLabel('protocol', clientProtocol || upstreamProtocol);
-  };
-
-  const columns: TableProps<ProbeTimelineItem>['columns'] = [
-    {
-      title: t('common:field.time'),
-      dataIndex: 'at',
-      key: 'at',
-      width: 96,
-      render: (value: string) => (
-        <Tooltip title={formatDateTime(value, locale, timeZone)}>
-          <time className="mh-dp-time" dateTime={value}>
-            {formatShortTime(value, locale, timeZone)}
-            <span className="mh-dp-time-date">{formatDate(value, locale, timeZone)}</span>
-          </time>
-        </Tooltip>
-      ),
-    },
-    {
-      title: t('common:field.type'),
-      dataIndex: 'type',
-      key: 'type',
-      width: 72,
-      render: (value: string) => <span className="mh-dp-wrap">{enumLabel('kind', value)}</span>,
-    },
-    {
-      title: t('runtime:timeline.tokenColumn'),
-      dataIndex: 'tokenId',
-      key: 'tokenId',
-      width: 150,
-      render: (value: number) => {
-        const label = tokenLabel(value, false);
-        return (
-          <Tooltip title={tokenLabel(value, true)}>
-            <span className="mh-dp-wrap">{label}</span>
-          </Tooltip>
-        );
-      },
-    },
-    {
-      title: t('common:field.model'),
-      dataIndex: 'model',
-      key: 'model',
-      width: 160,
-      render: (value: string | undefined) =>
-        value ? (
-          <Tooltip title={value}>
-            <span className="mh-dp-wrap">{value}</span>
-          </Tooltip>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
-    },
-    {
-      title: t('common:field.protocol'),
-      key: 'protocol',
-      width: 150,
-      render: (_value, item) => {
-        const text = protocolText(item.clientProtocol, item.protocol);
-        return text ? (
-          <Tooltip title={text}>
-            <span className="mh-dp-wrap">{text}</span>
-          </Tooltip>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        );
-      },
-    },
-    {
-      title: t('runtime:timeline.tierColumn'),
-      dataIndex: 'tier',
-      key: 'tier',
-      width: 96,
-      render: (value: string | undefined) =>
-        value ? (
-          <span className="mh-dp-wrap">{enumLabel('tier', value)}</span>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
-    },
-    {
-      title: t('common:field.status'),
-      dataIndex: 'status',
-      key: 'status',
-      width: 104,
-      render: (value: string | undefined) =>
-        value ? (
-          <span className="mh-dp-status">
-            <i className={`mh-dp-dot is-${businessColor(probeBusinessState(value))}`} />
-            {enumLabel('probe', value)}
-          </span>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
-    },
-    {
-      title: t('runtime:timeline.decisionColumn'),
-      dataIndex: 'decision',
-      key: 'decision',
-      width: 88,
-      render: (value: string | undefined) =>
-        value ? (
-          <span className="mh-dp-wrap">{enumLabel('decision', value)}</span>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
-    },
-    {
-      title: t('common:field.reason'),
-      dataIndex: 'reason',
-      key: 'reason',
-      width: 132,
-      render: (value: string | undefined) =>
-        value ? (
-          <Tooltip title={enumLabel('probeReason', value)}>
-            <span className="mh-dp-wrap">{enumLabel('probeReason', value)}</span>
-          </Tooltip>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
-    },
-    {
-      title: t('runtime:timeline.failureClassColumn'),
-      dataIndex: 'failureClass',
-      key: 'failureClass',
-      width: 104,
-      render: (value: string | undefined) =>
-        value ? (
-          <span className="mh-dp-wrap">{enumLabel('failureClass', value)}</span>
-        ) : (
-          <span className="mh-dp-secondary">{DASH}</span>
-        ),
-    },
-  ];
-
-  // FR-UX-013: the timeline table is wider than eight columns, so it offers a column picker.
-  const timelineColumns = useColumnSettings<ProbeTimelineItem>('runtime-timeline', columns);
-
-  const detailMetrics = selected
-    ? [
-        { key: 'type', label: t('common:field.type'), value: enumLabel('kind', selected.type) },
-        {
-          key: 'at',
-          label: t('common:field.time'),
-          value: formatDateTime(selected.at, locale, timeZone),
-        },
-        {
-          key: 'token',
-          label: t('runtime:timeline.tokenColumn'),
-          value: tokenLabel(selected.tokenId, true),
-        },
-        { key: 'model', label: t('common:field.model'), value: selected.model || DASH },
-        {
-          key: 'protocol',
-          label: t('common:field.protocol'),
-          value: protocolText(selected.clientProtocol, selected.protocol),
-        },
-        { key: 'tier', label: t('runtime:timeline.tierColumn'), value: enumLabel('tier', selected.tier) },
-        {
-          key: 'status',
-          label: t('common:field.status'),
-          value: selected.status ? enumLabel('probe', selected.status) : DASH,
-        },
-        {
-          key: 'decision',
-          label: t('runtime:timeline.decisionColumn'),
-          value: enumLabel('decision', selected.decision),
-        },
-        {
-          key: 'reason',
-          label: t('common:field.reason'),
-          value: enumLabel('probeReason', selected.reason),
-        },
-        {
-          key: 'httpStatus',
-          label: t('runtime:timeline.httpStatus'),
-          value:
-            selected.httpStatus === undefined ? DASH : formatNumber(selected.httpStatus, locale),
-        },
-        {
-          key: 'duration',
-          label: t('runtime:timeline.durationMs'),
-          value:
-            selected.durationMs === undefined ? DASH : formatNumber(selected.durationMs, locale),
-        },
-        {
-          key: 'failureClass',
-          label: t('runtime:timeline.failureClassColumn'),
-          value: enumLabel('failureClass', selected.failureClass),
-        },
-      ]
-    : [];
-
-  const hasUrlFilters = searchParams.has('tokenId') || searchParams.has('limit');
-
-  const body = query.isLoading ? (
-    <LoadingBlock rows={6} />
-  ) : !data ? null : items.length === 0 ? (
-    tokenId !== null ? (
-      <EmptyGuidance
-        title={t('runtime:timeline.noMatchTitle')}
-        description={t('runtime:timeline.noMatchDescription')}
-        action={
-          <Button size="small" onClick={() => setTokenFilter(null)}>
-            {t('common:action.clearFilters')}
-          </Button>
-        }
-      />
-    ) : (
-      <EmptyGuidance
-        title={t('runtime:timeline.emptyTitle')}
-        description={t('runtime:timeline.emptyDescription')}
-        action={
-          <Button size="small" onClick={onOpenConfig}>
-            {t('runtime:timeline.openConfig')}
-          </Button>
-        }
-      />
-    )
-  ) : filteredItems.length === 0 ? (
-    <EmptyGuidance
-      title={t('runtime:timeline.noMatchTitle')}
-      description={t('runtime:timeline.noMatchDescription')}
-      action={
-        <Button size="small" onClick={() => setKindFilter(null)}>
-          {t('common:action.clearFilters')}
-        </Button>
-      }
-    />
-  ) : (
-    <Table<ProbeTimelineItem>
-      className="mh-dp-table"
-      rowKey={(item, index) =>
-        `${item.type}-${item.at}-${item.tokenId}-${item.model ?? ''}-${item.clientProtocol ?? ''}-${item.protocol ?? ''}-${index ?? 0}`
-      }
-      size="small"
-      tableLayout="fixed"
-      columns={timelineColumns.columns}
-      dataSource={pagedItems}
-      loading={query.isFetching}
-      scroll={{ x: TIMELINE_SCROLL_X, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
-      rowClassName={(item) => `mh-dp-row${selected === item ? ' is-selected' : ''}`}
-      onRow={(item) => ({
-        tabIndex: 0,
-        role: 'button',
-        'aria-label': t('runtime:timeline.rowLabel', {
-          type: enumLabel('kind', item.type),
-          at: formatDateTime(item.at, locale, timeZone),
-        }),
-        onClick: () => setSelected(item),
-        onKeyDown: (event) => {
-          // FR-UX-020: the row shortcut stays keyboard reachable and never hijacks a control
-          // rendered inside the row.
-          if (event.target !== event.currentTarget) return;
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            setSelected(item);
-          }
-        },
-      })}
-      pagination={false}
-    />
-  );
-
-  return (
-    <>
-      <section className="mh-dp-filters">
-        <div className="mh-dp-toolbar">
-          <Select
-            allowClear
-            showSearch
-            size="small"
-            className="w-64"
-            optionFilterProp="label"
-            loading={tokensLoading}
-            options={tokens}
-            value={tokenId ?? undefined}
-            placeholder={t('runtime:timeline.tokenPlaceholder')}
-            notFoundContent={tokensLoading ? t('common:state.loading') : t('common:table.empty')}
-            aria-label={t('runtime:timeline.tokenFilter')}
-            onChange={(value: number | undefined) => setTokenFilter(value ?? null)}
-          />
-          <span className="mh-dp-page-size">
-            <span>{t('runtime:timeline.limitFilter')}</span>
-            <InputNumber
-              size="small"
-              className="mh-dp-page-jump"
-              min={1}
-              max={200}
-              step={1}
-              precision={0}
-              changeOnWheel={false}
-              value={limitDraft}
-              aria-label={t('runtime:timeline.limitFilter')}
-              onChange={handleLimitChange}
-              onBlur={handleLimitBlur}
-            />
-          </span>
-          <div className="mh-dp-toolbar-right">
-            <Tooltip title={t('runtime:timeline.countHint')}>
-              <span className="mh-dp-count-pill">
-                {t('common:table.total', { total: formatNumber(total, locale) })}
-              </span>
-            </Tooltip>
-            {timelineColumns.control}
-          </div>
-        </div>
-
-        {hasUrlFilters || kindFilter ? (
-          <div className="mh-dp-chips">
-            <div className="mh-dp-filter-tags">
-              {tokenId !== null ? (
-                <Tag closable className="mh-dp-filter-tag" onClose={() => setTokenFilter(null)}>
-                  {`${t('runtime:timeline.tokenFilter')}: ${tokenLabel(tokenId, true)}`}
-                </Tag>
-              ) : null}
-              {searchParams.has('limit') ? (
-                <Tag
-                  closable
-                  className="mh-dp-filter-tag"
-                  onClose={() => setLimitFilter(null)}
-                >
-                  {`${t('runtime:timeline.limitFilter')}: ${formatNumber(limit, locale)}`}
-                </Tag>
-              ) : null}
-              {kindFilter ? (
-                <Tag closable className="mh-dp-filter-tag" onClose={() => setKindFilter(null)}>
-                  {`${t('common:field.type')}: ${enumLabel('kind', kindFilter)}`}
-                </Tag>
-              ) : null}
-            </div>
-            <Button
-              type="link"
-              size="small"
-              onClick={() => {
-                clearFilters();
-                setKindFilter(null);
-              }}
-            >
-              {t('common:action.clearFilters')}
-            </Button>
-          </div>
-        ) : null}
-
-        {tokensError || tokenIdInvalid || parsedLimit.invalid || query.isError ? (
-          <div className="mh-dp-toolbar-errors">
-            {tokensError ? (
-              <ErrorNotice
-                title={t('runtime:timeline.tokenOptionsErrorTitle')}
-                error={tokensError}
-                onRetry={onRetryTokens}
-                retrying={tokensLoading}
-              />
-            ) : null}
-
-            {tokenIdInvalid ? (
-              <Alert
-                type="warning"
-                showIcon
-                message={t('runtime:timeline.invalidToken')}
-                action={
-                  <Button size="small" onClick={() => setTokenFilter(null)}>
-                    {t('runtime:timeline.clearInvalidFilter')}
-                  </Button>
-                }
-              />
-            ) : null}
-
-            {parsedLimit.invalid ? (
-              <Alert
-                type="warning"
-                showIcon
-                message={t('runtime:timeline.invalidLimit')}
-                action={
-                  <Button size="small" onClick={() => setLimitFilter(null)}>
-                    {t('runtime:timeline.clearInvalidFilter')}
-                  </Button>
-                }
-              />
-            ) : null}
-
-            {query.isError ? (
-              <ErrorNotice
-                error={query.error}
-                onRetry={() => {
-                  void query.refetch();
-                }}
-                retrying={query.isFetching}
-              />
-            ) : null}
-          </div>
-        ) : null}
-      </section>
-
-      {data && !data.decisionsAvailable ? (
-        // GAP-M0-10: decisions are unavailable and must be explained, not replaced with fake rows.
-        <Alert
-          type="warning"
-          showIcon
-          message={t('runtime:timeline.decisionsUnavailableTitle')}
-          description={t('runtime:timeline.decisionsUnavailableDescription')}
-        />
-      ) : null}
-      {data && data.decisionsAvailable && items.length > 0 && !hasDecisionRows ? (
-        <Alert type="info" showIcon message={t('runtime:timeline.noDecisions')} />
-      ) : null}
-
-      <section className="mh-dp-panel">
-        {/* DEC-017: the timeline conclusions are the shared conclusion-card band. */}
-        <ConclusionBand
-          loading={query.isFetching}
-          items={[
-            { key: 'rowCount', label: t('runtime:timeline.rowCount'), value: formatNumber(total, locale) },
-            ...kindCounts.map(([kind, count]) => ({
-              key: kind,
-              label: enumLabel('kind', kind),
-              value: formatNumber(count, locale),
-            })),
-          ]}
-          meta={
-            data ? (
-              <span className="mh-dp-status">
-                <i className={`mh-dp-dot is-${data.decisionsAvailable ? 'success' : 'warning'}`} />
-                {data.decisionsAvailable
-                  ? t('runtime:overview.decisionsReadable')
-                  : t('runtime:overview.decisionsUnreadable')}
-              </span>
-            ) : undefined
-          }
-        />
-
-        {kindCounts.length > 1 ? (
-          <div className="mh-dp-quickfilters">
-            <div className="mh-dp-quickgroup">
-              <span className="mh-dp-quicklabel">{t('common:field.type')}</span>
-              {kindCounts.map(([kind, count]) => (
-                <button
-                  key={kind}
-                  type="button"
-                  className={`mh-dp-chip${kindFilter === kind ? ' is-active' : ''}`}
-                  aria-pressed={kindFilter === kind}
-                  onClick={() => setKindFilter((current) => (current === kind ? null : kind))}
-                >
-                  <span>{enumLabel('kind', kind)}</span>
-                  <span className="mh-dp-chip-count">{formatNumber(count, locale)}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        <div className="mh-dp-table-scroll" ref={tableScrollRef}>
-          {body}
-        </div>
-
-        <div className="mh-dp-table-footer">
-          <span className="mh-dp-table-footer-summary">
-            {total > 0
-              ? t('runtime:footer.summary', {
-                  total: formatNumber(total, locale),
-                  start: formatNumber(rangeStart, locale),
-                  end: formatNumber(rangeEnd, locale),
-                })
-              : t('runtime:footer.empty', { total: formatNumber(0, locale) })}
-          </span>
-          <div className="mh-dp-table-footer-controls">
-            <span className="mh-dp-page-size">
-              <span>{t('runtime:footer.pageSizePrefix')}</span>
-              <Select<number>
-                size="small"
-                className="mh-dp-page-size-select"
-                value={pageSize}
-                aria-label={t('runtime:footer.pageSizeAria')}
-                options={TIMELINE_PAGE_SIZES.map((size) => ({ value: size, label: String(size) }))}
-                onChange={(nextSize) => setPageSize(nextSize)}
-              />
-              <span>{t('runtime:footer.pageSizeSuffix')}</span>
-            </span>
-            <span className="mh-dp-page-jump-wrap">
-              <span>{t('runtime:footer.jumpPrefix')}</span>
-              <InputNumber
-                size="small"
-                controls={false}
-                className="mh-dp-page-jump"
-                min={1}
-                max={pageCount}
-                value={jumpDraft === '' ? null : Number(jumpDraft)}
-                aria-label={t('runtime:footer.jumpAria')}
-                onChange={(value) =>
-                  setJumpDraft(value === null || value === undefined ? '' : String(value))
-                }
-                onPressEnter={submitJump}
-              />
-              <span>{t('runtime:footer.jumpSuffix')}</span>
-            </span>
-            <Button
-              size="small"
-              disabled={safePage <= 1 || query.isFetching || total === 0}
-              onClick={() => goToPage(safePage - 1)}
-            >
-              {t('runtime:footer.prev')}
-            </Button>
-            <Button
-              size="small"
-              disabled={safePage >= pageCount || query.isFetching || total === 0}
-              onClick={() => goToPage(safePage + 1)}
-            >
-              {t('runtime:footer.next')}
-            </Button>
-            <span className="mh-dp-page-indicator">
-              {t('runtime:footer.pageIndicator', {
-                page: formatNumber(safePage, locale),
-                pages: formatNumber(pageCount, locale),
-              })}
-            </span>
-          </div>
-        </div>
-      </section>
-
-      <Modal
-        open={selected !== null}
-        title={t('runtime:timeline.detailTitle')}
-        footer={null}
-        onCancel={() => setSelected(null)}
-      >
-        {selected ? (
-          <div className="mh-dp-detail-summary">
-            {detailMetrics.map((metric) => (
-              <div key={metric.key} className="mh-dp-detail-metric">
-                <span className="mh-dp-detail-label">{metric.label}</span>
-                <span className="mh-dp-detail-value mh-dp-numeric">{metric.value}</span>
-              </div>
-            ))}
-            {/* FR-POOL-034: the error code is an identifier, never a raw upstream message. */}
-            <div className="mh-dp-detail-metric">
-              <span className="mh-dp-detail-label">{t('runtime:timeline.errorCode')}</span>
-              <span className="mh-dp-detail-value">
-                <ErrorCodeValue code={selected.errorCode} />
-              </span>
-            </div>
-          </div>
-        ) : null}
-      </Modal>
-    </>
-  );
+  return <section className="mh-dp-panel">
+    <Card size="small" title={t('runtime:workbench.investigation')} variant="borderless">
+      <Flex vertical gap="small">
+        <Typography.Text type="secondary">{t('runtime:workbench.windowHint')}</Typography.Text>
+        <Flex wrap gap="small" align="center">
+          <Segmented aria-label={t('common:field.type')} value={filters.kind || 'all'} options={[
+            { value: 'all', label: t('runtime:workbench.allKinds') },
+            ...['event', 'decision'].map((value) => ({ value, label: enumLabel('kind', value), disabled: value === 'decision' && query.data?.decisionsAvailable === false })),
+          ]} onChange={(value) => update({ kind: value === 'all' ? '' : value, timelineOutcome: '', ...(value === 'decision' ? { timelineModel: '', timelineProtocol: '' } : {}) })} />
+          <Select className="w-64" showSearch optionFilterProp="label" loading={tokensLoading} allowClear value={tokenId ?? undefined} options={tokens} aria-label={t('runtime:timeline.tokenFilter')} placeholder={t('runtime:timeline.tokenPlaceholder')} onChange={(value) => update({ tokenId: value ? String(value) : '' })} />
+          <Select className="w-48" allowClear disabled={filters.kind === 'decision'} value={filters.outcome || undefined} aria-label={t('runtime:timeline.result')} placeholder={t('runtime:workbench.allResults')} options={['attention', 'passed', 'pending', 'retry', 'failed'].map((value) => ({ value, label: value === 'attention' ? t('runtime:matrix.attention') : enumLabel('probe', value) }))} onChange={(value) => update({ timelineOutcome: value || '' })} />
+          <Select aria-label={t('runtime:timeline.limitFilter')} value={limit} options={[...new Set([25, 50, 100, 200, limit])].sort((a, b) => a - b).map((value) => ({ value, label: t('runtime:workbench.windowSize', { count: value }) }))} onChange={(value) => update({ limit: String(value) })} />
+          {hasFilters && <Button type="link" onClick={clear}>{t('common:action.clearFilters')}</Button>}
+        </Flex>
+        {filters.model || filters.protocol ? <Flex wrap gap="small">
+          {filters.model && <Tag closable onClose={() => update({ timelineModel: '' })}>{filters.model}</Tag>}
+          {filters.protocol && <Tag closable onClose={() => update({ timelineProtocol: '' })}>{enumLabel('protocol', filters.protocol)}</Tag>}
+        </Flex> : null}
+      </Flex>
+    </Card>
+    <div className="mh-dp-table-scroll is-scrollable">
+      <Flex vertical gap="small">
+        {invalidToken && <Alert type="warning" showIcon message={t('runtime:timeline.invalidToken')} />}
+        {invalidLimit && <Alert type="warning" showIcon message={t('runtime:timeline.invalidLimit')} />}
+        {tokensError != null && <ErrorNotice error={tokensError} title={t('runtime:timeline.tokenOptionsErrorTitle')} onRetry={onRetryTokens} retrying={tokensLoading} />}
+        {query.isError && <ErrorNotice error={query.error} onRetry={() => void query.refetch()} retrying={query.isFetching} />}
+        {query.data?.decisionsAvailable === false && <Alert type="warning" showIcon message={t('runtime:timeline.decisionsUnavailableTitle')} description={t('runtime:timeline.decisionsUnavailableDescription')} />}
+        {query.isLoading ? <LoadingBlock rows={6} /> : query.data && !items.length ? <EmptyGuidance
+          title={hasFilters ? t('runtime:timeline.noMatchTitle') : t('runtime:timeline.emptyTitle')}
+          description={hasFilters ? t('runtime:timeline.noMatchDescription') : t('runtime:timeline.emptyDescription')}
+          action={<Button onClick={hasFilters ? clear : onOpenConfig}>{hasFilters ? t('common:action.clearFilters') : t('runtime:timeline.openConfig')}</Button>}
+        /> : items.length ? <Row gutter={[12, 12]}>
+          {(lg || !selected) && <Col xs={24} lg={10}>
+            <Card size="small" title={t('runtime:workbench.queue')} extra={t('common:table.total', { total: count(items.length) })}>
+              <List size="small" dataSource={items} renderItem={(item, itemIndex) => <List.Item key={itemIndex}>
+                <Flex vertical gap={4} className="w-full">
+                  <Flex align="center" justify="space-between" gap="small" wrap>
+                    <Button data-probe-record type={item === selected ? 'primary' : 'link'} aria-pressed={item === selected} size="small" onClick={() => select(item)}>{formatShortTime(item.at, locale, timeZone)} · {enumLabel('kind', item.type)}</Button>
+                    {resultTag(item)}
+                  </Flex>
+                  <Typography.Text strong className="mh-dp-wrap">{item.model || tokenLabel(item.tokenId)}</Typography.Text>
+                  <Typography.Text type="secondary" className="mh-dp-wrap">{item.model ? t('runtime:workbench.queueContext', { key: tokenLabel(item.tokenId), protocol: protocol(item) }) : enumLabel('probeReason', item.reason)}</Typography.Text>
+                </Flex>
+              </List.Item>} />
+            </Card>
+          </Col>}
+          <Col xs={24} lg={14}>
+            <Card size="small" title={t('runtime:timeline.detailTitle')}>
+              {selected ? <Flex vertical gap="middle">
+                {!lg && <Button icon={<ArrowLeftOutlined />} onClick={() => setSelection(null)}>{t('runtime:workbench.queue')}</Button>}
+                <Flex gap="small" wrap>
+                  <Button size="small" disabled={index <= 0} onClick={() => select(items[index - 1]!)}>{t('runtime:workbench.newer')}</Button>
+                  <Button size="small" disabled={index >= items.length - 1} onClick={() => select(items[index + 1]!)}>{t('runtime:workbench.older')}</Button>
+                </Flex>
+                <Flex wrap gap="small" align="center">{resultTag(selected)}<Typography.Text type="secondary">{formatDateTime(selected.at, locale, timeZone)}</Typography.Text></Flex>
+                <Descriptions bordered size="small" column={1} title={t('runtime:timeline.context')} items={[
+                  { key: 'key', label: t('runtime:timeline.tokenColumn'), children: tokenMap.get(selected.tokenId)?.label ?? tokenLabel(selected.tokenId) },
+                  { key: 'model', label: t('common:field.model'), children: selected.model || DASH },
+                  { key: 'protocol', label: t('common:field.protocol'), children: protocol(selected) },
+                  { key: 'tier', label: t('runtime:timeline.tierColumn'), children: enumLabel('tier', selected.tier) },
+                ]} />
+                <Descriptions bordered size="small" column={1} title={t('runtime:timeline.diagnostics')} items={selected.type === 'decision' ? [
+                  { key: 'reason', label: t('common:field.reason'), children: enumLabel('probeReason', selected.reason) },
+                ] : [
+                  { key: 'http', label: t('runtime:timeline.httpStatus'), children: count(selected.httpStatus) },
+                  { key: 'duration', label: t('runtime:timeline.durationMs'), children: count(selected.durationMs) },
+                  { key: 'class', label: t('runtime:timeline.failureClassColumn'), children: enumLabel('failureClass', selected.failureClass) },
+                  { key: 'code', label: t('runtime:timeline.errorCode'), children: <ErrorCodeValue code={selected.errorCode} /> },
+                ]} />
+                {selected.tokenId > 0 && <Flex gap="small" wrap>
+                  {tokenId !== selected.tokenId && <Button onClick={() => update({ tokenId: String(selected.tokenId) })}>{t('runtime:timeline.filterToKey')}</Button>}
+                  <Button onClick={() => update({ view: 'config', token: String(selected.tokenId) }, false)}>{t('runtime:workbench.configureKey')}</Button>
+                </Flex>}
+              </Flex> : <EmptyGuidance title={t('runtime:workbench.selectRecord')} description={t('runtime:workbench.selectRecordHint')} />}
+            </Card>
+          </Col>
+        </Row> : null}
+      </Flex>
+    </div>
+  </section>;
 }

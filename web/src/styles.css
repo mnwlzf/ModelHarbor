@@ -4,16 +4,19 @@
 /* FR-UI-015 request log: compact filters, one-line summary strip, dense table,
    and a trace drawer. All colors come from the semantic theme tokens. */
 .mh-content-flush {
-  /* FR-UX-019: the data pages stay flush with the shell header at the top, but keep a
-     symmetric 16px gutter on both sides so cards and tables never run into the window
-     edges. Alerts, the loading skeleton and the version footer share this gutter. */
-  --mh-flush-gutter: 16px;
+  /* FR-UX-019: keep the top flush and align cards, alerts, skeleton and footer. */
+  --mh-flush-gutter: clamp(16px, 2.5vw, 40px);
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
   padding: 0 var(--mh-flush-gutter);
+}
+
+/* FR-UI-012: reserve 1204px for the site table and panel borders when space permits. */
+.mh-content-flush.mh-sites-content {
+  --mh-flush-gutter: clamp(16px, calc(50% - 602px), 40px);
 }
 
 .mh-content-flush > * {
@@ -823,16 +826,6 @@
   min-height: 0;
 }
 
-.mh-key-list .mh-dp-table thead > tr > th {
-  text-align: center;
-  color: var(--mh-text-secondary);
-}
-
-.mh-key-list .mh-dp-table tbody > tr.mh-dp-row > td {
-  padding: 12px;
-  font-size: 13px;
-}
-
 .mh-key-list .mh-dp-time,
 .mh-key-list .mh-dp-secondary,
 .mh-key-list .mh-key-scope-line {
@@ -1298,15 +1291,10 @@
   overflow: hidden;
 }
 
-/* The table body scrolls, but no scrollbar is ever painted for it. */
-.mh-dp-table-scroll,
-.mh-dp-table-scroll * {
-  scrollbar-width: none;
-}
-
-.mh-dp-table-scroll::-webkit-scrollbar,
-.mh-dp-table-scroll *::-webkit-scrollbar {
-  display: none;
+.mh-dp-table-scroll .ant-table-body,
+.mh-dp-table-scroll .ant-table-content {
+  scrollbar-width: thin;
+  scrollbar-color: var(--mh-border) transparent;
 }
 
 /* Opt-in real scroll container for non-table content (card grids, matrices) that lives
@@ -1323,11 +1311,11 @@
   justify-content: space-between;
   flex: none;
   gap: 6px 14px;
-  padding: 6px 12px;
+  padding: 10px 14px;
   border-top: 1px solid var(--mh-border-subtle);
   background: var(--mh-bg-container);
-  color: var(--mh-text-tertiary);
-  font-size: 11px;
+  color: var(--mh-text-secondary);
+  font-size: 12px;
 }
 
 .mh-dp-table-footer-summary {
@@ -1367,14 +1355,13 @@
 }
 
 .mh-dp-table table {
-  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 
 .mh-dp-table thead > tr > th {
   white-space: nowrap;
-  font-size: 10.5px;
-  font-weight: 550;
-  color: var(--mh-text-tertiary);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .mh-dp-table tbody > tr > td {

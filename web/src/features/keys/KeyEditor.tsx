@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -8,6 +8,7 @@ import {
   Empty,
   Flex,
   Form,
+  Grid,
   Input,
   InputNumber,
   Row,
@@ -23,11 +24,12 @@ import type { TreeDataNode } from 'antd';
 import { SearchOutlined } from '@ant-design/icons';
 import { useTranslation } from 'react-i18next';
 import { api } from '@/api/endpoints';
-import type { KeyPolicy, KeyPreview, KeySources, ModelCatalog, SourceRules } from '@/api/types';
+import type { KeyPolicy, KeySources, ModelCatalog, SourceRules } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
 import { formatDateTime, formatRate } from '@/lib/format';
 import { enumLabel } from '@/lib/status';
-import { ErrorDetail, PreviewErrorAlert, PreviewResult } from './parts';
+import { ErrorDetail } from './parts';
+import { KeyLivePreview, type PreviewState } from './KeyLivePreview';
 import {
   STRATEGIES,
   buildSourceIndex,
@@ -77,13 +79,8 @@ interface KeyEditorProps {
   versionConflict: boolean;
   reloading: boolean;
   onReload: () => void;
+  onSubmittingChange: (pending: boolean) => void;
   onSave: (draft: KeyPolicy) => Promise<void>;
-}
-
-interface PreviewOutcome {
-  result: KeyPreview | null;
-  rejection: boolean;
-  unavailable: boolean;
 }
 
 // Commas, Chinese commas, enumeration commas, semicolons and newlines only:
@@ -109,6 +106,7 @@ export default function KeyEditor({
   versionConflict,
   reloading,
   onReload,
+  onSubmittingChange,
   onSave,
 }: KeyEditorProps) {
   const { t, i18n } = useTranslation(['keys', 'common']);
@@ -116,14 +114,20 @@ export default function KeyEditor({
   const { timeZone } = useRuntime();
   const locale = formatLocale(i18n.language);
   const [form] = Form.useForm<EditorFormValues>();
+  const wide = Grid.useBreakpoint().lg === true;
+  const previewPanel = useRef<HTMLElement>(null);
+  const watchedMinRate = Form.useWatch('minRate', form);
+  const watchedMaxRate = Form.useWatch('maxRate', form);
+  const minRate = watchedMinRate === undefined ? initial?.minRate : watchedMinRate;
+  const maxRate = watchedMaxRate === undefined ? initial?.maxRate : watchedMaxRate;
 
   const [scope, setScope] = useState<ScopeValue>(() => scopeOf(initial));
   const [source, setSource] = useState<SourceSelectionValue>(() => selectionOf(initial));
   const [catalogSearch, setCatalogSearch] = useState('');
-  const [preview, setPreview] = useState<KeyPreview | null>(null);
-  const [previewError, setPreviewError] = useState<unknown>(null);
-  const [previewLoading, setPreviewLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [submitPreview, setSubmitPreview] = useState<PreviewState | null>(null);
+  const submitLock = useRef(false);
+  const busy = saving || submitting;
 
   const editing = initial !== null;
   const revoked = initial?.revoked === true;
@@ -229,9 +233,26 @@ export default function KeyEditor({
     [initial, timeZone],
   );
 
-  const clearPreview = () => {
-    setPreview(null);
-    setPreviewError(null);
+  const authorization = useMemo(() => ({
+    siteIds: source.siteIds,
+    accountIds: source.accountIds,
+    tokenIds: source.tokenIds,
+    sourceRules: normalizeSourceRules(source.sourceRules),
+    scope: {
+      mode: scope.mode,
+      allow: scope.mode === 'all' ? [] : cleanRules(scope.allow),
+      exclude: cleanRules(scope.exclude),
+    },
+  }), [scope, source]);
+
+  // FR-DK-033: background preview sends only static authorization fields.
+  const previewInput = JSON.stringify({ ...authorization, minRate: minRate ?? undefined, maxRate: maxRate ?? undefined });
+  const previewKey = JSON.stringify([previewInput, catalog?.version]);
+  useEffect(() => setSubmitPreview(null), [previewKey]);
+
+  const focusPreview = () => {
+    previewPanel.current?.focus({ preventScroll: true });
+    previewPanel.current?.scrollIntoView({ block: 'start' });
   };
 
   const applySourceCheck = (keys: readonly (string | number | bigint)[]) => {
@@ -250,7 +271,6 @@ export default function KeyEditor({
         known.tokenIds,
       ),
     }));
-    clearPreview();
   };
 
   const removeSource = (kind: SourceKind, id: number) => {
@@ -261,7 +281,6 @@ export default function KeyEditor({
       }
       return { ...prev, tokenIds: prev.tokenIds.filter((value) => value !== id) };
     });
-    clearPreview();
   };
 
   const setRule = (layer: keyof SourceRules, values: string[]) => {
@@ -269,7 +288,6 @@ export default function KeyEditor({
       ...prev,
       sourceRules: { ...prev.sourceRules, [layer]: values },
     }));
-    clearPreview();
   };
 
   const buildDraft = (values: EditorFormValues): KeyPolicy | null => {
@@ -285,15 +303,7 @@ export default function KeyEditor({
       budgetMicro: budget.value,
       maxRequestMicro: requestBudget.value,
       strategy: values.strategy ?? '',
-      siteIds: source.siteIds,
-      accountIds: source.accountIds,
-      tokenIds: source.tokenIds,
-      sourceRules: normalizeSourceRules(source.sourceRules),
-      scope: {
-        mode: scope.mode,
-        allow: scope.mode === 'all' ? [] : cleanRules(scope.allow),
-        exclude: cleanRules(scope.exclude),
-      },
+      ...authorization,
     };
     if (expires) {
       // Keep the server's exact RFC3339 instant when the operator did not edit
@@ -314,62 +324,38 @@ export default function KeyEditor({
     return draft;
   };
 
-  const runPreview = async (draft: KeyPolicy): Promise<PreviewOutcome> => {
-    setPreviewLoading(true);
-    setPreview(null);
-    setPreviewError(null);
-    try {
-      const result = await api.previewKey(draft);
-      setPreview(result);
-      return { result, rejection: false, unavailable: false };
-    } catch (error) {
-      setPreviewError(error);
-      const rejection = isPreviewRejection(error);
-      return { result: null, rejection, unavailable: !rejection };
-    } finally {
-      setPreviewLoading(false);
-    }
-  };
-
-  const handlePreview = async () => {
-    if (previewLoading || submitting || saving) return;
-    let values: EditorFormValues;
-    try {
-      values = await form.validateFields();
-    } catch {
-      return;
-    }
-    const draft = buildDraft(values);
-    if (!draft) return;
-    const outcome = await runPreview(draft);
-    if (!outcome.rejection && outcome.result && outcome.result.visible.length === 0) {
-      message.warning(t('editor.preview.noneVisible'));
-    }
-  };
-
   const handleSubmit = async (values: EditorFormValues) => {
-    if (submitting || saving) return;
+    if (submitLock.current || saving || versionConflict) return;
     const draft = buildDraft(values);
     if (!draft) return;
+    submitLock.current = true;
+    onSubmittingChange(true);
     setSubmitting(true);
+    setSubmitPreview(null);
     try {
-      const outcome = await runPreview(draft);
-      // FR-DK-033: a 4xx preview response is a refusal of the draft, so stop.
-      if (outcome.rejection) return;
-      if (outcome.unavailable) {
+      try {
+        const result = await api.previewKey(draft);
+        setSubmitPreview({ status: 'ready', result });
+        if (result.visible.length === 0) message.warning(t('editor.preview.noneVisible'));
+      } catch (error) {
+        setSubmitPreview({ status: 'error', error });
+        // FR-DK-033: a 4xx preview response is a refusal of the draft, so stop.
+        if (isPreviewRejection(error)) {
+          focusPreview();
+          return;
+        }
         message.warning(t('editor.preview.unavailableProceed'));
-      } else if (outcome.result && outcome.result.visible.length === 0) {
-        message.warning(t('editor.preview.noneVisible'));
       }
       await onSave(draft);
     } finally {
+      submitLock.current = false;
+      onSubmittingChange(false);
       setSubmitting(false);
     }
   };
 
   const onModeChange = (mode: ScopeValue['mode']) => {
     setScope((prev) => (mode === 'all' ? { ...prev, mode: 'all', allow: [] } : { ...prev, mode: 'allow' }));
-    clearPreview();
   };
 
   const onCatalogModelCheck = (modelName: string, checked: boolean) => {
@@ -382,24 +368,13 @@ export default function KeyEditor({
       }
       return { ...prev, allow: prev.allow.filter((rule) => rule.toLowerCase() !== lower) };
     });
-    clearPreview();
   };
 
   const sourceHasSelection =
     source.siteIds.length + source.accountIds.length + source.tokenIds.length > 0;
 
-  return (
-    <Form<EditorFormValues>
-      form={form}
-      layout="vertical"
-      initialValues={initialValues}
-      onValuesChange={clearPreview}
-      onFinish={(values) => {
-        void handleSubmit(values);
-      }}
-      scrollToFirstError
-    >
-      <Flex vertical gap="middle">
+  const configuration = (
+      <Flex vertical gap="small">
         {revoked ? <Alert type="warning" showIcon message={t('editor.revokedWarning')} /> : null}
         {versionConflict && saveError ? (
           <Alert
@@ -418,7 +393,7 @@ export default function KeyEditor({
           <Alert type="error" showIcon message={t('common:state.errorTitle')} description={<ErrorDetail error={saveError} />} />
         ) : null}
 
-        <Divider>{t('editor.sections.basics')}</Divider>
+        <Divider orientation="left">{t('editor.sections.basics')}</Divider>
         <Form.Item
           label={t('common:field.name')}
           name="name"
@@ -480,7 +455,7 @@ export default function KeyEditor({
           <Input autoComplete="off" placeholder={t('editor.expiresAt.placeholder')} />
         </Form.Item>
 
-        <Divider>{t('editor.sections.models')}</Divider>
+        <Divider orientation="left">{t('editor.sections.models')}</Divider>
         <Form.Item label={t('editor.scope.mode')}>
           <Select<ScopeValue['mode']>
             value={scope.mode}
@@ -508,7 +483,6 @@ export default function KeyEditor({
             value={scope.allow}
             onChange={(values: string[]) => {
               setScope((prev) => ({ ...prev, allow: values }));
-              clearPreview();
             }}
             tokenSeparators={TOKEN_SEPARATORS}
             placeholder={t('editor.rules.placeholder')}
@@ -525,7 +499,6 @@ export default function KeyEditor({
             value={scope.exclude}
             onChange={(values: string[]) => {
               setScope((prev) => ({ ...prev, exclude: values }));
-              clearPreview();
             }}
             tokenSeparators={TOKEN_SEPARATORS}
             placeholder={t('editor.rules.placeholder')}
@@ -563,6 +536,7 @@ export default function KeyEditor({
                     prefix={<SearchOutlined />}
                     value={catalogSearch}
                     onChange={(event) => setCatalogSearch(event.target.value)}
+                    onPressEnter={(event) => event.preventDefault()}
                     placeholder={t('editor.scope.catalogSearch')}
                     aria-label={t('editor.scope.catalogSearch')}
                   />
@@ -575,7 +549,7 @@ export default function KeyEditor({
                     <Tree
                       checkable
                       selectable={false}
-                      disabled={scope.mode === 'all'}
+                      disabled={busy || scope.mode === 'all'}
                       height={200}
                       defaultExpandAll
                       checkedKeys={allowedModelKeys}
@@ -593,7 +567,7 @@ export default function KeyEditor({
           </Flex>
         </Form.Item>
 
-        <Divider>{t('editor.sections.sources')}</Divider>
+        <Divider orientation="left">{t('editor.sections.sources')}</Divider>
         <Form.Item
           label={t('editor.source.tree')}
           extra={<Typography.Text type="secondary">{t('editor.source.hint')}</Typography.Text>}
@@ -622,6 +596,7 @@ export default function KeyEditor({
               ) : (
                 <Tree
                   checkable
+                  disabled={busy}
                   selectable={false}
                   height={240}
                   defaultExpandAll={sourceExpandAll}
@@ -643,7 +618,7 @@ export default function KeyEditor({
               {source.siteIds.map((id) => {
                 const site = sourceIndex.siteById.get(id);
                 return (
-                  <Tag key={`site:${id}`} closable onClose={() => removeSource('site', id)}>
+                  <Tag key={`site:${id}`} closable={!busy} onClose={() => removeSource('site', id)}>
                     {site ? site.name : t('editor.source.missingRef', { id })}
                   </Tag>
                 );
@@ -651,7 +626,7 @@ export default function KeyEditor({
               {source.accountIds.map((id) => {
                 const found = sourceIndex.accountById.get(id);
                 return (
-                  <Tag key={`account:${id}`} closable onClose={() => removeSource('account', id)}>
+                  <Tag key={`account:${id}`} closable={!busy} onClose={() => removeSource('account', id)}>
                     {found
                       ? t('editor.source.accountLabel', {
                           site: found.site.name,
@@ -664,7 +639,7 @@ export default function KeyEditor({
               {source.tokenIds.map((id) => {
                 const found = sourceIndex.tokenById.get(id);
                 return (
-                  <Tag key={`token:${id}`} closable onClose={() => removeSource('token', id)}>
+                  <Tag key={`token:${id}`} closable={!busy} onClose={() => removeSource('token', id)}>
                     {found
                       ? t('editor.source.tokenLabel', {
                           site: found.site.name,
@@ -716,6 +691,7 @@ export default function KeyEditor({
             placeholder={t('editor.rules.placeholder')}
           />
         </Form.Item>
+        <Divider orientation="left">{t('editor.sections.rates')}</Divider>
         <Row gutter={[16, 0]}>
           <Col xs={24} md={12}>
             <Form.Item
@@ -760,6 +736,7 @@ export default function KeyEditor({
             </Form.Item>
           </Col>
         </Row>
+        <Divider orientation="left">{t('editor.sections.limits')}</Divider>
         <Row gutter={[16, 0]}>
           <Col xs={24} md={12}>
             <Form.Item
@@ -837,43 +814,45 @@ export default function KeyEditor({
           </Col>
         </Row>
 
-        <Divider />
-        <Flex vertical gap="small">
-          <Typography.Title level={5}>{t('editor.preview.title')}</Typography.Title>
-          <Typography.Text type="secondary">{t('editor.preview.note')}</Typography.Text>
-          {previewLoading ? <Skeleton active paragraph={{ rows: 3 }} /> : null}
-          {previewError ? (
-            <PreviewErrorAlert
-              error={previewError}
-              onRetry={() => {
-                void handlePreview();
-              }}
+      </Flex>
+  );
+
+  return (
+    <Form<EditorFormValues>
+      form={form}
+      layout="vertical"
+      initialValues={initialValues}
+      className="flex h-full min-h-0 flex-col"
+      disabled={busy}
+      onValuesChange={() => setSubmitPreview(null)}
+      onFinish={(values) => {
+        void handleSubmit(values);
+      }}
+      scrollToFirstError={{ focus: true }}
+    >
+      {/* FR-UI-014: left-side editing does not scroll the desktop preview out of view. */}
+      <Row wrap={!wide} className={wide ? 'min-h-0 flex-1 overflow-hidden' : 'min-h-0 flex-1 overflow-y-auto'}>
+        <Col xs={24} lg={14} className={wide ? 'min-h-0 overflow-y-auto overscroll-contain p-4' : 'p-4'}>
+          {configuration}
+        </Col>
+        <Col xs={24} lg={10} className={wide ? 'min-h-0 overflow-y-auto overscroll-contain p-4' : 'p-4'}>
+          <section ref={previewPanel} tabIndex={-1} aria-label={t('editor.preview.title')}>
+            <KeyLivePreview
+              input={previewInput}
+              revision={previewKey}
+              busy={busy}
+              submitted={submitPreview}
+              onRetry={() => setSubmitPreview(null)}
             />
-          ) : null}
-          {preview ? <PreviewResult preview={preview} /> : null}
-          {!previewLoading && !previewError && !preview ? (
-            <Typography.Text type="secondary">{t('editor.preview.notRun')}</Typography.Text>
-          ) : null}
-        </Flex>
-        <Flex gap="small" wrap>
-          <Button
-            onClick={() => {
-              void handlePreview();
-            }}
-            loading={previewLoading}
-            disabled={saving || submitting}
-          >
-            {t('editor.preview.button')}
-          </Button>
-          <Button
-            type="primary"
-            htmlType="submit"
-            loading={saving || submitting}
-            disabled={versionConflict || previewLoading}
-          >
-            {editing ? t('editor.save.update') : t('editor.save.create')}
-          </Button>
-        </Flex>
+          </section>
+        </Col>
+      </Row>
+      <Divider className="my-0" />
+      <Flex justify="end" gap="small" wrap className="shrink-0 p-4">
+        {!wide ? <Button onClick={focusPreview}>{t('editor.preview.jump')}</Button> : null}
+        <Button type="primary" htmlType="submit" loading={busy} disabled={versionConflict}>
+          {editing ? t('editor.save.update') : t('editor.save.create')}
+        </Button>
       </Flex>
     </Form>
   );

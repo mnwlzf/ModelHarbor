@@ -11,6 +11,7 @@ import { AppearanceCard } from './AppearanceCard';
 import { DangerZoneCard } from './DangerZoneCard';
 import { GatewaySettingsCard } from './GatewaySettingsCard';
 import { ModelMappingsCard } from './ModelMappingsCard';
+import { ProfitSettingsCard } from './ProfitSettingsCard';
 import { MODEL_MAPPINGS_QUERY_KEY } from './model-mapping-utils';
 import { ProbeSettingsCard } from './ProbeSettingsCard';
 import { PROBE_SETTINGS_QUERY_KEY } from './ProbeSettingsCard';
@@ -20,6 +21,7 @@ import { SettingsStatBar, SettingsStatus, type SettingsStat } from './SettingsCa
 const TAB_PARAM = 'tab';
 const GENERAL_TAB = 'general';
 const PROBE_TAB = 'probe';
+const PROFIT_TAB = 'profit';
 
 function databaseBusinessState(database: string | undefined): BusinessState | null {
   if (!database) return null;
@@ -38,12 +40,13 @@ export default function SettingsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const queryClient = useQueryClient();
   const { status, statusLoading, statusError, timeZone } = useRuntime();
-  const activeTab = searchParams.get(TAB_PARAM) === PROBE_TAB ? PROBE_TAB : GENERAL_TAB;
+  const requestedTab = searchParams.get(TAB_PARAM);
+  const activeTab = requestedTab === PROBE_TAB || requestedTab === PROFIT_TAB ? requestedTab : GENERAL_TAB;
   const locale = i18n.language === 'en-US' ? 'en-US' : 'zh-CN';
 
   const changeTab = (key: string) => {
     const next = new URLSearchParams(searchParams);
-    if (key === PROBE_TAB) next.set(TAB_PARAM, PROBE_TAB);
+    if (key === PROBE_TAB || key === PROFIT_TAB) next.set(TAB_PARAM, key);
     else next.delete(TAB_PARAM);
     setSearchParams(next, { replace: true });
   };
@@ -160,6 +163,11 @@ export default function SettingsPage() {
             key: PROBE_TAB,
             label: t('tabs.probe'),
             children: <ProbeSettingsCard />,
+          },
+          {
+            key: PROFIT_TAB,
+            label: t('common:nav.profit'),
+            children: <ProfitSettingsCard />,
           },
         ]}
       />

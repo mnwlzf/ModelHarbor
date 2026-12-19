@@ -314,6 +314,11 @@ export function formatUsd(
   return `${negative ? '-' : ''}$${groupInteger(integer, group)}${decimal}${'0'.repeat(min)}`;
 }
 
+// FR-I18N-005 / FR-UX-022: retain full source precision, including tiny nonzero values.
+export function formatExactUsd(value: string | null | undefined, locale: string): string {
+  return formatUsd(value, locale, { maxFractionDigits: Math.max(2, value?.split('.')[1]?.length ?? 0) });
+}
+
 /**
  * Percent change of a ratio (new / old), e.g. "2" -> "+100%", "0.7" -> "-30%".
  * Truncated to two decimal places of a percent; unknown -> "—".

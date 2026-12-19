@@ -243,12 +243,17 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           titleFontSize: 13,
         },
         Table: {
-          headerBg: tokens.bgSunken,
+          // FR-FE-002: shared visual defaults, with page-level overrides allowed.
+          headerBg: `color-mix(in srgb, ${tokens.bgSunken} 55%, ${tokens.bgContainer})`,
           headerColor: tokens.textSecondary,
           headerSplitColor: 'transparent',
-          rowHoverBg: tokens.bgSunken,
+          borderColor: tokens.borderSubtle,
+          rowHoverBg: `color-mix(in srgb, ${tokens.brand} 6%, ${tokens.bgContainer})`,
           cellPaddingBlock: 12,
-          cellPaddingBlockSM: 8,
+          cellPaddingBlockMD: 11,
+          cellPaddingBlockSM: 10,
+          cellPaddingInlineSM: 10,
+          cellFontSizeSM: 13,
         },
         Tabs: {
           inkBarColor: tokens.brand,

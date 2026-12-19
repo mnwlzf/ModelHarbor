@@ -39,10 +39,11 @@ for (const language of readdirSync(localesRoot)) {
   }
 }
 const dottedLeafKeys = [...localeLeafKeys].filter((key) => key.includes('.') && key.length >= 6);
+const rawI18nLeafKeys = new Set(dottedLeafKeys);
 
 function assertNoRawI18nKeys(text, context) {
   const lines = text.split('\n').map((line) => line.trim()).filter(Boolean);
-  const rawLines = lines.filter((line) => localeLeafKeys.has(line));
+  const rawLines = lines.filter((line) => rawI18nLeafKeys.has(line));
   if (rawLines.length > 0) {
     throw new Error(`${context} rendered raw i18n keys: ${rawLines.slice(0, 5).join(', ')}`);
   }
@@ -134,7 +135,7 @@ function emit(method, params) {
     try {
       const parsed = new URL(url);
       if (parsed.origin === baseUrl.origin && parsed.pathname.startsWith('/api/')) {
-        apiResponses.push({ path: parsed.pathname, status: params.response.status });
+        apiResponses.push({ path: parsed.pathname, search: parsed.search, status: params.response.status });
         if (params.response.status >= 400) {
           apiFailures.push(`${params.response.status} ${parsed.pathname}${parsed.search}`);
         }
@@ -263,7 +264,7 @@ async function openPage(name, path, options = {}) {
     return node ? node.innerText : '';
   })()`);
   assertNoRawI18nKeys(body, path);
-  if (heading.trim() && localeLeafKeys.has(heading.trim())) {
+  if (heading.trim() && rawI18nLeafKeys.has(heading.trim())) {
     throw new Error(`${path} heading is a raw i18n key: ${heading}`);
   }
   for (const expected of options.mustContain ?? []) {
@@ -271,8 +272,7 @@ async function openPage(name, path, options = {}) {
       throw new Error(`${path} did not show seeded data: ${expected}`);
     }
   }
-  // FR-UX-019: data pages start flush with the shell header, but keep a symmetric 16px
-  // gutter on both sides so cards and tables never render straight into the window edge.
+  // FR-UX-019: check the responsive gutter independently of the CSS variable.
   const gutter = await evaluate(`(() => {
     const content = document.querySelector('.ant-layout-content');
     const page = content?.querySelector('.mh-dp-page, .mh-log-page');
@@ -282,10 +282,12 @@ async function openPage(name, path, options = {}) {
     return {
       left: Math.round(inner.left - outer.left),
       right: Math.round(outer.right - inner.right),
+      expected: Math.round(Math.max(16, Math.min(40,
+        /^\\/upstream\\/?$/.test(location.pathname) ? (outer.width - 1204) / 2 : innerWidth / 40))),
       top: Math.round(inner.top - outer.top),
     };
   })()`);
-  if (gutter && (gutter.left !== 16 || gutter.right !== 16 || gutter.top !== 0)) {
+  if (gutter && (gutter.left !== gutter.expected || gutter.right !== gutter.expected || gutter.top !== 0)) {
     throw new Error(`${path} data-page gutter drifted: ${JSON.stringify(gutter)}`);
   }
   const report = {
@@ -374,7 +376,7 @@ try {
   const initialHeading = await evaluate('document.querySelector("h2,h3")?.innerText || ""');
   if (!initialHeading) throw new Error('login page did not render');
   assertNoRawI18nKeys(await pageText(), '/login');
-  if (localeLeafKeys.has(initialHeading.trim())) {
+  if (rawI18nLeafKeys.has(initialHeading.trim())) {
     throw new Error(`login heading is a raw i18n key: ${initialHeading}`);
   }
 
@@ -422,18 +424,21 @@ try {
   const billingChecks = [];
 
   const zhPages = [
+    ['/reports', 'reports', true, ['用量与费用报表', '流量去向', '每日活动', '用量构成', '账单对账'], { waitApi: ['/api/v1/admin/consumption', '/api/v1/admin/cache'] }],
     ['/', 'overview', true, [], { waitApi: ['/api/v1/admin/consumption'] }],
     ['/upstream', 'upstream', true, ['Demo Site'], {}],
     ['/routing', 'routing', true, ['deepseek-v4-pro'], {}],
     ['/keys', 'keys', true, ['demo-key'], {}],
     ['/requests', 'requests', true, ['deepseek-v4-pro'], {}],
     [
-      '/runtime',
+      '/runtime?view=matrix',
       'runtime',
       true,
-      ['deepseek-v4-pro', '转换探测'],
-      { waitApi: ['/api/v1/admin/probe-flow/overview'] },
+      ['deepseek-v4-pro', '仅看失败或重试'],
+      { waitApi: ['/api/v1/admin/probe-flow/matrix'] },
     ],
+    ['/runtime', 'runtime-overview', true, ['转换探测', '调查近期事件'], { waitApi: ['/api/v1/admin/probe-flow/overview'] }],
+    ['/runtime?view=timeline&kind=event', 'runtime-timeline', true, ['deepseek-v4-pro', '事件队列'], { waitApi: ['/api/v1/admin/probe-flow/timeline'] }],
     ['/settings', 'settings', true, [], {}],
     [
       '/settings?tab=probe',
@@ -486,6 +491,201 @@ try {
       ...options,
     });
   }
+  await openPage('zh-settings-profit', '/settings?tab=profit', {
+    mustContain: ['收益数据源与统计范围'],
+    waitApi: ['/api/v1/admin/profit/settings'],
+  });
+
+  // FR-UI-015: /requests defaults to today's business day. "All" is explicit in the URL
+  // (time=all) because a missing time no longer means unbounded history; the default and
+  // "all" choices never show a time tag, while clearing a non-default window returns to today.
+  const requestsTimeChecks = [];
+  const statusResponse = await fetch(new URL('/api/v1/admin/status', baseUrl), {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+  });
+  const businessTimeZone = (await statusResponse.json())?.timeZone || 'Asia/Shanghai';
+  const businessDay = (offsetDays = 0) => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: businessTimeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date());
+    const pick = (type) => parts.find((part) => part.type === type)?.value ?? '';
+    const date = new Date(`${pick('year')}-${pick('month')}-${pick('day')}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + offsetDays);
+    return date.toISOString().slice(0, 10);
+  };
+  const requestsTimeState = async () => evaluate(`(() => {
+    const selected = document.querySelector('.mh-log-time-seg .ant-segmented-item-selected')?.innerText.trim() ?? '';
+    const tags = [...document.querySelectorAll('.mh-log-filter-tag')].map((item) => item.innerText.trim());
+    const params = new URLSearchParams(location.search);
+    return {
+      selected,
+      tags,
+      time: params.get('time'),
+      from: params.get('from'),
+      to: params.get('to'),
+      body: document.querySelector('.mh-log-table-panel')?.innerText ?? '',
+    };
+  })()`);
+  const expectRequestsTime = async (description, check) => {
+    const state = await poll(description, async () => {
+      const current = await requestsTimeState();
+      return check(current) ? current : false;
+    });
+    return state;
+  };
+  const clickRequestsTime = async (label) => {
+    const clicked = await evaluate(`(() => {
+      const item = [...document.querySelectorAll('.mh-log-time-seg .ant-segmented-item')]
+        .find((element) => element.innerText.trim() === ${JSON.stringify(label)});
+      if (!item) return false;
+      item.click();
+      return true;
+    })()`);
+    if (!clicked) throw new Error(`/requests time preset not found: ${label}`);
+  };
+  const expectRequestsWindow = (paths, mark, expectedFrom, expectedTo) => {
+    for (const apiPath of paths) {
+      const call = apiResponses.slice(mark).find((item) => item.path === apiPath);
+      if (!call) throw new Error(`/requests did not query ${apiPath}`);
+      const callParams = new URLSearchParams(call.search ?? '');
+      const from = callParams.get('from');
+      const to = callParams.get('to');
+      if (expectedFrom === null) {
+        if (from !== null || to !== null) {
+          throw new Error(`/requests all-time ${apiPath} still sent a time window: ${call.search}`);
+        }
+        continue;
+      }
+      if (!from?.startsWith(`${expectedFrom}T00:00:00`) || !to?.startsWith(`${expectedTo}T00:00:00`)) {
+        throw new Error(`/requests ${apiPath} did not use the business-day window ${expectedFrom}..${expectedTo}: ${call.search}`);
+      }
+    }
+  };
+  const requestPaths = ['/api/v1/admin/requests', '/api/v1/admin/requests/summary'];
+
+  const defaultRequestsMark = apiResponses.length;
+  await openPage('zh-requests-time', '/requests', { mustContain: ['deepseek-v4-pro'] });
+  const defaultRequests = await expectRequestsTime('requests default today', (state) =>
+    state.selected === '今日' &&
+    state.time === null &&
+    state.from === null &&
+    state.to === null &&
+    state.body.includes('deepseek-v4-pro'),
+  );
+  if (defaultRequests.tags.some((tag) => tag.startsWith('时间范围'))) {
+    throw new Error(`/requests default window should not render a time tag: ${JSON.stringify(defaultRequests.tags)}`);
+  }
+  expectRequestsWindow(requestPaths, defaultRequestsMark, businessDay(0), businessDay(1));
+  requestsTimeChecks.push('requests-default-today');
+
+  const allRequestsMark = apiResponses.length;
+  await clickRequestsTime('全部');
+  const allRequests = await expectRequestsTime('requests all time explicit', (state) =>
+    state.selected === '全部' &&
+    state.time === 'all' &&
+    state.from === null &&
+    state.to === null &&
+    state.body.includes('deepseek-v4-pro'),
+  );
+  if (allRequests.tags.some((tag) => tag.startsWith('时间范围'))) {
+    throw new Error(`/requests all-time should not render a time tag: ${JSON.stringify(allRequests.tags)}`);
+  }
+  expectRequestsWindow(requestPaths, allRequestsMark, null, null);
+  requestsTimeChecks.push('requests-all-explicit');
+
+  await clickRequestsTime('昨天');
+  const yesterdayRequests = await expectRequestsTime('requests yesterday excludes today rows', (state) =>
+    state.selected === '昨天' &&
+    state.time === 'yesterday' &&
+    !state.body.includes('deepseek-v4-pro') &&
+    state.body.includes('没有匹配的记录'),
+  );
+  if (!yesterdayRequests.tags.some((tag) => tag.startsWith('时间范围: 昨天'))) {
+    throw new Error(`/requests yesterday should render a time tag: ${JSON.stringify(yesterdayRequests.tags)}`);
+  }
+  requestsTimeChecks.push('requests-yesterday-tag');
+
+  const clearRequestsTime = await evaluate(`(() => {
+    const button = [...document.querySelectorAll('.mh-log-toolbar-chips button')]
+      .find((item) => item.innerText.trim() === '清除筛选');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  if (!clearRequestsTime) throw new Error('/requests clear filters action not found');
+  const restoredRequests = await expectRequestsTime('requests clear filters restores today', (state) =>
+    state.selected === '今日' &&
+    state.time === null &&
+    state.from === null &&
+    state.to === null &&
+    state.body.includes('deepseek-v4-pro'),
+  );
+  if (restoredRequests.tags.some((tag) => tag.startsWith('时间范围'))) {
+    throw new Error(`/requests restored default should not render a time tag: ${JSON.stringify(restoredRequests.tags)}`);
+  }
+  requestsTimeChecks.push('requests-clear-restores-today');
+
+  await navigate('/runtime?view=matrix', { expectedPath: '/runtime' });
+  await poll('matrix investigation action', () => evaluate(`(() => {
+    const row = [...document.querySelectorAll('tr')].find((item) => item.innerText.includes('deepseek-v4-pro'));
+    const button = row?.querySelector('button');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`));
+  await poll('matrix context carried into investigation', () => evaluate(`(() => {
+    const params = new URLSearchParams(location.search);
+    return params.get('view') === 'timeline' && params.get('kind') === 'event' && params.get('timelineModel') === 'deepseek-v4-pro' && Boolean(params.get('timelineProtocol'));
+  })()`));
+  // A matrix row can exist without a corresponding event in the bounded history.
+  await navigate('/runtime?view=timeline&kind=event', { expectedPath: '/runtime' });
+  await poll('open recent event', () => evaluate(`(() => {
+    const record = document.querySelector('main button[data-probe-record]');
+    if (!record) return false;
+    record.click();
+    return true;
+  })()`));
+  await poll('record diagnostics visible', () => evaluate(`document.body.innerText.includes('诊断信息') && document.body.innerText.includes('耗时（毫秒）')`));
+
+  // FR-UI-014 / FR-DK-033: check the real drawer and preview API without issuing a key.
+  await navigate('/keys', { expectedPath: '/keys' });
+  const previewPath = '/api/v1/admin/downstream-keys/preview';
+  const previewMark = apiResponses.length;
+  const openEditor = await poll('issue key button', async () => evaluate(`(() => {
+    const button = Array.from(document.querySelectorAll('button')).find((item) => item.innerText.trim() === '新建 Key');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`));
+  if (!openEditor) throw new Error('key editor did not open');
+  await waitForApiPaths('initial key draft preview', [previewPath], previewMark);
+  await poll('preview model and two-column layout', async () => evaluate(`(() => {
+    const drawer = document.querySelector('.ant-drawer-open');
+    const formInput = drawer?.querySelector('input[placeholder="例如：Claude Code 工作项目"]');
+    const panel = drawer?.querySelector('section[aria-label="模型实时预览"]');
+    if (!panel?.innerText.includes('deepseek-v4-pro') || !formInput) return false;
+    const left = formInput.getBoundingClientRect();
+    const right = panel.getBoundingClientRect();
+    const submit = drawer.querySelector('button[type="submit"]').getBoundingClientRect();
+    return left.right < right.left && right.top < innerHeight / 2 && submit.bottom <= innerHeight;
+  })()`));
+  const filterMark = apiResponses.length;
+  const searched = await evaluate(`(() => {
+    const search = document.querySelector('input[aria-label="在预览中搜索模型"]');
+    if (!search) return false;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(search, 'browser-smoke-no-match');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  if (!searched) throw new Error('model preview search not found');
+  await poll('model preview search filters locally', async () => evaluate(`(() => {
+    const panel = document.querySelector('section[aria-label="模型实时预览"]');
+    return !!panel?.querySelector('.ant-empty') && !panel.innerText.includes('deepseek-v4-pro');
+  })()`));
+  if (apiResponses.slice(filterMark).some(({ path }) => path === previewPath)) {
+    throw new Error('local preview search unexpectedly requested the API');
+  }
+  await closeDrawer();
 
   // /upstream/sites/{id}: the site detail is a page (DEC-019), with keys grouped by account.
   const siteListResponse = await fetch(new URL('/api/v1/admin/sites', baseUrl), {
@@ -655,18 +855,20 @@ try {
   await sleep(400);
   await evaluate("localStorage.setItem('mh.language', 'en-US')");
   const enPages = [
+    ['/reports', 'reports', true, ['Usage and cost report', 'Traffic breakdown', 'Daily activity', 'Token composition', 'Billing reconciliation'], { waitApi: ['/api/v1/admin/consumption', '/api/v1/admin/cache'] }],
     ['/', 'overview', true, [], { waitApi: ['/api/v1/admin/consumption'] }],
     ['/upstream', 'upstream', true, ['Demo Site'], {}],
     ['/routing', 'routing', true, ['deepseek-v4-pro'], {}],
     ['/keys', 'keys', true, ['demo-key'], {}],
     ['/requests', 'requests', true, ['deepseek-v4-pro'], {}],
     [
-      '/runtime',
+      '/runtime?view=matrix',
       'runtime',
       true,
-      ['deepseek-v4-pro', 'Conversion probes'],
-      { waitApi: ['/api/v1/admin/probe-flow/overview'] },
+      ['deepseek-v4-pro', 'Failed or retrying only'],
+      { waitApi: ['/api/v1/admin/probe-flow/matrix'] },
     ],
+    ['/runtime', 'runtime-overview', true, ['Conversion probes'], { waitApi: ['/api/v1/admin/probe-flow/overview'] }],
     ['/settings', 'settings', true, [], {}],
     [
       '/settings?tab=probe',
@@ -724,6 +926,11 @@ try {
       throw new Error(`English page ${path} contains CJK text: ${cjk.slice(0, 5).join(', ')}`);
     }
   }
+  await openPage('en-settings-profit', '/settings?tab=profit', {
+    lang: 'en-US',
+    mustContain: ['Revenue source and scope'],
+    waitApi: ['/api/v1/admin/profit/settings'],
+  });
   const htmlLang = await evaluate('document.documentElement.lang');
   if (htmlLang !== 'en-US') throw new Error(`html lang is ${htmlLang}, expected en-US`);
 
@@ -742,6 +949,7 @@ try {
     loginHeading,
     pages: pageReports,
     billingChecks,
+    requestsTimeChecks,
     darkTheme,
     htmlLang,
     externalRequests: [...new Set(externalRequests)],

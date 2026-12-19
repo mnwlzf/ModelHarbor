@@ -152,6 +152,50 @@ func (h *workerHarness) runOnce(t *testing.T) {
 	}
 }
 
+func TestStoredScheduleAppliesWithoutRestart(t *testing.T) {
+	h := newWorkerHarness(t, testWorkerOptions())
+	schedule := domain.BillingSchedule{
+		FirstReadDelaySeconds: 13, PageIntervalSeconds: 7, JitterSeconds: 4,
+		RoundIntervalSeconds: 23, AccountBudgetPerHour: 5, OriginBudgetPerHour: 9,
+	}
+	if err := h.store.SetBillingSchedule(h.ctx, schedule); err != nil {
+		t.Fatal(err)
+	}
+	opts, err := h.worker.effectiveOptions(h.ctx)
+	if err != nil || opts.FirstReadDelay != 13*time.Second || opts.PageInterval != 7*time.Second ||
+		opts.PageJitter != 4*time.Second || opts.RoundInterval != 23*time.Second ||
+		opts.AccountBudget != 5 || opts.OriginBudget != 9 {
+		t.Fatalf("effective options = %+v, err = %v", opts, err)
+	}
+	now := h.clock.Now()
+	h.addAttempt(t, now, true, 200, "client:schedule-test", "schedule-model")
+	if err := h.store.SeedBillingPending(h.ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	day := persistence.BillingDay(now)
+	task, err := h.store.GetBillingTask(h.ctx, h.account.ID, "schedule-model", day)
+	if err != nil || task.NextAt.Before(now.Add(13*time.Second)) || task.NextAt.After(now.Add(17*time.Second)) {
+		t.Fatalf("scheduled first read = %v, err = %v", task.NextAt, err)
+	}
+	schedule.FirstReadDelaySeconds = 99
+	if err := h.store.SetBillingSchedule(h.ctx, schedule); err != nil {
+		t.Fatal(err)
+	}
+	h.addAttempt(t, now, true, 200, "client:schedule-test-2", "schedule-model")
+	if err := h.store.SeedBillingPending(h.ctx, now); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := h.store.GetBillingTask(h.ctx, h.account.ID, "schedule-model", day)
+	if err != nil || !updated.NextAt.Equal(task.NextAt) {
+		t.Fatalf("existing first read was moved: %v -> %v, err = %v", task.NextAt, updated.NextAt, err)
+	}
+	readAt := task.NextAt
+	result, err := h.worker.applyPage(h.ctx, updated, platform.Sub2APIUsagePage{}, readAt, opts, 3*time.Second)
+	if err != nil || !result.Task.NextAt.Equal(readAt.Add(26*time.Second)) {
+		t.Fatalf("next sweep = %v, err = %v", result.Task.NextAt, err)
+	}
+}
+
 // usagePage 拼一页合法 usage 响应（FR-BILL-002/004）。
 func usagePage(items []string, total int) string {
 	return fmt.Sprintf(`{"code":0,"data":{"items":[%s],"total":%d,"page":1,"page_size":20}}`,

@@ -12,6 +12,7 @@ export const FLUSH_ROUTES: readonly string[] = [
   '/routing',
   '/keys',
   '/cost',
+  '/profit',
   '/pricing',
   '/cache',
   '/runtime',

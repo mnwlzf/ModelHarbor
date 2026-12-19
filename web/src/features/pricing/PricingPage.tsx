@@ -6,7 +6,6 @@ import {
   Alert,
   App,
   Button,
-  ConfigProvider,
   Flex,
   InputNumber,
   Select,
@@ -16,7 +15,6 @@ import {
 import { ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
-import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import { formatNumber, formatShortTime } from '@/lib/format';
 import { ConclusionBand, ReportError } from '../cost/report-parts';
@@ -71,7 +69,6 @@ export default function PricingPage() {
   const { t, i18n } = useTranslation(['pricing', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
   const { timeZone } = useRuntime();
-  const { tokens } = useTheme();
   const navigate = useNavigate();
   const { message } = App.useApp();
   const queryClient = useQueryClient();
@@ -357,25 +354,6 @@ export default function PricingPage() {
           ? t('models.count', { count: formatNumber(allModels.length, locale) })
           : t('records.count', { count: formatNumber(recordsQuery.data?.total ?? 0, locale) });
 
-  const tableTheme = useMemo(
-    () => ({
-      components: {
-        Table: {
-          headerBg: tokens.bgSunken,
-          headerColor: tokens.textTertiary,
-          borderColor: tokens.borderSubtle,
-          rowHoverBg: tokens.bgSunken,
-          cellPaddingBlockSM: 5,
-          cellPaddingInlineSM: 6,
-          cellFontSizeSM: 11,
-          headerSplitColor: tokens.borderSubtle,
-          headerBorderRadius: 0,
-        },
-      },
-    }),
-    [tokens],
-  );
-
   return (
     <Flex vertical gap="middle" className="mh-dp-page">
       <PageToolbar>
@@ -499,54 +477,52 @@ export default function PricingPage() {
         </div>
 
         <div className="mh-dp-table-scroll" ref={tableScrollRef}>
-          <ConfigProvider theme={tableTheme}>
-            {tab === 'changes' ? (
-              <PricingChanges
-                changes={visibleRows as typeof filteredChanges}
-                totalCount={reportChanges.length}
-                flagActive={flag !== ''}
-                loading={reportQuery.isLoading}
-                error={reportQuery.error}
-                columns={changesColumns.columns}
-                bodyHeight={tableBodyHeight}
-                onOpenSeries={setSeriesFocus}
-              />
-            ) : tab === 'upstreams' ? (
-              <PricingUpstreams
-                upstreams={visibleRows as typeof filteredUpstreams}
-                totalCount={reportUpstreams.length}
-                flagActive={flag !== ''}
-                loading={reportQuery.isLoading}
-                error={reportQuery.error}
-                columns={upstreamColumns.columns}
-                bodyHeight={tableBodyHeight}
-                onOpenSeries={setSeriesFocus}
-              />
-            ) : tab === 'models' ? (
-              <PricingModels
-                models={visibleRows as typeof allModels}
-                loading={reportQuery.isLoading}
-                error={reportQuery.error}
-                columns={modelColumns.columns}
-                bodyHeight={tableBodyHeight}
-                onOpenSeries={setSeriesFocus}
-              />
-            ) : (
-              <PricingRecords
-                items={recordsQuery.data?.items ?? []}
-                total={recordsQuery.data?.total ?? 0}
-                loading={recordsQuery.isLoading}
-                error={recordsQuery.error}
-                controller={controller}
-                columns={recordColumns.columns}
-                bodyHeight={tableBodyHeight}
-                onOpenRequest={(requestId) => {
-                  const id = encodeURIComponent(String(requestId));
-                  navigate(`/requests?q=${id}&request=${id}`);
-                }}
-              />
-            )}
-          </ConfigProvider>
+          {tab === 'changes' ? (
+            <PricingChanges
+              changes={visibleRows as typeof filteredChanges}
+              totalCount={reportChanges.length}
+              flagActive={flag !== ''}
+              loading={reportQuery.isLoading}
+              error={reportQuery.error}
+              columns={changesColumns.columns}
+              bodyHeight={tableBodyHeight}
+              onOpenSeries={setSeriesFocus}
+            />
+          ) : tab === 'upstreams' ? (
+            <PricingUpstreams
+              upstreams={visibleRows as typeof filteredUpstreams}
+              totalCount={reportUpstreams.length}
+              flagActive={flag !== ''}
+              loading={reportQuery.isLoading}
+              error={reportQuery.error}
+              columns={upstreamColumns.columns}
+              bodyHeight={tableBodyHeight}
+              onOpenSeries={setSeriesFocus}
+            />
+          ) : tab === 'models' ? (
+            <PricingModels
+              models={visibleRows as typeof allModels}
+              loading={reportQuery.isLoading}
+              error={reportQuery.error}
+              columns={modelColumns.columns}
+              bodyHeight={tableBodyHeight}
+              onOpenSeries={setSeriesFocus}
+            />
+          ) : (
+            <PricingRecords
+              items={recordsQuery.data?.items ?? []}
+              total={recordsQuery.data?.total ?? 0}
+              loading={recordsQuery.isLoading}
+              error={recordsQuery.error}
+              controller={controller}
+              columns={recordColumns.columns}
+              bodyHeight={tableBodyHeight}
+              onOpenRequest={(requestId) => {
+                const id = encodeURIComponent(String(requestId));
+                navigate(`/requests?q=${id}&request=${id}`);
+              }}
+            />
+          )}
         </div>
 
         <div className="mh-dp-table-footer">

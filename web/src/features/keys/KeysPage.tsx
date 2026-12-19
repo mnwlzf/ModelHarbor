@@ -119,6 +119,7 @@ export default function KeysPage() {
   const [saveError, setSaveError] = useState<unknown>(null);
   const [versionConflict, setVersionConflict] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [checkingDraft, setCheckingDraft] = useState(false);
   const [reloadNonce, setReloadNonce] = useState(0);
   const [pendingAction, setPendingAction] = useState<string | null>(null);
   const [secretState, setSecretState] = useState<SecretState | null>(null);
@@ -303,7 +304,7 @@ export default function KeysPage() {
   };
 
   const closeEditor = () => {
-    if (saving) return;
+    if (saving || checkingDraft) return;
     setEditor(null);
     resetEditorState();
   };
@@ -849,6 +850,7 @@ export default function KeysPage() {
       void sourcesQuery.refetch();
     },
     saving,
+    onSubmittingChange: setCheckingDraft,
     saveError,
     versionConflict,
     reloading: editQuery.isFetching,
@@ -1165,11 +1167,12 @@ export default function KeysPage() {
         title={editor?.mode === 'edit' ? t('editor.titleEdit') : t('editor.titleCreate')}
         open={editor !== null}
         onClose={closeEditor}
-        width={920}
+        width="min(1200px, 100vw)"
+        classNames={{ body: '[&&]:p-0 [&&]:overflow-hidden' }}
         destroyOnHidden
-        maskClosable={!saving}
-        closable={!saving}
-        keyboard={!saving}
+        maskClosable={!saving && !checkingDraft}
+        closable={!saving && !checkingDraft}
+        keyboard={!saving && !checkingDraft}
       >
         {editor?.mode === 'create' ? <KeyEditor {...editorSharedProps} initial={null} /> : null}
         {editor?.mode === 'edit' ? (

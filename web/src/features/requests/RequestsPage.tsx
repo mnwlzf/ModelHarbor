@@ -6,7 +6,6 @@ import {
   Alert,
   App,
   Button,
-  ConfigProvider,
   DatePicker,
   Empty,
   Flex,
@@ -28,7 +27,6 @@ import type { Dayjs } from 'dayjs';
 import { api } from '@/api/endpoints';
 import type { RequestFilters, RequestRecord, Usage } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
-import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import { errorText, requestIdOf } from '@/lib/errors';
 import {
@@ -38,6 +36,7 @@ import {
   formatDateTime,
   formatMicro,
   formatNumber,
+  formatRate,
   formatShortTime,
   formatUsd,
   isoDateTimeInZone,
@@ -53,6 +52,8 @@ import {
   formatCompactTokens,
   formatDurationCompact,
   formatTokensPerSecond,
+  groupRateStatus,
+  requestGroupRate,
   speedTone,
   tokensPerSecond,
   toneClass,
@@ -60,39 +61,23 @@ import {
 } from './metrics';
 import RequestDetailDrawer from './RequestDetailDrawer';
 import RequestSummaryBar from './RequestSummaryBar';
+import { resolveRequestTime, type RequestTimePreset } from './time-range';
 import { useColumnSettings } from '@/components/useColumnSettings';
 
 // FR-UI-015 请求日志：服务端分页列表、流量概览、可点筛选标签与请求详情。
 // FR-UI-004 所有筛选都在 URL；换筛选自动回到第 1 页。
 // FR-UI-005 时间预设只保存预设名，起止日按业务时区的今天重算；只有自定义日期写入 URL。
+// FR-UI-015 未带时间条件的 /requests 默认只展示业务时区今日；「全部」显式写 time=all。
 // FR-UI-015: status accepts comma-separated values. Unknown values are shown as an
 // explicit URL error instead of silently degrading to an unfiltered list.
 
 const REQUEST_STATUSES = ['running', 'succeeded', 'failed', 'outcome_unknown', 'cancelled'] as const;
 const PAGE_SIZES = [10, 20, 50, 100] as const;
-const TIME_PRESETS = ['today', 'yesterday', '7d', '30d', 'month', 'all', 'custom'] as const;
-
-type TimePreset = (typeof TIME_PRESETS)[number];
 
 function positiveInt(raw: string | null): number | undefined {
   if (!raw) return undefined;
   const value = Number(raw);
   return Number.isInteger(value) && value > 0 ? value : undefined;
-}
-
-function dateKey(raw: string | null): string | undefined {
-  if (!raw) return undefined;
-  const value = raw.trim();
-  const match = /^(\d{4}-\d{2}-\d{2})/.exec(value);
-  if (!match) return undefined;
-  const key = match[1];
-  const parsed = new Date(`${key}T00:00:00Z`);
-  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== key) return undefined;
-  return key;
-}
-
-function isTimePreset(value: string | null): value is TimePreset {
-  return value !== null && (TIME_PRESETS as readonly string[]).includes(value);
 }
 
 function attemptsOf(record: RequestRecord) {
@@ -152,7 +137,6 @@ export default function RequestsPage() {
   const { t, i18n } = useTranslation(['traffic', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
   const { timeZone } = useRuntime();
-  const { tokens } = useTheme();
   const [searchParams, setSearchParams] = useSearchParams();
   const { message } = App.useApp();
 
@@ -215,17 +199,9 @@ export default function RequestsPage() {
       : switchedValue === 'false' || switchedValue === '0'
         ? false
         : undefined;
-  const timeValue = searchParams.get('time');
-  const fromDay = dateKey(searchParams.get('from'));
-  const toDay = dateKey(searchParams.get('to'));
-  const timePreset: TimePreset | undefined =
-    timeValue === 'all'
-      ? undefined
-      : isTimePreset(timeValue)
-        ? timeValue
-        : fromDay || toDay
-          ? 'custom'
-          : undefined;
+  // FR-UI-015: no `time`, `from` or `to` in the URL means the default business day
+  // "today"; "all" must be explicit (`time=all`) so it cannot be confused with the default.
+  const time = resolveRequestTime(searchParams, today);
   const reason = searchParams.get('reason')?.trim() || undefined;
   // 金额/价格明细的请求 ID 深链使用 ?q=<id>（MH-SPEC-07 §5.1）；保留 ?request=<id> 兼容旧入口。
   const requestId = positiveInt(searchParams.get('request')) ?? positiveInt(searchParams.get('q'));
@@ -234,30 +210,6 @@ export default function RequestsPage() {
     setModelDraft(model ?? '');
   }, [model]);
 
-  const dateRangeInvalid = timePreset === 'custom' && !!fromDay && !!toDay && fromDay > toDay;
-  const presetFrom =
-    timePreset === 'today'
-      ? today
-      : timePreset === 'yesterday'
-        ? addDays(today, -1)
-        : timePreset === '7d'
-          ? addDays(today, -6)
-          : timePreset === '30d'
-            ? addDays(today, -29)
-            : timePreset === 'month'
-              ? `${today.slice(0, 8)}01`
-              : undefined;
-  const presetTo =
-    timePreset === 'today' ||
-    timePreset === 'yesterday' ||
-    timePreset === '7d' ||
-    timePreset === '30d' ||
-    timePreset === 'month'
-      ? today
-      : undefined;
-  const effectiveFrom = timePreset === 'custom' ? (dateRangeInvalid ? undefined : fromDay) : presetFrom;
-  const effectiveTo = timePreset === 'custom' ? (dateRangeInvalid ? undefined : toDay) : presetTo;
-
   const filters = useMemo<RequestFilters>(
     () => ({
       keyId,
@@ -265,10 +217,14 @@ export default function RequestsPage() {
       model,
       platform,
       switched,
-      from: effectiveFrom ? isoDateTimeInZone(effectiveFrom, '00:00:00', timeZone) : undefined,
-      to: effectiveTo ? isoDateTimeInZone(addDays(effectiveTo, 1), '00:00:00', timeZone) : undefined,
+      from: time.effectiveFrom
+        ? isoDateTimeInZone(time.effectiveFrom, '00:00:00', timeZone)
+        : undefined,
+      to: time.effectiveTo
+        ? isoDateTimeInZone(addDays(time.effectiveTo, 1), '00:00:00', timeZone)
+        : undefined,
     }),
-    [keyId, status, model, platform, switched, effectiveFrom, effectiveTo, timeZone],
+    [keyId, status, model, platform, switched, time.effectiveFrom, time.effectiveTo, timeZone],
   );
 
   const listQuery = useQuery({
@@ -314,8 +270,16 @@ export default function RequestsPage() {
     return names;
   }, [keysQuery.data]);
 
+  // FR-UI-015: the default today window and the explicit "all" choice are not filters;
+  // every other time window (yesterday / 7d / 30d / month / custom) is.
   const hasActiveFilters = Boolean(
-    keyId !== undefined || statusValue || model || platformRaw || switched !== undefined || timePreset || reason,
+    keyId !== undefined ||
+      statusValue ||
+      model ||
+      platformRaw ||
+      switched !== undefined ||
+      time.isFilter ||
+      reason,
   );
 
   const updateParams = (mutate: (next: URLSearchParams) => void, options?: { replace?: boolean }) => {
@@ -390,14 +354,25 @@ export default function RequestsPage() {
     applyFilters({ status: 'failed', reason: value });
   };
 
-  const changeTimePreset = (value?: TimePreset) => {
-    if (!value || value === 'all') {
-      applyFilters({ time: undefined, from: undefined, to: undefined });
+  const changeTimePreset = (value?: RequestTimePreset) => {
+    if (!value) {
+      clearTimeFilter();
+      return;
+    }
+    if (value === 'all') {
+      // FR-UI-015: absence of `time` now means today, so "all" must be written explicitly;
+      // removing the parameter would silently fall back to the default window.
+      applyFilters({ time: 'all', from: undefined, to: undefined });
       return;
     }
     if (value === 'custom') {
-      if (timePreset && timePreset !== 'custom') {
-        applyFilters({ time: 'custom', from: effectiveFrom ?? today, to: effectiveTo ?? today });
+      if (time.preset !== 'custom') {
+        // Seed the picker from the window on screen; "all" has no bounds, so start at today.
+        applyFilters({
+          time: 'custom',
+          from: time.effectiveFrom ?? today,
+          to: time.effectiveTo ?? today,
+        });
       } else {
         applyFilters({ time: 'custom' });
       }
@@ -736,6 +711,37 @@ export default function RequestsPage() {
       render: (_, record) => usageCell(record.data.usage),
     },
     {
+      title: hintLabel(t('requests.table.groupRate'), t('requests.table.groupRateHint')),
+      key: 'groupRate',
+      width: 106,
+      align: 'right',
+      render: (_, record) => {
+        const rate = requestGroupRate(attemptsOf(record));
+        if (rate == null) return <span className="mh-log-metric is-dim">{DASH}</span>;
+        const policy = record.data.keySnapshot;
+        const status = groupRateStatus(rate, policy);
+        const tone = status === 'within' ? 'good' : status === 'above' || status === 'below' ? 'bad' : '';
+        const labels = {
+          below: t('requests.table.groupRateBelow'),
+          above: t('requests.table.groupRateAbove'),
+          within: t('requests.table.groupRateWithin'),
+          unlimited: t('requests.table.groupRateUnlimited'),
+          unknown: t('requests.table.groupRateUnknown'),
+        };
+        return (
+          <Tooltip title={t('requests.table.groupRateLimits', {
+            min: formatRate(policy?.minRate, locale),
+            max: formatRate(policy?.maxRate, locale),
+          })}>
+            <span className="mh-log-numeric">
+              <span className={`mh-log-metric${toneClass(tone)}`}>{formatRate(rate, locale)}×</span>
+              <span className={`mh-log-metric is-sub${toneClass(tone)}`}>{labels[status]}</span>
+            </span>
+          </Tooltip>
+        );
+      },
+    },
+    {
       title: hintLabel(t('requests.table.localQuota'), t('requests.table.localQuotaHint')),
       key: 'quota',
       width: 124,
@@ -781,6 +787,20 @@ export default function RequestsPage() {
     >
       <Button onClick={clearFilters}>{t('common:action.clearFilters')}</Button>
     </Empty>
+  ) : time.isDefault ? (
+    // FR-UI-015 / FR-UX-008: the default window is "today", so an empty table here does
+    // not prove the system never had requests. Say why it is empty and offer one way out.
+    <Empty
+      image={Empty.PRESENTED_IMAGE_SIMPLE}
+      description={
+        <Space direction="vertical" size={4}>
+          <Typography.Text strong>{t('requests.table.emptyTodayTitle')}</Typography.Text>
+          <Typography.Text type="secondary">{t('requests.table.emptyTodayDescription')}</Typography.Text>
+        </Space>
+      }
+    >
+      <Button onClick={() => changeTimePreset('all')}>{t('requests.table.viewAll')}</Button>
+    </Empty>
   ) : (
     <Empty
       image={Empty.PRESENTED_IMAGE_SIMPLE}
@@ -794,13 +814,13 @@ export default function RequestsPage() {
   );
 
   const rangeValue: [Dayjs | null, Dayjs | null] | null =
-    timePreset === 'custom' && !dateRangeInvalid && (fromDay || toDay)
-      ? [fromDay ? dayjs(fromDay) : null, toDay ? dayjs(toDay) : null]
+    time.preset === 'custom' && !time.rangeInvalid && (time.fromDay || time.toDay)
+      ? [time.fromDay ? dayjs(time.fromDay) : null, time.toDay ? dayjs(time.toDay) : null]
       : null;
 
   const switchedValueForSelect = switched === undefined ? 'all' : switched ? 'true' : 'false';
 
-  const timeOptions: Array<{ value: TimePreset; label: string }> = [
+  const timeOptions: Array<{ value: RequestTimePreset; label: string }> = [
     { value: 'today', label: t('requests.filters.timeToday') },
     { value: 'yesterday', label: t('requests.filters.timeYesterday') },
     { value: '7d', label: t('requests.filters.time7d') },
@@ -810,9 +830,7 @@ export default function RequestsPage() {
     { value: 'custom', label: t('requests.filters.timeCustom') },
   ];
 
-  const timeLabel = timePreset
-    ? timeOptions.find((option) => option.value === timePreset)?.label
-    : undefined;
+  const timeLabel = timeOptions.find((option) => option.value === time.preset)?.label;
   const platformOptions: Array<{ value: string; label: string }> = [
     { value: 'all', label: t('requests.filters.allPlatforms') },
     ...REQUEST_PLATFORM_DEFS.map((option) => ({
@@ -822,11 +840,14 @@ export default function RequestsPage() {
   ];
 
   const filterTags: Array<{ key: string; label: string; onClose: () => void }> = [];
-  if (timePreset) {
-    const range = timePreset === 'custom' ? ` (${fromDay ?? DASH} ~ ${toDay ?? DASH})` : '';
+  // FR-UI-015: only a non-default bounded window becomes a condition tag; the default
+  // today window and the explicit "all" choice are already visible in the segmented control.
+  if (time.isFilter) {
+    const range =
+      time.preset === 'custom' ? ` (${time.fromDay ?? DASH} ~ ${time.toDay ?? DASH})` : '';
     filterTags.push({
       key: 'time',
-      label: `${t('requests.filters.time')}: ${timeLabel ?? timePreset}${range}`,
+      label: `${t('requests.filters.time')}: ${timeLabel ?? time.preset}${range}`,
       onClose: clearTimeFilter,
     });
   }
@@ -886,25 +907,6 @@ export default function RequestsPage() {
           time: formatShortTime(new Date(listQuery.dataUpdatedAt).toISOString(), locale, timeZone),
         })
       : undefined;
-
-  const tableTheme = useMemo(
-    () => ({
-      components: {
-        Table: {
-          headerBg: tokens.bgSunken,
-          headerColor: tokens.textTertiary,
-          borderColor: tokens.borderSubtle,
-          rowHoverBg: tokens.bgSunken,
-          cellPaddingBlockSM: 5,
-          cellPaddingInlineSM: 6,
-          cellFontSizeSM: 11,
-          headerSplitColor: tokens.borderSubtle,
-          headerBorderRadius: 0,
-        },
-      },
-    }),
-    [tokens],
-  );
 
   const advancedFilterCount =
     (model ? 1 : 0) + (keyId !== undefined ? 1 : 0) + (switched !== undefined ? 1 : 0);
@@ -1017,13 +1019,13 @@ export default function RequestsPage() {
       <section className="mh-log-workspace">
       <section className="mh-log-filters mh-log-toolbar-card">
         <div className="mh-log-toolbar">
-          <Segmented<TimePreset | 'all'>
+          <Segmented<RequestTimePreset>
             size="small"
             className="mh-log-time-seg"
-            value={timePreset ?? 'all'}
+            value={time.preset}
             aria-label={t('requests.filters.time')}
             options={timeOptions}
-            onChange={(value) => changeTimePreset(value === 'all' ? undefined : value)}
+            onChange={(value) => changeTimePreset(value)}
           />
           <Select<string[]>
             mode="multiple"
@@ -1072,7 +1074,7 @@ export default function RequestsPage() {
                 : t('requests.filters.filter')}
             </Button>
           </Popover>
-          {timePreset === 'custom' && (
+          {time.preset === 'custom' && (
             <DatePicker.RangePicker
               allowEmpty={[true, true]}
               size="small"
@@ -1120,9 +1122,9 @@ export default function RequestsPage() {
           </div>
         )}
 
-        {(dateRangeInvalid || keysQuery.isError || statusInvalid || platformInvalid) && (
+        {(time.rangeInvalid || keysQuery.isError || statusInvalid || platformInvalid) && (
           <Flex vertical gap="small" className="mh-log-toolbar-errors">
-            {dateRangeInvalid && (
+            {time.rangeInvalid && (
               <Alert
                 type="warning"
                 showIcon
@@ -1239,38 +1241,36 @@ export default function RequestsPage() {
           onReasonClick={toggleReason}
         />
         <div className="mh-log-table-scroll" ref={tableScrollRef}>
-          <ConfigProvider theme={tableTheme}>
-            <Table<RequestRecord>
-              className="mh-log-table"
-              rowKey="id"
-              size="small"
-              tableLayout="fixed"
-              loading={listQuery.isFetching}
-              columns={requestColumns.columns}
-              dataSource={listQuery.data?.items ?? []}
-              scroll={{ x: 1154, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
-              rowClassName={(record) =>
-                `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
-              }
-              locale={{ emptyText }}
-              onRow={(record) => ({
-                tabIndex: 0,
-                role: 'button',
-                'aria-label': t('common:search.requestLabel', { id: record.id }),
-                onClick: () => openDetail(record.id),
-                onKeyDown: (event) => {
-                  // FR-UX-020: the row shortcut is keyboard reachable without
-                  // hijacking Enter/Space from an explicit control inside the row.
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    openDetail(record.id);
-                  }
-                },
-              })}
-              pagination={false}
-            />
-          </ConfigProvider>
+          <Table<RequestRecord>
+            className="mh-log-table"
+            rowKey="id"
+            size="small"
+            tableLayout="fixed"
+            loading={listQuery.isFetching}
+            columns={requestColumns.columns}
+            dataSource={listQuery.data?.items ?? []}
+            scroll={{ x: 1260, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+            rowClassName={(record) =>
+              `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
+            }
+            locale={{ emptyText }}
+            onRow={(record) => ({
+              tabIndex: 0,
+              role: 'button',
+              'aria-label': t('common:search.requestLabel', { id: record.id }),
+              onClick: () => openDetail(record.id),
+              onKeyDown: (event) => {
+                // FR-UX-020: the row shortcut is keyboard reachable without
+                // hijacking Enter/Space from an explicit control inside the row.
+                if (event.target !== event.currentTarget) return;
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  openDetail(record.id);
+                }
+              },
+            })}
+            pagination={false}
+          />
         </div>
         <div className="mh-log-table-footer">
           <span className="mh-log-table-footer-summary">
@@ -1343,6 +1343,7 @@ export default function RequestsPage() {
           <li>{t('requests.notes.platform')}</li>
           <li>{t('requests.notes.usage')}</li>
           <li>{t('requests.notes.quota')}</li>
+          <li>{t('requests.notes.defaultWindow')}</li>
           <li>{t('requests.notes.filters')}</li>
         </ul>
       </details>

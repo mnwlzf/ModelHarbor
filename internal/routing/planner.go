@@ -365,6 +365,7 @@ func (p *Planner) evaluate(ctx context.Context, ec *evalContext, channel domain.
 	// 10. 倍率窗口（FR-DK-023）：24h 内日志倍率 → 人工锁定 → 快照 → 实际有效倍率；
 	// 全无证据即未知，设了窗口的 Key 以原因码排除（未知不等于在范围内）。
 	windowRate, _ := facts.settings.WindowRate(ec.now)
+	candidate.GroupRate = facts.settings.GroupRate
 	if ok, reason := ec.in.Key.RateWithin(windowRate); !ok {
 		return single(reason)
 	}

@@ -41,6 +41,9 @@ import type {
   ProbeSettings,
   ProbeTargetsResponse,
   ProbeTimeline,
+  ProfitReport,
+  ProfitSettings,
+  ProfitSettingsInput,
   ReportPageQuery,
   ReportQuery,
   RequestFilters,
@@ -83,6 +86,11 @@ export const api = {
   probeSettings: () => get<ProbeSettings>(`${ADMIN}/settings/probe`),
   updateProbeSettings: (input: Partial<ProbeSettings>) =>
     put<ProbeSettings>(`${ADMIN}/settings/probe`, input),
+  profitReport: (input: { start: string; end: string }) =>
+    get<ProfitReport>(withQuery(`${ADMIN}/profit`, input)),
+  profitSettings: () => get<ProfitSettings>(`${ADMIN}/profit/settings`),
+  updateProfitSettings: (input: ProfitSettingsInput) =>
+    put<ProfitSettings>(`${ADMIN}/profit/settings`, input),
   scheduler: () => get<SchedulerResponse>(`${ADMIN}/scheduler`),
   // FR-POOL-036/037: alias -> canonical model name mappings. Every write merges existing
   // routes on the backend and increments the catalog version.
@@ -199,7 +207,12 @@ export const api = {
   deleteKey: (id: number) => del<DeleteResult>(`${ADMIN}/downstream-keys/${id}`),
   revealKeySecret: (id: number) => get<{ secret: string }>(`${ADMIN}/downstream-keys/${id}/secret`),
   rotateKey: (id: number) => post<{ secret: string }>(`${ADMIN}/downstream-keys/${id}/rotate`),
-  previewKey: (input: Partial<KeyPolicy>) => post<KeyPreview>(`${ADMIN}/downstream-keys/preview`, input),
+  previewKey: (input: Partial<KeyPolicy>, signal?: AbortSignal) =>
+    request<KeyPreview>(`${ADMIN}/downstream-keys/preview`, {
+      method: 'POST',
+      body: JSON.stringify(input),
+      signal,
+    }),
   modelCatalog: () => get<ModelCatalog>(`${ADMIN}/model-catalog`),
   keySources: () => get<KeySources>(`${ADMIN}/key-sources`),
 

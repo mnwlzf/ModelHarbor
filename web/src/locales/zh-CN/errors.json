@@ -1,5 +1,6 @@
 {
   "account_not_found": "账号不存在，请刷新列表后重试",
+  "invalid_billing_schedule": "账单采集设置不完整或超出允许范围，请检查后重试",
   "account_token_disabled": "上游 Key 已停用或缺少密钥，请启用后重试",
   "account_token_not_found": "上游 Key 不存在，请刷新后重试",
   "attempt_log_persist_failed": "尝试记录保存失败，请检查存储后重试",

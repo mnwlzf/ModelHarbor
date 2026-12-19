@@ -63,7 +63,7 @@ test('request log page reads platform from URL, sends it to list and summary, an
 test('request log follows the compact reference toolbar, platform column and custom footer', () => {
   const source = readFileSync(join(srcRoot, 'features/requests/RequestsPage.tsx'), 'utf8');
   for (const token of [
-    '<Segmented<TimePreset',
+    '<Segmented<RequestTimePreset',
     '<Popover',
     'content={advancedFilters}',
     "key: 'platform'",

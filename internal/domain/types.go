@@ -518,6 +518,8 @@ type Candidate struct {
 	EstimatedMicro   *int64  `json:"estimatedMicro,omitempty"`
 	// ManagementEpoch 是准入时该账号的管理代次（FR-UP-012），由网关注入尝试记录。
 	ManagementEpoch int64 `json:"managementEpoch,omitempty"`
+	// FR-UI-015：只传给实际发送的尝试，不作为准入倍率。
+	GroupRate *float64 `json:"-"`
 }
 
 // CandidateKey 是一次请求内"链路"的唯一键（FR-RT-016 / FR-POOL-032）：
@@ -592,6 +594,7 @@ type AttemptData struct {
 
 	// 账单对账关联（MH-SPEC-07 FR-BILL-001/006）：只有真正发往上游的尝试才入账单队。
 	UpstreamSent            bool       `json:"upstreamSent,omitempty"`
+	GroupRate               *float64   `json:"groupRate"`
 	StartedAt               *time.Time `json:"startedAt,omitempty"`
 	FinishedAt              *time.Time `json:"finishedAt,omitempty"`
 	UpstreamRequestID       string     `json:"upstreamRequestId,omitempty"`
