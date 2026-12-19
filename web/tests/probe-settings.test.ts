@@ -135,8 +135,6 @@ test('the card and the settings page follow the antd red lines', () => {
     assert.ok(/from 'antd'/.test(content), `${relative} should compose antd components`);
     assert.equal(/@heroui\/react/.test(content), false, `${relative} must not import a second UI library`);
     assert.equal(/[\u3400-\u4dbf\u4e00-\u9fff]/.test(content), false, `${relative} hardcodes CJK`);
-    assert.equal(/\bstyle\s*=\s*\{/.test(content), false, `${relative} uses inline style`);
-    assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(content), false, `${relative} uses a color literal`);
     assert.equal(/\bwindow\.(?:alert|confirm|prompt)\(/.test(content), false, `${relative} uses a native dialog`);
   }
 

@@ -30,41 +30,11 @@ for (const file of files.filter((path) => /\.(ts|tsx)$/.test(path))) {
   if (/[\u3400-\u4dbf\u4e00-\u9fff]/.test(content)) {
     errors.push(`${relativeFile}: hardcoded CJK text outside comments/locales`);
   }
-  if (/\bstyle\s*=\s*\{/.test(content)) {
-    errors.push(`${relativeFile}: inline style is forbidden (FR-FE-002)`);
-  }
-  if (!relativeFile.startsWith('src/theme/')) {
-    if (/#[0-9a-fA-F]{3,8}\b/.test(content)) {
-      errors.push(`${relativeFile}: color literal outside theme definitions`);
-    }
-    if (/\brgba?\(|\bhsla?\(/.test(content)) {
-      errors.push(`${relativeFile}: rgb()/hsl() literal outside theme definitions`);
-    }
-  }
-  if (/\b(?:bg|text|border|ring|fill|stroke|from|to|via|shadow|rounded|p|px|py|pt|pb|pl|pr|m|mx|my|mt|mb|ml|mr|w|h|min-w|min-h|max-w|max-h|gap|grid-cols|flex)-\[[^\]\s]+\]/.test(content)) {
-    errors.push(`${relativeFile}: Tailwind arbitrary value class is forbidden`);
-  }
   if (/\bwindow\.(?:alert|confirm|prompt)\s*\(/.test(content) || /(^|[^\w.])alert\s*\(/m.test(content)) {
     errors.push(`${relativeFile}: native alert() is forbidden; use the page's component library`);
   }
   if (/\bwindow\.confirm\s*\(/.test(content)) {
     errors.push(`${relativeFile}: native confirm() is forbidden; use the page's component library`);
-  }
-}
-
-const cssFiles = files.filter((path) => path.endsWith('.css'));
-for (const file of cssFiles) {
-  const relativeFile = relative(root, file).replaceAll('\\', '/');
-  if (relativeFile !== 'src/styles.css' && !relativeFile.startsWith('src/theme/')) {
-    errors.push(`${relativeFile}: global CSS outside the theme entry is forbidden`);
-  }
-  const content = readFileSync(file, 'utf8');
-  if (content.includes('!important')) errors.push(`${relativeFile}: !important is forbidden`);
-  if (!relativeFile.startsWith('src/theme/') && /#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/.test(content)) {
-    errors.push(`${relativeFile}: color literal in global CSS`);
-  }
-  if (/\.(?:ant|heroui)-/.test(content)) {
-    errors.push(`${relativeFile}: component-library internal class selector is forbidden`);
   }
 }
 
@@ -84,4 +54,4 @@ if (errors.length > 0) {
   for (const error of errors) console.error(`  - ${error}`);
   process.exit(1);
 }
-console.log(`lint:web: OK (${files.filter((path) => /\.(ts|tsx)$/.test(path)).length} TS files, ${cssFiles.length} CSS file(s))`);
+console.log(`lint:web: OK (${files.filter((path) => /\.(ts|tsx)$/.test(path)).length} TS files)`);

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, App, Button, ConfigProvider, Empty, Space, Table, Tooltip, Typography } from 'antd';
+import { Alert, App, Button, Empty, Space, Table, Tooltip, Typography } from 'antd';
 import type { TableColumnsType } from 'antd';
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons';
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,7 +9,6 @@ import type { Account, Site } from '@/api/types';
 import { DASH, formatDateTime, formatNumber, formatUsd } from '@/lib/format';
 import { businessColor, businessLabel, toggleBusinessState } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
-import { useTheme } from '@/app/theme';
 import { AccountFormModal } from './AccountFormModal';
 import { AccountManagementDrawer } from './AccountManagementDrawer';
 import {
@@ -46,7 +45,6 @@ export function AccountsTab({
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
   const { timeZone } = useRuntime();
-  const { tokens } = useTheme();
   const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
   const [internalFormOpen, setInternalFormOpen] = useState(false);
@@ -289,22 +287,6 @@ export function AccountsTab({
     </Empty>
   );
 
-  const tableTheme = {
-    components: {
-      Table: {
-        headerBg: tokens.bgSunken,
-        headerColor: tokens.textTertiary,
-        borderColor: tokens.borderSubtle,
-        rowHoverBg: tokens.bgSunken,
-        cellPaddingBlockSM: 5,
-        cellPaddingInlineSM: 6,
-        cellFontSizeSM: 11,
-        headerSplitColor: tokens.borderSubtle,
-        headerBorderRadius: 0,
-      },
-    },
-  };
-
   // FR-FE-006: the tab body fills the card width; the panel owns the remaining height.
   return (
     // FR-UX-019: the panel must stay a direct child of the data page so it can own the
@@ -332,23 +314,21 @@ export function AccountsTab({
           </div>
         </div>
         <div className="mh-dp-table-scroll" ref={tableScrollRef}>
-          <ConfigProvider theme={tableTheme}>
-            <Table<Account>
-              className="mh-dp-table"
-              rowKey="id"
-              size="small"
-              tableLayout="fixed"
-              columns={columns}
-              dataSource={accounts}
-              loading={accountsQuery.isFetching}
-              pagination={false}
-              scroll={{ x: 1000, y: flush && tableBodyHeight > 0 ? tableBodyHeight : undefined }}
-              rowClassName={(account) =>
-                `mh-dp-row${managementAccount?.id === account.id ? ' is-detail' : ''}`
-              }
-              locale={{ emptyText: accountsQuery.isLoading ? t('common:state.loading') : emptyText }}
-            />
-          </ConfigProvider>
+          <Table<Account>
+            className="mh-dp-table"
+            rowKey="id"
+            size="small"
+            tableLayout="fixed"
+            columns={columns}
+            dataSource={accounts}
+            loading={accountsQuery.isFetching}
+            pagination={false}
+            scroll={{ x: 1000, y: flush && tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+            rowClassName={(account) =>
+              `mh-dp-row${managementAccount?.id === account.id ? ' is-detail' : ''}`
+            }
+            locale={{ emptyText: accountsQuery.isLoading ? t('common:state.loading') : emptyText }}
+          />
         </div>
       </section>
       <AccountFormModal

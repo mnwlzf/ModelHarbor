@@ -36,6 +36,7 @@ export interface ReportFilterOptions {
 
 export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOptions = {}) {
   const includeKey = options.includeKey !== false;
+  const defaultPreset: 'today' | typeof DEFAULT_REPORT_PRESET = prefix === 'cost' ? 'today' : DEFAULT_REPORT_PRESET;
   const { timeZone } = useRuntime();
   const [searchParams, setSearchParams] = useSearchParams();
   const [now, setNow] = useState(() => Date.now());
@@ -56,8 +57,9 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
         searchParams.get(`${prefix}Start`),
         searchParams.get(`${prefix}End`),
         today,
+        defaultPreset,
       ),
-    [searchParams, prefix, today],
+    [searchParams, prefix, today, defaultPreset],
   );
   const filters: ReportFilters = useMemo(() => readReportFilters(searchParams, prefix), [searchParams, prefix]);
   const page = readReportPage(searchParams, prefix);
@@ -68,7 +70,7 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
   const hasEntityFilters = hasReportFilters(filters, { includeKey });
   // FR-UX-008: a non-default window is a filter too. Otherwise an empty custom
   // range is mislabeled as "no data yet" and offers no way back.
-  const hasWindowFilter = range.preset !== DEFAULT_REPORT_PRESET;
+  const hasWindowFilter = range.preset !== defaultPreset;
   const hasFilters = hasEntityFilters || hasWindowFilter;
 
   const update = (mutate: (next: URLSearchParams) => void) => {
@@ -192,6 +194,7 @@ export function useReportFilters(prefix: ReportPrefix, options: ReportFilterOpti
     prefix,
     includeKey,
     today,
+    defaultPreset,
     timeZone,
     range,
     filters,

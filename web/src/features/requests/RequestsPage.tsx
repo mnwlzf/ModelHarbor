@@ -6,7 +6,6 @@ import {
   Alert,
   App,
   Button,
-  ConfigProvider,
   DatePicker,
   Empty,
   Flex,
@@ -28,7 +27,6 @@ import type { Dayjs } from 'dayjs';
 import { api } from '@/api/endpoints';
 import type { RequestFilters, RequestRecord, Usage } from '@/api/types';
 import { useRuntime } from '@/app/runtime';
-import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import { errorText, requestIdOf } from '@/lib/errors';
 import {
@@ -155,7 +153,6 @@ export default function RequestsPage() {
   const { t, i18n } = useTranslation(['traffic', 'common']);
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
   const { timeZone } = useRuntime();
-  const { tokens } = useTheme();
   const [searchParams, setSearchParams] = useSearchParams();
   const { message } = App.useApp();
 
@@ -921,25 +918,6 @@ export default function RequestsPage() {
         })
       : undefined;
 
-  const tableTheme = useMemo(
-    () => ({
-      components: {
-        Table: {
-          headerBg: tokens.bgSunken,
-          headerColor: tokens.textTertiary,
-          borderColor: tokens.borderSubtle,
-          rowHoverBg: tokens.bgSunken,
-          cellPaddingBlockSM: 5,
-          cellPaddingInlineSM: 6,
-          cellFontSizeSM: 11,
-          headerSplitColor: tokens.borderSubtle,
-          headerBorderRadius: 0,
-        },
-      },
-    }),
-    [tokens],
-  );
-
   const advancedFilterCount =
     (model ? 1 : 0) + (keyId !== undefined ? 1 : 0) + (switched !== undefined ? 1 : 0);
 
@@ -1273,38 +1251,36 @@ export default function RequestsPage() {
           onReasonClick={toggleReason}
         />
         <div className="mh-log-table-scroll" ref={tableScrollRef}>
-          <ConfigProvider theme={tableTheme}>
-            <Table<RequestRecord>
-              className="mh-log-table"
-              rowKey="id"
-              size="small"
-              tableLayout="fixed"
-              loading={listQuery.isFetching}
-              columns={requestColumns.columns}
-              dataSource={listQuery.data?.items ?? []}
-              scroll={{ x: 1260, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
-              rowClassName={(record) =>
-                `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
-              }
-              locale={{ emptyText }}
-              onRow={(record) => ({
-                tabIndex: 0,
-                role: 'button',
-                'aria-label': t('common:search.requestLabel', { id: record.id }),
-                onClick: () => openDetail(record.id),
-                onKeyDown: (event) => {
-                  // FR-UX-020: the row shortcut is keyboard reachable without
-                  // hijacking Enter/Space from an explicit control inside the row.
-                  if (event.target !== event.currentTarget) return;
-                  if (event.key === 'Enter' || event.key === ' ') {
-                    event.preventDefault();
-                    openDetail(record.id);
-                  }
-                },
-              })}
-              pagination={false}
-            />
-          </ConfigProvider>
+          <Table<RequestRecord>
+            className="mh-log-table"
+            rowKey="id"
+            size="small"
+            tableLayout="fixed"
+            loading={listQuery.isFetching}
+            columns={requestColumns.columns}
+            dataSource={listQuery.data?.items ?? []}
+            scroll={{ x: 1260, y: tableBodyHeight > 0 ? tableBodyHeight : undefined }}
+            rowClassName={(record) =>
+              `mh-log-row${record.id === requestId ? ' is-selected' : ''}`
+            }
+            locale={{ emptyText }}
+            onRow={(record) => ({
+              tabIndex: 0,
+              role: 'button',
+              'aria-label': t('common:search.requestLabel', { id: record.id }),
+              onClick: () => openDetail(record.id),
+              onKeyDown: (event) => {
+                // FR-UX-020: the row shortcut is keyboard reachable without
+                // hijacking Enter/Space from an explicit control inside the row.
+                if (event.target !== event.currentTarget) return;
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault();
+                  openDetail(record.id);
+                }
+              },
+            })}
+            pagination={false}
+          />
         </div>
         <div className="mh-log-table-footer">
           <span className="mh-log-table-footer-summary">

@@ -3,7 +3,6 @@ import {
   App,
   Button,
   Card,
-  ConfigProvider,
   Dropdown,
   Empty,
   Flex,
@@ -36,7 +35,6 @@ import type { Account, Site, UpstreamToken } from '@/api/types';
 import { DASH, formatDateTime, formatNumber, formatRate, formatUsd, formatUsdValue } from '@/lib/format';
 import { businessColor, businessLabel, enumLabel, toggleBusinessState } from '@/lib/status';
 import { useRuntime } from '@/app/runtime';
-import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import { useColumnSettings } from '@/components/useColumnSettings';
 import { AccountManagementDrawer } from './AccountManagementDrawer';
@@ -84,7 +82,6 @@ export default function SiteKeysPage() {
   const { t, i18n } = useTranslation(['upstream', 'common']);
   const locale = upstreamLocale(i18n.resolvedLanguage ?? i18n.language);
   const { timeZone } = useRuntime();
-  const { tokens } = useTheme();
   const { message, modal } = App.useApp();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -455,25 +452,6 @@ export default function SiteKeysPage() {
   ];
 
   const tokenColumns = useColumnSettings<UpstreamToken>('upstream-site-keys', columns);
-
-  const tableTheme = useMemo(
-    () => ({
-      components: {
-        Table: {
-          headerBg: tokens.bgSunken,
-          headerColor: tokens.textTertiary,
-          borderColor: tokens.borderSubtle,
-          rowHoverBg: tokens.bgSunken,
-          cellPaddingBlockSM: 5,
-          cellPaddingInlineSM: 6,
-          cellFontSizeSM: 11,
-          headerSplitColor: tokens.borderSubtle,
-          headerBorderRadius: 0,
-        },
-      },
-    }),
-    [tokens],
-  );
 
   if (sitesQuery.isLoading) {
     return (
@@ -906,46 +884,44 @@ export default function SiteKeysPage() {
                       }
                     >
                       {isCollapsed ? null : rows.length ? (
-                        <ConfigProvider theme={tableTheme}>
-                          <Table<UpstreamToken>
-                            className="mh-dp-table"
-                            rowKey="id"
-                            size="small"
-                            tableLayout="fixed"
-                            loading={tokensLoading}
-                            columns={tokenColumns.columns}
-                            dataSource={rows}
-                            scroll={{ x: 1140 }}
-                            rowClassName={(token) =>
-                              `mh-dp-row${
-                                modelsToken?.id === token.id || billingToken?.id === token.id
-                                  ? ' is-detail'
-                                  : ''
-                              }`
-                            }
-                            locale={{
-                              emptyText: tokensLoading ? t('common:state.loading') : keysEmpty,
-                            }}
-                            onRow={(token) => ({
-                              tabIndex: 0,
-                              role: 'button',
-                              'aria-label': t('sitePage.row.label', { name: token.name }),
-                              onClick: (event) => {
-                                // FR-UX-020: the row shortcut never hijacks a control inside the row.
-                                if (isInteractiveTarget(event.target)) return;
+                        <Table<UpstreamToken>
+                          className="mh-dp-table"
+                          rowKey="id"
+                          size="small"
+                          tableLayout="fixed"
+                          loading={tokensLoading}
+                          columns={tokenColumns.columns}
+                          dataSource={rows}
+                          scroll={{ x: 1140 }}
+                          rowClassName={(token) =>
+                            `mh-dp-row${
+                              modelsToken?.id === token.id || billingToken?.id === token.id
+                                ? ' is-detail'
+                                : ''
+                            }`
+                          }
+                          locale={{
+                            emptyText: tokensLoading ? t('common:state.loading') : keysEmpty,
+                          }}
+                          onRow={(token) => ({
+                            tabIndex: 0,
+                            role: 'button',
+                            'aria-label': t('sitePage.row.label', { name: token.name }),
+                            onClick: (event) => {
+                              // FR-UX-020: the row shortcut never hijacks a control inside the row.
+                              if (isInteractiveTarget(event.target)) return;
+                              setModelsToken(token);
+                            },
+                            onKeyDown: (event) => {
+                              if (event.target !== event.currentTarget) return;
+                              if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
                                 setModelsToken(token);
-                              },
-                              onKeyDown: (event) => {
-                                if (event.target !== event.currentTarget) return;
-                                if (event.key === 'Enter' || event.key === ' ') {
-                                  event.preventDefault();
-                                  setModelsToken(token);
-                                }
-                              },
-                            })}
-                            pagination={false}
-                          />
-                        </ConfigProvider>
+                              }
+                            },
+                          })}
+                          pagination={false}
+                        />
                       ) : (
                         <Empty
                           image={Empty.PRESENTED_IMAGE_SIMPLE}

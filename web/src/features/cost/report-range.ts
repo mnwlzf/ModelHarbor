@@ -12,7 +12,7 @@
 export type ReportPreset = 'today' | 'yesterday' | '7d' | '30d' | 'custom';
 
 export const REPORT_PRESETS: readonly ReportPreset[] = ['today', 'yesterday', '7d', '30d', 'custom'];
-export const DEFAULT_REPORT_PRESET: ReportPreset = '7d';
+export const DEFAULT_REPORT_PRESET = '7d';
 export const MAX_REPORT_DAYS = 31;
 export const LOOKBACK_DAYS = 30;
 
@@ -118,17 +118,18 @@ export function resolveReportRange(
   startRaw: string | null | undefined,
   endRaw: string | null | undefined,
   today: string,
+  defaultPreset: Exclude<ReportPreset, 'custom'> = DEFAULT_REPORT_PRESET,
 ): ResolvedRange {
   const preset: ReportPreset = isReportPreset(presetRaw)
     ? presetRaw
     : startRaw || endRaw
       ? 'custom'
-      : DEFAULT_REPORT_PRESET;
+      : defaultPreset;
   if (preset !== 'custom') {
     const { start, end } = presetRange(preset, today);
     return { preset, start, end, days: daysInclusive(start, end), violations: [] };
   }
-  const start = parseDateKey(startRaw) ?? shiftDay(today, -6);
+  const start = parseDateKey(startRaw) ?? presetRange(defaultPreset, today).start;
   const end = parseDateKey(endRaw) ?? today;
   return { preset, start, end, days: daysInclusive(start, end), violations: rangeViolations(start, end, today) };
 }

@@ -23,11 +23,12 @@ import CostDims from './CostDims';
 import CostFresh from './CostFresh';
 import CostMix from './CostMix';
 import CostRecords from './CostRecords';
+import CostSources, { CostScopePath } from './CostSources';
 import CostTrend from './CostTrend';
+import { costScopeParams, resolveCostScope, type CostScope } from './cost-scope';
 import { codeLabel } from './report-labels';
 import { ConclusionBand, ReportError } from './report-parts';
 import {
-  DEFAULT_REPORT_PRESET,
   REPORT_PRESETS,
   shiftDay,
   type RangeViolation,
@@ -39,10 +40,11 @@ import { useReportFilters } from './use-report-filters';
 // data page: filter card -> table panel (stat bar + view chips + scrolling table + footer).
 // The window, the view and the dimension live in the URL; the shell breadcrumb already names
 // the page, so the content area starts with the filters.
-const COST_TABS = ['trend', 'mix', 'fresh', 'dims', 'records'] as const;
+const COST_TABS = ['sources', 'trend', 'mix', 'fresh', 'dims', 'records'] as const;
 type CostTab = (typeof COST_TABS)[number];
 
 const TAB_KEYS: Record<CostTab, string> = {
+  sources: 'sources.tab',
   trend: 'tab.trend',
   mix: 'tab.mix',
   fresh: 'tab.fresh',
@@ -51,7 +53,7 @@ const TAB_KEYS: Record<CostTab, string> = {
 };
 
 // Views that own a table panel (stat bar + scrolling table + footer).
-const TABLE_TABS: readonly CostTab[] = ['trend', 'dims', 'records'];
+const TABLE_TABS: readonly CostTab[] = ['sources', 'trend', 'dims', 'records'];
 
 const PRESET_KEYS: Record<ReportPreset, string> = {
   today: 'common:filter.presetToday',
@@ -107,8 +109,8 @@ export default function CostPage() {
   }, [controller.filters.model]);
 
   const rawTab = controller.getExtra('Tab');
-  const tab: CostTab = isCostTab(rawTab) ? rawTab : 'trend';
-  const setTab = (next: CostTab) => controller.setExtra('Tab', next === 'trend' ? undefined : next, true);
+  const tab: CostTab = isCostTab(rawTab) ? rawTab : 'sources';
+  const setTab = (next: CostTab) => controller.setExtra('Tab', next === 'sources' ? undefined : next, true);
 
   const reportQuery = useQuery({
     queryKey: ['consumption', 'report', controller.query],
@@ -280,6 +282,8 @@ export default function CostPage() {
     totals.probe.calls === 0;
 
   const sources = useMemo(() => sourcesQuery.data?.sites ?? [], [sourcesQuery.data]);
+  const scope = resolveCostScope(filters, sources, report);
+  const pickScope = (next: CostScope) => controller.setMany(costScopeParams(next));
   const allAccounts = useMemo(
     () => sources.flatMap((site) => site.accounts.map((account) => ({ site, account }))),
     [sources],
@@ -455,7 +459,7 @@ export default function CostPage() {
     filterTags.push({
       key: 'window',
       label: `${t('common:filter.preset')}: ${t(PRESET_KEYS[range.preset])} (${range.start} ~ ${range.end})`,
-      onClose: () => controller.setPreset(DEFAULT_REPORT_PRESET),
+      onClose: () => controller.setPreset(controller.defaultPreset),
     });
   }
   if (filters.siteId !== undefined) {
@@ -557,6 +561,11 @@ export default function CostPage() {
 
   const tabContent = (
     <>
+      {tab === 'sources' ? (
+        <CostSources scope={scope} sites={sources} report={report}
+          loading={reportQuery.isLoading || sourcesQuery.isLoading} onPick={pickScope}
+          onRecords={() => controller.setMany(costScopeParams(scope, 'records'))} />
+      ) : null}
       {tab === 'trend' ? (
         <CostTrend
           days={report?.days ?? []}
@@ -705,6 +714,13 @@ export default function CostPage() {
           </Button>
         </div>
 
+        <CostScopePath scope={scope} onPick={pickScope} label={(kind, id) => {
+          const name = kind === 'site' ? sources.find((site) => site.id === id)?.name ?? report?.sites.find((group) => group.id === id)?.name
+            : kind === 'account' ? allAccounts.find(({ account }) => account.id === id)?.account.name ?? report?.accounts.find((group) => group.id === id)?.name
+              : allTokens.find(({ token }) => token.id === id)?.token.name ?? report?.tokens.find((group) => group.id === id)?.name;
+          return name || t(kind === 'site' ? 'common:filter.siteFallback' : kind === 'account' ? 'common:filter.accountFallback' : 'common:filter.tokenFallback', { id });
+        }} />
+
         {range.violations.length > 0 || optionsError || reportQuery.isError ? (
           <Flex vertical gap="small" className="mh-dp-toolbar-errors">
             {range.violations.length > 0 ? (
@@ -713,7 +729,7 @@ export default function CostPage() {
                 showIcon
                 message={t('common:filter.rangeInvalid', { reasons: violationText })}
                 action={
-                  <Button size="small" onClick={() => controller.setPreset(DEFAULT_REPORT_PRESET)}>
+                  <Button size="small" onClick={() => controller.setPreset(controller.defaultPreset)}>
                     {t('empty.restoreWindow')}
                   </Button>
                 }
@@ -767,7 +783,7 @@ export default function CostPage() {
         />
       ) : null}
 
-      {noData ? (
+      {noData && tab !== 'sources' ? (
         <Alert
           type="info"
           showIcon
@@ -776,7 +792,7 @@ export default function CostPage() {
           action={
             <Flex vertical gap={4} align="flex-end">
               {controller.hasWindowFilter ? (
-                <Button size="small" onClick={() => controller.setPreset(DEFAULT_REPORT_PRESET)}>
+                 <Button size="small" onClick={() => controller.setPreset(controller.defaultPreset)}>
                   {t('empty.restoreWindow')}
                 </Button>
               ) : null}

@@ -1,6 +1,14 @@
 {
   "subtitle": "上游账单级实际消费：业务与探测分列，待补账不按 0 计，未知显示 —。",
   "updatedAt": "更新于 {{time}}",
+  "sources": {
+    "tab": "上游来源",
+    "scope": "统计范围",
+    "allSites": "全部站点",
+    "gaps": "待补账 / 金额未知",
+    "keyScope": "当前统计范围为此上游 Key。可查看该 Key 的业务对账明细。",
+    "empty": "此范围没有可查看的上游来源。"
+  },
   "schedule": {
     "title": "账单采集设置",
     "scope": "这些设置适用于所有上游账单采集任务，不改动已有排期。",
@@ -41,11 +49,11 @@
     "probeHint": "探测调用实际被扣的费用；只有 token 没有金额的探测不按 0 计，并在卡片上标注未计价次数。",
     "probeNote": "{{calls}} 次调用 · {{unpriced}} 次未计价；输入 {{input}} · 输出 {{output}} · 缓存读 {{cacheRead}} · 缓存写 {{cacheCreation}}",
     "probeShareLabel": "探测占比",
-    "listed": "标准费用",
-    "listedHint": "业务标准费用 + 探测标准费用（combinedListedUsd）；倍率前金额，仅作对照。",
-    "listedNote": "业务 {{business}} + 探测 {{probe}}",
-    "requests": "下游请求",
-    "requestsHint": "已对账业务行去重后的下游请求数；一次上游尝试算一行，探测不计入。",
+    "listed": "上游标准费用",
+    "listedHint": "上游账单提供的业务倍率前金额，不使用本地额度或单价估算。探测没有标准费用来源。",
+    "listedNote": "仅业务 · 上游倍率前 {{business}}",
+    "requests": "覆盖请求",
+    "requestsHint": "有已知业务金额的下游请求，按请求 ID 去重。一次上游尝试算一行，探测不计入。",
     "requestsNote": "已对账 {{matched}} 行 · 待补账 {{pending}} · 无法对账 {{unknown}} · 无需对账 {{notApplicable}} · 额度换算 {{quotaDerived}}",
     "coverage": "数据覆盖",
     "coverageHint": "已对账行 ÷（已对账 + 待补账 + 无法对账），向下截断；无需对账不进分母；分母为 0 显示 —。",

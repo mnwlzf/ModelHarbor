@@ -6,7 +6,6 @@ import {
   Alert,
   App,
   Button,
-  ConfigProvider,
   Flex,
   InputNumber,
   Select,
@@ -16,7 +15,6 @@ import {
 import { DollarOutlined, ReloadOutlined } from '@ant-design/icons';
 import { api } from '@/api/endpoints';
 import { useRuntime } from '@/app/runtime';
-import { useTheme } from '@/app/theme';
 import { PageToolbar } from '@/app/page-toolbar';
 import {
   DASH,
@@ -69,7 +67,6 @@ export default function CachePage() {
   const locale = i18n.resolvedLanguage?.startsWith('en') ? 'en-US' : 'zh-CN';
   const navigate = useNavigate();
   const { timeZone } = useRuntime();
-  const { tokens } = useTheme();
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const controller = useReportFilters('cache', { includeKey: true });
@@ -283,25 +280,6 @@ export default function CachePage() {
         : { key: 'header.stateOk', color: 'success' }
     : null;
 
-  const tableTheme = useMemo(
-    () => ({
-      components: {
-        Table: {
-          headerBg: tokens.bgSunken,
-          headerColor: tokens.textTertiary,
-          borderColor: tokens.borderSubtle,
-          rowHoverBg: tokens.bgSunken,
-          cellPaddingBlockSM: 5,
-          cellPaddingInlineSM: 6,
-          cellFontSizeSM: 11,
-          headerSplitColor: tokens.borderSubtle,
-          headerBorderRadius: 0,
-        },
-      },
-    }),
-    [tokens],
-  );
-
   return (
     <Flex vertical gap="middle" className="mh-dp-page">
       <PageToolbar>
@@ -451,27 +429,25 @@ export default function CachePage() {
         </div>
 
         <div className="mh-dp-table-scroll" ref={tableScrollRef}>
-          <ConfigProvider theme={tableTheme}>
-            {view === 'dims' ? (
-              <CacheDims
-                groups={visibleRows as typeof dimsRows}
-                loading={reportQuery.isLoading}
-                hasFilters={controller.hasFilters}
-                controller={controller}
-                columns={dimColumns.columns}
-                bodyHeight={tableBodyHeight}
-              />
-            ) : (
-              <CacheTrend
-                days={visibleRows as typeof trendRows}
-                loading={trendQuery.isLoading}
-                error={trendQuery.error}
-                hasFilters={controller.hasFilters}
-                onClearFilters={controller.clearFilters}
-                bodyHeight={tableBodyHeight}
-              />
-            )}
-          </ConfigProvider>
+          {view === 'dims' ? (
+            <CacheDims
+              groups={visibleRows as typeof dimsRows}
+              loading={reportQuery.isLoading}
+              hasFilters={controller.hasFilters}
+              controller={controller}
+              columns={dimColumns.columns}
+              bodyHeight={tableBodyHeight}
+            />
+          ) : (
+            <CacheTrend
+              days={visibleRows as typeof trendRows}
+              loading={trendQuery.isLoading}
+              error={trendQuery.error}
+              hasFilters={controller.hasFilters}
+              onClearFilters={controller.clearFilters}
+              bodyHeight={tableBodyHeight}
+            />
+          )}
         </div>
 
         <div className="mh-dp-table-footer">
