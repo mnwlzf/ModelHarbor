@@ -134,7 +134,7 @@ function emit(method, params) {
     try {
       const parsed = new URL(url);
       if (parsed.origin === baseUrl.origin && parsed.pathname.startsWith('/api/')) {
-        apiResponses.push({ path: parsed.pathname, status: params.response.status });
+        apiResponses.push({ path: parsed.pathname, search: parsed.search, status: params.response.status });
         if (params.response.status >= 400) {
           apiFailures.push(`${params.response.status} ${parsed.pathname}${parsed.search}`);
         }
@@ -492,6 +492,135 @@ try {
     });
   }
 
+  // FR-UI-015: /requests defaults to today's business day. "All" is explicit in the URL
+  // (time=all) because a missing time no longer means unbounded history; the default and
+  // "all" choices never show a time tag, while clearing a non-default window returns to today.
+  const requestsTimeChecks = [];
+  const statusResponse = await fetch(new URL('/api/v1/admin/status', baseUrl), {
+    headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
+  });
+  const businessTimeZone = (await statusResponse.json())?.timeZone || 'Asia/Shanghai';
+  const businessDay = (offsetDays = 0) => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: businessTimeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+    }).formatToParts(new Date());
+    const pick = (type) => parts.find((part) => part.type === type)?.value ?? '';
+    const date = new Date(`${pick('year')}-${pick('month')}-${pick('day')}T00:00:00Z`);
+    date.setUTCDate(date.getUTCDate() + offsetDays);
+    return date.toISOString().slice(0, 10);
+  };
+  const requestsTimeState = async () => evaluate(`(() => {
+    const selected = document.querySelector('.mh-log-time-seg .ant-segmented-item-selected')?.innerText.trim() ?? '';
+    const tags = [...document.querySelectorAll('.mh-log-filter-tag')].map((item) => item.innerText.trim());
+    const params = new URLSearchParams(location.search);
+    return {
+      selected,
+      tags,
+      time: params.get('time'),
+      from: params.get('from'),
+      to: params.get('to'),
+      body: document.querySelector('.mh-log-table-panel')?.innerText ?? '',
+    };
+  })()`);
+  const expectRequestsTime = async (description, check) => {
+    const state = await poll(description, async () => {
+      const current = await requestsTimeState();
+      return check(current) ? current : false;
+    });
+    return state;
+  };
+  const clickRequestsTime = async (label) => {
+    const clicked = await evaluate(`(() => {
+      const item = [...document.querySelectorAll('.mh-log-time-seg .ant-segmented-item')]
+        .find((element) => element.innerText.trim() === ${JSON.stringify(label)});
+      if (!item) return false;
+      item.click();
+      return true;
+    })()`);
+    if (!clicked) throw new Error(`/requests time preset not found: ${label}`);
+  };
+  const expectRequestsWindow = (paths, mark, expectedFrom, expectedTo) => {
+    for (const apiPath of paths) {
+      const call = apiResponses.slice(mark).find((item) => item.path === apiPath);
+      if (!call) throw new Error(`/requests did not query ${apiPath}`);
+      const callParams = new URLSearchParams(call.search ?? '');
+      const from = callParams.get('from');
+      const to = callParams.get('to');
+      if (expectedFrom === null) {
+        if (from !== null || to !== null) {
+          throw new Error(`/requests all-time ${apiPath} still sent a time window: ${call.search}`);
+        }
+        continue;
+      }
+      if (!from?.startsWith(`${expectedFrom}T00:00:00`) || !to?.startsWith(`${expectedTo}T00:00:00`)) {
+        throw new Error(`/requests ${apiPath} did not use the business-day window ${expectedFrom}..${expectedTo}: ${call.search}`);
+      }
+    }
+  };
+  const requestPaths = ['/api/v1/admin/requests', '/api/v1/admin/requests/summary'];
+
+  const defaultRequestsMark = apiResponses.length;
+  await openPage('zh-requests-time', '/requests', { mustContain: ['deepseek-v4-pro'] });
+  const defaultRequests = await expectRequestsTime('requests default today', (state) =>
+    state.selected === '今日' &&
+    state.time === null &&
+    state.from === null &&
+    state.to === null &&
+    state.body.includes('deepseek-v4-pro'),
+  );
+  if (defaultRequests.tags.some((tag) => tag.startsWith('时间范围'))) {
+    throw new Error(`/requests default window should not render a time tag: ${JSON.stringify(defaultRequests.tags)}`);
+  }
+  expectRequestsWindow(requestPaths, defaultRequestsMark, businessDay(0), businessDay(1));
+  requestsTimeChecks.push('requests-default-today');
+
+  const allRequestsMark = apiResponses.length;
+  await clickRequestsTime('全部');
+  const allRequests = await expectRequestsTime('requests all time explicit', (state) =>
+    state.selected === '全部' &&
+    state.time === 'all' &&
+    state.from === null &&
+    state.to === null &&
+    state.body.includes('deepseek-v4-pro'),
+  );
+  if (allRequests.tags.some((tag) => tag.startsWith('时间范围'))) {
+    throw new Error(`/requests all-time should not render a time tag: ${JSON.stringify(allRequests.tags)}`);
+  }
+  expectRequestsWindow(requestPaths, allRequestsMark, null, null);
+  requestsTimeChecks.push('requests-all-explicit');
+
+  await clickRequestsTime('昨天');
+  const yesterdayRequests = await expectRequestsTime('requests yesterday excludes today rows', (state) =>
+    state.selected === '昨天' &&
+    state.time === 'yesterday' &&
+    !state.body.includes('deepseek-v4-pro') &&
+    state.body.includes('没有匹配的记录'),
+  );
+  if (!yesterdayRequests.tags.some((tag) => tag.startsWith('时间范围: 昨天'))) {
+    throw new Error(`/requests yesterday should render a time tag: ${JSON.stringify(yesterdayRequests.tags)}`);
+  }
+  requestsTimeChecks.push('requests-yesterday-tag');
+
+  const clearRequestsTime = await evaluate(`(() => {
+    const button = [...document.querySelectorAll('.mh-log-toolbar-chips button')]
+      .find((item) => item.innerText.trim() === '清除筛选');
+    if (!button) return false;
+    button.click();
+    return true;
+  })()`);
+  if (!clearRequestsTime) throw new Error('/requests clear filters action not found');
+  const restoredRequests = await expectRequestsTime('requests clear filters restores today', (state) =>
+    state.selected === '今日' &&
+    state.time === null &&
+    state.from === null &&
+    state.to === null &&
+    state.body.includes('deepseek-v4-pro'),
+  );
+  if (restoredRequests.tags.some((tag) => tag.startsWith('时间范围'))) {
+    throw new Error(`/requests restored default should not render a time tag: ${JSON.stringify(restoredRequests.tags)}`);
+  }
+  requestsTimeChecks.push('requests-clear-restores-today');
+
   await navigate('/runtime?view=matrix', { expectedPath: '/runtime' });
   await poll('matrix investigation action', () => evaluate(`(() => {
     const row = [...document.querySelectorAll('tr')].find((item) => item.innerText.includes('deepseek-v4-pro'));
@@ -808,6 +937,7 @@ try {
     loginHeading,
     pages: pageReports,
     billingChecks,
+    requestsTimeChecks,
     darkTheme,
     htmlLang,
     externalRequests: [...new Set(externalRequests)],
