@@ -133,6 +133,20 @@ test('custom ranges keep explicit dates and legacy from/to links stay custom', (
   assert.equal(presetWithBounds.effectiveTo, '2026-12-19');
 });
 
+test('legacy links with one date stay open-ended until the date is cleared', () => {
+  for (const key of ['from', 'to'] as const) {
+    const params = new URLSearchParams('status=failed');
+    params.set(key, '2026-12-10');
+    const state = resolveRequestTime(params, today);
+    assert.equal(state.preset, 'custom');
+    assert.equal(state.effectiveFrom, key === 'from' ? '2026-12-10' : undefined);
+    assert.equal(state.effectiveTo, key === 'to' ? '2026-12-10' : undefined);
+
+    params.delete(key);
+    assert.deepEqual(resolveRequestTime(params, today), resolveRequestTime(query({}), today));
+  }
+});
+
 test('invalid custom ranges are flagged and never queried, while dates stay visible', () => {
   const state = resolveRequestTime(
     query({ time: 'custom', from: '2026-12-12', to: '2026-12-10' }),
